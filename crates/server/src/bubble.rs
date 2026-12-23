@@ -23,6 +23,7 @@ use stepanova_core::applet::Now;
 use stepanova_core::applet::Part;
 use stepanova_core::applet::State;
 use stepanova_core::applet::Told;
+use stepanova_core::applet::UNDO;
 use stepanova_core::applet::Value;
 use stepanova_core::codec::bytes;
 use stepanova_core::codec::whole;
@@ -51,11 +52,30 @@ use crate::work::facts;
 /* CONSTANTS */
 
 /// The most parts one has, the most states a control has, the most things a
-/// control changes, and the most characters of a label.
+/// control changes, the most characters of a label, and the most of what is
+/// quoted back to the agent.
 const PARTS: usize = 80;
 const STATES: usize = 50;
 const THINGS: usize = 1_000;
-const LABEL: usize = 120;
+const LABEL: usize = 40;
+const QUOTE: usize = 120;
+/// Labels that do not say what a control does.
+const EMPTY: [&str; 14] = [
+    "apply",
+    "add",
+    "add it",
+    "change",
+    "change it",
+    "confirm",
+    "do it",
+    "enable",
+    "ok",
+    "on",
+    "toggle",
+    "turn on",
+    "undo",
+    "yes",
+];
 
 /// The controls, by what the agent calls each.
 const LOOKS: [(&str, Look); 5] = [
@@ -230,12 +250,13 @@ impl Composer<'_> {
             bail!(
                 "A part is a text, a row, a when with its parts, or a button, \
                  switch, check, choice or slider: {}",
-                clipped(&given.to_string(), LABEL)
+                clipped(&given.to_string(), QUOTE)
             );
         };
         let label = given[kind]
             .as_str()
-            .map(|label| clipped(label.trim(), LABEL))
+            .map(|label| labelled(label, true))
+            .transpose()?
             .unwrap_or_default();
         let control = self
             .control(given, (*look, label.clone()))
@@ -289,7 +310,7 @@ impl Composer<'_> {
                         let name = said(&option, "label")
                             .or(option.as_str())
                             .context("Each option needs a label.")?;
-                        Ok((clipped(name, LABEL), option["set"].clone()))
+                        Ok((labelled(name, false)?, option["set"].clone()))
                     })
                     .collect::<Result<Vec<(String, Json)>>>()
             })
@@ -303,7 +324,7 @@ impl Composer<'_> {
             (None, _) if label.is_empty() => bail!("needs words."),
             (None, Look::Button) => {
                 let back = match given.get("set") {
-                    Some(_) => "Undo",
+                    Some(_) => UNDO,
                     None => "Hide",
                 };
                 vec![
@@ -430,7 +451,13 @@ impl Composer<'_> {
         };
         let is = State {
             label: match &as_in(&self.now)[..] {
-                [Value::Config(Piece::Layout(_, Some(_)))] => "Yours".into(),
+                [
+                    Value::Config(
+                        Piece::Layout(_, Some(_))
+                        | Piece::Preset(_, Some(_))
+                        | Piece::Pages(_),
+                    ),
+                ] => "As it was".into(),
                 [value] => value.told(self.now.clock()),
                 _ => "As it was".into(),
             },
@@ -589,6 +616,24 @@ fn given(applet: &Applet) -> u16 {
         .unwrap_or(0)
 }
 
+/// `label` as a control shows it, or an option of one unless it is `whole`:
+/// refused if it is long, or does not say what the control does.
+fn labelled(label: &str, whole: bool) -> Result<String> {
+    let label = label.trim().trim_end_matches('.');
+    let long = label.chars().count();
+    if long > LABEL {
+        bail!(
+            "\"{}\" has {long} characters, and a label {LABEL} at most: two \
+             to five words that name the thing.",
+            clipped(label, QUOTE)
+        );
+    }
+    if whole && EMPTY.contains(&&*label.to_lowercase()) {
+        bail!("\"{label}\" does not say what it does, and to what.");
+    }
+    Ok(label.to_owned())
+}
+
 /// What `set` lists: nothing if there is none, or itself if it is no list.
 fn items(set: &Json) -> &[Json] {
     match set {
@@ -684,10 +729,13 @@ fn worded(told: &Told) -> String {
         1 => " of one document".into(),
         n => format!(" of {n} documents"),
     };
-    let now = told
-        .now
-        .and_then(|now| told.says.get(now))
-        .map_or(String::new(), |now| format!("; now {now}"));
+    let now = match told.now {
+        Some(now) => told
+            .says
+            .get(now)
+            .map_or(String::new(), |now| format!("; now {now}")),
+        None => " (changed since)".into(),
+    };
     format!(
         "{}{of}: {}{now}",
         told.name,
@@ -804,6 +852,31 @@ pub(crate) mod test {
             .iter()
             .map(|state| &*state.label)
             .collect()
+    }
+
+    #[test]
+    fn a_label_is_short_and_says_what_the_control_does() {
+        let (_dir, service, [rivers, _]) = served();
+        let button = |label: &str| {
+            let set = json!([{ "doc": rivers.to_string(), "tag": "Water" }]);
+            made(&service, json!([{ "button": label, "set": set }]))
+        };
+        let shown = button(" Tag the river paper. ").unwrap();
+        assert_eq!(
+            labels(shown.controls()[0]),
+            ["Undo", "Tag the river paper"]
+        );
+        let vague = button("Apply").unwrap_err();
+        assert!(vague.contains("what it does"), "{vague}");
+        let long = "Add the tag Water to the one paper about rivers you have";
+        let long = button(long).unwrap_err();
+        assert!(long.contains("40 at most"), "{long}");
+        let options = json!(["On", "Off"]);
+        let choice = json!([{ "choice": "Hints", "options": options }]);
+        assert!(
+            made(&service, choice).is_ok(),
+            "an option may be a word"
+        );
     }
 
     #[test]

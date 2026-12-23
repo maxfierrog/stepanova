@@ -217,7 +217,9 @@ pub(crate) struct App {
     shelf: Shelf,
     quick: bool,
     online: bool,
+    strays: bool,
     under: View,
+    leaf: u32,
     panel: (i32, i32),
     felt: Facing,
     turn: Facing,
@@ -264,6 +266,8 @@ impl App {
         Self {
             ports,
             felt: Facing::Up,
+            strays: false,
+            leaf: 0,
             turn: Facing::Up,
             panel: size,
             settings: Settings::new(profile),
@@ -500,7 +504,11 @@ impl App {
 
     /// Takes `report`, of the person's, while asleep: the button, the cover
     /// opened, or the tablet itself waking wakes it, and nothing else does.
+    /// Turned meanwhile, it wakes the way it is held.
     fn stir(&mut self, report: &Report) -> Damage {
+        if let Report::Input(Event::Turn(turn)) = report {
+            self.felt = *turn;
+        }
         let wakes = matches!(
             report,
             Report::Input(Event::Power | Event::Wake | Event::Cover(false))
@@ -514,6 +522,7 @@ impl App {
         self.tuned = Some(Instant::now());
         self.read();
         self.seek = Instant::now();
+        self.turned(self.felt);
         Some((self.area(), Class::Page))
     }
 
@@ -567,6 +576,25 @@ impl App {
             self.forget();
         }
         match report {
+            Report::Down(leaf) => {
+                self.strays = leaf != self.leaf;
+                self.awaited = None;
+                None
+            },
+            Report::Stroke(seq, _) | Report::Snap { seq, .. }
+                if self.strays =>
+            {
+                self.ports.show(Cmd::Retire(seq));
+                Some((self.area(), Class::Page))
+            },
+            Report::Erase(_)
+            | Report::Erased
+            | Report::Place(_)
+            | Report::Placed
+                if self.strays =>
+            {
+                None
+            },
             Report::Stroke(seq, stroke) => {
                 self.awaited = None;
                 Some(
@@ -1646,6 +1674,9 @@ impl App {
                 self.desk
                     .met(self.shelf.recent(doc, RECENT));
                 self.dress();
+                self.leaf += 1;
+                self.ports
+                    .show(Cmd::Leaf(self.leaf));
                 self.desk.show(&self.ports);
             },
             View::Picker => {},
@@ -2843,6 +2874,70 @@ mod test {
         tap(&mut app, desk::Id::Return);
         assert_eq!(app.desk.trace(1620).unwrap().view, look);
         assert_eq!(seen(&rx), look, "and the screen knows");
+    }
+
+    #[test]
+    fn ink_begun_on_one_note_never_lands_on_another() {
+        let (_dir, mut app, rx) = shown();
+        act(&mut app, swiped(Side::Right));
+        act(&mut app, Event::Tap(BLANK).into());
+        act(&mut app, Report::Stroke(1, stroke()));
+        let first = app.desk.doc().unwrap();
+        act(&mut app, swiped(Side::Left));
+        act(&mut app, swiped(Side::Right));
+        act(&mut app, Event::Tap(BLANK).into());
+        act(&mut app, Report::Stroke(2, line(800)));
+        let here = app.leaf;
+        app.shelf
+            .house(&[first], Home::Server);
+        app.follow(Outcome::Open(first.into(), None));
+        assert!(app.awaited.is_some());
+        act(&mut app, Report::Landed(first, Ok(())));
+        assert_eq!(app.desk.doc(), Some(first));
+        let strokes = app.desk.len();
+        let _ = rx.try_iter().count();
+        act(&mut app, Report::Down(here));
+        act(&mut app, Report::Erase(Point::new(550, 500)));
+        act(&mut app, Report::Erased);
+        act(&mut app, Report::Stroke(3, line(1200)));
+        assert_eq!(app.desk.len(), strokes, "nothing came or went");
+        let retired = rx
+            .try_iter()
+            .any(|input| matches!(input, Input::Cmd(Cmd::Retire(3))));
+        assert!(retired, "the screen lets go of it");
+        let leaf = app.leaf;
+        act(&mut app, Report::Down(leaf));
+        act(&mut app, Report::Stroke(4, line(1200)));
+        assert_eq!(app.desk.len(), strokes + 1);
+    }
+
+    #[test]
+    fn writing_on_ends_the_wait_for_another_document() {
+        let (_dir, mut app) = written();
+        let first = app.desk.doc().unwrap();
+        act(&mut app, swiped(Side::Left));
+        act(&mut app, swiped(Side::Right));
+        act(&mut app, Event::Tap(BLANK).into());
+        act(&mut app, Report::Stroke(2, line(800)));
+        let here = app.desk.doc();
+        app.shelf
+            .house(&[first], Home::Server);
+        app.follow(Outcome::Open(first.into(), None));
+        let leaf = app.leaf;
+        act(&mut app, Report::Down(leaf));
+        act(&mut app, Report::Landed(first, Ok(())));
+        assert_eq!(app.desk.doc(), here, "before the pen has lifted");
+    }
+
+    #[test]
+    fn turned_while_asleep_it_wakes_the_way_it_is_held() {
+        let (mut app, _rx, tasks) = note();
+        durable(tasks);
+        act(&mut app, Event::Power.into());
+        act(&mut app, Event::Turn(Facing::Right).into());
+        assert_eq!(app.size, (1620, 2160), "not while it sleeps");
+        act(&mut app, Event::Power.into());
+        assert_eq!(app.size, (2160, 1620));
     }
 
     #[test]

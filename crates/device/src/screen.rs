@@ -117,6 +117,7 @@ pub(crate) struct Screen {
     stained: bool,
     lost: bool,
     turn: Facing,
+    leaf: u32,
     nib: Nib,
     seq: u32,
 }
@@ -261,6 +262,7 @@ impl Screen {
             place: None,
             stained: false,
             lost: false,
+            leaf: 0,
             seq: 0,
             display,
             app,
@@ -312,6 +314,7 @@ impl Screen {
             Cmd::Frame { strips, holes } => self.present(strips, holes),
             Cmd::Retire(seq) => self.retire(seq),
             Cmd::Viewport(view) => self.view = view,
+            Cmd::Leaf(leaf) => self.leaf = leaf,
             Cmd::Turn(turn) => self.turned(turn),
             Cmd::Outline(outline) => self.outline(outline),
             Cmd::Clean => {
@@ -499,6 +502,7 @@ impl Screen {
             self.tell(Report::Tap(here));
             return;
         }
+        self.tell(Report::Down(self.leaf));
         self.pen(sample);
     }
 

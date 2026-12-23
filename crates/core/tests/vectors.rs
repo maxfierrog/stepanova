@@ -48,6 +48,7 @@ use stepanova_core::meta::Last;
 use stepanova_core::meta::Meta;
 use stepanova_core::meta::Root;
 use stepanova_core::meta::Synced;
+use stepanova_core::meta::Work;
 use stepanova_core::path::Extractor;
 use stepanova_core::path::Path;
 use stepanova_core::path::Quote;
@@ -486,6 +487,7 @@ fn samples() -> Vec<Sample> {
         links: Vec::new(),
         mints: Vec::new(),
         home: Home::Device,
+        work: Work::default(),
         author: None,
         root: Root::Pdf,
         synced: None,
@@ -495,6 +497,27 @@ fn samples() -> Vec<Sample> {
         count: Some(114_280),
         root: Root::Epub,
         ..meta.clone()
+    };
+    let known = Meta {
+        work: Work {
+            authors: vec!["Friedrich Nietzsche".into(), "Another".into()],
+            about: "What Christianity did, by one who was against it.".into(),
+            edition: "Translated by H. L. Mencken, 1920".into(),
+            source: "https://www.gutenberg.org/ebooks/19322".into(),
+            tags: vec!["Philosophy".into(), "Religion".into()],
+            publisher: "Alfred A. Knopf".into(),
+            id: "Project Gutenberg 19322".into(),
+            language: "English".into(),
+            date: "1895".into(),
+        },
+        ..authored.clone()
+    };
+    let shared = Meta {
+        synced: Some(Synced {
+            card: known.card(),
+            mints: 0,
+        }),
+        ..known.clone()
     };
     let away = Meta {
         home: Home::Server,
@@ -800,6 +823,8 @@ fn samples() -> Vec<Sample> {
         sample("epub tree", &epub),
         sample("passage tree", &passage),
         sample("authored meta", &authored),
+        sample("known meta", &known),
+        sample("shared meta", &shared),
     ]
 }
 
@@ -811,7 +836,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// The revision these vectors were written at.
-const PINNED: u32 = 28;
+const PINNED: u32 = 29;
 
 /// Each sample's name, encoding in hex, and BLAKE3 hash, one per line.
 const VECTORS: &str = include_str!("vectors.txt");

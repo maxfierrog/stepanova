@@ -39,6 +39,7 @@ mod tome;
 mod tools;
 #[cfg(test)]
 mod trial;
+mod work;
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -884,7 +885,7 @@ mod test {
             panic!("a feed");
         };
         assert!(items.items.contains(&Item::Card {
-            card: expected,
+            card: Box::new(expected),
             doc
         }));
         assert_eq!(

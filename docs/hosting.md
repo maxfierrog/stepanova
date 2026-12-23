@@ -134,10 +134,12 @@ runs in the system's sandbox. It and the commands it runs:
   public addresses alone;
 - load none of your own Claude Code settings, memory, hooks or plugins.
 
-Its tools add to the library and never delete, change or unpair. It is told
-to ask you before it adds anything; the server itself only holds it to ten
-documents a question. What the sandbox does not stop is a tricked model
-putting words it has read into a web search or a page's address.
+Its tools add to the library and fill in what it says of a work (who wrote
+it, when, what it is about); they never delete or unpair, or change what a
+document says. It is told to ask you before it adds anything; the server
+itself only holds it to ten documents a question. What the sandbox does not
+stop is a tricked model putting words it has read into a web search or a
+page's address.
 
 Each question is held to `--question-dollars` (1), `--question-minutes`
 (10) and `--question-turns` (40 requests to the model): near them, it is

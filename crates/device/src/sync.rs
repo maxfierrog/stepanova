@@ -1523,7 +1523,7 @@ fn latest(items: Vec<Item>) -> BTreeMap<DocID, Latest> {
                 docs.entry(doc).or_default().mints = Some(mints)
             },
             Item::Card { card, doc } => {
-                docs.entry(doc).or_default().card = Some(card)
+                docs.entry(doc).or_default().card = Some(*card)
             },
             Item::Deleted(doc) => {
                 docs.entry(doc)

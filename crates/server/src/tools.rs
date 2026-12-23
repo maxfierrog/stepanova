@@ -3,10 +3,11 @@
 //! What the agent can do with the library, as tools of the Model Context
 //! Protocol, which the program that answers speaks: JSON-RPC, a request
 //! answered by a reply. It lists and searches the library, reads documents
-//! and follows their links, reads the web, files books, and tells how the
-//! server stands. With one, the agent names the step it is on, for the
-//! device to show; until it does, each tool says in a few words what it is
-//! doing. None deletes, changes or unpairs anything. A file it
+//! and follows their links, reads the web, files books, fills in what the
+//! library says of the works it holds, and tells how the server stands. With
+//! one, the agent names the step it is on, for the device to show; until it
+//! does, each tool says in a few words what it is doing. None deletes or
+//! unpairs anything, nor changes what a document says. A file it
 //! takes from the session's folder is one lying in the folder itself, never
 //! a link to elsewhere: what runs there is not trusted to say where a name
 //! leads.
@@ -32,6 +33,8 @@ use serde_json::json;
 use stepanova_core::VERSION;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
+use stepanova_core::meta::Card;
+use stepanova_core::meta::Work;
 use stepanova_core::wire::Hit;
 use stepanova_core::wire::Response;
 use stepanova_core::wire::Spent;
@@ -50,6 +53,8 @@ use crate::shelf::Range;
 use crate::shelf::clipped;
 use crate::shelf::linked;
 use crate::tome::Tome;
+use crate::work::filled;
+use crate::work::missing;
 
 /* CONSTANTS */
 
@@ -118,6 +123,7 @@ impl Tools {
     fn called(&self, params: &Value) -> Value {
         let (args, name) = (&params["arguments"], params["name"].as_str());
         let done = match name.unwrap_or_default() {
+            "describe" => self.describe(args),
             "import" => self.import(args),
             "search" => self.search(args),
             "server" => self.server(),
@@ -315,13 +321,60 @@ impl Tools {
         {
             bail!("One question adds at most {FILED} documents.");
         }
-        let doc = self.service.file(&bytes, title)?;
+        let from = said(args, "url").unwrap_or_default();
+        let known = Work {
+            source: from.to_owned(),
+            ..Work::default()
+        };
+        let work = filled(args, known);
+        let doc = self
+            .service
+            .file(&bytes, (title, work))?;
         let (link, count) = (linked(title, doc), book.len());
         let (_, unit) = book.kind();
         Ok(vec![Part::Text(format!(
             "Added: {link}, {count} {unit}(s). It reaches the tablet when that \
-             next syncs."
+             next syncs.{}",
+            self.wanting(doc)?
         ))])
+    }
+
+    /// Fills in what the library says of a document it holds.
+    fn describe(&self, args: &Value) -> Result<Vec<Part>> {
+        let doc = named(args)?;
+        let title = self
+            .service
+            .glanced(doc, None)?
+            .title;
+        self.job
+            .does(&format!("Describing {title}"));
+        let mut db = self.service.tables();
+        let (card, _) = db
+            .card(doc)?
+            .context("The server has yet to hear of it from the tablet.")?;
+        let work = filled(args, card.work.clone());
+        if work != card.work {
+            db.carded(doc, Card { work, ..card })?;
+        }
+        drop(db);
+        let link = linked(&title, doc);
+        Ok(vec![Part::Text(format!(
+            "The library now has that of {link}.{}",
+            self.wanting(doc)?
+        ))])
+    }
+
+    /// What the library does not know of `doc`, for the agent to look up.
+    fn wanting(&self, doc: DocID) -> Result<String> {
+        let card = self.service.tables().card(doc)?;
+        let missing = card.and_then(|(card, _)| missing(&card.work));
+        Ok(missing.map_or(String::new(), |blank| {
+            format!(
+                " Not known of it yet: {blank}. Look up what such a work \
+                 has of these and fill it in with the describe tool before \
+                 you answer; leave out what cannot be found."
+            )
+        }))
     }
 
     /// The file `name` of the session's folder.
@@ -389,11 +442,16 @@ impl Tools {
 /* Utilities for Service */
 
 impl Service {
-    /// Files the PDF or EPUB in `bytes` as a new document titled `title`.
-    pub(crate) fn file(&self, bytes: &[u8], title: &str) -> Result<DocID> {
+    /// Files the PDF or EPUB in `bytes` as a new document titled so, with
+    /// what is known of the work it holds.
+    pub(crate) fn file(
+        &self,
+        bytes: &[u8],
+        known: (&str, Work),
+    ) -> Result<DocID> {
         let mut db = self.tables();
         let from = (&self.objects, self.id);
-        let (doc, head) = file(&mut db, from, bytes, title)?;
+        let (doc, head) = file(&mut db, from, bytes, known)?;
         self.index(&mut db, doc, head);
         Ok(doc)
     }
@@ -425,7 +483,7 @@ fn shown(part: &Part) -> Value {
 }
 
 /// The text `args` give as `name`, unless it is blank.
-fn said<'a>(args: &'a Value, name: &str) -> Option<&'a str> {
+pub(crate) fn said<'a>(args: &'a Value, name: &str) -> Option<&'a str> {
     args[name]
         .as_str()
         .map(str::trim)
@@ -594,6 +652,11 @@ mod test {
             "{added}"
         );
         assert_eq!(tools.job.step(), "Adding On Rivers");
+        assert!(
+            added.contains("yet: authors, date, pub"),
+            "{added}"
+        );
+        let given = json!({ "file": "1234.5678.pdf", "title": "On Rivers" });
         let (again, _) = used(&tools, "import", given);
         assert!(again.contains("already holds it"), "{again}");
         let url = json!({ "url": base, "title": "Rivers again" });
@@ -601,10 +664,43 @@ mod test {
         assert!(again.contains("already holds it"), "{again}");
         let (list, _) = used(&tools, "list", json!({ "text": "RIVERS" }));
         assert!(list.starts_with("1 document(s) found."), "{list}");
+        assert!(
+            list.contains("(not known: authors, date"),
+            "{list}"
+        );
         let link = added
             .split(['(', ')'])
             .nth(1)
             .unwrap();
+        let known = json!({
+            "about": "Where rivers end, and why.",
+            "publisher": "Water Letters",
+            "authors": ["Ann Writer"],
+            "id": "arXiv 1234.5678",
+            "tags": ["Rivers"],
+            "date": "2012-04",
+            "doc": link,
+        });
+        let (told, failed) = used(&tools, "describe", known);
+        assert!(
+            !failed && told.contains("yet: language."),
+            "{told}"
+        );
+        let rest = json!({ "doc": link, "language": "English" });
+        let (told, _) = used(&tools, "describe", rest);
+        assert!(
+            told.ends_with(&format!("[On Rivers]({link}).")),
+            "{told}"
+        );
+        let (list, _) = used(&tools, "list", json!({ "text": "ann w" }));
+        assert!(
+            list.ends_with(", PDF, by Ann Writer, 2012-04, Water Letters"),
+            "{list}"
+        );
+        let other = DocID::new([9; 16]);
+        let none = json!({ "doc": other.to_string(), "date": "1895" });
+        let (why, failed) = used(&tools, "describe", none);
+        assert!(failed && why.contains("no document"), "{why}");
         let read = json!({ "doc": link, "from": 2, "to": 2 });
         let (page, _) = used(&tools, "read", read);
         assert!(page.contains("--- page 2 ---\nTwo"), "{page}");

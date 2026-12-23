@@ -42,7 +42,7 @@ use crate::version::Mint;
 /// The protocols this build speaks, oldest to newest. The newest is bumped
 /// with each new request, response, item or refusal; a side sends one only
 /// if the protocol both speak has it.
-pub const PROTOCOL: (u16, u16) = (3, 5);
+pub const PROTOCOL: (u16, u16) = (3, 6);
 /// Where this build's source is, as both sides tell in their hellos.
 pub const SOURCE: &str = env!("CARGO_PKG_REPOSITORY");
 /// Why a server refuses a device it has not paired with, as both sides
@@ -243,7 +243,7 @@ pub enum Item {
     /// `doc` has a changed card.
     Card {
         /// Its card, every field.
-        card: Card,
+        card: Box<Card>,
         /// The document.
         doc: DocID,
     },
@@ -827,6 +827,7 @@ mod test {
     use crate::geom::Sp;
     use crate::meta::Last;
     use crate::meta::Meta;
+    use crate::meta::Work;
     use crate::session::Reply;
     use crate::version::Bump;
     use crate::version::Semver;
@@ -921,6 +922,14 @@ mod test {
             }),
             ..Meta::new("Card".into(), Stamp(5)).card()
         };
+        let known = Card {
+            work: Work {
+                authors: vec!["Ann".into()],
+                date: "1895".into(),
+                ..Work::default()
+            },
+            ..card.clone()
+        };
         let mint = Mint {
             number: Semver::next(None, Bump::Minor),
             message: "first".into(),
@@ -994,7 +1003,10 @@ mod test {
                 items: Items::from(vec![
                     Item::Head { doc, head: a },
                     Item::Deleted(doc),
-                    Item::Card { card, doc },
+                    Item::Card {
+                        card: Box::new(card),
+                        doc,
+                    },
                     Item::Mints {
                         mints: vec![mint.clone(), mint],
                         doc,
@@ -1041,6 +1053,11 @@ mod test {
             Message::Response(Response::refused(Again::Never, "no")),
             Message::Response(Response::refused(Again::Allowed, "no")),
             Message::Response(Response::Hello(hello((2, 4)))),
+            Message::Request(Request::Card {
+                card: known,
+                fields: Card::WORK,
+                doc,
+            }),
         ];
         messages
             .iter()

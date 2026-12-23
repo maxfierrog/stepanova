@@ -198,6 +198,7 @@ impl Db {
     pub fn carded(&mut self, doc: DocID, card: Card) -> Result<u64> {
         let step = self.sql.transaction()?;
         let bytes = bytes(&card);
+        let card = Box::new(card);
         let seq = record(&step, doc, &Item::Card { card, doc })?;
         step.execute(
             "INSERT INTO cards (doc, card, seq) VALUES (?1, ?2, ?3)

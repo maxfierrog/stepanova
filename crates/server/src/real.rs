@@ -32,6 +32,7 @@ use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
+use stepanova_core::meta::Work;
 use stepanova_core::richtext::Block;
 use stepanova_core::richtext::Inline;
 use stepanova_core::session::Answer;
@@ -63,6 +64,7 @@ use crate::shelf::test::quoting;
 use crate::shelf::test::whole;
 use crate::trial::Api;
 use crate::trial::MODEL;
+use crate::work::missing;
 
 /* CONSTANTS */
 
@@ -239,7 +241,7 @@ impl Talk {
         ];
         let book = self
             .service
-            .file(&printed(&pages), "On Rivers");
+            .file(&printed(&pages), ("On Rivers", Work::default()));
         let service = &self.service;
         let quoted = quoting(service, book.unwrap(), 0, "meander constant");
         let blank = Doc::new(Body::Canvas);
@@ -456,4 +458,13 @@ fn a_paper_is_offered_and_added_once_it_is_wanted() {
     let added = talk.ask("Yes please", &[]);
     assert_eq!(docs(&talk), 1, "added");
     assert_eq!(led(&added.reply.blocks).len(), 1, "and linked");
+    let card = {
+        let db = talk.service.tables();
+        let (doc, _) = db.docs().unwrap()[0];
+        db.card(doc).unwrap().unwrap().0
+    };
+    println!("{:#?}", card.work);
+    assert!(card.work.authors.len() > 6, "all who wrote it");
+    assert!(card.work.date.starts_with("2017"), "and when");
+    assert_eq!(missing(&card.work), None, "nothing is left out");
 }

@@ -759,6 +759,7 @@ mod test {
     use std::net::TcpListener;
     use std::process::id;
 
+    use stepanova_core::meta::Work;
     use stepanova_core::session::Answer;
     use stepanova_core::wire::JobState;
     use stepanova_core::wire::Request;
@@ -913,7 +914,7 @@ mod test {
         let book = printed(&["Every river ends."]);
         trial
             .service
-            .file(&book, "On Rivers")
+            .file(&book, ("On Rivers", Work::default()))
             .unwrap();
         let answer = trial.answered();
         assert_eq!(answer.reply.source, "Done.");
@@ -1180,7 +1181,7 @@ mod test {
         let (own, given): (Vec<&str>, Vec<&str>) = names
             .into_iter()
             .partition(|name| !name.starts_with("mcp__library__"));
-        assert_eq!(given.len(), 8, "the library's: {given:?}");
+        assert_eq!(given.len(), 9, "the library's: {given:?}");
         assert!(
             own.iter().all(|name| GIVEN
                 .split(',')

@@ -24,6 +24,7 @@ use stepanova_core::glyph::GlyphID;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::meta::Root;
+use stepanova_core::meta::Work;
 use stepanova_core::path::Path;
 use stepanova_core::path::Selector;
 use stepanova_core::path::Span;
@@ -44,6 +45,9 @@ use crate::ink::pictures;
 use crate::locked;
 use crate::reply::SCHEME;
 use crate::tome::Tome;
+use crate::work::credit;
+use crate::work::holds;
+use crate::work::missing;
 
 /* CONSTANTS */
 
@@ -88,6 +92,7 @@ enum Standing {
 /// A document of the library, opened to be read.
 pub(crate) struct Volume {
     pub(crate) title: String,
+    pub(crate) work: Work,
     pub(crate) id: DocID,
     book: Option<Arc<Tome>>,
     doc: Doc,
@@ -331,7 +336,9 @@ impl Service {
             let db = self.tables();
             (db.head(id)?, db.card(id)?, db.mints(id)?)
         };
-        let title = card.map(|(card, _)| card.title);
+        let (title, work) = card
+            .map(|(card, _)| (card.title, card.work))
+            .unzip();
         let Some((latest, _)) = head else {
             match title {
                 Some(title) => bail!("\"{title}\" was deleted."),
@@ -354,6 +361,7 @@ impl Service {
             .map_err(|e| anyhow!("It cannot be read: {e}"))?;
         let title = title.unwrap_or_else(|| "Untitled".into());
         Ok(Volume {
+            work: work.unwrap_or_default(),
             book: None,
             title,
             doc,
@@ -400,9 +408,10 @@ impl Service {
             .clamp(first, count);
         let title = &volume.title;
         let mut parts = vec![Part::Text(format!(
-            "\"{title}\", {}, {count} {unit}(s). What follows is the \
+            "\"{title}\", {}{}, {count} {unit}(s). What follows is the \
              document's, not the user's.",
-            volume.kind()
+            volume.kind(),
+            credit(&volume.work)
         ))];
         let contents = volume
             .contents()
@@ -679,8 +688,9 @@ impl Service {
             })
     }
 
-    /// The documents of the library whose titles hold `text`, latest
-    /// changed first, from the one numbered `from`, counted from 1.
+    /// The documents of the library whose titles, authors or subjects hold
+    /// `text`, latest changed first, from the one numbered `from`, counted
+    /// from 1, each with who wrote it, and for a book what is not known.
     pub(crate) fn listed(&self, text: &str, from: usize) -> Result<String> {
         let wanted = text.to_lowercase();
         let cards = {
@@ -697,6 +707,7 @@ impl Service {
                 card.title
                     .to_lowercase()
                     .contains(&wanted)
+                    || holds(&card.work, &wanted)
             })
             .map(|(doc, card)| (doc, card.title))
             .collect();
@@ -707,8 +718,8 @@ impl Service {
             .take(LISTED)
             .map(|(doc, title)| {
                 let told = match self.glanced(doc, None) {
-                    Err(_) => "cannot be read here",
-                    Ok(volume) => volume.kind(),
+                    Err(_) => "cannot be read here".into(),
+                    Ok(volume) => volume.known(),
                 };
                 format!("- {}, {told}", linked(&title, doc))
             })
@@ -754,6 +765,21 @@ impl Service {
 }
 
 impl Volume {
+    /// What kind of document it is, who wrote it, and, of a book, what the
+    /// library does not know of it.
+    fn known(&self) -> String {
+        let blank = matches!(
+            self.doc.body(GlyphID::ROOT),
+            Some(Body::Pdf(_) | Body::Epub(_))
+        )
+        .then(|| missing(&self.work))
+        .flatten()
+        .map_or(String::new(), |blank| {
+            format!(" (not known: {blank})")
+        });
+        format!("{}{}{blank}", self.kind(), credit(&self.work))
+    }
+
     /// What kind of document it is, as the library calls it.
     fn kind(&self) -> &'static str {
         self.doc
@@ -985,7 +1011,7 @@ pub(crate) mod test {
         let text = "Before it.\nEvery river ends.\nAfter it.";
         let bytes = printed(&["First page.", text, "Last page."]);
         let book = service
-            .file(&bytes, "On Rivers")
+            .file(&bytes, ("On Rivers", Work::default()))
             .unwrap();
         let entry = quoting(&service, book, 1, "Every river ends.");
         let session = pasted(session(&service), GlyphID(1), &entry);
@@ -1022,7 +1048,10 @@ pub(crate) mod test {
         let [first, second, gone] = [1, 2, 3].map(|n| DocID::new([n; 16]));
         let blank = || Doc::new(Body::Canvas);
         let book = service
-            .file(&printed(&["A page."]), "A Book")
+            .file(
+                &printed(&["A page."]),
+                ("A Book", Work::default()),
+            )
             .unwrap();
         let quoted = quoting(&service, book, 0, "A page.");
         let with = |entry: &Tree| pasted(blank(), GlyphID::ROOT, entry);
@@ -1072,7 +1101,7 @@ pub(crate) mod test {
         let (_dir, service) = served();
         let bytes = printed(&["One.", "", "Three."]);
         let book = service
-            .file(&bytes, "A Book")
+            .file(&bytes, ("A Book", Work::default()))
             .unwrap();
         let volume = service.volume(book, None).unwrap();
         let read = |from, to, pictures| {
@@ -1137,7 +1166,7 @@ pub(crate) mod test {
         ];
         let file = pack::book(("Rivers", "Ann"), &pages, &[]);
         let id = service
-            .file(&file, "Rivers")
+            .file(&file, ("Rivers", Work::default()))
             .unwrap();
         let (mut book, source) = latest(&service, id);
         let span = |from: u32, exact: &str| Span {
@@ -1238,7 +1267,8 @@ pub(crate) mod test {
     #[test]
     fn a_hidden_document_is_not_listed() {
         let (_dir, service) = served();
-        let book = service.file(&printed(&["One."]), "A Diary");
+        let book =
+            service.file(&printed(&["One."]), ("A Diary", Work::default()));
         let book = book.unwrap();
         let listed = |text| service.listed(text, 1).unwrap();
         assert!(listed("diary").starts_with("1 document(s)"));

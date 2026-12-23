@@ -83,6 +83,7 @@ use std::sync::mpsc::Receiver;
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::mpsc::Sender;
 use std::sync::mpsc::channel;
+use std::thread;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -114,6 +115,8 @@ pub(crate) const READS: RangeInclusive<u32> = 1..=30;
 /// The file holding the passcode.
 const PASSCODE: &str = "passcode";
 const ANSWER: Duration = Duration::from_secs(30);
+const TRIES: u32 = 20;
+const STEP: Duration = Duration::from_millis(50);
 const PAUSE: Duration = Duration::from_secs(2);
 const GENERATION: u32 = 1;
 /// How many checkpoints are replaced before a sweep takes the old ones.
@@ -367,15 +370,20 @@ impl<T> Reply<T> {
 }
 
 impl Store {
-    /// Opens the store in `root`, creating it if needed. A store written by
-    /// another layout or codec revision is refused, never overwritten. A
-    /// deletion that was recorded, but cut short, is finished. It sweeps
-    /// once its first batch of tasks is done, off the way to the first
-    /// screen.
+    /// Opens the store in `root`, creating it if needed, once no other holds
+    /// it: a program that was being started as another ended holds it until
+    /// it runs. A store written by another layout or codec revision is
+    /// refused, never overwritten. A deletion that was recorded, but cut
+    /// short, is finished. It sweeps once its first batch of tasks is done,
+    /// off the way to the first screen.
     pub(crate) fn open(root: &Path) -> Result<Self> {
         fs::create_dir_all(root.join("docs"))?;
         let lock = File::create(root.join("LOCK"))?;
-        if lock.try_lock().is_err() {
+        let free = (0..TRIES).any(|n| {
+            thread::sleep(STEP * n.min(1));
+            lock.try_lock().is_ok()
+        });
+        if !free {
             bail!("Another Stepanova is using {}.", root.display());
         }
         format(root)?;
@@ -2141,6 +2149,22 @@ pub(crate) mod test {
         );
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
         assert_eq!(store.pending(), [one], "still listed");
+    }
+
+    #[test]
+    fn a_store_still_held_is_waited_for_a_moment() {
+        let dir = tempdir().unwrap();
+        let first = Store::open(dir.path()).unwrap();
+        assert!(
+            Store::open(dir.path()).is_err(),
+            "never two at once"
+        );
+        let ending = thread::spawn(move || {
+            thread::sleep(STEP * 3);
+            drop(first);
+        });
+        assert!(Store::open(dir.path()).is_ok());
+        ending.join().unwrap();
     }
 
     #[test]

@@ -327,11 +327,7 @@ pub(crate) fn said(doc: &Doc, id: GlyphID, look: &Lookups) -> Option<Said> {
         },
         Turn::Ask(stage) => {
             let kept = above(doc, id, stage);
-            let marks: Vec<Mark> = kept
-                .iter()
-                .flat_map(|kid| mark(doc, *kid, (&[], None), look.image))
-                .collect();
-            let drawn: Vec<Part> = pictures(&marks)
+            let drawn: Vec<Part> = pictures(&asked(doc, id, look.image))
                 .into_iter()
                 .map(Part::Image)
                 .collect();
@@ -348,6 +344,17 @@ pub(crate) fn said(doc: &Doc, id: GlyphID, look: &Lookups) -> Option<Said> {
         },
     };
     Some(Said { parts, speaker })
+}
+
+/// What turn `id` of `doc` shows, if it is a question: all above its cut.
+pub(crate) fn asked(doc: &Doc, id: GlyphID, image: Images) -> Vec<Mark> {
+    let kept = match doc.turn(id) {
+        Some(Turn::Ask(stage)) => above(doc, id, stage),
+        Some(Turn::Reply { .. }) | None => Vec::new(),
+    };
+    kept.iter()
+        .flat_map(|kid| mark(doc, *kid, (&[], None), image))
+        .collect()
 }
 
 /// What question `id` of `doc`, at `stage`, holds above its cut: what lies

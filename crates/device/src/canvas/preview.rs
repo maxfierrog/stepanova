@@ -518,7 +518,6 @@ mod test {
     use stepanova_core::color::Color as Shade;
 
     use crate::reader::pdf::Bytes;
-    use crate::reader::plate::test::png;
     use stepanova_core::hash::Hash;
     use stepanova_epub::pack;
 
@@ -547,7 +546,7 @@ mod test {
             let tome = Tome::open(Bytes::new(bytes), media).unwrap();
             jacket(&tome).unwrap()
         };
-        let red = png((200, 100), Color::from_rgba8(200, 0, 0, 255));
+        let red = pack::png((200, 100), Color::from_rgba8(200, 0, 0, 255));
         let wide = shown(&[("cover.png", &red)]);
         let (w, h) = PREVIEW;
         let at = |picture: &Picture, x: i32, y: i32| {

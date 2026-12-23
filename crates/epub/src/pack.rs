@@ -9,6 +9,8 @@ use std::iter;
 use flate2::Compression;
 use flate2::Crc;
 use flate2::write::DeflateEncoder;
+use tiny_skia::Color;
+use tiny_skia::Pixmap;
 
 /* CONSTANTS */
 
@@ -16,6 +18,17 @@ const CONTAINER: &str = "<container><rootfiles>\
     <rootfile full-path='book/a.opf'/></rootfiles></container>";
 
 /* IMPLEMENTATIONS */
+
+/// A PNG `wide` and `high`, all of `color`.
+pub fn png((wide, high): (u32, u32), color: Color) -> Vec<u8> {
+    let image = Pixmap::new(wide, high).map(|mut image| {
+        image.fill(color);
+        image.encode_png()
+    });
+    image
+        .and_then(Result::ok)
+        .unwrap_or_default()
+}
 
 /// An archive of `files`, each its name and what it holds.
 pub fn pack(files: &[(&str, &[u8])]) -> Vec<u8> {

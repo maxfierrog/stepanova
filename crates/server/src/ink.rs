@@ -3,10 +3,14 @@
 //! Pictures of what a turn holds, for the agent to read: handwriting is sent
 //! as an image, never transcribed. Strokes are drawn on white in their
 //! colours, each segment as wide as its spots' pressure makes it, over
-//! highlights, over images laid where they sit; the picture is cut to what it
+//! highlights, over images laid where they sit, over pages, which are drawn
+//! only as they are shown. What is drawn is read in frames: cut to what it
 //! shows, with a margin, at about a hundred dots per inch, its width never
-//! past what the model reads well. A taller picture is cut into pages that
-//! high, top first, so every turn reaches the model at the same density.
+//! past what the model reads well, and, if it is taller, cut into frames
+//! that high, top first, so every turn reaches the model at the same
+//! density. Any other part of it can be drawn as well, as sharp as asked.
+
+use std::iter;
 
 use stepanova_core::geom::Point;
 use stepanova_core::geom::Rect;
@@ -28,19 +32,23 @@ use tiny_skia::Transform;
 /* CONSTANTS */
 
 /// Pixels per point: about 108 dots per inch.
-const DENSITY: f64 = 1.5;
-/// The longest side a picture, or a page of one, has, in pixels.
-const LONGEST: f64 = 1568.0;
+pub const DENSITY: f64 = 1.5;
+/// The longest side a picture has, in pixels.
+pub const LONGEST: f64 = 1568.0;
 /// The blank around what a picture shows, in pixels.
 const MARGIN: f64 = 16.0;
 /// Scaled points per point.
-const POINT: f64 = 65_536.0;
+pub const POINT: f64 = 65_536.0;
 
 /* TYPE ALIASES */
 
 /// A spot of a stroke, in a picture's space, with the width it is drawn
 /// at there.
 pub type Dab = (Point, Sp);
+
+/// Draws what lies in an area of a page, at so many pixels to the point: its
+/// pixels, and the area they fill, which may be larger.
+pub type Painter = Box<dyn Fn(Rect, f64) -> Option<(Pixmap, Rect)>>;
 
 /* ENUMERATIONS */
 
@@ -58,55 +66,91 @@ pub enum Mark {
     /// A stroke: its spots, each with the width it is drawn at there, and
     /// what it lays down.
     Ink(Vec<Dab>, Paint),
+    /// A page, drawn as it is shown: what draws it, and where it is laid.
+    Page(Painter, Rect),
 }
 
 /* IMPLEMENTATIONS */
 
-/// PNGs of `marks`, a page each, top first; none if they show nothing.
+/// PNGs of `marks`, one of each frame they are read in, top first; none if
+/// they show nothing.
 pub fn pictures(marks: &[Mark]) -> Vec<Vec<u8>> {
-    let Some(bounds) = marks
+    frames(marks)
+        .into_iter()
+        .filter_map(|frame| {
+            let scale = fitting(frame, (LONGEST, LONGEST), DENSITY);
+            drawn(marks, frame, scale)?
+                .encode_png()
+                .ok()
+        })
+        .collect()
+}
+
+/// The frames `marks` are read in: each as wide as all they show, with the
+/// margin around it, and no higher than is read well, top first; none if
+/// they show nothing.
+pub fn frames(marks: &[Mark]) -> Vec<Rect> {
+    let Some(shown) = marks
         .iter()
         .filter_map(bounds)
         .reduce(Rect::join)
     else {
         return Vec::new();
     };
-    let wide = (bounds.max.x.0 - bounds.min.x.0) as f64 / POINT;
-    let tall = (bounds.max.y.0 - bounds.min.y.0) as f64 / POINT;
+    let wide = (shown.max.x.0 - shown.min.x.0) as f64 / POINT;
     let scale = DENSITY.min((LONGEST - 2.0 * MARGIN) / wide.max(1.0));
-    let size = |extent: f64| (extent * scale + 2.0 * MARGIN).ceil() as u32;
-    let (width, height) = (size(wide), size(tall));
-    let page = LONGEST as u32;
-    (0..height.div_ceil(page))
-        .filter_map(|n| {
-            let top = n * page;
-            let rows = page.min(height - top);
-            page_of(marks, (bounds, scale), (width, rows), top)
+    let sp = |pixels: f64| Sp((pixels / scale * POINT).round() as i64);
+    let (edge, high) = (sp(MARGIN), sp(LONGEST));
+    let all = Rect {
+        min: shown.min + -Point::new(edge, edge),
+        max: shown.max + Point::new(edge, edge),
+    };
+    iter::successors(Some(all.min.y), |top| Some(*top + high))
+        .take_while(|top| *top < all.max.y)
+        .map(|top| Rect {
+            max: Point::new(all.max.x, all.max.y.min(top + high)),
+            min: Point::new(all.min.x, top),
         })
         .collect()
 }
 
-/// The PNG of the page of `marks` `top` pixels down the picture, `size`
-/// pixels wide and tall, the picture showing `bounds` at `scale` pixels to
-/// the point.
-fn page_of(
-    marks: &[Mark],
-    (bounds, scale): (Rect, f64),
-    (width, rows): (u32, u32),
-    top: u32,
-) -> Option<Vec<u8>> {
-    let mut out = Pixmap::new(width, rows)?;
+/// How many pixels to the point make `frame` as large as `room`, wide and
+/// high, holds, but no more than `most`.
+pub fn fitting(frame: Rect, room: (f64, f64), most: f64) -> f64 {
+    let side = |from: Sp, to: Sp| ((to - from).0 as f64 / POINT).max(0.1);
+    let wide = side(frame.min.x, frame.max.x);
+    let high = side(frame.min.y, frame.max.y);
+    most.min(room.0 / wide)
+        .min(room.1 / high)
+}
+
+/// What `marks` show in `frame`, `scale` pixels to the point, on white.
+pub fn drawn(marks: &[Mark], frame: Rect, scale: f64) -> Option<Pixmap> {
+    let size = |from: Sp, to: Sp| {
+        let side = (to - from).0 as f64 / POINT * scale;
+        side.round().max(1.0) as u32
+    };
+    let mut out = Pixmap::new(
+        size(frame.min.x, frame.max.x),
+        size(frame.min.y, frame.max.y),
+    )?;
     out.fill(Color::WHITE);
     let at = |p: Point| {
-        let x = (p.x.0 - bounds.min.x.0) as f64 / POINT * scale + MARGIN;
-        let y = (p.y.0 - bounds.min.y.0) as f64 / POINT * scale + MARGIN;
-        (x as f32, y as f32 - top as f32)
+        let x = (p.x - frame.min.x).0 as f64 / POINT * scale;
+        let y = (p.y - frame.min.y).0 as f64 / POINT * scale;
+        (x as f32, y as f32)
     };
-    let mut layers: Vec<&Mark> = marks.iter().collect();
+    let mut layers: Vec<&Mark> = marks
+        .iter()
+        .filter(|mark| {
+            bounds(mark).is_some_and(|area| area.meet(frame).is_some())
+        })
+        .collect();
     layers.sort_by_key(|mark| match mark {
-        Mark::Ink(_, paint) if paint.under() => 1,
-        Mark::Image { .. } => 0,
-        Mark::Ink(..) => 2,
+        Mark::Ink(_, paint) if paint.under() => 2,
+        Mark::Image { .. } => 1,
+        Mark::Page(..) => 0,
+        Mark::Ink(..) => 3,
     });
     layers
         .into_iter()
@@ -115,24 +159,41 @@ fn page_of(
                 let clip = mask
                     .as_deref()
                     .and_then(|points| clip(points, &at, &out));
-                let (x0, y0) = at(area.min);
-                let (x1, y1) = at(area.max);
-                let sx = (x1 - x0) / pixels.width().max(1) as f32;
-                let sy = (y1 - y0) / pixels.height().max(1) as f32;
-                let place =
-                    Transform::from_scale(sx, sy).post_translate(x0, y0);
-                let paint = PixmapPaint {
-                    quality: FilterQuality::Bilinear,
-                    ..PixmapPaint::default()
-                };
-                let clip = clip.as_ref();
-                out.draw_pixmap(0, 0, pixels.as_ref(), &paint, place, clip);
+                lay(&mut out, (pixels, *area), &at, clip.as_ref());
+            },
+            Mark::Page(painter, area) => {
+                let page = area
+                    .meet(frame)
+                    .and_then(|shown| painter(shown, scale));
+                if let Some((pixels, area)) = page {
+                    lay(&mut out, (&pixels, area), &at, None);
+                }
             },
             Mark::Ink(spots, paint) => {
                 ink(&mut out, (spots, *paint), &at, scale);
             },
         });
-    out.encode_png().ok()
+    Some(out)
+}
+
+/// Lays `pixels` on `out` over `area`, mapped by `at`, where `clip`, if any,
+/// lets them through.
+fn lay(
+    out: &mut Pixmap,
+    (pixels, area): (&Pixmap, Rect),
+    at: &dyn Fn(Point) -> (f32, f32),
+    clip: Option<&Mask>,
+) {
+    let (x0, y0) = at(area.min);
+    let (x1, y1) = at(area.max);
+    let sx = (x1 - x0) / pixels.width().max(1) as f32;
+    let sy = (y1 - y0) / pixels.height().max(1) as f32;
+    let place = Transform::from_scale(sx, sy).post_translate(x0, y0);
+    let paint = PixmapPaint {
+        quality: FilterQuality::Bilinear,
+        ..PixmapPaint::default()
+    };
+    out.draw_pixmap(0, 0, pixels.as_ref(), &paint, place, clip);
 }
 
 /// The mask letting through the inside of the polygon through `points`,
@@ -214,9 +275,9 @@ fn ink(
 }
 
 /// What `mark` covers, its strokes' widths included.
-fn bounds(mark: &Mark) -> Option<Rect> {
+pub fn bounds(mark: &Mark) -> Option<Rect> {
     match mark {
-        Mark::Image { area, .. } => Some(*area),
+        Mark::Image { area, .. } | Mark::Page(_, area) => Some(*area),
         Mark::Ink(spots, _) => spots
             .iter()
             .map(|(at, width)| {

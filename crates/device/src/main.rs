@@ -91,7 +91,6 @@ mod reader {
     pub(crate) mod edition;
     pub(crate) mod outline;
     pub(crate) mod pdf;
-    pub(crate) mod plate;
     pub(crate) mod setting;
     pub(crate) mod text;
     pub(crate) mod tome;

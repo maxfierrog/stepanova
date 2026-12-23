@@ -87,12 +87,21 @@ pub(crate) const SPENT: &str =
 
 /* API STRUCTURES */
 
+/// A tablet that waits for an answer, and shows interactive bubbles.
+#[derive(Clone, Debug)]
+pub struct Asker {
+    /// The documents it has changes to that it could not send.
+    pub behind: Vec<DocID>,
+    /// Which it is.
+    pub device: DeviceID,
+}
+
 /// A job running: what takes it back, when it began, the step it is on,
 /// with whether the agent named one itself, the tablet that waits for it, if
 /// that shows interactive bubbles, and those left so far.
 pub struct Job {
     step: Mutex<(String, bool)>,
-    device: Option<DeviceID>,
+    asker: Option<Asker>,
     left: Mutex<Vec<Applet>>,
     stop: AtomicBool,
     since: Instant,
@@ -101,21 +110,29 @@ pub struct Job {
 /* IMPLEMENTATIONS */
 
 impl Job {
-    /// One that begins now, for `device`, if that is known and shows
-    /// interactive bubbles.
-    pub fn begun(device: Option<DeviceID>) -> Self {
+    /// One that begins now, for `asker`, if that shows interactive bubbles.
+    pub fn begun(asker: Option<Asker>) -> Self {
         Job {
             step: Mutex::new(("Thinking".into(), false)),
             stop: AtomicBool::default(),
             left: Mutex::default(),
             since: Instant::now(),
-            device,
+            asker,
         }
     }
 
     /// The tablet that waits for it, if that shows interactive bubbles.
     pub fn device(&self) -> Option<DeviceID> {
-        self.device
+        self.asker
+            .as_ref()
+            .map(|asker| asker.device)
+    }
+
+    /// The documents that tablet has changes to that it could not send.
+    pub fn behind(&self) -> &[DocID] {
+        self.asker
+            .as_ref()
+            .map_or(&[], |asker| &asker.behind)
     }
 
     /// Leaves `applet` under its answer, unless that has as many as it may.
@@ -173,16 +190,17 @@ impl Service {
     /// which other requests go on using meanwhile; they are checked again
     /// before the job is recorded, in case the same question came twice.
     /// The question is drawn, and answered, on the job's own thread, for
-    /// `device`, if that shows interactive bubbles: the answer to any other
+    /// `asker`, if that shows interactive bubbles: the answer to any other
     /// has none.
     pub(crate) fn ask(
         self: &Arc<Self>,
         ask: Asked,
-        device: Option<DeviceID>,
+        asker: Option<Asker>,
     ) -> Result<Response> {
-        let state = self.asked(ask, device)?;
-        Ok(match (state, device) {
-            (Response::Job(JobState::Done(answer)), None) => {
+        let shows = asker.is_some();
+        let state = self.asked(ask, asker)?;
+        Ok(match (state, shows) {
+            (Response::Job(JobState::Done(answer)), false) => {
                 Response::Job(JobState::Done(Answer {
                     applets: Vec::new(),
                     ..answer
@@ -195,7 +213,7 @@ impl Service {
     fn asked(
         self: &Arc<Self>,
         ask: Asked,
-        device: Option<DeviceID>,
+        asker: Option<Asker>,
     ) -> Result<Response> {
         if let Some(state) = self.settled(&self.tables(), &ask.ticket)? {
             return Ok(Response::Job(state));
@@ -247,7 +265,7 @@ impl Service {
             db.work(ask.ticket, ask.doc, failed.clone())?;
             return Ok(Response::Job(failed));
         }
-        let job = Arc::new(Job::begun(device));
+        let job = Arc::new(Job::begun(asker));
         locked(&self.running).insert(ask.ticket, Arc::clone(&job));
         drop(db);
         let service = Arc::clone(self);
@@ -343,7 +361,7 @@ impl Service {
                 .as_ref()
                 .ok_or_else(|| anyhow!("The server has no agent."))?;
             let prompt = self
-                .drawn((version, ask.turn), job.device)?
+                .drawn((version, ask.turn), job.device())?
                 .ok_or_else(|| anyhow!("That turn asks nothing."))?
                 .within(agent.budget);
             self.answered(&prompt, job, || match &agent.harness {

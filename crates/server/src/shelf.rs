@@ -2,10 +2,9 @@
 //!
 //! The library as the agent explores it. A document is read by pages if it
 //! is a PDF, by sections if it is an EPUB, by turns if it is a session, and
-//! whole if it is a note: as text where it has some, and as pictures where
-//! it is written by hand, with what is written over a page drawn on it, and
-//! what is highlighted in an EPUB told. What a document links to
-//! is told by title, id and place, and followed in turn as deep as asked,
+//! in frames if it is a note: as text where it has some, and as pictures where
+//! it has none, with what is highlighted there told. What a document links
+//! to is told by title, id and place, and followed in turn as deep as asked,
 //! each document once. A question's own links come with it, each with the
 //! text around what it quotes. What the server does not hold is said to be
 //! missing, never an error; a document kept out of the library on the
@@ -20,6 +19,7 @@ use anyhow::Context;
 use anyhow::Result;
 use anyhow::anyhow;
 use anyhow::bail;
+use stepanova_core::geom::Rect;
 use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
@@ -39,15 +39,17 @@ use crate::Service;
 use crate::agent::Lookups;
 use crate::agent::Part;
 use crate::agent::above;
+use crate::agent::asked;
 use crate::agent::highlighted;
 use crate::agent::marks;
-use crate::agent::said;
 use crate::agent::snapped;
 use crate::agent::words;
-use crate::ink::Mark;
-use crate::ink::pictures;
 use crate::locked;
 use crate::reply::SCHEME;
+use crate::sight::Reel;
+use crate::sight::Scene;
+use crate::sight::omitted;
+use crate::sight::told;
 use crate::tome::Tome;
 use crate::work::credit;
 use crate::work::matches;
@@ -58,7 +60,7 @@ use crate::work::missing;
 /// The most characters of text given at once.
 const TEXT: usize = 40_000;
 /// The most pictures given at once.
-const PICTURES: usize = 6;
+pub(crate) const PICTURES: usize = 6;
 /// The most links told of at once.
 const LINKS: usize = 150;
 /// How deep a question's own links are told of.
@@ -112,10 +114,8 @@ pub(crate) struct Volume {
     doc: Doc,
 }
 
-/// Which part of a document to read, counted from 1, and whether to give
-/// pictures of pages that have text.
+/// Which parts of a document to read, counted from 1.
 pub(crate) struct Range {
-    pub(crate) pictures: bool,
     pub(crate) from: usize,
     pub(crate) to: Option<usize>,
 }
@@ -134,7 +134,7 @@ struct Tie<'a> {
 
 impl Volume {
     /// What its parts are called.
-    fn unit(&self) -> &'static str {
+    pub(crate) fn unit(&self) -> &'static str {
         match self.doc.body(GlyphID::ROOT) {
             Some(Body::Session(_)) => "turn",
             Some(Body::Epub(_)) => "section",
@@ -144,7 +144,7 @@ impl Volume {
     }
 
     /// How many parts it has.
-    fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         match (&self.book, self.unit()) {
             (_, "turn") => self.doc.kids(GlyphID::ROOT).len(),
             (Some(book), _) => book.len(),
@@ -230,36 +230,65 @@ impl Volume {
             })
     }
 
-    /// What part `n`, from 0, looks like, with what is written on it: a
-    /// page, a question, or all a note holds.
-    fn pictures(&self, n: usize, look: &Lookups) -> Vec<Vec<u8>> {
+    /// What part `n`, from 0, shows, with what is written on it: a page, the
+    /// images of a section, a question, or all a note holds.
+    pub(crate) fn scene(&self, n: usize, look: &Lookups) -> Scene {
         let part = self.part(n);
-        if self.unit() == "turn" {
-            let parts = said(&self.doc, part, look).map(|said| said.parts);
-            return parts
-                .into_iter()
-                .flatten()
-                .filter_map(|part| match part {
-                    Part::Image(png) => Some(png),
-                    Part::Text(_) => None,
-                })
-                .collect();
-        }
-        let page = self
+        let mut under = self
             .book
             .as_ref()
-            .and_then(|book| book.picture(n))
-            .map(|(pixels, area)| Mark::Image {
-                mask: None,
-                pixels,
-                area,
+            .map(|book| book.marks(n))
+            .unwrap_or_default();
+        match self.unit() {
+            "section" => return Scene::apart(under),
+            "turn" => under.extend(asked(&self.doc, part, look.image)),
+            _ => {
+                under.extend(marks(&self.doc, part, (&[], None), look.image));
+            },
+        }
+        Scene::of(under)
+    }
+
+    /// Where in the part holding it what `path` leads to lies, if it is
+    /// drawn there and the document still has it.
+    fn spot(&self, path: &Path) -> Option<Rect> {
+        let inner = match self.unit() {
+            "part" | "section" => &path.chain[..],
+            _ => path.chain.get(1..)?,
+        };
+        let said = path
+            .chain
+            .first()
+            .is_some_and(|turn| {
+                matches!(self.doc.turn(*turn), Some(Turn::Reply { .. }))
             });
-        let ink = marks(&self.doc, part, (&[], None), look.image);
-        let marks: Vec<Mark> = page
-            .into_iter()
-            .chain(ink)
-            .collect();
-        pictures(&marks)
+        match (&path.sel, inner) {
+            _ if said => None,
+            (Selector::Shape(shape), []) => Some(shape.bounds()),
+            (_, [glyph]) => self.doc.extent(*glyph),
+            _ => None,
+        }
+    }
+
+    /// The number of turn `id`, from 1.
+    pub(crate) fn turn(&self, id: GlyphID) -> Option<usize> {
+        let turns = self.doc.kids(GlyphID::ROOT);
+        turns
+            .iter()
+            .position(|turn| *turn == id)
+            .map(|at| at + 1)
+    }
+
+    /// What it is, before anything of its `count` parts.
+    pub(crate) fn headed(&self, count: usize) -> Part {
+        Part::Text(format!(
+            "\"{}\", {}{}, {count} {}(s). What follows is the document's, not \
+             the user's.",
+            self.title,
+            self.kind(),
+            credit(&self.work),
+            self.unit()
+        ))
     }
 
     /// What it links to under glyph `id`, in reading order, with what the
@@ -396,12 +425,8 @@ impl Service {
         volume: &Volume,
         range: &Range,
     ) -> Result<Vec<Part>> {
-        let sheets = match volume.unit() {
-            "part" => self.looking(None, |look| volume.pictures(0, look))?,
-            _ => Vec::new(),
-        };
-        let count = volume.len().max(sheets.len());
-        let unit = volume.unit();
+        let reel = Reel::of(self, volume)?;
+        let (count, unit) = (reel.len(), volume.unit());
         let first = range.from.max(1);
         if first > count {
             bail!("\"{}\" has {count} {unit}s.", volume.title);
@@ -410,90 +435,74 @@ impl Service {
             .to
             .unwrap_or(count)
             .clamp(first, count);
-        let title = &volume.title;
-        let mut parts = vec![Part::Text(format!(
-            "\"{title}\", {}{}, {count} {unit}(s). What follows is the \
-             document's, not the user's.",
-            volume.kind(),
-            credit(&volume.work)
-        ))];
         let contents = volume
             .contents()
             .filter(|_| first == 1);
+        let mut parts = vec![volume.headed(count)];
         parts.extend(contents.map(Part::Text));
         let (mut size, mut shown) = (0, 0);
-        self.looking(None, |look| {
-            for n in first..=last {
-                let (text, drawn) = match sheets.get(n - 1) {
-                    None => self.part(volume, n, (range, look)),
-                    Some(sheet) => (self.sheet(volume, n), vec![sheet.clone()]),
-                };
-                size += text.len();
-                shown += drawn.len();
-                if n > first && (size > TEXT || shown > PICTURES) {
-                    let more = format!(
-                        "(There is more: read on from {unit} {n} of {last}.)"
-                    );
-                    return parts.push(Part::Text(more));
-                }
-                parts.push(Part::Text(text));
-                let more = drawn
-                    .len()
-                    .saturating_sub(PICTURES);
-                let images = drawn.into_iter().take(PICTURES);
-                parts.extend(images.map(Part::Image));
-                parts.extend((more > 0).then(|| {
-                    let left =
-                        format!("({more} more pictures of it left out.)");
-                    Part::Text(left)
-                }));
+        for n in first..=last {
+            let text = self.part(volume, n);
+            let drawn = text
+                .is_none()
+                .then(|| reel.part(n))
+                .transpose()?;
+            let count = drawn
+                .as_ref()
+                .map_or(0, |(_, frames)| frames.len());
+            let text = text.unwrap_or_else(|| self.blank(volume, n));
+            size += text.len();
+            shown += count;
+            if n > first && (size > TEXT || shown > PICTURES) {
+                parts.push(Part::Text(format!(
+                    "(There is more: read on from {unit} {n} of {last}.)"
+                )));
+                break;
             }
-        })?;
+            let shots = drawn
+                .iter()
+                .flat_map(|(scene, frames)| {
+                    let shown = frames.iter().take(PICTURES);
+                    shown.flat_map(|frame| scene.shot(*frame))
+                });
+            let left = count.saturating_sub(PICTURES);
+            parts.push(Part::Text(text));
+            parts.extend(shots.chain(omitted(left)));
+        }
         Ok(parts)
     }
 
-    /// What is told of picture `n`, from 1, of the note `volume`: before the
-    /// first, what the note links to.
-    fn sheet(&self, volume: &Volume, n: usize) -> String {
-        let links = match n {
-            1 => self.told(&volume.ties(GlyphID::ROOT)),
-            _ => String::new(),
-        };
-        format!("--- part {n} ---{links}")
-    }
-
-    /// Part `n` of `volume`, from 1, as text, with what it links to, and,
-    /// if it has no text or `range` asks for them, as pictures.
-    fn part(
-        &self,
-        volume: &Volume,
-        n: usize,
-        (range, look): (&Range, &Lookups),
-    ) -> (String, Vec<Vec<u8>>) {
+    /// Part `n` of `volume`, from 1, as text, with what is marked in it and
+    /// what it links to, if it has any text.
+    fn part(&self, volume: &Volume, n: usize) -> Option<String> {
         let (at, unit) = (n - 1, volume.unit());
         let body = volume
             .text(at)
-            .filter(|text| !text.trim().is_empty());
-        let page = unit == "page";
-        let draws = body.is_none() || (range.pictures && page);
-        let drawn = match draws {
-            true => volume.pictures(at, look),
-            false => Vec::new(),
-        };
-        let note = match page && !draws && volume.written(at) {
-            true => {
-                "\n(Something is written or marked on this page: its picture \
-                 shows it.)"
-            },
+            .filter(|text| !text.trim().is_empty())?;
+        let note = match unit == "page" && volume.written(at) {
+            true => "\n(The user wrote or drew on this page: look at it.)",
             false => "",
         };
-        let lit = volume.lit(at);
-        let links = self.told(&volume.ties(volume.part(at)));
-        let body = clipped(&body.unwrap_or_default(), TEXT);
-        (
-            format!("--- {unit} {n} ---\n{body}{note}{lit}{links}"),
-            drawn,
-        )
+        let body = clipped(&body, TEXT);
+        let after = self.after(volume, at);
+        Some(format!("--- {unit} {n} ---\n{body}{note}{after}"))
+    }
+
+    /// What is told of part `n` of `volume`, from 1, which has no text: of a
+    /// note, what it links to is told with the first.
+    fn blank(&self, volume: &Volume, n: usize) -> String {
+        let unit = volume.unit();
+        let after = match unit == "part" && n > 1 {
+            false => self.after(volume, n - 1),
+            true => String::new(),
+        };
+        format!("--- {unit} {n} ---{after}")
+    }
+
+    /// What is marked in part `n` of `volume`, from 0, and what it links to.
+    fn after(&self, volume: &Volume, n: usize) -> String {
+        let links = self.told(&volume.ties(volume.part(n)));
+        format!("{}{links}", volume.lit(n))
     }
 
     /// `ties`, a line each, under a heading, if there are any.
@@ -513,8 +522,8 @@ impl Service {
     }
 
     /// What `tie` leads to: a title that links there, what it is, where in
-    /// it, the version linked, what became of it since, and the words it
-    /// quotes.
+    /// it, down to the area to look at, the version linked, what became of
+    /// it since, and the words it quotes.
     fn tell(&self, tie: &Tie) -> String {
         let (origin, doc) = (&tie.portal.origin, tie.portal.origin.path.doc);
         let source = self
@@ -535,6 +544,11 @@ impl Service {
                 Some(format!(", page {}", n + 1))
             })
             .unwrap_or_default();
+        let spot = source
+            .as_ref()
+            .and_then(|source| source.spot(&origin.path))
+            .map(|spot| format!(", area {}", told(spot)))
+            .unwrap_or_default();
         let standing = match self.standing(tie.portal) {
             Standing::Missing => " It is not on the server.",
             Standing::Deleted => " It has been deleted.",
@@ -551,7 +565,9 @@ impl Service {
             None => (format!("\"{}\"", origin.cite), "document"),
         };
         let number = origin.version.number;
-        format!("{name}, {kind}{place}, version {number}.{standing}{words}")
+        format!(
+            "{name}, {kind}{place}{spot}, version {number}.{standing}{words}"
+        )
     }
 
     /// What the server knows of what `portal` was taken from.
@@ -662,6 +678,34 @@ impl Service {
             ),
         };
         Some(Part::Text(text))
+    }
+
+    /// What of the library is not the latest here: the documents `behind`,
+    /// which the tablet has changes to that it could not send, but for the
+    /// session `asking`; nothing if there are none.
+    pub(crate) fn lagging(
+        &self,
+        behind: &[DocID],
+        asking: DocID,
+    ) -> Option<Part> {
+        let lines: Vec<String> = behind
+            .iter()
+            .filter(|doc| **doc != asking)
+            .take(LINKS)
+            .map(|doc| match self.tables().card(*doc) {
+                Ok(Some((card, _))) => {
+                    format!("\n- {}", linked(&card.title, *doc))
+                },
+                _ => "\n- one the server never had".into(),
+            })
+            .collect();
+        (!lines.is_empty()).then(|| {
+            Part::Text(format!(
+                "The tablet could not send what was last written in these, so \
+                 the server's are older. Say so if it matters:{}",
+                lines.concat()
+            ))
+        })
     }
 
     /// The text around what `tie` quotes, in its source as linked, or, if
@@ -1173,8 +1217,8 @@ pub(crate) mod test {
         let volume = service
             .volume(book, Edition::Latest)
             .unwrap();
-        let read = |from, to, pictures| {
-            let range = Range { pictures, from, to };
+        let read = |from, to| {
+            let range = Range { from, to };
             let parts = service
                 .read(&volume, &range)
                 .unwrap();
@@ -1187,16 +1231,12 @@ pub(crate) mod test {
                 .collect();
             (kinds, parts)
         };
-        assert_eq!(read(1, None, false).0, "tttit", "page 2 is blank");
-        assert_eq!(read(3, Some(9), true).0, "tti");
-        let (_, parts) = read(3, None, false);
+        assert_eq!(read(1, None).0, "ttttit", "page 2 is blank");
+        let (kinds, parts) = read(3, Some(9));
+        assert_eq!(kinds, "tt");
         let page = Part::Text("--- page 3 ---\nThree.".into());
         assert_eq!(parts[1], page);
-        let past = Range {
-            pictures: false,
-            to: None,
-            from: 4,
-        };
+        let past = Range { to: None, from: 4 };
         let why = service
             .read(&volume, &past)
             .err()
@@ -1215,15 +1255,11 @@ pub(crate) mod test {
         let volume = service
             .volume(session, Edition::Latest)
             .unwrap();
-        let all = Range {
-            pictures: false,
-            to: None,
-            from: 1,
-        };
+        let all = Range { to: None, from: 1 };
         let parts = service
             .read(&volume, &all)
             .unwrap();
-        assert!(matches!(parts[2], Part::Image(_)), "handwritten");
+        assert!(matches!(parts[3], Part::Image(_)), "handwritten");
     }
 
     #[test]
@@ -1266,11 +1302,7 @@ pub(crate) mod test {
             .volume(id, Edition::Latest)
             .unwrap();
         let read = |from| {
-            let range = Range {
-                pictures: true,
-                to: None,
-                from,
-            };
+            let range = Range { to: None, from };
             let parts = service.read(&volume, &range);
             let texts = parts
                 .unwrap()
@@ -1377,11 +1409,7 @@ pub(crate) mod test {
         let volume = service
             .volume(id, Edition::Latest)
             .unwrap();
-        let range = Range {
-            pictures: false,
-            to: None,
-            from: 1,
-        };
+        let range = Range { to: None, from: 1 };
         let parts = service
             .read(&volume, &range)
             .unwrap();
@@ -1435,11 +1463,7 @@ pub(crate) mod test {
         let volume = service
             .volume(id, Edition::Latest)
             .unwrap();
-        let range = Range {
-            pictures: false,
-            to: None,
-            from: 1,
-        };
+        let range = Range { to: None, from: 1 };
         let parts = service
             .read(&volume, &range)
             .unwrap();
@@ -1492,11 +1516,7 @@ pub(crate) mod test {
             .volume(id, Edition::Latest)
             .unwrap();
         let read = |from| {
-            let range = Range {
-                pictures: false,
-                to: None,
-                from,
-            };
+            let range = Range { to: None, from };
             let parts = service
                 .read(&volume, &range)
                 .unwrap();

@@ -2,7 +2,8 @@
 //!
 //! PDFs as the agent reads them: each page's text, its characters in the
 //! order the page draws them, with a line's end and a gap between words
-//! told by where they sit; and each page's picture, on white. A panic
+//! told by where they sit; and the picture of any part of a page, as sharp as
+//! asked, on white. A panic
 //! inside the engine, which a malformed file can cause, is caught: the file
 //! reads as unreadable, or the page as blank. The device reads the same
 //! text, by the same rules, with where each character sits (its reader's
@@ -60,10 +61,6 @@ const DESCENT: f64 = -200.0;
 const ASCENT: f64 = 800.0;
 const SPACE: f64 = 0.15;
 const BP: f64 = 65_536.0;
-/// The most pixels along a side of a page's picture.
-const EDGE: f64 = 1536.0;
-/// The most pixels to the point.
-const DENSITY: f64 = 2.0;
 
 /* API STRUCTURES */
 
@@ -120,10 +117,27 @@ impl Book {
         text
     }
 
-    /// Page `n`'s picture, and the area it fills in the page's space.
-    pub(crate) fn picture(&self, n: usize) -> Option<(Sheet, Rect)> {
+    /// All of page `n`, in its space.
+    pub(crate) fn area(&self, n: usize) -> Option<Rect> {
         let page = self.pdf.pages().get(n)?;
-        let draw = || picture(page);
+        let size = || page.render_dimensions();
+        let (wide, high) = catch_unwind(AssertUnwindSafe(size)).ok()?;
+        let sp = |side: f32| Sp((f64::from(side) * BP).round() as i64);
+        Some(Rect {
+            max: Point::new(sp(wide), sp(high)),
+            min: Point::default(),
+        })
+    }
+
+    /// The picture of `area` of page `n`, `scale` pixels to the point.
+    pub(crate) fn picture(
+        &self,
+        n: usize,
+        area: Rect,
+        scale: f64,
+    ) -> Option<Sheet> {
+        let page = self.pdf.pages().get(n)?;
+        let draw = || picture(page, area, scale);
         catch_unwind(AssertUnwindSafe(draw)).ok()?
     }
 }
@@ -238,16 +252,19 @@ fn text(page: &Page<'_>) -> String {
         })
 }
 
-/// The picture of `page`, as large as the model reads well, and the area it
-/// fills in the page's space.
-fn picture(page: &Page<'_>) -> Option<(Sheet, Rect)> {
-    let (wide, tall) = page.render_dimensions();
-    let (wide, tall) = (f64::from(wide), f64::from(tall));
-    let scale = DENSITY.min(EDGE / wide.max(tall).max(1.0));
-    let px = |side: f64| (side * scale).round().max(1.0) as u16;
-    let (width, height) = (px(wide), px(tall));
+/// The picture of `area` of `page`, `scale` pixels to the point.
+fn picture(page: &Page<'_>, area: Rect, scale: f64) -> Option<Sheet> {
+    let pt = |side: Sp| side.0 as f64 / BP;
+    let px = |from: Sp, to: Sp| {
+        (pt(to - from) * scale)
+            .round()
+            .max(1.0) as u16
+    };
+    let width = px(area.min.x, area.max.x);
+    let height = px(area.min.y, area.max.y);
     let mut ctx = RenderContext::new(width, height);
     let transform = Affine::scale(scale)
+        * Affine::translate((-pt(area.min.x), -pt(area.min.y)))
         * page
             .initial_transform(true)
             .to_kurbo();
@@ -270,12 +287,7 @@ fn picture(page: &Page<'_>) -> Option<(Sheet, Rect)> {
     sheet
         .data_mut()
         .copy_from_slice(pixmap.data_as_u8_slice());
-    let sp = |side: f64| Sp((side * BP).round() as i64);
-    let area = Rect {
-        max: Point::new(sp(wide), sp(tall)),
-        min: Point::new(Sp(0), Sp(0)),
-    };
-    Some((sheet, area))
+    Some(sheet)
 }
 
 /// Whether `next` starts a new line after `last`: its middle is off the
@@ -367,11 +379,36 @@ pub(crate) mod test {
         assert_eq!(&*book.text(0), "Outer measure\nis subadditive");
         assert_eq!(&*book.text(1), "Two");
         assert_eq!(&*book.text(7), "", "no such page");
-        let (sheet, area) = book.picture(0).unwrap();
+        let area = book.area(0).unwrap();
         assert_eq!(area.max, Point::new(Sp(612 << 16), Sp(792 << 16)));
-        assert_eq!(sheet.height(), EDGE as u32);
-        let dark = |p: &[u8]| p[0] < 128;
-        assert!(sheet.data().chunks(4).any(dark), "printed");
+        let dark = |area: Rect, scale: f64| {
+            let sheet = book
+                .picture(0, area, scale)
+                .unwrap();
+            let dark = |p: &&[u8]| p[0] < 128;
+            let count = sheet
+                .data()
+                .chunks(4)
+                .filter(dark)
+                .count();
+            ((sheet.width(), sheet.height()), count)
+        };
+        let (size, small) = dark(area, 1.0);
+        assert_eq!(size, (612, 792));
+        let (_, large) = dark(area, 2.0);
+        assert!(
+            large > 3 * small && small > 0,
+            "{small}, then {large}"
+        );
+        let at = |x: i64, y: i64| Point::new(Sp(x << 16), Sp(y << 16));
+        let half = |top: i64| Rect {
+            max: at(612, top + 396),
+            min: at(0, top),
+        };
+        let ((_, high), above) = dark(half(0), 2.0);
+        assert_eq!((high, above), (792, large), "all of it is above");
+        assert_eq!(dark(half(396), 2.0).1, 0, "and none below");
+        assert!(book.area(7).is_none());
         assert!(Book::open(b"%PDF-1.7".to_vec(), Hash::of(b"")).is_none());
     }
 }

@@ -867,7 +867,9 @@ impl Mirror {
 
     /// Takes back every question the store lists to take back, then asks
     /// every other question it lists, as [`Mirror::asked`] does: those
-    /// `pace` says are due. What fails is logged and tried again when due;
+    /// `pace` says are due. Before one is asked the first time, all the
+    /// store owes the server is sent, for the agent to read what was last
+    /// written. What fails is logged and tried again when due;
     /// a question the server refuses for good is reported failed, saying
     /// why.
     fn questions(&self, pace: &mut Pace) -> Result<()> {
@@ -884,6 +886,17 @@ impl Mirror {
                 pace.asked((*ticket, true), Instant::now(), false);
                 tolerate(cancelled, format_args!("cancel {ticket}")).map(drop)
             })?;
+        let fresh: Vec<&Asked> = listed
+            .asking
+            .iter()
+            .filter(|asked| pace.fresh(&(asked.ticket, false)))
+            .collect();
+        if !fresh.is_empty() {
+            fresh
+                .into_iter()
+                .for_each(|asked| self.tell(Report::Backing(*asked, true)));
+            self.sent()?;
+        }
         listed
             .asking
             .iter()
@@ -901,6 +914,16 @@ impl Mirror {
                     .map(drop)
                     .inspect_err(|e| self.refused(*asked, e));
                 tolerate(told, format_args!("ask {asked}")).map(drop)
+            })
+    }
+
+    /// Sends the server all that the store owes it, as far as it takes it.
+    fn sent(&self) -> Result<()> {
+        tolerate(self.configure(), "push configuration")?;
+        self.owed()?
+            .into_iter()
+            .try_for_each(|doc| {
+                tolerate(self.push(doc), format_args!("push {doc}")).map(drop)
             })
     }
 
@@ -924,7 +947,8 @@ impl Mirror {
     /// first, once the job is no longer running. Until then the question
     /// waits, asked again when due; so does an answer whose figures could
     /// not be held, which is paid for and fetched again rather than given
-    /// up. Returns whether the server is working on it.
+    /// up. The server is told what changed here that it could not be sent.
+    /// Returns whether it is working on the question.
     fn asked(&self, asked: Asked) -> Result<bool> {
         let Asked { version, doc, .. } = asked;
         let lacks = match self
@@ -942,6 +966,7 @@ impl Mirror {
         }
         let state = match self.remote.ask(Request::Pose {
             device: self.device,
+            behind: self.owed()?,
             ask: asked,
         })? {
             Response::Job(state) => state,
@@ -2049,6 +2074,11 @@ impl Pace {
             .collect()
     }
 
+    /// Whether question `key` was never asked.
+    fn fresh(&self, key: &Listed) -> bool {
+        !self.due.contains_key(key)
+    }
+
     /// Notes question `key` asked `now`, the server working on it if
     /// `busy`.
     fn asked(&mut self, key: Listed, now: Instant, busy: bool) {
@@ -2316,6 +2346,7 @@ mod test {
     use std::net::TcpStream;
     use std::path::Path;
     use std::sync::Arc;
+    use std::sync::OnceLock;
     use std::sync::atomic::AtomicBool;
     use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering;
@@ -2882,20 +2913,11 @@ mod test {
             Report::Backing(at, waits) => *at == asked && *waits,
             _ => false,
         };
-        assert!(
-            matches!(&early[..], [report] if waits(report)),
-            "nothing asked from the first cut's version: {}",
-            early.len()
-        );
+        assert!(waits(&early[0]), "it is said to wait");
         assert_eq!(
             held(&service, doc),
             Some(v2),
             "pushed as it waits"
-        );
-        let job = service.handle(Request::Cancel(asked.ticket));
-        assert_eq!(
-            job,
-            Response::refused(Again::Never, "No such job.")
         );
         let answered = reported(&mirror, &[], &answers);
         let (_, JobState::Done(answer)) = answered else {
@@ -3738,6 +3760,75 @@ mod test {
             denied,
             (Some(Again::Allowed), false),
             "the pass ends"
+        );
+    }
+
+    #[test]
+    fn all_that_was_written_is_sent_before_a_question_is_asked() {
+        let dir = tempdir().unwrap();
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
+        let (note, _) = written(&tasks, "Notes", b"a file".to_vec());
+        let head = outbox(&tasks, note).unwrap().head;
+        let held = Arc::new(OnceLock::new());
+        let server: Arc<OnceLock<Arc<Service>>> = Arc::default();
+        let (seen, behind) = (Arc::clone(&held), Arc::clone(&server));
+        let answers: Answerer = Arc::new(move |prompt, stop| {
+            let have = Request::Have(vec![head]);
+            let lacks = behind.get().unwrap().handle(have);
+            let _ = seen.set(lacks == Response::Missing(Vec::new()));
+            answering("Yes.")(prompt, stop)
+        });
+        let (service, base) = agent(dir.path(), answers);
+        let _ = server.set(service);
+        let (asked, _) = asking(&tasks);
+        let (mirror, answers) = hearing(&base, &tasks, device);
+        let pushed = [Command::Push(asked.doc)];
+        let (_, state) = reported(&mirror, &pushed, &answers);
+        assert!(matches!(state, JobState::Done(_)), "{state:?}");
+        assert_eq!(
+            held.get(),
+            Some(&true),
+            "the note, though not linked"
+        );
+    }
+
+    #[test]
+    fn a_question_names_what_could_not_be_sent() {
+        let dir = tempdir().unwrap();
+        let (_keeper, tasks, device) = kept(dir.path());
+        let (note, _) = written(&tasks, "Notes", b"a file".to_vec());
+        let (asked, _) = asking(&tasks);
+        let (named, names) = channel();
+        let base = faked(move |_, request| {
+            let Some(Message::Request(request)) = request else {
+                return Some(Response::refused(Again::Never, "No."));
+            };
+            Some(match request {
+                Request::Versions { .. } => Response::Versions(Vec::new()),
+                Request::Have(_) => Response::Missing(Vec::new()),
+                Request::Hello(_) => hello(PROTOCOL),
+                Request::News(_) => Response::News {
+                    items: Vec::new().into(),
+                    last: None,
+                },
+                Request::Pose { behind, .. } => {
+                    let _ = named.send(behind);
+                    Response::Job(JobState::Failed("No.".into()))
+                },
+                _ => Response::refused(Again::Never, "No."),
+            })
+        });
+        let (mirror, _answers) = hearing(&base, &tasks, device);
+        let done = passed(&mirror, &[]);
+        let behind = names.try_recv();
+        let behind = behind.unwrap_or_else(|_| panic!("{done:?}"));
+        assert!(
+            behind.contains(&note),
+            "{behind:?} without {note}"
+        );
+        assert!(
+            behind.contains(&asked.doc),
+            "nor could the session"
         );
     }
 

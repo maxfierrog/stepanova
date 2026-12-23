@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 stepanova-core.workspace = true
+stepanova-draw.workspace = true
 stepanova-epub.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
@@ -22,6 +23,7 @@ clap.workspace = true
 pulldown-cmark.workspace = true
 tiny-skia.workspace = true
 serde_json.workspace = true
+skrifa.workspace = true
 usvg.workspace = true
 base64.workspace = true
 native-tls.workspace = true

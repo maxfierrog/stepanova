@@ -7,10 +7,8 @@
 //! its stroke this many pixels wide at any size. Strokes have round caps and
 //! joins. Some parts are also filled, with the icon's colour or with paper.
 
-use svgtypes::SimplePathSegment;
-use svgtypes::SimplifyingPathParser;
+use stepanova_draw::drawing::path;
 use tiny_skia::Path;
-use tiny_skia::PathBuilder;
 
 /* CONSTANTS */
 
@@ -728,35 +726,6 @@ impl Icon {
             Icon::Prompt => PROMPT,
             _ => &[],
         }
-    }
-}
-
-/// The path SVG path data `d` describes.
-pub(crate) fn path(d: &str) -> Option<Path> {
-    let mut builder = PathBuilder::new();
-    SimplifyingPathParser::from(d)
-        .map_while(Result::ok)
-        .for_each(|segment| trace(&mut builder, segment));
-    builder.finish()
-}
-
-fn trace(builder: &mut PathBuilder, segment: SimplePathSegment) {
-    let f = |v: f64| v as f32;
-    match segment {
-        SimplePathSegment::CurveTo {
-            x1,
-            y1,
-            x2,
-            y2,
-            x,
-            y,
-        } => builder.cubic_to(f(x1), f(y1), f(x2), f(y2), f(x), f(y)),
-        SimplePathSegment::Quadratic { x1, y1, x, y } => {
-            builder.quad_to(f(x1), f(y1), f(x), f(y))
-        },
-        SimplePathSegment::MoveTo { x, y } => builder.move_to(f(x), f(y)),
-        SimplePathSegment::LineTo { x, y } => builder.line_to(f(x), f(y)),
-        SimplePathSegment::ClosePath => builder.close(),
     }
 }
 

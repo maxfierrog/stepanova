@@ -4,7 +4,8 @@
 //! Protocol, which the program that answers speaks: JSON-RPC, a request
 //! answered by a reply. It lists and searches the library, reads documents
 //! and follows their links, reads the web, files books, fills in what the
-//! library says of the works it holds, and tells how the server stands. With
+//! library says of the works it holds, draws templates, and tells how the
+//! server stands. With
 //! one, the agent names the step it is on, for the device to show; until it
 //! does, each tool says in a few words what it is doing. None deletes or
 //! unpairs anything, nor changes what a document says. A file it
@@ -31,6 +32,7 @@ use rustix::fs::OFlags;
 use serde_json::Value;
 use serde_json::json;
 use stepanova_core::VERSION;
+use stepanova_core::backdrop::Again;
 use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
@@ -63,6 +65,7 @@ use crate::shelf::clipped;
 use crate::shelf::linked;
 use crate::sight::View;
 use crate::sight::area;
+use crate::template::Paper;
 use crate::work::added;
 use crate::work::filled;
 use crate::work::missing;
@@ -164,6 +167,7 @@ impl Tools {
         let done = match name {
             _ if self.job.stopped() => Err(anyhow!("Taken back.")),
             "describe" => self.describe(args),
+            "template" => self.template(args),
             "settings" => self.settings(),
             "bubble" => self.bubble(args),
             "import" => self.import(args),
@@ -241,7 +245,8 @@ impl Tools {
         let (card, _) = card.ok()??;
         let link = linked(&card.title, doc);
         let snippet = &hit.snippet;
-        (!card.hidden).then(|| format!("- {link}: {snippet}"))
+        card.told()
+            .then(|| format!("- {link}: {snippet}"))
     }
 
     fn read(&self, args: &Value) -> Result<Vec<Part>> {
@@ -409,13 +414,7 @@ impl Tools {
             bail!("Only PDFs and EPUBs can be added, and {fault}.");
         }
         let opening = opened(bytes.clone(), 1)?;
-        if self
-            .filed
-            .fetch_add(1, Ordering::Relaxed)
-            >= FILED
-        {
-            bail!("One question adds at most {FILED} documents.");
-        }
+        self.another()?;
         let from = said(args, "url").unwrap_or_default();
         let known = Work {
             source: from.to_owned(),
@@ -431,6 +430,62 @@ impl Tools {
              syncs.{}",
             self.wanting(doc)?
         ))])
+    }
+
+    /// Counts one more document filed, unless they are as many as may be.
+    fn another(&self) -> Result<()> {
+        let filed = self
+            .filed
+            .fetch_add(1, Ordering::Relaxed);
+        if filed >= FILED {
+            bail!("One question adds at most {FILED} documents.");
+        }
+        Ok(())
+    }
+
+    /// Makes a template of what is drawn, or, without a title, only shows
+    /// how it would look; or tells what one was drawn in.
+    fn template(&self, args: &Value) -> Result<Vec<Part>> {
+        let again = match said(args, "again") {
+            Some("everywhere") => Again::Everywhere,
+            Some("below") => Again::Below,
+            Some("never") | None => Again::Never,
+            Some(other) => {
+                bail!("again is never, below or everywhere: {other}")
+            },
+        };
+        let Some(svg) = said(args, "svg") else {
+            let doc = named(args)?;
+            self.job
+                .does("Looking at a template");
+            let (svg, again) = self.service.source(doc)?;
+            let again = match again {
+                Again::Everywhere => "everywhere",
+                Again::Never => "never",
+                Again::Below => "below",
+            };
+            let told = format!("Drawn in this, again: {again}.\n\n{svg}");
+            return Ok(vec![Part::Text(told)]);
+        };
+        self.job.does("Drawing a template");
+        let paper = Paper::drawn(svg, again)?;
+        let told = match said(args, "title") {
+            None => "It would look so. Give it a title to make it.".into(),
+            Some(title) => {
+                self.another()?;
+                let doc = self
+                    .service
+                    .template(title, &paper)?;
+                let link = linked(title, doc);
+                format!(
+                    "Made: {link}. It is offered for a new note once the \
+                     tablet next syncs. It looks so."
+                )
+            },
+        };
+        let mut parts = vec![Part::Text(told)];
+        parts.extend(paper.pictures());
+        Ok(parts)
     }
 
     /// Leaves an interactive bubble under the answer.
@@ -802,6 +857,112 @@ mod test {
             }
         });
         format!("http://{at}")
+    }
+
+    #[test]
+    fn a_template_is_shown_before_it_is_made() {
+        let (_dir, tools) = tools();
+        let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" \
+                   viewBox=\"0 0 14 14\"><circle cx=\"7\" cy=\"7\" \
+                   r=\"0.6\" fill=\"#999\"/></svg>";
+        let dots = json!({ "svg": svg, "again": "everywhere" });
+        let (shown, failed) = used(&tools, "template", dots.clone());
+        assert!(!failed && shown.ends_with("(picture)"), "{shown}");
+        let (list, _) = used(&tools, "list", json!({}));
+        assert!(list.starts_with("0 document(s)"), "{list}");
+        let mut titled = dots;
+        titled["title"] = json!("Dots");
+        let (made, failed) = used(&tools, "template", titled);
+        assert!(
+            !failed && made.contains("Made: [Dots]("),
+            "{made}"
+        );
+        assert_eq!(tools.job.step(), "Drawing a template");
+        let link = made
+            .split(['(', ')'])
+            .nth(1)
+            .unwrap();
+        let (told, _) = used(&tools, "template", json!({ "doc": link }));
+        assert!(
+            told.contains("everywhere") && told.ends_with(svg),
+            "{told}"
+        );
+        let (seen, failed) = used(&tools, "look", json!({ "doc": link }));
+        assert!(!failed && seen.contains("(picture)"), "{seen}");
+        let (tagged, _) = used(&tools, "list", json!({ "text": "dots" }));
+        assert!(tagged.contains("tagged template"), "{tagged}");
+        let strange = json!({ "svg": svg, "again": "often" });
+        assert!(used(&tools, "template", strange).1);
+        assert!(used(&tools, "template", json!({})).1);
+    }
+
+    #[test]
+    fn it_looks_at_a_page_and_as_close_as_it_asks() {
+        let (_dir, tools) = tools();
+        let base = site("application/pdf", pages(&["Rivers end.", "Two"]));
+        let given = json!({ "url": base, "title": "On Rivers" });
+        let (added, _) = used(&tools, "import", given);
+        let doc = added
+            .split(['(', ')'])
+            .nth(1)
+            .unwrap();
+        let look = |more: Value| {
+            let mut args = more;
+            args["doc"] = json!(doc);
+            used(&tools, "look", args)
+        };
+        let (all, failed) = look(json!({}));
+        assert!(!failed && all.contains("(picture)"), "{all}");
+        assert_eq!(tools.job.step(), "Looking at On Rivers");
+        let close = json!({ "at": 1, "area": [20, 30, 120, 90] });
+        let (close, failed) = look(close);
+        assert!(
+            !failed && close.contains("[20, 30, 120, 90]"),
+            "{close}"
+        );
+        let (short, failed) = look(json!({ "at": 1, "area": [20, 30] }));
+        assert!(failed && short == AREA, "{short}");
+        assert!(look(json!({ "at": 3 })).1, "it has two pages");
+        assert!(look(json!({ "version": "9.0.0" })).1);
+        let (own, failed) = used(&tools, "look", json!({}));
+        assert!(failed, "the session is not there: {own}");
+    }
+
+    #[test]
+    fn a_question_tells_what_the_tablet_could_not_send() {
+        let (_dir, tools) = tools();
+        let (service, asking) = (&tools.service, tools.ask.doc);
+        assert!(
+            service
+                .lagging(&[], asking)
+                .is_none()
+        );
+        assert!(
+            service
+                .lagging(&[asking], asking)
+                .is_none()
+        );
+        let base = site("application/pdf", pages(&["Rivers end."]));
+        let given = json!({ "url": base, "title": "On Rivers" });
+        let (added, _) = used(&tools, "import", given);
+        let link = added
+            .split(['(', ')'])
+            .nth(1)
+            .unwrap();
+        let doc = named(&json!({ "doc": link })).unwrap();
+        let lost = DocID::new([8; 16]);
+        let told = service.lagging(&[asking, doc, lost], asking);
+        let Some(Part::Text(told)) = told else {
+            panic!("it is told");
+        };
+        assert!(
+            told.contains(&format!("- [On Rivers]({link})")),
+            "{told}"
+        );
+        assert!(
+            told.ends_with("- one the server never had"),
+            "{told}"
+        );
     }
 
     #[test]

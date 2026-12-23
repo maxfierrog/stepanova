@@ -18,6 +18,7 @@ use stepanova_core::meta::Last;
 use stepanova_core::meta::Root;
 use stepanova_core::profile::Size;
 use stepanova_core::session::Turn;
+use stepanova_draw::sheet::Printed;
 
 use crate::canvas::applet::Things;
 use crate::canvas::focus::Focus;
@@ -43,18 +44,23 @@ use crate::ui::viewport::Viewport;
 /* ENUMERATIONS */
 
 /// The kind of document on the desk.
-#[derive(Default)]
 pub(crate) enum Paper {
     /// A PDF or an EPUB, read page by page.
     Book(Box<Reading>),
     /// An AI session.
     Session(Box<Turns>),
-    /// A handwritten note.
-    #[default]
-    Note,
+    /// A handwritten note, and what is printed on its paper.
+    Note(Printed),
 }
 
 /* IMPLEMENTATIONS */
+
+impl Default for Paper {
+    /// A blank note's.
+    fn default() -> Self {
+        Paper::Note(Printed::default())
+    }
+}
 
 impl Paper {
     /// `doc` as the kind of paper its root says it is: a book, opened
@@ -78,12 +84,13 @@ impl Paper {
             )
             .map(Box::new)
             .map(Paper::Session),
-            Body::Canvas => Some(Paper::Note),
+            Body::Canvas => Some(Paper::Note(Printed::of(doc))),
             Body::Highlight(_)
             | Body::Portal(_)
             | Body::Raster(_)
             | Body::Stroke(_)
             | Body::Applet(_)
+            | Body::Backdrop(_)
             | Body::Reply(_)
             | Body::Turn(_)
             | Body::Page
@@ -101,7 +108,7 @@ impl Paper {
             Paper::Session(turns) => {
                 Some(Paper::Session(Box::new(turns.again(doc)?)))
             },
-            Paper::Book(_) | Paper::Note => None,
+            Paper::Book(_) | Paper::Note(_) => None,
         }
     }
 
@@ -113,16 +120,18 @@ impl Paper {
         note
     }
 
-    /// Fetches the figures it shows and lacks: a session's answers'.
+    /// Fetches the figures it shows and lacks: a session's answers', or what
+    /// is printed on a note.
     pub(crate) fn develop(&mut self, ports: &Ports) {
         match self {
             Paper::Session(turns) => turns.develop(ports),
-            Paper::Book(_) | Paper::Note => {},
+            Paper::Note(printed) => printed.develop(|hash| ports.media(hash)),
+            Paper::Book(_) => {},
         }
     }
 
     /// Fetches what it shows from `view` in `frame` and lacks: a book's
-    /// pages, a session's figures.
+    /// pages, a session's figures, what is printed on a note.
     pub(crate) fn prepare(
         &mut self,
         view: &Viewport,
@@ -132,19 +141,23 @@ impl Paper {
         match self {
             Paper::Book(reading) => reading.prepare(view, frame, ports),
             Paper::Session(turns) => turns.develop(ports),
-            Paper::Note => {},
+            Paper::Note(printed) => printed.develop(|hash| ports.media(hash)),
         }
     }
 
     /// Paints what it shows from `view` under the strokes over `strip`: a
-    /// book's pages, or a session's ground and boxes; a note, nothing.
+    /// book's pages, a session's ground and boxes, or what is printed on a
+    /// note's paper.
     pub(crate) fn paint(&self, view: &Viewport, strip: &mut Strip) {
         match self {
             Paper::Book(reading) => reading
                 .pages()
                 .paint(view, &mut strip.pixels()),
             Paper::Session(turns) => turns.paint(view, strip),
-            Paper::Note => {},
+            Paper::Note(printed) if printed.is_empty() => {},
+            Paper::Note(printed) => strip.lay(|out, at| {
+                printed.paint(out, view.points(at));
+            }),
         }
     }
 
@@ -175,7 +188,7 @@ impl Paper {
                     .collect()
             },
             Paper::Session(turns) => turns.highlight(stroke, doc),
-            Paper::Note => Vec::new(),
+            Paper::Note(_) => Vec::new(),
         }
     }
 
@@ -194,7 +207,7 @@ impl Paper {
             Paper::Book(reading) => {
                 reading.root() == Root::Pdf && owner.number().is_some()
             },
-            Paper::Note => false,
+            Paper::Note(_) => false,
         }
     }
 
@@ -202,7 +215,7 @@ impl Paper {
     pub(crate) fn turns(&self) -> Option<&Turns> {
         match self {
             Paper::Session(turns) => Some(turns),
-            Paper::Book(_) | Paper::Note => None,
+            Paper::Book(_) | Paper::Note(_) => None,
         }
     }
 
@@ -217,7 +230,7 @@ impl Paper {
                 Volume::Pdf(book) => cover(book, note, reading.current(&view)),
             },
             Paper::Session(turns) => preview::session(turns, note, wide),
-            Paper::Note => preview(note, view, wide),
+            Paper::Note(printed) => preview(note, (view, printed), wide),
         }
     }
 
@@ -225,7 +238,7 @@ impl Paper {
     pub(crate) fn book(&self) -> Option<&Reading> {
         match self {
             Paper::Book(reading) => Some(reading),
-            Paper::Session(_) | Paper::Note => None,
+            Paper::Session(_) | Paper::Note(_) => None,
         }
     }
 
@@ -233,7 +246,7 @@ impl Paper {
     pub(crate) fn book_mut(&mut self) -> Option<&mut Reading> {
         match self {
             Paper::Book(reading) => Some(reading),
-            Paper::Session(_) | Paper::Note => None,
+            Paper::Session(_) | Paper::Note(_) => None,
         }
     }
 
@@ -242,7 +255,7 @@ impl Paper {
         match self {
             Paper::Book(reading) => Some(reading.shared()),
             Paper::Session(turns) => Some(turns.shared()),
-            Paper::Note => None,
+            Paper::Note(_) => None,
         }
     }
 
@@ -281,7 +294,7 @@ impl Paper {
                 let (focus, layout) = turns.focus_mut();
                 focus.widen(layout, view, wide)
             },
-            Paper::Note => view,
+            Paper::Note(_) => view,
         }
     }
 
@@ -336,8 +349,8 @@ impl Paper {
             (Paper::Session(turns), None) => turns.fit(width),
             (Paper::Book(reading), Some(last)) => reading.resume(last, width),
             (Paper::Book(reading), None) => reading.fit(width),
-            (Paper::Note, Some(last)) => Viewport::from(last, origin),
-            (Paper::Note, None) => Viewport::default(),
+            (Paper::Note(_), Some(last)) => Viewport::from(last, origin),
+            (Paper::Note(_), None) => Viewport::default(),
         }
     }
 
@@ -346,7 +359,7 @@ impl Paper {
         match self {
             Paper::Book(reading) => Some(reading.focus()),
             Paper::Session(turns) => Some(turns.focus()),
-            Paper::Note => None,
+            Paper::Note(_) => None,
         }
     }
 
@@ -355,7 +368,7 @@ impl Paper {
         match self {
             Paper::Book(reading) => Some(reading.focus_mut()),
             Paper::Session(turns) => Some(turns.focus_mut()),
-            Paper::Note => None,
+            Paper::Note(_) => None,
         }
     }
 }
@@ -376,9 +389,9 @@ mod test {
         let stray = Doc::new(Body::Snap);
         let of = |doc: &Doc| Paper::of(doc, Size::Medium, &ports);
         assert!(matches!(of(&session), Some(Paper::Session(_))));
-        assert!(matches!(of(&note), Some(Paper::Note)));
+        assert!(matches!(of(&note), Some(Paper::Note(_))));
         assert!(of(&stray).is_none(), "a root no document has");
-        let (mut sessions, notes) = (of(&session).unwrap(), Paper::Note);
+        let (mut sessions, notes) = (of(&session).unwrap(), Paper::default());
         assert!(
             sessions.again(&session).is_some(),
             "a version's own turns"

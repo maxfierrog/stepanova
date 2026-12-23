@@ -6,7 +6,7 @@
 //! Inter has, such as an arrow or a check mark, is set in Inter in its
 //! place, and one neither has, such as ∈ or ℝ, in Noto Sans Math. Code is
 //! in JetBrains Mono, without its ligatures: `!=` is two characters. All
-//! four are SIL OFL 1.1, bundled with their licenses in `fonts/`. Text is
+//! four are bundled in `stepanova-draw`. Text is
 //! shaped with harfrust and drawn as glyph outlines from skrifa, unhinted,
 //! as paths for tiny-skia to fill.
 
@@ -21,6 +21,11 @@ use skrifa::GlyphId;
 use skrifa::ScalerFont;
 use skrifa::font::Font;
 use skrifa::font::glyph::outline::PathSink;
+use stepanova_draw::faces::INTER;
+use stepanova_draw::faces::ITALIC;
+use stepanova_draw::faces::LITERATA;
+use stepanova_draw::faces::MATH;
+use stepanova_draw::faces::MONO;
 use tiny_skia::Path;
 use tiny_skia::PathBuilder;
 
@@ -28,11 +33,6 @@ use std::sync::OnceLock;
 
 /* CONSTANTS */
 
-const INTER: &[u8] = include_bytes!("../../fonts/InterVariable.ttf");
-const LITERATA: &[u8] = include_bytes!("../../fonts/Literata.ttf");
-const ITALIC: &[u8] = include_bytes!("../../fonts/Literata-Italic.ttf");
-const MONO: &[u8] = include_bytes!("../../fonts/JetBrainsMono.ttf");
-const MATH: &[u8] = include_bytes!("../../fonts/NotoSansMath-Regular.ttf");
 /// Points per pixel on the panel: optical sizes are in points.
 const POINT: f32 = 72.0 / 229.0;
 

@@ -896,7 +896,7 @@ mod test {
         let list = json!({ "id": "a", "method": "tools/list" });
         let (_, tools) = call(list);
         let tools = &tools.unwrap()["result"]["tools"];
-        assert_eq!(tools.as_array().unwrap().len(), 10);
+        assert_eq!(tools.as_array().unwrap().len(), 11);
         let (_, done) = call(json!({
             "params": { "name": "delete", "arguments": {} },
             "method": "tools/call",

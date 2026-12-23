@@ -9,6 +9,7 @@ use stepanova_core::geom;
 use stepanova_core::geom::Scale;
 use stepanova_core::geom::Sp;
 use stepanova_core::meta::Last;
+use tiny_skia::Transform;
 
 use crate::ui::geom::Point;
 
@@ -174,6 +175,15 @@ impl Viewport {
     pub(crate) fn density(&self) -> f32 {
         let (num, den) = self.scale().ratio();
         (num as f64 * 65_536.0 / den as f64) as f32
+    }
+
+    /// What takes the points of a note to where they are at this view, where
+    /// `at` takes the panel's pixels to.
+    pub(crate) fn points(&self, at: Transform) -> Transform {
+        let (x, y) = self.exact(geom::Point::default());
+        let scale = self.density();
+        at.pre_translate(x as f32, y as f32)
+            .pre_scale(scale, scale)
     }
 
     /// The zoom, in percent.

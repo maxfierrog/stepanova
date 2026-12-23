@@ -21,6 +21,7 @@ use stepanova_core::meta::Change;
 use stepanova_core::meta::Home;
 use stepanova_core::meta::Last;
 use stepanova_core::meta::Meta;
+use stepanova_core::meta::Root;
 use stepanova_core::profile::Open;
 use stepanova_core::profile::Settings;
 use stepanova_core::profile::Size;
@@ -49,6 +50,7 @@ use crate::library::grid;
 use crate::library::grid::Card;
 use crate::library::grid::Grid;
 use crate::library::pages::Pages;
+use crate::library::picker::Templates;
 use crate::library::plots::Plot;
 use crate::library::plots::plots;
 use crate::library::search;
@@ -341,6 +343,28 @@ impl Shelf {
         shown
             .into_iter()
             .for_each(|doc| self.develop(doc, ports, size.0, chosen));
+    }
+
+    /// The templates there are, by title: those of sessions apart from all
+    /// others.
+    pub(crate) fn templates(&self) -> Templates<'_> {
+        let (sessions, notes) = self
+            .catalog
+            .templates()
+            .into_iter()
+            .map(|(doc, meta)| self.card(doc, meta))
+            .partition(|card| card.meta.root == Root::Session);
+        Templates { sessions, notes }
+    }
+
+    /// The template whose preview to draw next while the picker shows; none
+    /// if none is missing.
+    pub(crate) fn wanting(&self) -> Option<DocID> {
+        self.catalog
+            .templates()
+            .into_iter()
+            .map(|(doc, _)| doc)
+            .find(|doc| self.lacks(*doc))
     }
 
     /// The document whose preview to draw next while there is nothing else
@@ -1364,20 +1388,26 @@ impl Shelf {
             .iter()
             .skip(self.first(plot, stock.len()))
             .take(across * down)
-            .map(|(doc, meta)| {
-                let preview = self.previews.get(doc);
-                Card {
-                    chosen: self
-                        .select
-                        .as_ref()
-                        .map(|s| s.has(*doc)),
-                    mini: preview.and_then(|p| p.mini.clone()),
-                    preview: preview.map(|p| p.full.clone()),
-                    doc: *doc,
-                    meta,
-                }
+            .map(|(doc, meta)| Card {
+                chosen: self
+                    .select
+                    .as_ref()
+                    .map(|s| s.has(*doc)),
+                ..self.card(*doc, meta)
             })
             .collect()
+    }
+
+    /// Document `doc`, with entry `meta`, as it is shown.
+    fn card<'a>(&self, doc: DocID, meta: &'a Meta) -> Card<'a> {
+        let preview = self.previews.get(&doc);
+        Card {
+            mini: preview.and_then(|p| p.mini.clone()),
+            preview: preview.map(|p| p.full.clone()),
+            chosen: None,
+            meta,
+            doc,
+        }
     }
 }
 
@@ -1456,9 +1486,11 @@ fn sketch(
 mod test {
     use super::*;
 
-    use tempfile::tempdir;
-
-    use crate::store::docs::Task;
+    use std::fs;
+    use std::fs::File;
+    use std::sync::mpsc::Receiver;
+    use std::sync::mpsc::channel;
+    use std::thread;
 
     use stepanova_core::glyph::Arrange;
     use stepanova_core::glyph::Body;
@@ -1466,19 +1498,14 @@ mod test {
     use stepanova_core::glyph::Pdf;
     use stepanova_core::hash::Hash as Digest;
     use stepanova_core::shelves::Shelves;
-
-    use std::fs;
-    use std::fs::File;
-    use std::sync::mpsc::Receiver;
-    use std::sync::mpsc::channel;
-    use std::thread;
-
     use stepanova_core::version::Stamp;
+    use tempfile::tempdir;
 
     use crate::library::select::Action;
     use crate::os::map::map;
     use crate::reader::pdf::test::letter;
     use crate::store::docs::Loaded;
+    use crate::store::docs::Task;
     use crate::ui::keyboard::Key;
 
     const DOC: DocID = DocID::new([7; 16]);

@@ -50,6 +50,8 @@ pub(crate) struct Awaited {
     pub(crate) trace: Option<Trace>,
     /// Why it did not come, if it did not.
     pub(crate) why: Option<String>,
+    /// Whether it is a template, to begin a copy of.
+    pub(crate) copied: bool,
     /// Where to go once it is here.
     pub(crate) to: Location,
     text: Option<String>,
@@ -63,6 +65,7 @@ impl Awaited {
     pub(crate) fn new(to: Location, title: &str) -> Self {
         Self {
             title: widget::cut(title, LONG),
+            copied: false,
             trace: None,
             text: None,
             why: None,

@@ -72,6 +72,7 @@ use crate::canvas::sheet::Entry;
 use crate::canvas::sheet::Past;
 use crate::canvas::sheet::Sheet;
 use crate::canvas::sheet::Viewing;
+use crate::canvas::sheet::copied;
 use crate::canvas::sheet::reach;
 use crate::canvas::tabs;
 use crate::canvas::trail::Trace;
@@ -275,15 +276,42 @@ impl Desk {
     /// Puts a new AI session on the desk, its first turn open to writing
     /// and fitted to a `width` pixel screen. Leave the old note first.
     pub(crate) fn session(&mut self, width: i32, ports: &Ports) {
-        let blank = blank();
-        let Some(mut paper) = Paper::of(&blank, self.size, ports) else {
-            return;
-        };
+        let meta = Entry::blank(Root::Session).meta;
+        let _ = self.begin((meta, blank()), (self.size, width), ports);
+    }
+
+    /// Puts a copy of `template` on the desk, which the catalog calls
+    /// `source`, as a new document on a `width` pixel screen, its answers'
+    /// text as large as `size` says; nothing if it cannot be. Leave the old
+    /// note first.
+    pub(crate) fn copy(
+        &mut self,
+        (source, template): (&Meta, &Doc),
+        look: (Size, i32),
+        ports: &Ports,
+    ) -> Option<()> {
+        let (meta, content) = copied((source, template))?;
+        let work = meta.work.clone().copied();
+        self.begin((Meta { work, ..meta }, content), look, ports)
+    }
+
+    /// Puts a new document that holds `blank` on the desk, seen as its kind
+    /// opens on a `width` pixel screen. It is in the store with its entry
+    /// `meta` only once it is written in.
+    fn begin(
+        &mut self,
+        (meta, blank): (Meta, Doc),
+        (size, width): (Size, i32),
+        ports: &Ports,
+    ) -> Option<()> {
+        let mut paper = Paper::of(&blank, size, ports)?;
         let view = paper.start(None, width);
         let note = paper.note(blank.clone(), view);
+        let fresh = Entry::blank(meta.root);
         let entry = Entry {
             blank,
-            ..Entry::blank(Root::Session)
+            meta,
+            ..fresh
         };
         self.sheet = Sheet {
             viewing: Viewing::Working,
@@ -293,6 +321,7 @@ impl Desk {
             ..Sheet::default()
         };
         self.kit.cut = self.params();
+        Some(())
     }
 
     /// Puts `doc`, as loaded, on the desk, and returns its catalog entry
@@ -1424,7 +1453,7 @@ impl Desk {
         match &self.sheet.paper {
             Paper::Session(_) => Root::Session,
             Paper::Book(reading) => reading.root(),
-            Paper::Note => Root::Canvas,
+            Paper::Note(_) => Root::Canvas,
         }
     }
 
@@ -1711,7 +1740,7 @@ impl Desk {
             Paper::Book(_) | Paper::Session(_) => {
                 trace.view.across(trace.wide, wide)
             },
-            Paper::Note => trace.view,
+            Paper::Note(_) => trace.view,
         };
         self.sheet.look(view);
     }
@@ -1883,51 +1912,14 @@ pub(crate) mod test {
     use super::*;
 
     use std::collections::HashMap;
-
-    use crate::canvas::buffer::test::taken;
-    use crate::ui::snap;
     use std::f64::consts::TAU;
-
-    use crate::canvas::preview;
-    use tiny_skia::Color as Shade;
-    use tiny_skia::Pixmap;
-
-    use stepanova_core::path::Selector;
-    use stepanova_core::portal::Portal;
-    use tempfile::TempDir;
-    use tempfile::tempdir;
-
-    use crate::canvas::panels::Paging;
-    use crate::canvas::selection::Kind;
-    use crate::canvas::session::test::answered;
-    use crate::canvas::session::test::pending;
-    use crate::store::docs::Store;
-
-    use crate::ui::pixels::BLACK;
-
-    use crate::ui::token::GROUND;
-
-    use stepanova_core::session::Answer;
-    use stepanova_core::session::Reply;
-    use stepanova_core::session::Tier;
-
-    use crate::canvas::reading::Reading;
-    use crate::reader::pdf::Book;
-
-    use stepanova_core::path::Path;
-
-    use crate::store::docs::Task;
-    use crate::sync::Command;
-
-    use crate::ports::Input;
-
     use std::sync::mpsc::Receiver;
     use std::sync::mpsc::channel;
-
     use std::thread;
 
     use stepanova_core::codec::open;
     use stepanova_core::codec::seal;
+    use stepanova_core::color::Color;
     use stepanova_core::edit::Edit;
     use stepanova_core::geom::Sp;
     use stepanova_core::glyph::Arrange;
@@ -1937,8 +1929,27 @@ pub(crate) mod test {
     use stepanova_core::glyph::Tree;
     use stepanova_core::hash::DocID;
     use stepanova_core::hash::Hash;
+    use stepanova_core::path::Path;
+    use stepanova_core::path::Selector;
+    use stepanova_core::portal::Portal;
+    use stepanova_core::session::Answer;
+    use stepanova_core::session::Reply;
+    use stepanova_core::session::Tier;
     use stepanova_core::version::Stamp;
+    use tempfile::TempDir;
+    use tempfile::tempdir;
+    use tiny_skia::Color as Shade;
+    use tiny_skia::Pixmap;
 
+    use crate::canvas::buffer::test::taken;
+    use crate::canvas::panels::Paging;
+    use crate::canvas::preview;
+    use crate::canvas::reading::Reading;
+    use crate::canvas::selection::Kind;
+    use crate::canvas::session::test::answered;
+    use crate::canvas::session::test::pending;
+    use crate::ports::Input;
+    use crate::reader::pdf::Book;
     use crate::reader::pdf::Bytes;
     use crate::reader::pdf::test::document;
     use crate::reader::pdf::test::letter;
@@ -1947,11 +1958,16 @@ pub(crate) mod test {
     use crate::reader::worker::Done;
     use crate::reader::worker::Job;
     use crate::store::docs::Loaded;
+    use crate::store::docs::Store;
+    use crate::store::docs::Task;
+    use crate::sync::Command;
     use crate::ui::ink::Ink;
     use crate::ui::ink::Mark;
     use crate::ui::ink::Width;
+    use crate::ui::pixels::BLACK;
+    use crate::ui::snap;
+    use crate::ui::token::GROUND;
     use crate::ui::viewport::Viewport;
-    use stepanova_core::color::Color;
 
     /// The size of a Paper Pro's screen.
     const SIZE: (i32, i32) = (1620, 2160);
@@ -2841,7 +2857,7 @@ pub(crate) mod test {
             .version(origin.version.head)
             .unwrap();
         let mut desk = Desk::new(Params::default());
-        desk.ghost(&origin, version, (Paper::Note, 1620));
+        desk.ghost(&origin, version, (Paper::default(), 1620));
         [Act::Copy, Act::Link]
             .into_iter()
             .for_each(|act| {
@@ -3784,7 +3800,7 @@ pub(crate) mod test {
         desk.arrange();
         let shown = match &desk.sheet.paper {
             Paper::Session(turns) => format!("{turns:?}"),
-            Paper::Book(_) | Paper::Note => String::new(),
+            Paper::Book(_) | Paper::Note(_) => String::new(),
         };
         assert!(shown.contains("Overloaded."), "why, under it");
         assert!(
@@ -3931,7 +3947,7 @@ pub(crate) mod test {
             Paper::Session(turns) => turns
                 .failed(&desk.sheet.note.view())
                 .len(),
-            Paper::Book(_) | Paper::Note => 0,
+            Paper::Book(_) | Paper::Note(_) => 0,
         };
         assert_eq!(failed(&desk), 1, "one sheet says why");
         desk.tap(Id::Again, &ports, SIZE);
@@ -3970,7 +3986,7 @@ pub(crate) mod test {
                     .first()
                     .and_then(Area::bounds)
             },
-            Paper::Book(_) | Paper::Note => None,
+            Paper::Book(_) | Paper::Note(_) => None,
         };
         let (_, _, _, bottom) = sheet(&desk).expect("a sheet saying why");
         assert!(bottom < 2160, "on the screen: {bottom}");

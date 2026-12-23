@@ -260,7 +260,8 @@ keep. The store's `FORMAT` line carries it.
 |          | a `Profile`, named by the store's `config`; interactive     |
 |          | bubbles (`Body` 11, kind 13); a section of documents with a |
 |          | tag (`Profile` `PAGES`); the ids presets had (`Profile`     |
-|          | `SPENT`)                                                    |
+|          | `SPENT`); what is printed on a note's paper (`Body` 11,     |
+|          | kind 14)                                                    |
 
 The device store opens revisions 1 to 29 unchanged (`READS` in
 `crates/device/src/store/docs.rs`).
@@ -378,6 +379,9 @@ then a file's `hash`; any other value is `Range`.
 |      |        |                | tags, dropped                             |
 | 13   | `Applet` | its figures' | `Applet`                                  |
 |      |        | files          |                                           |
+| 14   | `Backdrop` | its drawing, | where it is again: 0 nowhere, 1 below     |
+|      |        | then its       | itself, 2 on every side, a `uint`; then   |
+|      |        | source         | an `ext` with no defined tags, dropped    |
 
 `Epub`: a book whose text is set for the screen it is read on, so it has no
 pages of its own. Size, margin, leading and face are how it is set, each a
@@ -388,6 +392,23 @@ name exactly one file is `Range`.
 `Applet`: an interactive bubble (Applet, below). A frame of kind 13 whose
 fields this build cannot read, or that does not name just the files they do,
 in their order, is kept as one of a kind it does not know.
+
+`Backdrop`: what is printed on a note's paper, under all that is written on it:
+a drawing from the note's origin on, once, or tiled below itself or on every
+side without end. It has no extent, so nothing chooses or erases it. A frame
+of kind 14 that does not name exactly two files is `Range`. The drawing is an
+SVG document as `draw::drawing` writes it:
+
+```
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 W H">PATH...</svg>
+PATH   <path d="D" fill="#rrggbb"/>
+       <path d="D" fill="#rrggbb" fill-rule="evenodd"/>
+```
+
+W and H are its size, and D is absolute commands M, L, Q, C and Z, all in
+points, to a thousandth. There is nothing else in it: a line is the path
+around it, and a letter its outline. What does not read as one is painted as
+nothing. The source is the SVG its author wrote, which only the agent reads.
 
 `Pdf`: media is the PDF file's object name. Arrange is 0 for `Column`, 1
 for `Row`, 2 for `Spreads`; any other value is `Range`.
@@ -632,7 +653,7 @@ anything in it, is held anywhere and taken nowhere.
 
 | Parent    | Kids it holds                              |
 | --------- | ------------------------------------------ |
-| `Canvas`  | `Stroke`, `Portal`                         |
+| `Canvas`  | `Stroke`, `Portal`, `Backdrop`             |
 | `Page`    | `Stroke`, `Portal`, `Highlight`            |
 | `Snap`    | `Stroke`, `Portal`, `Raster`, `Highlight`  |
 | `Pdf`     | `Page`                                     |
@@ -1808,7 +1829,10 @@ Any error is `Refused`, `Later`, with its message.
 - Vectors are appended, never re-blessed in place.
 - `PINNED`, the revision the vectors are written at, must equal
   `REVISION`. A revision bump adds vectors for it and an entry in the
-  device store's `READS`.
+  device store's `READS`. Before it, what the last build of the revision
+  that tablets have leaves behind is put away in
+  `crates/device/src/sync/older`, for every later build to be tried on:
+  two tablets and a server, as `sync::trial::upgrade` fills them.
 - A change to any encoder changes a vector and bumps `REVISION`, with a
   converter or a `READS` entry. So does a new reference to stored objects
   that an older build would not keep, even with unchanged bytes.

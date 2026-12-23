@@ -36,14 +36,10 @@ use serde_json::Value;
 use serde_json::json;
 use stepanova_core::geom::Sp;
 use stepanova_core::richtext::svg;
-use usvg::Group;
-use usvg::Node;
-use usvg::Options;
-use usvg::Resolvers;
-use usvg::Tree;
-use usvg::tiny_skia_path::PathSegment;
+use stepanova_draw::drawing::data;
 
 use crate::locked;
+use crate::plain::plain;
 use crate::reply::Formula;
 use crate::reply::Tex;
 
@@ -200,54 +196,16 @@ fn described(answer: &Value) -> Option<Formula> {
     })
 }
 
-/// `drawn` as one path in a plain SVG, every shape in it taken out through
-/// its transforms, in a view box as large as the picture: all a device
-/// needs to draw a formula. And that size.
+/// `drawn` as one path in a plain SVG, in a view box as large as the
+/// picture: all a device needs to draw a formula. And that size.
 fn flat(drawn: &str) -> Option<(String, (f32, f32))> {
-    let resolvers = Resolvers::default();
-    let tree = Tree::from_str(drawn, &Options::default(), &resolvers).ok()?;
-    let mut d = String::new();
-    paths(tree.root(), &mut d);
-    let size = (tree.size().width(), tree.size().height());
-    Some((svg(&d, size), size))
-}
-
-/// Writes the paths under `group` to `d`, where they land.
-fn paths(group: &Group, d: &mut String) {
-    group
-        .children()
+    let drawing = plain(drawn).ok()?;
+    let d: String = drawing
+        .shapes
         .iter()
-        .for_each(|node| match node {
-            Node::Group(inner) => paths(inner, d),
-            Node::Path(path) => {
-                if let Some(placed) = path
-                    .data()
-                    .clone()
-                    .transform(path.abs_transform())
-                {
-                    placed
-                        .segments()
-                        .for_each(|segment| segment_to(d, segment));
-                }
-            },
-            _ => {},
-        });
-}
-
-/// Writes `segment` to `d` as path data.
-fn segment_to(d: &mut String, segment: PathSegment) {
-    let step = match segment {
-        PathSegment::CubicTo(a, b, p) => {
-            format!("C{} {} {} {} {} {}", a.x, a.y, b.x, b.y, p.x, p.y)
-        },
-        PathSegment::QuadTo(a, p) => {
-            format!("Q{} {} {} {}", a.x, a.y, p.x, p.y)
-        },
-        PathSegment::MoveTo(p) => format!("M{} {}", p.x, p.y),
-        PathSegment::LineTo(p) => format!("L{} {}", p.x, p.y),
-        PathSegment::Close => "Z".to_owned(),
-    };
-    d.push_str(&step);
+        .map(|shape| data(&shape.path))
+        .collect();
+    Some((svg(&d, drawing.size), drawing.size))
 }
 
 #[cfg(test)]
@@ -285,6 +243,9 @@ mod test {
         );
         assert!(one("\\frac{1}{").is_none(), "unreadable");
         assert!(one("\\sum_i i").is_some(), "and on after it");
+        let ruled = one("\\begin{array}{c|c}a&b\\end{array}").unwrap();
+        let apart = one("\\begin{array}{cc}a&b\\end{array}").unwrap();
+        assert!(ruled.svg.len() > apart.svg.len(), "with its line");
         let numbered = one("a = b \\tag{1}").unwrap();
         let bare = one("a = b").unwrap();
         assert!(

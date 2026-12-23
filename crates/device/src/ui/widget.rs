@@ -88,6 +88,9 @@ pub(crate) const THUMB: (i32, i32) = (314, 576);
 /// The size of a thumbnail's preview.
 pub(crate) const PREVIEW: (i32, i32) = (314, 419);
 
+/// The side of a pager's arrow.
+const ARROW: i32 = 34;
+
 /// The side of a close button.
 pub(crate) const CLOSE: i32 = 56;
 
@@ -487,6 +490,48 @@ where
         TEXT_PRIMARY,
     );
     scene.target(id, Area::sized(at.0, at.1, PREVIEW.0, BELOW + 36));
+}
+
+/// Adds the pager for page `page` of `pages`, centred on `at`, the top of
+/// its row: the way back, "page / pages", the way on, each greyed at its
+/// end. The words are widget `id`, the ways `ways`.
+pub(crate) fn pager<I>(
+    scene: &mut Scene<I>,
+    (id, ways): (I, [I; 2]),
+    (x, top): (i32, i32),
+    (page, pages): (usize, usize),
+) where
+    I: Copy + Eq + Hash,
+{
+    let label = format!("{} / {pages}", page + 1);
+    let (wide, y) = (measure(&label, CAPTION), top + 16);
+    let words = Area::sized(x - wide / 2, y, wide, ARROW);
+    let look = Look::label(&label, CAPTION, TEXT_PRIMARY, Align::Start);
+    scene.push(id, words, look);
+    let [back, next] = ways;
+    [
+        (
+            back,
+            Icon::Left,
+            x - wide / 2 - 40 - ARROW,
+            page > 0,
+        ),
+        (
+            next,
+            Icon::Right,
+            x + wide / 2 + 40,
+            page + 1 < pages,
+        ),
+    ]
+    .into_iter()
+    .for_each(|(id, icon, x, live)| {
+        let area = Area::sized(x, y, ARROW, ARROW);
+        let color = if live { ICON_DEFAULT } else { ICON_MUTED };
+        scene.push(id, area, Look::Icon { color, icon });
+        if live {
+            scene.target(id, area.grow(12));
+        }
+    });
 }
 
 /// Close button: a cross in a square that answers taps.

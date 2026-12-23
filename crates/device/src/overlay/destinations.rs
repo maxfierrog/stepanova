@@ -11,14 +11,9 @@ use std::hash::Hash;
 use stepanova_core::link::Key;
 
 use crate::ui::geom::Area;
-use crate::ui::icon::Icon;
-use crate::ui::scene::Align;
-use crate::ui::scene::Look;
 use crate::ui::scene::Scene;
 use crate::ui::token::BODY_STRONG;
 use crate::ui::token::CAPTION;
-use crate::ui::token::ICON_DEFAULT;
-use crate::ui::token::ICON_MUTED;
 use crate::ui::token::TEXT_PRIMARY;
 use crate::ui::token::TEXT_SECONDARY;
 use crate::ui::widget;
@@ -32,7 +27,6 @@ const ROW: i32 = 99;
 const PAD: i32 = 12;
 const GAP: i32 = 16;
 const PAGE: usize = 5;
-const ARROW: i32 = 34;
 const RULE: i32 = 2;
 
 /* ENUMERATIONS */
@@ -152,7 +146,9 @@ impl Destinations {
             let rule = Area::sized(x, top, width, RULE);
             widget::divider(scene, Id::Card.into(), rule);
             let at = (x + width / 2, top + RULE);
-            pager(scene, at, (page, pages));
+            let ways = [Id::Previous, Id::Next].map(I::from);
+            let ids = (Id::Card.into(), ways);
+            widget::pager(scene, ids, at, (page, pages));
         }
     }
 }
@@ -187,45 +183,6 @@ fn line<I>(
         TEXT_SECONDARY,
     );
     scene.target(id, Area::sized(x, top, width, ROW));
-}
-
-/// Adds the pager for page `page` of `pages`, centred on `at`, the top of
-/// its row: the way back, "page / pages", the way on, each greyed at its
-/// end.
-fn pager<I>(scene: &mut Scene<I>, at: (i32, i32), (page, pages): (usize, usize))
-where
-    I: Copy + Eq + Hash + From<Id>,
-{
-    let label = format!("{} / {pages}", page + 1);
-    let wide = widget::measure(&label, CAPTION);
-    let (cx, top) = at;
-    let arrow_y = top + 16;
-    let text = Area::sized(cx - wide / 2, top + 16, wide, ARROW);
-    let look = Look::label(&label, CAPTION, TEXT_PRIMARY, Align::Start);
-    scene.push(Id::Card.into(), text, look);
-    let ends = [
-        (
-            Id::Previous,
-            Icon::Left,
-            cx - wide / 2 - 40 - ARROW,
-            page > 0,
-        ),
-        (
-            Id::Next,
-            Icon::Right,
-            cx + wide / 2 + 40,
-            page + 1 < pages,
-        ),
-    ];
-    ends.into_iter()
-        .for_each(|(id, icon, x, live)| {
-            let area = Area::sized(x, arrow_y, ARROW, ARROW);
-            let color = if live { ICON_DEFAULT } else { ICON_MUTED };
-            scene.push(id.into(), area, Look::Icon { color, icon });
-            if live {
-                scene.target(id.into(), area.grow(12));
-            }
-        });
 }
 
 #[cfg(test)]

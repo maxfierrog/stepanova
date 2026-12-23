@@ -1560,7 +1560,7 @@ pub(crate) mod test {
         let (own, given): (Vec<&str>, Vec<&str>) = names
             .into_iter()
             .partition(|name| !name.starts_with("mcp__library__"));
-        assert_eq!(given.len(), 10, "the library's: {given:?}");
+        assert_eq!(given.len(), 11, "the library's: {given:?}");
         assert!(
             own.iter().all(|name| GIVEN
                 .split(',')

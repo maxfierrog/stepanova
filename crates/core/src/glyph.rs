@@ -21,6 +21,8 @@ use std::sync::Arc;
 
 use crate::applet;
 use crate::applet::Applet;
+use crate::backdrop;
+use crate::backdrop::Backdrop;
 use crate::codec::Decode;
 use crate::codec::Encode;
 use crate::codec::Error;
@@ -88,6 +90,8 @@ pub enum Body {
     Epub(Epub),
     /// An interactive bubble of a reply.
     Applet(Box<Applet>),
+    /// What is printed on a note's paper, under its strokes.
+    Backdrop(Backdrop),
     /// The root of a handwritten note: an unbounded surface for strokes.
     Canvas,
     /// A PDF page, holding what is written on it in its own space.
@@ -345,8 +349,8 @@ impl Stroke {
 }
 
 impl Body {
-    /// The stored objects the glyph names: a book's file, an image, a
-    /// reply's figures, the version a linked portal stamps, kept as long as
+    /// The stored objects the glyph names: a book's file, an image, what is
+    /// printed on a note, a reply's figures, the version a linked portal stamps, kept as long as
     /// the link exists, the version a pending question was sent from,
     /// kept, and backed up, while it waits, or what an opaque glyph says it
     /// names.
@@ -370,6 +374,7 @@ impl Body {
             Body::Raster(raster) => vec![Named::File(raster.png)],
             Body::Pdf(pdf) => vec![Named::File(pdf.media)],
             Body::Epub(epub) => vec![Named::File(epub.media)],
+            Body::Backdrop(backdrop) => backdrop.framed().named,
             Body::Applet(applet) => applet
                 .figures()
                 .into_iter()
@@ -399,6 +404,9 @@ impl Body {
     fn framed(&self) -> Body {
         match self {
             Body::Applet(applet) => Body::Opaque(Box::new(applet.framed())),
+            Body::Backdrop(backdrop) => {
+                Body::Opaque(Box::new(backdrop.framed()))
+            },
             Body::Epub(epub) => Body::Opaque(Box::new(epub.framed())),
             body => body.clone(),
         }
@@ -410,6 +418,9 @@ impl Body {
         match body {
             Body::Opaque(frame) if frame.kind == epub::KIND => {
                 Epub::read(&frame).map(Body::Epub)
+            },
+            Body::Opaque(frame) if frame.kind == backdrop::KIND => {
+                Backdrop::read(&frame).map(Body::Backdrop)
             },
             Body::Opaque(frame) if frame.kind == applet::KIND => {
                 Ok(match Applet::read(&frame) {
@@ -605,6 +616,7 @@ impl Doc {
             | Body::Raster(_)
             | Body::Opaque(_)
             | Body::Applet(_)
+            | Body::Backdrop(_)
             | Body::Reply(_)
             | Body::Turn(_)
             | Body::Epub(_)
@@ -1047,6 +1059,7 @@ fn accepts(parent: &Body, at: usize, kid: &Body) -> bool {
         (Body::Canvas | Body::Page | Body::Snap, Body::Portal(_)) => true,
         (Body::Canvas | Body::Page | Body::Snap, Body::Stroke(_)) => true,
         (Body::Snap, Body::Raster(_) | Body::Highlight(_)) => true,
+        (Body::Canvas, Body::Backdrop(_)) => true,
         (Body::Page, Body::Highlight(_)) | (Body::Pdf(_), Body::Page) => true,
         (Body::Epub(_), Body::Highlight(_)) => true,
         _ => false,
@@ -1176,7 +1189,7 @@ tagged!(Body {
     9 => Turn(turn),
     10 => Reply(reply),
     11 => Opaque(opaque),
-} (framed, known) { Epub, Applet } ext);
+} (framed, known) { Epub, Applet, Backdrop } ext);
 
 tagged!(Arrange { 0 => Column, 1 => Row, 2 => Spreads });
 
@@ -1297,12 +1310,11 @@ fn valid(stroke: &Stroke) -> Result<()> {
 pub(crate) mod test {
     use super::*;
 
+    use crate::codec::open;
+    use crate::codec::seal;
     use crate::geom::Rect;
     use crate::path::Extractor;
     use crate::path::Quote;
-
-    use crate::codec::open;
-    use crate::codec::seal;
 
     fn pdf() -> Doc {
         let media = Hash::of(b"%PDF");

@@ -1,0 +1,379 @@
+//! # Plain Module
+//!
+//! SVG made plain: whatever its author wrote it with, text, groups, lines
+//! and transforms, it is taken apart into the shapes it fills, each in one
+//! colour, which is all a device needs to draw it. Text is set in the type
+//! the device has, a line becomes the shape around it, and what is seen
+//! through is as pale as on white paper. Nothing outside the document is
+//! looked up, neither a file nor an address.
+
+use anyhow::Context;
+use anyhow::Result;
+use anyhow::bail;
+use skrifa::FontRef;
+use skrifa::MetadataProvider;
+use stepanova_draw::drawing::Drawing;
+use stepanova_draw::drawing::Shape;
+use stepanova_draw::faces;
+use tiny_skia::FillRule;
+use tiny_skia::Path;
+use usvg::Fill;
+use usvg::Font;
+use usvg::FontData;
+use usvg::FontFamily;
+use usvg::FontKey;
+use usvg::FontResolver;
+use usvg::FontStyle;
+use usvg::Group;
+use usvg::ImageHrefResolver;
+use usvg::Node;
+use usvg::Options;
+use usvg::Paint;
+use usvg::PaintOrder;
+use usvg::Resolvers;
+use usvg::Stroke;
+use usvg::Tree;
+
+/* CONSTANTS */
+
+/// How finely a line's edges follow it: parts of a point.
+const FINE: f32 = 8.0;
+/// The shortest that the dashes of a line are together, in points.
+const DASH: f32 = 0.5;
+/// The most shapes one has.
+const SHAPES: usize = 50_000;
+/// The faces text is set in, in the order they are looked in for a
+/// character.
+const FACES: [&[u8]; 5] = [
+    faces::INTER,
+    faces::LITERATA,
+    faces::ITALIC,
+    faces::MONO,
+    faces::MATH,
+];
+
+/* STRUCTURES */
+
+/// The type a drawing's text is set in: the device's own.
+struct Type;
+
+/* IMPLEMENTATIONS */
+
+/// What `svg` draws, in plain shapes, or why it cannot be: one of its units
+/// is a point.
+pub(crate) fn plain(svg: &str) -> Result<Drawing> {
+    let options = Options {
+        font_family: "Inter".into(),
+        dpi: 72.0,
+        ..Options::default()
+    };
+    let resolvers = Resolvers {
+        image_href: ImageHrefResolver {
+            resolve_data: Box::new(|_, _, _, _| None),
+            resolve_string: Box::new(|_, _, _| None),
+        },
+        font: &Type,
+    };
+    let tree = Tree::from_str(svg, &options, &resolvers)
+        .context("It is no SVG that can be read.")?;
+    let mut shapes = Vec::new();
+    group(tree.root(), 1.0, &mut shapes)?;
+    let size = (tree.size().width(), tree.size().height());
+    Ok(Drawing { shapes, size })
+}
+
+/// Adds to `out` the shapes under `from`, shown as strongly as `shown` says.
+fn group(from: &Group, shown: f32, out: &mut Vec<Shape>) -> Result<()> {
+    if from.mask().is_some() || !from.filters().is_empty() {
+        bail!("It has a mask or a filter: draw plain shapes.");
+    }
+    if out.len() > SHAPES {
+        bail!("It has too many shapes: at most {SHAPES}.");
+    }
+    let shown = shown * from.opacity().get();
+    from.children()
+        .iter()
+        .try_for_each(|node| match node {
+            Node::Image(_) => bail!("It has an image: draw plain shapes."),
+            Node::Text(text) => group(text.flattened(), shown, out),
+            Node::Group(inner) => group(inner, shown, out),
+            Node::Path(path) => laid(path, shown, out),
+        })
+}
+
+/// Adds to `out` what `path` fills and the line along it.
+fn laid(path: &usvg::Path, shown: f32, out: &mut Vec<Shape>) -> Result<()> {
+    if !path.is_visible() {
+        return Ok(());
+    }
+    let filled = path
+        .fill()
+        .map(|fill| filled(path, fill, shown))
+        .transpose()?;
+    let traced = path
+        .stroke()
+        .map(|line| traced(path, line, shown))
+        .transpose()?;
+    let both = match path.paint_order() {
+        PaintOrder::FillAndStroke => [filled, traced],
+        PaintOrder::StrokeAndFill => [traced, filled],
+    };
+    out.extend(
+        both.into_iter()
+            .flatten()
+            .flatten(),
+    );
+    Ok(())
+}
+
+/// What `path` encloses, as `fill` has it.
+fn filled(path: &usvg::Path, fill: &Fill, shown: f32) -> Result<Option<Shape>> {
+    let rgb = rgb(fill.paint(), shown * fill.opacity().get())?;
+    let rule = match fill.rule() {
+        usvg::FillRule::EvenOdd => FillRule::EvenOdd,
+        usvg::FillRule::NonZero => FillRule::Winding,
+    };
+    let placed = path
+        .data()
+        .clone()
+        .transform(path.abs_transform());
+    Ok(placed.map(|path| Shape { rule, path, rgb }))
+}
+
+/// The shape around the line `line` draws along `path`.
+fn traced(
+    path: &usvg::Path,
+    line: &Stroke,
+    shown: f32,
+) -> Result<Option<Shape>> {
+    let rgb = rgb(line.paint(), shown * line.opacity().get())?;
+    let at = path.abs_transform();
+    let (wide, tall) = at.get_scale();
+    let scale = wide.max(tall);
+    let dash: f32 = line
+        .dasharray()
+        .unwrap_or_default()
+        .iter()
+        .sum();
+    if line.dasharray().is_some() && dash * scale < DASH {
+        bail!("It has dashes too short to see: draw a whole line.");
+    }
+    let line = line.to_tiny_skia();
+    let along: Option<Path> = match &line.dash {
+        Some(dash) => path
+            .data()
+            .dash(dash, FINE * scale),
+        None => Some(path.data().clone()),
+    };
+    let placed = along
+        .and_then(|along| along.stroke(&line, FINE * scale))
+        .and_then(|around| around.transform(at));
+    let rule = FillRule::Winding;
+    Ok(placed.map(|path| Shape { rule, path, rgb }))
+}
+
+/// The one colour of `paint`, shown as strongly as `shown` says on white.
+fn rgb(paint: &Paint, shown: f32) -> Result<u32> {
+    let Paint::Color(color) = paint else {
+        bail!(
+            "It has a gradient or a pattern: draw plain shapes in one colour \
+             each. What is there again and again is drawn once, as a tile."
+        );
+    };
+    let on_white = |part: u8| {
+        let paler = 255.0 - (255.0 - f32::from(part)) * shown;
+        paler.round() as u8
+    };
+    let [r, g, b] = [color.red, color.green, color.blue].map(on_white);
+    Ok(u32::from_be_bytes([0, r, g, b]))
+}
+
+impl Type {
+    /// The face for `family`, slanted or not, if it is one there is.
+    fn face(family: &FontFamily, slanted: bool) -> Option<&'static [u8]> {
+        let serif = if slanted { faces::ITALIC } else { faces::LITERATA };
+        match family {
+            FontFamily::Named(name) => match name.to_lowercase().as_str() {
+                "jetbrains mono" => Some(faces::MONO),
+                "literata" => Some(serif),
+                "inter" => Some(faces::INTER),
+                _ => None,
+            },
+            FontFamily::SansSerif => Some(faces::INTER),
+            FontFamily::Monospace => Some(faces::MONO),
+            FontFamily::Serif => Some(serif),
+            _ => None,
+        }
+    }
+}
+
+impl FontResolver for Type {
+    fn select_font(&self, font: &Font) -> Option<FontKey> {
+        let slanted = font.style() != FontStyle::Normal;
+        let face = font
+            .families()
+            .iter()
+            .find_map(|family| Type::face(family, slanted))
+            .unwrap_or(faces::INTER);
+        let n = FACES
+            .iter()
+            .position(|has| std::ptr::eq(*has, face))?;
+        Some(FontKey(n as u64))
+    }
+
+    fn select_fallback(
+        &self,
+        c: char,
+        _: &Font,
+        used: &[FontKey],
+    ) -> Option<FontKey> {
+        let has = |face: &&[u8]| {
+            FontRef::new(face).is_ok_and(|font| font.charmap().map(c).is_some())
+        };
+        FACES
+            .iter()
+            .zip((0..).map(FontKey))
+            .find(|(face, key)| !used.contains(key) && has(face))
+            .map(|(_, key)| key)
+    }
+
+    fn load(&self, key: FontKey) -> Option<FontData> {
+        let face = FACES.get(usize::try_from(key.0).ok()?)?;
+        Some(FontData::new(*face, 0))
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use stepanova_core::backdrop::Again;
+    use tiny_skia::Color;
+    use tiny_skia::Pixmap;
+    use tiny_skia::Transform;
+
+    fn svg(size: (u32, u32), inside: &str) -> String {
+        let (wide, tall) = size;
+        format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" \
+             viewBox=\"0 0 {wide} {tall}\">{inside}</svg>"
+        )
+    }
+
+    /// How red each pixel of what `inside` draws is, two pixels a point, on
+    /// white.
+    fn seen(inside: &str) -> impl Fn(u32, u32) -> [u8; 3] {
+        let drawing = plain(&svg((100, 50), inside)).unwrap();
+        let drawing = Drawing::read(drawing.svg().as_bytes()).unwrap();
+        let mut out = Pixmap::new(200, 100).unwrap();
+        out.fill(Color::WHITE);
+        let at = Transform::from_scale(2.0, 2.0);
+        drawing.paint(&mut out.as_mut(), at, Again::Never);
+        move |x, y| {
+            let at = out.pixel(x, y).unwrap();
+            [at.red(), at.green(), at.blue()]
+        }
+    }
+
+    const WHITE: [u8; 3] = [255; 3];
+
+    #[test]
+    fn shapes_land_through_their_groups_in_their_colours() {
+        let at = seen(
+            "<g transform=\"translate(10 5) scale(2)\" fill=\"#0000ff\">\
+             <rect width=\"10\" height=\"5\"/></g>\
+             <rect x=\"60\" width=\"20\" height=\"20\" opacity=\"0.5\"/>",
+        );
+        assert_eq!(
+            (at(22, 12), at(58, 28)),
+            ([0, 0, 255], [0, 0, 255])
+        );
+        assert_eq!((at(18, 12), at(62, 28)), (WHITE, WHITE));
+        assert_eq!(at(140, 20), [128; 3], "half seen through");
+    }
+
+    #[test]
+    fn a_line_is_the_shape_around_it_dashes_and_all() {
+        let at = seen(
+            "<path d=\"M0 10H100\" stroke=\"red\" stroke-width=\"4\"/>\
+             <path d=\"M5 30H100\" stroke=\"black\" stroke-width=\"4\" \
+             stroke-linecap=\"round\" stroke-dasharray=\"0 20\"/>",
+        );
+        let red = [255, 0, 0];
+        assert_eq!((at(5, 17), at(195, 22)), (red, red));
+        assert_eq!((at(5, 14), at(5, 25)), (WHITE, WHITE));
+        assert_eq!((at(10, 60), at(50, 60)), ([0; 3], [0; 3]), "dots");
+        assert_eq!(at(30, 60), WHITE, "and nothing between");
+    }
+
+    #[test]
+    fn text_is_set_in_the_type_there_is() {
+        let ink = |family: &str, text: &str| {
+            let text = format!(
+                "<text x=\"5\" y=\"30\" font-size=\"20\" \
+                 font-family=\"{family}\">{text}</text>"
+            );
+            plain(&svg((100, 50), &text)).unwrap()
+        };
+        let inter = ink("Inter", "Monday");
+        let bounds = inter.shapes[0].path.bounds();
+        assert!(
+            bounds.left() > 5.0 && bounds.width() > 40.0,
+            "{bounds:?}"
+        );
+        assert_eq!(ink("Helvetica, sans-serif", "Monday"), inter);
+        assert_eq!(
+            ink("Comic Sans", "Monday"),
+            inter,
+            "for want of it"
+        );
+        assert_ne!(ink("Georgia, serif", "Monday"), inter);
+        assert_ne!(ink("monospace", "Monday"), inter);
+        assert_eq!(
+            ink("serif", "ℝ").shapes.len(),
+            1,
+            "of another face"
+        );
+        let bold = "<text y=\"30\" font-weight=\"700\">M</text>";
+        let plainly = "<text y=\"30\">M</text>";
+        let drawn = |text| plain(&svg((100, 50), text)).unwrap();
+        assert_ne!(drawn(bold), drawn(plainly));
+    }
+
+    #[test]
+    fn a_unit_is_a_point_and_an_inch_is_seventy_two() {
+        let size = |attributes: &str| {
+            let svg = format!(
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" {attributes}/>"
+            );
+            plain(&svg).unwrap().size
+        };
+        assert_eq!(size("viewBox=\"0 0 509 679\""), (509.0, 679.0));
+        assert_eq!(
+            size("width=\"2in\" height=\"72pt\""),
+            (144.0, 72.0)
+        );
+    }
+
+    #[test]
+    fn what_is_not_plain_is_refused_and_nothing_is_looked_up() {
+        let refused = |inside: &str| {
+            plain(&svg((9, 9), inside))
+                .unwrap_err()
+                .to_string()
+        };
+        let fill = "<rect width=\"9\" height=\"9\" fill=\"url(#a)\"/>";
+        let gradient = format!(
+            "<linearGradient id=\"a\"><stop/><stop offset=\"1\" \
+             stop-color=\"red\"/></linearGradient>{fill}"
+        );
+        assert!(refused(&gradient).contains("gradient"));
+        let dash = "<path d=\"M0 1H9\" stroke=\"red\" \
+                    stroke-dasharray=\"0.01\"/>";
+        assert!(refused(dash).contains("dashes"));
+        assert!(plain("<svg").is_err() && plain("a drawing").is_err());
+        let image = "<image href=\"/etc/hosts\" width=\"9\" height=\"9\"/>";
+        let looked = plain(&svg((9, 9), image));
+        assert!(looked.is_ok_and(|drawing| drawing.shapes.is_empty()));
+    }
+}

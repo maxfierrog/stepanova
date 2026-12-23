@@ -76,9 +76,15 @@ pub(crate) struct Grid {
 impl Grid {
     /// The layout of `plot`.
     pub(crate) fn of(plot: &Plot<'_>) -> Self {
-        let (wide, tall) = plot.inner.size();
+        Self::within(plot.inner, plot.section.rows)
+    }
+
+    /// The layout of documents in `room`, in `rows` if so asked, or if it is
+    /// too small for thumbnails.
+    pub(crate) fn within(room: Area, rows: bool) -> Self {
+        let (wide, tall) = room.size();
         let deep = tall - TOP;
-        let rows = plot.section.rows || deep < THUMB.1 || wide < THUMB.0;
+        let rows = rows || deep < THUMB.1 || wide < THUMB.0;
         let (across, down, step) = match rows {
             true => (1, deep / RESULT, RESULT),
             false => (
@@ -94,7 +100,7 @@ impl Grid {
         Self {
             fits: (across.max(1) as usize, down.max(0) as usize),
             along,
-            room: plot.inner,
+            room,
             step,
             rows,
         }
@@ -148,7 +154,11 @@ pub(crate) fn view<I>(
         .enumerate()
         .filter_map(|(n, card)| Some((card, grid.place(n)?)))
         .for_each(|(card, area)| match grid.rows {
-            false => thumbnail(scene, card, area),
+            false => {
+                let id = Id::Doc(card.doc).into();
+                let under = about::credits(card.meta, PREVIEW.0);
+                thumbnail(scene, id, (card, &under), area);
+            },
             true => {
                 let id = Id::Doc(card.doc).into();
                 row(scene, id, area, card.meta, &[], card.mini.clone());
@@ -163,15 +173,19 @@ pub(crate) fn view<I>(
 
 /* Utilities for view */
 
-fn thumbnail<I>(scene: &mut Scene<I>, card: &Card<'_>, area: Area)
-where
-    I: Copy + Eq + Hash + From<Id>,
+/// Adds the thumbnail of `card` as widget `id` at the top left of `area`, with
+/// the lines `under` under its title.
+pub(crate) fn thumbnail<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    (card, under): (&Card<'_>, &[String]),
+    area: Area,
+) where
+    I: Copy + Eq + Hash,
 {
-    let Card { doc, meta, .. } = *card;
+    let meta = card.meta;
     let (x, y, _, _) = area.bounds().unwrap_or_default();
-    let under = about::credits(meta, PREVIEW.0);
-    let words = (meta.title.as_str(), &under[..]);
-    let id = Id::Doc(doc).into();
+    let words = (meta.title.as_str(), under);
     widget::thumbnail(scene, id, (x, y), card.preview.clone(), words);
     let away = match meta.home {
         Home::Wanted => Some(Icon::Sync),

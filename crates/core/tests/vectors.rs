@@ -16,6 +16,8 @@ use stepanova_core::applet::Look;
 use stepanova_core::applet::Part;
 use stepanova_core::applet::State;
 use stepanova_core::applet::Value;
+use stepanova_core::backdrop::Again;
+use stepanova_core::backdrop::Backdrop;
 use stepanova_core::codec::Ext;
 use stepanova_core::codec::Object;
 use stepanova_core::codec::REVISION;
@@ -392,6 +394,17 @@ fn samples() -> Vec<Sample> {
             own: vec![1],
         })),
     );
+    let paper = Tree {
+        kids: vec![Tree::leaf(
+            GlyphID(1),
+            Body::Backdrop(Backdrop {
+                drawing: Hash::of(b"drawing"),
+                source: Hash::of(b"source"),
+                again: Again::Below,
+            }),
+        )],
+        ..Tree::leaf(GlyphID::ROOT, Body::Canvas)
+    };
     let mut passage = quoted.clone();
     if let Body::Portal(portal) = &mut passage.kids[0].body {
         portal.origin.path = Path {
@@ -914,6 +927,7 @@ fn samples() -> Vec<Sample> {
         sample("bubble tree", &bubble),
         sample("tagged profile", &tagging),
         sample("numbered profile", &numbered),
+        sample("printed tree", &paper),
     ]
 }
 

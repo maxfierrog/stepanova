@@ -494,6 +494,24 @@ mod test {
     use crate::codec::Reader;
 
     #[test]
+    fn rectangles_meet_only_where_they_share_room() {
+        let rect = |x: i64, y: i64, side: i64| Rect {
+            max: Point::new(Sp(x + side), Sp(y + side)),
+            min: Point::new(Sp(x), Sp(y)),
+        };
+        let (one, other) = (rect(0, 0, 10), rect(6, 4, 10));
+        let shared = Rect {
+            max: Point::new(Sp(10), Sp(10)),
+            min: Point::new(Sp(6), Sp(4)),
+        };
+        assert_eq!(one.meet(other), Some(shared));
+        assert_eq!(other.meet(one), Some(shared));
+        assert_eq!(one.meet(rect(2, 3, 4)), Some(rect(2, 3, 4)));
+        assert_eq!(one.meet(rect(10, 0, 5)), None, "an edge");
+        assert_eq!(one.meet(rect(20, 20, 5)), None);
+    }
+
+    #[test]
     fn a_trace_keeps_its_corners_and_drops_what_lies_on_its_lines() {
         let at = |x: i64, y: i64| Point::new(Sp(x), Sp(y));
         let trace: Vec<Point> = (0..=100)

@@ -30,6 +30,7 @@ mod layout;
 pub mod math;
 pub mod opener;
 pub mod pair;
+mod plain;
 pub mod prices;
 #[cfg(test)]
 mod real;
@@ -39,6 +40,7 @@ mod settings;
 mod shelf;
 mod sight;
 mod spending;
+mod template;
 pub mod tls;
 mod tome;
 mod tools;
@@ -706,18 +708,12 @@ mod test {
     use std::iter;
 
     use rusqlite::Connection;
-    use tempfile::TempDir;
-    use tempfile::tempdir;
-
-    use stepanova_core::glyph::Tree;
-    use stepanova_core::version::Bump;
-    use stepanova_core::version::Semver;
-
     use stepanova_core::codec::seal;
     use stepanova_core::edit::Edit;
     use stepanova_core::geom::Sp;
     use stepanova_core::glyph::Body;
     use stepanova_core::glyph::GlyphID;
+    use stepanova_core::glyph::Tree;
     use stepanova_core::meta::Meta;
     use stepanova_core::meta::Sent;
     use stepanova_core::meta::Work;
@@ -727,8 +723,12 @@ mod test {
     use stepanova_core::session::Answer;
     use stepanova_core::session::Params;
     use stepanova_core::session::Reply;
+    use stepanova_core::version::Bump;
+    use stepanova_core::version::Semver;
     use stepanova_core::version::Stamp;
     use stepanova_core::wire::Item;
+    use tempfile::TempDir;
+    use tempfile::tempdir;
 
     use crate::agent::test::ink;
 

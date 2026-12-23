@@ -764,6 +764,15 @@ fn samples() -> Vec<Sample> {
         filter: Filter::Hidden,
         ..Section::default()
     });
+    let tagged = Shelves::Section(Section {
+        filter: Filter::Tag("Rivers".into()),
+        title: "On rivers".into(),
+        ..Section::default()
+    });
+    let tagging = Profile {
+        pages: vec![Page::Upright(tagged)],
+        ..profile.clone()
+    };
     let paged = Profile {
         pages: vec![
             Page::Each(shelves.clone(), Shelves::default()),
@@ -899,6 +908,7 @@ fn samples() -> Vec<Sample> {
         sample("entry card", &sent.card()),
         sample("doubted refs", &doubted),
         sample("bubble tree", &bubble),
+        sample("tagged profile", &tagging),
     ]
 }
 

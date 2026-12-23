@@ -57,6 +57,8 @@ use crate::library::search::Search;
 use crate::library::select;
 use crate::library::select::Batch;
 use crate::library::select::Selection;
+use crate::library::tags;
+use crate::library::tags::Tags;
 use crate::os::device::volume;
 use crate::os::input::SLIP;
 use crate::ports::Arrival;
@@ -110,6 +112,7 @@ pub(crate) enum Id {
     Search(search::Id),
     Select(select::Id),
     About(about::Id),
+    Tags(tags::Id),
     Grid(grid::Id),
     Arrange(arrange::Id),
     /// The indicator's mark for the screen with this number: search is 0,
@@ -134,6 +137,8 @@ pub(crate) struct Shelf {
     /// Whether a document is waited for, which the foot of the screen says.
     pub(crate) awaits: bool,
     about: Option<Opened>,
+    /// The card of tags for the documents selected, while it is open.
+    tags: Option<Tags>,
     undo: Option<Undo>,
     search: Search,
     screen: usize,
@@ -204,6 +209,7 @@ impl Shelf {
             awaits: false,
             search: Search::default(),
             about: None,
+            tags: None,
             undo: None,
             screen: 1,
             catalog: Catalog::new(catalog),
@@ -222,6 +228,7 @@ impl Shelf {
     /// Divides the library as `pages` say from now on.
     pub(crate) fn divide(&mut self, pages: Vec<Page>) {
         self.pages = Pages::new(pages);
+        self.screen = self.screen.min(self.pages.count());
     }
 
     /// The library's pages, to keep.
@@ -417,6 +424,13 @@ impl Shelf {
                 self.retitle(id, ports, size);
                 Outcome::Drawn(None)
             },
+            Id::Tags(id) if self.arranging.is_some() => {
+                self.arrange(arrange::Id::Tag(id), size)
+            },
+            Id::Tags(id) => {
+                self.label(id, size);
+                Outcome::Drawn(None)
+            },
             Id::Search(id) => match self.search.tap(id) {
                 Some(Chosen::Doc(doc)) => Outcome::Open(doc.into(), None),
                 Some(Chosen::Place(path)) => {
@@ -436,7 +450,7 @@ impl Shelf {
             Id::Arrange(id) => self.arrange(id, size),
             Id::Add => {
                 self.pages.add();
-                self.arranging = Some(Arranging::default());
+                self.arranging = Some(Arranging::new(self.catalog.tags()));
                 Outcome::Shelve(Some(page(size)))
             },
             Id::Grid(_) | Id::Indicator => Outcome::Drawn(None),
@@ -461,7 +475,7 @@ impl Shelf {
             },
             Id::Grid(grid::Id::Blank) if self.arrangeable() => {
                 self.forget(ports);
-                self.arranging = Some(Arranging::default());
+                self.arranging = Some(Arranging::new(self.catalog.tags()));
                 Outcome::Drawn(Some(page(size)))
             },
             Id::Screen(n) if self.movable(n) => {
@@ -502,6 +516,10 @@ impl Shelf {
         size: (i32, i32),
     ) -> Outcome {
         if self.about.is_some() {
+            return Outcome::Drawn(None);
+        }
+        if let Some(tags) = &mut self.tags {
+            tags.turn(to.x < from.x || to.y < from.y, size);
             return Outcome::Drawn(None);
         }
         if let Some(arranging) = &mut self.arranging {
@@ -646,6 +664,12 @@ impl Shelf {
                 }
             },
             select::Id::About => self.about = self.single().map(Opened::new),
+            select::Id::Tags => {
+                self.tags = self
+                    .select
+                    .as_ref()
+                    .map(|select| Tags::new(select.tags(&self.catalog), true));
+            },
             select::Id::Done => self.apply(ports),
             select::Id::Undo => self.revert(ports),
             select::Id::Count | select::Id::Bar => {},
@@ -829,6 +853,7 @@ impl Shelf {
             + From<about::Id>
             + From<search::Id>
             + From<arrange::Id>
+            + From<tags::Id>
             + From<Id>,
     {
         match self.screen {
@@ -995,7 +1020,8 @@ impl Shelf {
             + Hash
             + From<grid::Id>
             + From<select::Id>
-            + From<about::Id>,
+            + From<about::Id>
+            + From<tags::Id>,
     {
         let screen = Area::sized(0, 0, size.0, size.1);
         scene.target(grid::Id::Blank.into(), screen);
@@ -1018,6 +1044,9 @@ impl Shelf {
             about::view(scene, size, thumb, (&about, open));
         } else if let Some(selection) = &self.select {
             select::bar(scene, size, selection);
+            if let Some(tags) = &self.tags {
+                tags.view(scene, size);
+            }
         }
     }
 
@@ -1040,6 +1069,20 @@ impl Shelf {
         }
     }
 
+    /// Applies a tap on the card of tags, on a `size` screen: what it says
+    /// the documents selected are to have waits for Done with the toggles.
+    fn label(&mut self, id: tags::Id, size: (i32, i32)) {
+        let (Some(card), Some(select)) = (&mut self.tags, &mut self.select)
+        else {
+            return;
+        };
+        match card.tap(id, size) {
+            tags::Upshot::Tag(tag, on) => select.tag(tag, on),
+            tags::Upshot::Closed => self.tags = None,
+            tags::Upshot::Drawn => {},
+        }
+    }
+
     /// Ends the multiselect, doing what its toggles say; what was done can
     /// be undone, if anything was.
     fn apply(&mut self, ports: &Ports) {
@@ -1047,6 +1090,7 @@ impl Shelf {
             return;
         };
         self.about = None;
+        self.tags = None;
         let batch = selection.batch();
         if batch == Batch::default() {
             return;
@@ -1057,6 +1101,16 @@ impl Shelf {
             .change(&chosen, |meta| {
                 meta.hidden = batch.hide.unwrap_or(meta.hidden);
                 meta.locked = batch.lock.unwrap_or(meta.locked);
+                batch
+                    .tags
+                    .iter()
+                    .for_each(|(tag, on)| {
+                        let has = meta.work.tagged(tag).is_some();
+                        if has != *on {
+                            let tag = Fact::Tag(tag.clone(), *on);
+                            meta.apply(&Change::Fact(tag));
+                        }
+                    });
             });
         let deleted = match batch.delete {
             true => chosen.clone(),
@@ -1068,7 +1122,7 @@ impl Shelf {
         chosen
             .iter()
             .filter_map(|doc| Some((*doc, self.catalog.get(*doc)?)))
-            .map(|(doc, meta)| (doc, flags(meta, batch)))
+            .map(|(doc, meta)| (doc, flags(meta, &batch)))
             .filter(|(_, changes)| !changes.is_empty())
             .for_each(|(doc, changes)| ports.change(doc, changes));
         let (unloaded, says) = self.place(&chosen, batch.unload, ports);
@@ -1162,7 +1216,7 @@ impl Shelf {
                     (was, _) => ports.want(doc, was == Home::Wanted),
                 }
                 if !undo.deleted.contains(&doc) {
-                    ports.change(doc, flags(&meta, batch));
+                    ports.change(doc, flags(&meta, &batch));
                 }
                 self.file(doc, meta, None);
             });
@@ -1214,13 +1268,16 @@ impl Shelf {
     fn stock(&self, section: &Section) -> Vec<(DocID, &Meta)> {
         let all = match section.filter {
             Filter::Hidden => self.catalog.hidden(),
-            _ => self.catalog.recent(),
+            Filter::Tag(_) | Filter::Kind(_) | Filter::All => {
+                self.catalog.recent()
+            },
         };
         let mut stock: Vec<(DocID, &Meta)> = all
             .iter()
-            .filter(|(_, meta)| match section.filter {
-                Filter::Kind(kind) => kind == meta.root,
-                Filter::Hidden | Filter::All => true,
+            .filter(|(_, meta)| {
+                section
+                    .filter
+                    .shows(meta.root, meta.hidden, &meta.work)
             })
             .map(|(doc, meta)| (*doc, meta))
             .collect();
@@ -1246,7 +1303,7 @@ impl Shelf {
             .pages
             .layout(n, size)
             .into_owned();
-        match arranging.tap(id, &mut shelves) {
+        match arranging.tap(id, &mut shelves, size) {
             Upshot::Changed => {
                 self.pages.divide(n, size, shelves);
                 Outcome::Shelve(None)
@@ -1328,16 +1385,22 @@ where
 /// The changes that give an entry the flags `meta` has, of those `batch`
 /// sets: the only fields a multiselect changes, and an untouched toggle
 /// changes nothing.
-fn flags(meta: &Meta, batch: Batch) -> Vec<Change> {
+fn flags(meta: &Meta, batch: &Batch) -> Vec<Change> {
     let hidden = batch
         .hide
         .map(|_| Change::Fact(Fact::Hidden(meta.hidden)));
     let locked = batch
         .lock
         .map(|_| Change::Fact(Fact::Locked(meta.locked)));
+    let tags = batch.tags.iter().map(|(tag, _)| {
+        let has = meta.work.tagged(tag);
+        let spelled = has.unwrap_or(tag).clone();
+        Change::Fact(Fact::Tag(spelled, has.is_some()))
+    });
     hidden
         .into_iter()
         .chain(locked)
+        .chain(tags)
         .collect()
 }
 
@@ -1675,6 +1738,60 @@ mod test {
         shelf.press(DOC);
         shelf.choose(select::Id::Toggle(action), ports);
         shelf.choose(select::Id::Done, ports);
+    }
+
+    #[test]
+    fn documents_are_tagged_from_the_card_once_done_and_undo_takes_it_back() {
+        let (mut shelf, ports, tasks) = shelf();
+        let tags = |shelf: &Shelf| shelf.filed(DOC).unwrap().work.tags;
+        let tap = |shelf: &mut Shelf, id| {
+            shelf.tap(Id::Tags(id), &ports, UPRIGHT);
+        };
+        shelf.amend(
+            DOC,
+            &[Change::Fact(Fact::Tag("Lakes".into(), true))],
+        );
+        shelf.press(DOC);
+        shelf.choose(select::Id::Tags, &ports);
+        tap(&mut shelf, tags::Id::Tag(0));
+        tap(&mut shelf, tags::Id::New);
+        "seas".chars().for_each(|c| {
+            tap(&mut shelf, tags::Id::Key(Key::Char(c)));
+        });
+        tap(&mut shelf, tags::Id::Key(Key::Action));
+        tap(&mut shelf, tags::Id::Close);
+        assert!(shelf.tags.is_none());
+        assert_eq!(
+            tags(&shelf),
+            ["Lakes"],
+            "Done is yet to be tapped"
+        );
+        shelf.choose(select::Id::Done, &ports);
+        assert_eq!(tags(&shelf), ["seas"]);
+        let says = &shelf
+            .undo
+            .as_ref()
+            .unwrap()
+            .summary;
+        assert_eq!(says, "1 document tagged “seas”, untagged “Lakes”");
+        shelf.choose(select::Id::Undo, &ports);
+        assert_eq!(tags(&shelf), ["Lakes"]);
+        let sent: Vec<Vec<Change>> = tasks
+            .try_iter()
+            .filter_map(|task| match task {
+                Task::Entry { changes, .. } => Some(changes),
+                _ => None,
+            })
+            .collect();
+        let tag = |tag: &str, has| Change::Fact(Fact::Tag(tag.into(), has));
+        assert_eq!(
+            sent,
+            [
+                vec![tag("Lakes", false), tag("seas", true)],
+                vec![tag("Lakes", true), tag("seas", false)],
+            ],
+            "and the store is told of each"
+        );
     }
 
     #[test]

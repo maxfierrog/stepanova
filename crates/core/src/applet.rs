@@ -375,9 +375,16 @@ impl Control {
                 .collect(),
             None => vec![is.told()],
         };
+        let gone = |value: &Value| match value {
+            Value::Config(piece) => piece.gone(),
+            Value::Entry(..) | Value::Own(..) => false,
+        };
+        let named = says
+            .iter()
+            .find(|says| !gone(says));
         Some(Told {
             docs: is.doc().into_iter().collect(),
-            name: says.first()?.name(),
+            name: named.or(says.first())?.name(),
             says: told,
             now,
         })
@@ -450,10 +457,7 @@ impl Value {
     /// What it is of, as the device names it.
     pub fn name(&self) -> String {
         match self {
-            Value::Config(Piece::Preset(_, Some(preset))) => {
-                format!("Preset \u{201c}{}\u{201d}", preset.name)
-            },
-            Value::Config(piece) => piece.name().to_owned(),
+            Value::Config(piece) => piece.name(),
             Value::Entry(_, fact) => fact.name(),
             Value::Own(..) => String::new(),
         }
@@ -543,7 +547,10 @@ pub(crate) mod test {
     use crate::geom::Sp;
     use crate::glyph::Body;
     use crate::meta::Card;
+    use crate::meta::Root;
     use crate::meta::Work;
+    use crate::panels::standard;
+    use crate::profile::Preset;
     use crate::profile::Profile;
     use crate::profile::Size;
     use crate::richtext::Figure;
@@ -833,7 +840,7 @@ pub(crate) mod test {
             now,
         };
         let vision = "Tag \u{201c}Vision\u{201d}";
-        let answers = Piece::Answers(Size::Small).name();
+        let answers = &Piece::Answers(Size::Small).name();
         assert_eq!(
             told(&world),
             [
@@ -855,6 +862,33 @@ pub(crate) mod test {
         let own = sample();
         let own = own.controls()[2].told(&|value| since.now(value));
         assert_eq!(own, [], "its own values are not told");
+    }
+
+    #[test]
+    fn a_preset_is_told_by_its_name_whether_it_is_there_or_not() {
+        let panels = standard(Root::Epub);
+        let preset = Preset {
+            name: "Reading".into(),
+            id: 4,
+            panels,
+        };
+        let says = |preset| State {
+            says: vec![Value::Config(Piece::Preset(4, preset))],
+            label: String::new(),
+        };
+        let states = vec![says(None), says(Some(preset))];
+        let control = Control {
+            label: "Keep it".into(),
+            look: Look::Button,
+            states,
+        };
+        [0, 1].into_iter().for_each(|now| {
+            let is = &control.states[now].says[0];
+            let told = control.told(&|_| Some(is.clone()));
+            assert_eq!(told[0].name, "Preset “Reading”");
+            assert_eq!(told[0].says, ["None", "3 panels, 17 items"]);
+            assert_eq!(told[0].now, Some(now));
+        });
     }
 
     #[test]

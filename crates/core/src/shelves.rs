@@ -4,8 +4,9 @@
 //! a section, or two parts beside or above each other, each divided again
 //! or not. A page may be divided one way with the screen upright and
 //! another with it sideways. A section shows the documents of a kind, or
-//! all, in an order, as thumbnails or as rows. A part is called by its
-//! spot: 1 for the whole, and for the parts of spot n, 2n and 2n + 1.
+//! those with a tag, or all, in an order, as thumbnails or as rows. A part
+//! is called by its spot: 1 for the whole, and for the parts of spot n, 2n
+//! and 2n + 1.
 
 use crate::codec::Decode;
 use crate::codec::Encode;
@@ -16,6 +17,7 @@ use crate::codec::Writer;
 use crate::codec::record;
 use crate::codec::tagged;
 use crate::meta::Root;
+use crate::meta::Work;
 
 /* CONSTANTS */
 
@@ -23,6 +25,14 @@ use crate::meta::Root;
 pub const WHOLE: u32 = 1;
 /// The least and the most of a split its first part may take, of 1,000.
 pub const SHARES: (u16, u16) = (100, 900);
+/// The most pages the library may have, for the indicator to show them all.
+pub const PAGES: usize = 9;
+/// How wide and how tall the screen is while it is upright, in pixels.
+pub const SCREEN: (i32, i32) = (1620, 2160);
+/// The least a section may measure across and down once divided.
+pub const LEAST: (i32, i32) = (700, 730);
+/// How thick a separator is.
+pub const THICK: i32 = 2;
 /// How deep a spot may be: past what any screen has room for.
 const DEPTH: u32 = 8;
 
@@ -49,8 +59,10 @@ pub enum Shelves {
 }
 
 /// Which documents a section shows.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Filter {
+    /// Those with a tag, whatever its capitals.
+    Tag(String),
     /// Those of one kind.
     Kind(Root),
     /// Those hidden, which no other shows.
@@ -102,10 +114,36 @@ pub struct Split {
 
 /* IMPLEMENTATIONS */
 
+impl Filter {
+    /// Whether a section of it shows a document of kind `root`, `hidden` or
+    /// not, of which the library says `work`.
+    pub fn shows(&self, root: Root, hidden: bool, work: &Work) -> bool {
+        match self {
+            Filter::Tag(tag) => !hidden && work.tagged(tag).is_some(),
+            Filter::Kind(kind) => !hidden && *kind == root,
+            Filter::All => !hidden,
+            Filter::Hidden => hidden,
+        }
+    }
+
+    /// What a section of it is titled until it is given another title.
+    pub fn title(&self) -> &str {
+        match self {
+            Filter::Kind(Root::Session) => "AIS",
+            Filter::Kind(Root::Canvas) => "Notes",
+            Filter::Kind(Root::Epub) => "EPUBs",
+            Filter::Kind(Root::Pdf) => "PDFs",
+            Filter::All => "All documents",
+            Filter::Hidden => "Hidden",
+            Filter::Tag(tag) => tag,
+        }
+    }
+}
+
 impl Default for Section {
     fn default() -> Self {
         Self {
-            title: "All documents".to_owned(),
+            title: Filter::All.title().to_owned(),
             filter: Filter::All,
             order: Order::Opened,
             rows: false,
@@ -265,6 +303,53 @@ impl Shelves {
         split.share != before
     }
 
+    /// Moves its separators that leave a section less than [`LEAST`] on a
+    /// `size` screen, as little as gives all of them that, or, if there is
+    /// not so much, a like part of it. Returns whether there was.
+    pub fn fit(&mut self, size: (i32, i32)) -> bool {
+        let least = self.least();
+        self.settle(size);
+        least.0 <= size.0 && least.1 <= size.1
+    }
+
+    /// As [`Shelves::fit`], with `room` for it.
+    fn settle(&mut self, room: (i32, i32)) {
+        let Shelves::Split(split) = self else {
+            return;
+        };
+        let (a, b) = split.leasts();
+        let whole = split.along(room);
+        let share = match a + b <= whole {
+            true => i32::from(split.share)
+                .min((whole - b) * 1000 / whole.max(1))
+                .max((a * 1000 + whole - 1) / whole.max(1)),
+            false => a * 1000 / (a + b),
+        };
+        let share = u16::try_from(share).unwrap_or(500);
+        split.share = share.clamp(SHARES.0, SHARES.1);
+        let first = split.part(whole);
+        let second = whole - first - THICK;
+        let (one, two) = match split.below {
+            false => ((first, room.1), (second, room.1)),
+            true => ((room.0, first), (room.0, second)),
+        };
+        split.first.settle(one);
+        split.second.settle(two);
+    }
+
+    /// The least it may measure for each of its sections to measure what it
+    /// may.
+    fn least(&self) -> (i32, i32) {
+        let Shelves::Split(split) = self else {
+            return LEAST;
+        };
+        let (first, second) = (split.first.least(), split.second.least());
+        match split.below {
+            false => (first.0 + second.0, first.1.max(second.1)),
+            true => (first.0.max(second.0), first.1 + second.1),
+        }
+    }
+
     /// Puts the second part of the split at `spot` below the first, if it
     /// is beside it, or beside, if it is below.
     pub fn flip(&mut self, spot: u32) {
@@ -289,6 +374,31 @@ impl Shelves {
             share: share.clamp(SHARES.0, SHARES.1),
             below,
         })))
+    }
+}
+
+impl Split {
+    /// The least each of its parts may measure, the way it is divided.
+    pub fn leasts(&self) -> (i32, i32) {
+        let (first, second) = (self.first.least(), self.second.least());
+        match self.below {
+            false => (first.0, second.0),
+            true => (first.1, second.1),
+        }
+    }
+
+    /// How much of `whole`, the way it is divided, its first part takes: the
+    /// separator is after it.
+    pub fn part(&self, whole: i32) -> i32 {
+        whole * i32::from(self.share) / 1000 - THICK / 2
+    }
+
+    /// How much of `room` there is to divide, the way it is divided.
+    fn along(&self, room: (i32, i32)) -> i32 {
+        match self.below {
+            false => room.0,
+            true => room.1,
+        }
     }
 }
 
@@ -329,7 +439,12 @@ record!(Section {
     rows
 });
 
-tagged!(Filter { 0 => All, 1 => Kind(kind), 2 => Hidden });
+tagged!(Filter {
+    0 => All,
+    1 => Kind(kind),
+    2 => Hidden,
+    3 => Tag(tag),
+});
 
 tagged!(Order { 0 => Opened, 1 => Created, 2 => Title });
 
@@ -406,6 +521,45 @@ mod test {
         assert_eq!(shelves.section(3).unwrap().title, "Three");
         assert!(shelves.remove(3));
         assert_eq!(shelves, named("One"));
+    }
+
+    #[test]
+    fn a_section_shows_what_is_tagged_so_and_nothing_hidden() {
+        let work = Work {
+            tags: vec!["Machine Learning".into()],
+            ..Work::default()
+        };
+        let shows =
+            |filter: Filter, hidden| filter.shows(Root::Pdf, hidden, &work);
+        let tag = |tag: &str| Filter::Tag(tag.into());
+        assert!(shows(tag("machine learning"), false));
+        assert!(!shows(tag("machine learning"), true));
+        assert!(!shows(tag("Machine"), false), "the whole tag");
+        assert!(shows(Filter::Kind(Root::Pdf), false));
+        assert!(!shows(Filter::Kind(Root::Epub), false));
+        assert!(shows(Filter::Hidden, true) && !shows(Filter::All, true));
+        assert_eq!(tag("Rivers").title(), "Rivers");
+    }
+
+    #[test]
+    fn sections_are_given_the_room_they_need_if_there_is_so_much() {
+        let mut shelves = Shelves::default();
+        shelves.divide(WHOLE, false);
+        shelves.share(WHOLE, 200);
+        assert!(shelves.fit(SCREEN));
+        let Shelves::Split(split) = &shelves else {
+            panic!("a split");
+        };
+        assert!(split.part(SCREEN.0) >= LEAST.0 - THICK);
+        let once = shelves.clone();
+        assert!(shelves.fit(SCREEN));
+        assert_eq!(shelves, once, "it fits already");
+        shelves.divide(3, false);
+        assert!(!shelves.fit(SCREEN), "three do not fit upright");
+        assert!(
+            shelves.fit((SCREEN.1, SCREEN.0)),
+            "but do sideways"
+        );
     }
 
     #[test]

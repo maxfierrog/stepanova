@@ -69,6 +69,26 @@ impl Catalog {
         &self.recent
     }
 
+    /// The tags documents have, hidden ones too, each spelled as one of
+    /// them does: those most have first, and then in order.
+    pub(crate) fn tags(&self) -> Vec<String> {
+        let mut all: BTreeMap<String, (usize, &String)> = BTreeMap::new();
+        self.entries
+            .values()
+            .flat_map(|meta| &meta.work.tags)
+            .for_each(|tag| {
+                let (count, _) = all
+                    .entry(tag.to_lowercase())
+                    .or_insert((0, tag));
+                *count += 1;
+            });
+        let mut tags: Vec<(usize, &String)> = all.into_values().collect();
+        tags.sort_by_key(|(count, _)| Reverse(*count));
+        tags.into_iter()
+            .map(|(_, tag)| tag.clone())
+            .collect()
+    }
+
     /// Files `meta` as the entry of `doc`, replacing any before.
     pub(crate) fn put(&mut self, doc: DocID, meta: Meta) {
         self.entries.insert(doc, meta);
@@ -143,6 +163,23 @@ mod test {
     use super::*;
 
     use stepanova_core::version::Stamp;
+
+    #[test]
+    fn the_tags_most_have_come_first_whatever_their_capitals() {
+        let tagged = |n: u8, tags: &[&str]| {
+            let mut meta = Meta::new("Note".into(), Stamp(0));
+            meta.work.tags = tags
+                .iter()
+                .map(|tag| (*tag).to_owned())
+                .collect();
+            (DocID::new([n; 16]), meta)
+        };
+        let catalog = Catalog::new(vec![
+            tagged(1, &["Lakes", "Seas"]),
+            tagged(2, &["Rivers", "seas"]),
+        ]);
+        assert_eq!(catalog.tags(), ["Seas", "Lakes", "Rivers"]);
+    }
 
     #[test]
     fn the_visible_entries_stay_newest_first_and_hidden_ones_are_kept() {

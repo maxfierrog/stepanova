@@ -326,7 +326,7 @@ fn shown<I>(
         scene,
         Id::Page.into(),
         text,
-        (change.name(), &told),
+        (&change.name(), &told),
     );
     let line = Area::sized(edge - 32, y + ROW - 1, wide + 32, 2);
     widget::divider(scene, Id::Page.into(), line);
@@ -416,7 +416,7 @@ fn rows(past: &[Past]) -> Vec<Row> {
                 (None, None) => &first,
             };
             let changes = before.changes(&version.profile);
-            let names: Vec<&str> = changes
+            let names: Vec<String> = changes
                 .iter()
                 .map(Change::name)
                 .collect();

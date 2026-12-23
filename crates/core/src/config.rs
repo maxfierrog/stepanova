@@ -140,7 +140,10 @@ impl Profile {
             Part::Answers => Piece::Answers(settings.answers),
             Part::Locked => Piece::Locked(settings.locked),
             Part::Thumbs => Piece::Thumbs(settings.thumbs),
-            Part::Pages => Piece::Pages(self.pages.clone()),
+            Part::Pages => Piece::Pages(match self.pages.is_empty() {
+                true => vec![Page::default()],
+                false => self.pages.clone(),
+            }),
             Part::Clock => Piece::Clock(settings.clock),
             Part::Uses => Piece::Uses(self.uses.clone()),
             Part::Asks => Piece::Asks(settings.asks),
@@ -218,6 +221,18 @@ impl Profile {
             .collect()
     }
 
+    /// An id for a new preset: the first none has and no document still
+    /// means one gone by, if there is one left.
+    pub fn vacant(&self) -> Option<u16> {
+        (1..=u16::MAX).find(|id| {
+            self.presets
+                .iter()
+                .map(|preset| preset.id)
+                .chain(self.uses.values().copied())
+                .all(|taken| taken != *id)
+        })
+    }
+
     /// Puts `preset` in place of the one with `id`, or else where that
     /// belongs among them, in the order of their ids.
     fn seat(&mut self, id: u16, preset: Preset) {
@@ -244,12 +259,11 @@ impl Change<Piece> {
         }
     }
 
-    /// What changes, as Settings names it: a preset by its own name.
-    pub fn name(&self) -> &str {
-        match (&self.after, &self.before) {
-            (Piece::Preset(_, Some(preset)), _)
-            | (_, Piece::Preset(_, Some(preset))) => &preset.name,
-            (piece, _) => piece.name(),
+    /// What changes, as Settings names it.
+    pub fn name(&self) -> String {
+        match self.after.gone() {
+            true => self.before.name(),
+            false => self.after.name(),
         }
     }
 }
@@ -274,9 +288,17 @@ impl Piece {
         }
     }
 
-    /// What it is of, as Settings names it.
-    pub fn name(&self) -> &'static str {
-        match self {
+    /// Whether it is a preset there is not, and so not what that is called.
+    pub fn gone(&self) -> bool {
+        matches!(self, Piece::Preset(_, None))
+    }
+
+    /// What it is of, as Settings names it: a preset by its own name.
+    pub fn name(&self) -> String {
+        let name = match self {
+            Piece::Preset(_, Some(preset)) => {
+                return format!("Preset \u{201c}{}\u{201d}", preset.name);
+            },
             Piece::Layout(Root::Session, _) => "AIS panels",
             Piece::Layout(Root::Canvas, _) => "Note panels",
             Piece::Layout(Root::Epub, _) => "EPUB panels",
@@ -287,31 +309,27 @@ impl Piece {
             Piece::Asks(_) => "New questions",
             Piece::Hand(_) => "Writing hand",
             Piece::Thumbs(_) => "Thumbnails",
-            Piece::Preset(..) => "Preset",
+            Piece::Preset(_, None) => "Preset",
             Piece::Locked(_) => "Rotation",
             Piece::Zone(_) => "Time zone",
             Piece::Open(_) => "Open at",
             Piece::Clock(_) => "Clock",
             Piece::Idle(_) => "Sleep",
-        }
+        };
+        name.to_owned()
     }
 
     /// What it says, in a few words.
     pub fn told(&self) -> String {
         match self {
-            Piece::Layout(_, Some(panels)) => arranged(panels),
+            Piece::Preset(_, Some(Preset { panels, .. }))
+            | Piece::Layout(_, Some(panels)) => arranged(panels),
             Piece::Layout(_, None) => "Standard".into(),
-            Piece::Preset(_, Some(preset)) => {
-                format!("Preset · {}", arranged(&preset.panels))
-            },
             Piece::Preset(_, None) => "None".into(),
             Piece::Locked(Some(_)) => "Locked".into(),
             Piece::Locked(None) => "Automatic".into(),
             Piece::Zone(None) => "Automatic".into(),
             Piece::Zone(Some(zone)) => zone.replace('_', " "),
-            Piece::Pages(pages) if pages.is_empty() => {
-                titled(&[Page::default()])
-            },
             Piece::Pages(pages) => titled(pages),
             Piece::Asks(params) => params.label(),
             Piece::Uses(uses) => uses.len().to_string(),
@@ -510,8 +528,8 @@ mod test {
             told,
             [
                 "Library pages: All documents → All documents · Papers",
-                "Reading: None → Preset · 1 panel, 3 items",
-                "Drawing: None → Preset · 1 panel, 3 items",
+                "Preset “Reading”: None → 1 panel, 3 items",
+                "Preset “Drawing”: None → 1 panel, 3 items",
                 "PDF panels: Standard → 1 panel, 3 items",
                 "Documents with a preset: 0 → 1",
                 "Thumbnails: First page → Last screen",

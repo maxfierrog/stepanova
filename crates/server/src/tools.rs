@@ -775,7 +775,10 @@ mod test {
         );
         let (list, _) = used(&tools, "list", json!({ "text": "ann w" }));
         assert!(
-            list.ends_with(", PDF, by Ann Writer, 2012-04, Water Letters"),
+            list.ends_with(
+                ", PDF, by Ann Writer, 2012-04, Water Letters, tagged \
+                 Rivers\n\nTags in use: Rivers (1)."
+            ),
             "{list}"
         );
         let other = DocID::new([9; 16]);

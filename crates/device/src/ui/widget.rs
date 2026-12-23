@@ -6,6 +6,7 @@
 //! text only ever sits on paper.
 
 use std::hash::Hash;
+use std::ops::Range;
 
 use crate::ui::geom::Area;
 use crate::ui::icon::Icon;
@@ -98,6 +99,9 @@ const MARGIN: i32 = 50;
 
 /// The height of a choice chip.
 pub(crate) const CHIP: i32 = 64;
+
+/// How far apart choice chips are.
+pub(crate) const APART: i32 = 12;
 
 /// The height of a pill.
 pub(crate) const PILL: i32 = 72;
@@ -630,12 +634,12 @@ pub(crate) fn choices<I>(
         .iter()
         .map(|(_, label, chosen)| measure(label, kind(*chosen)) + 52)
         .collect();
-    let total = widths.iter().sum::<i32>() + 12 * (widths.len() as i32 - 1);
+    let total = widths.iter().sum::<i32>() + APART * (widths.len() as i32 - 1);
     let starts = widths
         .iter()
         .scan(end.0 - total, |x, width| {
             let start = *x;
-            *x += width + 12;
+            *x += width + APART;
             Some(start)
         });
     options
@@ -643,17 +647,52 @@ pub(crate) fn choices<I>(
         .zip(starts.zip(&widths))
         .for_each(|(&(id, label, chosen), (x, width))| {
             let area = Area::sized(x, end.1, *width, CHIP);
-            let (color, stroke) = match chosen {
-                true => (LINE_STRONG, STROKE_CHOSEN),
-                false => (LINE_DEFAULT, STROKE_DEFAULT),
-            };
-            page_fill(scene, id, area, RADIUS_M);
-            scene.push(id, area, ring(color, stroke, RADIUS_M));
-            let look =
-                Look::label(label, kind(chosen), TEXT_PRIMARY, Align::Center);
-            scene.push(id, area, look);
-            scene.target(id, area);
+            chip(scene, id, area, (label, chosen));
         });
+}
+
+/// A choice chip filling `area`, ringed and set in medium if it is chosen.
+pub(crate) fn chip<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    area: Area,
+    (label, chosen): (&str, bool),
+) where
+    I: Copy + Eq + Hash,
+{
+    let (kind, color, stroke) = match chosen {
+        true => (BODY_STRONG, LINE_STRONG, STROKE_CHOSEN),
+        false => (BODY, LINE_DEFAULT, STROKE_DEFAULT),
+    };
+    page_fill(scene, id, area, RADIUS_M);
+    scene.push(id, area, ring(color, stroke, RADIUS_M));
+    let (wide, tall) = area.size();
+    let (x, y, _, _) = area.bounds().unwrap_or_default();
+    let words = Area::sized(x + 20, y, wide - 40, tall);
+    let look = Look::label(label, kind, TEXT_PRIMARY, Align::Center);
+    scene.push(id, words, look);
+    scene.target(id, area);
+}
+
+/// What is `widths` wide in rows, each as much of it as `wide` holds with
+/// the room between chips: the numbers of each row's.
+pub(crate) fn flow(widths: &[i32], wide: i32) -> Vec<Range<usize>> {
+    let mut rows: Vec<Range<usize>> = Vec::new();
+    let mut used = 0;
+    widths
+        .iter()
+        .enumerate()
+        .for_each(|(n, width)| match rows.last_mut() {
+            Some(row) if used + APART + width <= wide => {
+                used += APART + width;
+                row.end = n + 1;
+            },
+            _ => {
+                used = *width;
+                rows.push(n..n + 1);
+            },
+        });
+    rows
 }
 
 /// Pill: an outlined button with an icon and a word, its top left at `at`.

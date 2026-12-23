@@ -11,6 +11,8 @@
 //! missing, never an error; a document kept out of the library on the
 //! device is left out of lists and searches.
 
+use std::cmp::Reverse;
+use std::collections::BTreeMap;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -23,6 +25,7 @@ use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
+use stepanova_core::meta::Card;
 use stepanova_core::meta::Root;
 use stepanova_core::meta::Work;
 use stepanova_core::path::Path;
@@ -690,6 +693,7 @@ impl Service {
                 .filter_map(|(doc, _)| Some((doc, db.card(doc).ok()??.0)))
                 .collect::<Vec<_>>()
         };
+        let tags = tally(cards.iter().map(|(_, card)| card));
         let found: Vec<(DocID, String)> = cards
             .into_iter()
             .filter(|(_, card)| !card.hidden)
@@ -721,7 +725,7 @@ impl Service {
         };
         let lines = lines.join("\n");
         Ok(format!(
-            "{total} document(s) found.\n{lines}{more}"
+            "{total} document(s) found.\n{lines}{more}{tags}"
         ))
     }
 
@@ -767,7 +771,12 @@ impl Volume {
         .map_or(String::new(), |blank| {
             format!(" (not known: {blank})")
         });
-        format!("{}{}{blank}", self.kind(), credit(&self.work))
+        let tags = match &self.work.tags[..] {
+            [] => String::new(),
+            tags => format!(", tagged {}", tags.join(", ")),
+        };
+        let credit = credit(&self.work);
+        format!("{}{credit}{tags}{blank}", self.kind())
     }
 
     /// What kind of document it is, as the library calls it.
@@ -781,6 +790,31 @@ impl Volume {
                 Root::Epub => "EPUB",
                 Root::Pdf => "PDF",
             })
+    }
+}
+
+/// Every tag of `cards`, whatever its capitals, with how many have it, those
+/// most have first: a line, after an empty one, if there are any.
+fn tally<'a>(cards: impl Iterator<Item = &'a Card>) -> String {
+    let tags = cards
+        .filter(|card| !card.hidden)
+        .flat_map(|card| &card.work.tags)
+        .fold(BTreeMap::new(), |mut all, tag| {
+            let (count, _) = all
+                .entry(tag.to_lowercase())
+                .or_insert((0, tag));
+            *count += 1;
+            all
+        });
+    let mut tags: Vec<(usize, &String)> = tags.into_values().collect();
+    tags.sort_by_key(|(count, _)| Reverse(*count));
+    let told: Vec<String> = tags
+        .iter()
+        .map(|(count, tag)| format!("{tag} ({count})"))
+        .collect();
+    match told.is_empty() {
+        false => format!("\n\nTags in use: {}.", told.join(", ")),
+        true => String::new(),
     }
 }
 

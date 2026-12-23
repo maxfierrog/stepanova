@@ -2,7 +2,8 @@
 //!
 //! Arranging a page of the library, once blank space or a section's title
 //! is held: in place of its documents, each section shows what it shows and
-//! how, a choice of each, ways to put another section beside or below it,
+//! how, a choice of each, a tag among them, from a card of all there are,
+//! ways to put another section beside or below it,
 //! and to remove it, or, if it is alone, the page; its title is typed over
 //! once tapped; and each separator has a grip at its middle, to drag it by.
 //! Every change is made at once, for the way round the screen is. Done, at
@@ -10,7 +11,9 @@
 
 use std::hash::Hash;
 use std::iter;
+use std::ops::Range;
 
+use derive_more::From;
 use stepanova_core::meta::Root;
 use stepanova_core::shelves::Filter;
 use stepanova_core::shelves::Order;
@@ -19,8 +22,9 @@ use stepanova_core::shelves::WHOLE;
 
 use crate::library::plots::Bar;
 use crate::library::plots::Plot;
-use crate::library::plots::fit;
 use crate::library::plots::plots;
+use crate::library::tags;
+use crate::library::tags::Tags;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
 use crate::ui::keyboard::Key;
@@ -60,8 +64,11 @@ const ORDERS: [(Order, &str); 3] = [
 ];
 /// How they may show.
 const FACES: [(bool, &str); 2] = [(false, "Thumbnails"), (true, "List")];
-/// How far down a section its choices start, and how far apart they are.
+/// How far down a section its choices start, and how far apart their rows
+/// are, unless that leaves no room for the buttons.
 const TOP: (i32, i32) = (170, 92);
+/// How far under the choices the buttons are.
+const UNDER: i32 = 12;
 /// How wide the names of the choices are.
 const CAPTION: i32 = 116;
 /// How far from the screen's foot Done is.
@@ -75,14 +82,19 @@ const GHOST: i32 = 14;
 
 /// The widgets of the library while it is arranged; a section and a
 /// separator go by their spots.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, From)]
 pub(crate) enum Id {
-    Filter(u32, Filter),
+    /// Shows what [`FILTERS`] has at a place.
+    Filter(u32, usize),
     Divide(u32, bool),
     Order(u32, Order),
     Rows(u32, bool),
     Remove(u32),
     Title(u32),
+    /// Opens the card of tags for it to show one of.
+    Tags(u32),
+    #[from]
+    Tag(tags::Id),
     /// Removes the page.
     Discard,
     /// Has the page follow how it is divided the other way round.
@@ -110,10 +122,13 @@ pub(crate) enum Upshot {
 /* API STRUCTURES */
 
 /// The library being arranged: the section whose title is typed, if one is,
-/// and the keyboard.
+/// the keyboard, the library's tags, and the card of them while it is open,
+/// with the section it is for.
 #[derive(Default)]
 pub(crate) struct Arranging {
+    card: Option<(u32, Tags)>,
     naming: Option<u32>,
+    tags: Vec<String>,
     typing: Typing,
 }
 
@@ -157,8 +172,21 @@ impl Stand {
 }
 
 impl Arranging {
-    /// Applies a tap on widget `id` to `shelves`.
-    pub(crate) fn tap(&mut self, id: Id, shelves: &mut Shelves) -> Upshot {
+    /// A library with `tags` about to be arranged.
+    pub(crate) fn new(tags: Vec<String>) -> Self {
+        Self {
+            tags,
+            ..Self::default()
+        }
+    }
+
+    /// Applies a tap on widget `id` to `shelves`, on a `size` screen.
+    pub(crate) fn tap(
+        &mut self,
+        id: Id,
+        shelves: &mut Shelves,
+        size: (i32, i32),
+    ) -> Upshot {
         if !matches!(id, Id::Key(_)) {
             self.rest();
         }
@@ -171,17 +199,29 @@ impl Arranging {
                 self.typing.open(false);
                 false
             },
-            Id::Filter(spot, filter) => {
+            Id::Filter(spot, n) => FILTERS
+                .into_iter()
+                .nth(n)
+                .is_some_and(|(filter, _)| show(shelves, spot, filter)),
+            Id::Tags(spot) => {
                 let section = shelves.section(spot);
-                section
-                    .filter(|section| section.filter != filter)
-                    .map(|section| {
-                        if section.title == titled(section.filter) {
-                            section.title = titled(filter).to_owned();
-                        }
-                        section.filter = filter;
-                    })
-                    .is_some()
+                self.choose(spot, section.map(|section| &section.filter));
+                false
+            },
+            Id::Tag(id) => {
+                let Some((spot, card)) = &mut self.card else {
+                    return Upshot::Drawn;
+                };
+                let (spot, upshot) = (*spot, card.tap(id, size));
+                if upshot != tags::Upshot::Drawn {
+                    self.card = None;
+                }
+                match upshot {
+                    tags::Upshot::Tag(tag, _) => {
+                        show(shelves, spot, Filter::Tag(tag))
+                    },
+                    _ => false,
+                }
             },
             Id::Order(spot, order) => {
                 let section = shelves.section(spot);
@@ -217,6 +257,10 @@ impl Arranging {
         size: (i32, i32),
     ) -> bool {
         self.rest();
+        if let Some((_, card)) = &mut self.card {
+            card.turn(to.x < from.x || to.y < from.y, size);
+            return false;
+        }
         let (_, bars) = plots(shelves, size);
         let Some(bar) = bars
             .iter()
@@ -225,7 +269,7 @@ impl Arranging {
             return false;
         };
         let moved = shelves.share(bar.spot, bar.share(to));
-        fit(shelves, size);
+        shelves.fit(size);
         moved
     }
 
@@ -238,6 +282,9 @@ impl Arranging {
         shelves: &Shelves,
         size: (i32, i32),
     ) -> Vec<Area> {
+        if self.card.is_some() {
+            return Vec::new();
+        }
         let (_, bars) = plots(shelves, size);
         let Some(bar) = bars
             .iter()
@@ -247,7 +294,7 @@ impl Arranging {
         };
         let mut moved = shelves.clone();
         moved.share(bar.spot, bar.share(to));
-        fit(&mut moved, size);
+        moved.fit(size);
         let (plots, _) = plots(&moved, size);
         plots
             .iter()
@@ -264,7 +311,7 @@ impl Arranging {
         (shelves, stand): (&Shelves, Stand),
         size: (i32, i32),
     ) where
-        I: Copy + Eq + Hash + From<Id>,
+        I: Copy + Eq + Hash + From<Id> + From<tags::Id>,
     {
         let (plots, bars) = plots(shelves, size);
         let remover = |spot| match (plots.len(), stand.goes) {
@@ -272,9 +319,10 @@ impl Arranging {
             (1, false) => None,
             _ => Some((Id::Remove(spot), "Remove")),
         };
-        plots
-            .iter()
-            .for_each(|plot| section(scene, plot, remover(plot.spot)));
+        plots.iter().for_each(|plot| {
+            let tags = !self.tags.is_empty();
+            section(scene, plot, (tags, remover(plot.spot)));
+        });
         bars.iter()
             .for_each(|bar| separator(scene, bar));
         let blank = I::from(Id::Blank);
@@ -298,6 +346,9 @@ impl Arranging {
             None => foot(scene, stand, size),
         }
         scene.hole(Area::sized(0, 0, size.0, size.1));
+        if let Some((_, card)) = &self.card {
+            card.view(scene, size);
+        }
     }
 }
 
@@ -308,6 +359,26 @@ impl Arranging {
     fn rest(&mut self) {
         self.typing.rest();
         self.naming = None;
+    }
+
+    /// Opens the card of tags for the section at `spot`, which shows
+    /// `filter`: a tag no document has any more is on it, too.
+    fn choose(&mut self, spot: u32, filter: Option<&Filter>) {
+        let shown = match filter {
+            Some(Filter::Tag(tag)) => Some(tag),
+            _ => None,
+        };
+        let on = |tag: &String| {
+            shown
+                .is_some_and(|shown| shown.to_lowercase() == tag.to_lowercase())
+        };
+        let gone = shown.filter(|_| !self.tags.iter().any(on));
+        let tags = gone
+            .into_iter()
+            .chain(&self.tags)
+            .map(|tag| (tag.clone(), on(tag)))
+            .collect();
+        self.card = Some((spot, Tags::new(tags, false)));
     }
 
     /// Applies `key` to the title being typed.
@@ -327,12 +398,19 @@ impl Arranging {
     }
 }
 
-/// What a section showing `filter` is titled until the person titles it.
-fn titled(filter: Filter) -> &'static str {
-    FILTERS
-        .iter()
-        .find(|(shown, _)| filter != Filter::All && *shown == filter)
-        .map_or("All documents", |(_, name)| name)
+/// Has the section of `shelves` at `spot` show `filter`, and be titled so,
+/// unless the person titled it. Returns whether that changed it.
+fn show(shelves: &mut Shelves, spot: u32, filter: Filter) -> bool {
+    let section = shelves.section(spot);
+    section
+        .filter(|section| section.filter != filter)
+        .map(|section| {
+            if section.title == section.filter.title() {
+                section.title = filter.title().to_owned();
+            }
+            section.filter = filter;
+        })
+        .is_some()
 }
 
 /// Done, at the foot of a `size` screen, after what `stand` says of the
@@ -373,12 +451,12 @@ where
     });
 }
 
-/// The section of `plot`, to arrange, with the button `remover`, if there is
-/// one.
+/// The section of `plot`, to arrange: with the choice of a tag, if there are
+/// any `tags`, and the button `remover`, if there is one.
 fn section<I>(
     scene: &mut Scene<I>,
     plot: &Plot<'_>,
-    remover: Option<(Id, &str)>,
+    (tags, remover): (bool, Option<(Id, &str)>),
 ) where
     I: Copy + Eq + Hash + From<Id>,
 {
@@ -389,7 +467,7 @@ fn section<I>(
         ..
     } = *plot;
     let (x, y, _, _) = inner.bounds().unwrap_or_default();
-    let (wide, _) = inner.size();
+    let (wide, tall) = inner.size();
     let id = I::from(Id::Title(spot));
     let field = Area::sized(x, y + 49, wide.min(700), 71);
     widget::boxed(scene, id, field, LINE_DEFAULT);
@@ -403,13 +481,23 @@ fn section<I>(
         TEXT_PRIMARY,
     );
     scene.target(id, field);
-    let filters = FILTERS.map(|(filter, name)| {
-        (
-            Id::Filter(spot, filter).into(),
-            name,
-            section.filter == filter,
-        )
+    let tag = match &section.filter {
+        Filter::Tag(tag) => Some(format!("Tag · {tag}")),
+        _ => None,
+    };
+    let tagged = (tags || tag.is_some()).then(|| {
+        let name = tag.as_deref().unwrap_or("Tag");
+        (Id::Tags(spot).into(), name, tag.is_some())
     });
+    let filters: Vec<(I, &str, bool)> = FILTERS
+        .iter()
+        .enumerate()
+        .map(|(n, (filter, name))| {
+            let chosen = section.filter == *filter;
+            (Id::Filter(spot, n).into(), *name, chosen)
+        })
+        .chain(tagged)
+        .collect();
     let orders = ORDERS.map(|(order, name)| {
         (
             Id::Order(spot, order).into(),
@@ -424,9 +512,22 @@ fn section<I>(
             section.rows == rows,
         )
     });
-    let y = chips(scene, (x, y + TOP.0), wide, ("Show", &filters));
-    let y = chips(scene, (x, y), wide, ("Sort by", &orders));
-    let y = chips(scene, (x, y), wide, ("As", &faces));
+    let choices = [
+        ("Show", &filters[..]),
+        ("Sort by", &orders[..]),
+        ("As", &faces[..]),
+    ];
+    let count: usize = choices
+        .iter()
+        .map(|(_, options)| rows(options, wide).1.len())
+        .sum();
+    let room = tall - TOP.0 - UNDER - widget::BUTTON;
+    let apart = TOP.1.min(room / count as i32);
+    let y = choices
+        .into_iter()
+        .fold(y + TOP.0, |y, choice| {
+            chips(scene, (x, y), (wide, apart), choice)
+        });
     let add = |below, name| {
         plot.divides(below)
             .then_some((Id::Divide(spot, below), name))
@@ -439,18 +540,36 @@ fn section<I>(
     .into_iter()
     .flatten()
     .fold(x, |x, (id, name)| {
-        let at = (x, y + 12);
+        let at = (x, y + UNDER);
         x + widget::button(scene, I::from(id), at, name) + APART
     });
 }
 
-/// Choice chips from the left, after what they choose, `name`, their row's
-/// top left at `x` and `y`, in as many rows as it takes to keep them within
-/// `wide`. Returns where the next row starts.
+/// How wide the chip of each of `options` is, and the rows it takes to keep
+/// them within `wide`, after what they choose.
+fn rows<I>(
+    options: &[(I, &str, bool)],
+    wide: i32,
+) -> (Vec<i32>, Vec<Range<usize>>) {
+    let widths: Vec<i32> = options
+        .iter()
+        .map(|(_, name, chosen)| {
+            let kind = if *chosen { BODY_STRONG } else { BODY };
+            (widget::measure(name, kind) + 52).min(wide - CAPTION)
+        })
+        .collect();
+    let rows = widget::flow(&widths, wide - CAPTION);
+    (widths, rows)
+}
+
+/// Choice chips from the left, after what they choose, `name`, their first
+/// row's top left at `x` and `y`, in as many rows, `apart` from each other,
+/// as it takes to keep them within `wide`. Returns where the next row
+/// starts.
 fn chips<I>(
     scene: &mut Scene<I>,
     (x, y): (i32, i32),
-    wide: i32,
+    (wide, apart): (i32, i32),
     (name, options): (&str, &[(I, &str, bool)]),
 ) -> i32
 where
@@ -459,25 +578,16 @@ where
     let id = I::from(Id::Blank);
     let at = Area::sized(x, y + 17, CAPTION, 31);
     widget::text(scene, id, at, name, SMALL, TEXT_SECONDARY);
-    let width = |(_, name, chosen): &(I, &str, bool)| {
-        let kind = if *chosen { BODY_STRONG } else { BODY };
-        widget::measure(name, kind) + 64
-    };
-    let mut used = options.first().map_or(0, width);
-    options
-        .chunk_by(|_, next| {
-            used += width(next);
-            let fits = CAPTION + used - 12 <= wide;
-            if !fits {
-                used = width(next);
-            }
-            fits
-        })
-        .fold(y, |y, row| {
-            let end = x + CAPTION + row.iter().map(width).sum::<i32>() - 12;
-            widget::choices(scene, (end, y), row);
-            y + TOP.1
-        })
+    let (widths, rows) = rows(options, wide);
+    rows.into_iter().fold(y, |y, row| {
+        row.fold(x + CAPTION, |x, n| {
+            let (id, name, chosen) = options[n];
+            let chip = Area::sized(x, y, widths[n], widget::CHIP);
+            widget::chip(scene, id, chip, (name, chosen));
+            x + widths[n] + widget::APART
+        });
+        y + apart
+    })
 }
 
 /// Whether spot `at` is `spot`, or part of what it was divided into.
@@ -506,16 +616,11 @@ mod test {
     fn a_library_is_arranged_by_taps_and_a_drag() {
         let mut shelves = Shelves::default();
         let mut arranging = Arranging::default();
-        let mut tap = |id, shelves: &mut Shelves| arranging.tap(id, shelves);
+        let mut tap =
+            |id, shelves: &mut Shelves| arranging.tap(id, shelves, SIZE);
         let changed = Upshot::Changed;
         assert_eq!(tap(Id::Divide(1, true), &mut shelves), changed);
-        assert_eq!(
-            tap(
-                Id::Filter(3, Filter::Kind(Root::Pdf)),
-                &mut shelves
-            ),
-            changed
-        );
+        assert_eq!(tap(Id::Filter(3, 2), &mut shelves), changed);
         assert_eq!(
             shelves.section(3).unwrap().title,
             "PDFs",
@@ -528,16 +633,13 @@ mod test {
         );
         assert_eq!(tap(Id::Title(3), &mut shelves), Upshot::Drawn);
         tap(Id::Key(Key::Char('!')), &mut shelves);
-        tap(Id::Filter(3, Filter::All), &mut shelves);
-        tap(
-            Id::Filter(3, Filter::Kind(Root::Pdf)),
-            &mut shelves,
-        );
+        tap(Id::Filter(3, 0), &mut shelves);
+        tap(Id::Filter(3, 2), &mut shelves);
         let section = shelves.section(3).unwrap();
         assert_eq!(section.title, "PDFs!", "the person's own stays");
         assert_eq!(
-            (section.filter, section.rows),
-            (Filter::Kind(Root::Pdf), true)
+            (&section.filter, section.rows),
+            (&Filter::Kind(Root::Pdf), true)
         );
         let (from, to) = (Point::new(800, 1080), Point::new(800, 1400));
         let ghosts = arranging.landing((from, to), &shelves, SIZE);
@@ -562,8 +664,46 @@ mod test {
             "gone"
         );
         assert_eq!(
-            arranging.tap(Id::Done, &mut shelves),
+            arranging.tap(Id::Done, &mut shelves, SIZE),
             Upshot::Done
+        );
+    }
+
+    #[test]
+    fn a_section_shows_the_tag_chosen_from_the_card() {
+        let mut shelves = Shelves::default();
+        let mut arranging =
+            Arranging::new(vec!["Rivers".into(), "Lakes".into()]);
+        let mut tap = |id, shelves: &mut Shelves| {
+            arranging.tap(id, shelves, SIZE);
+            let section = shelves.section(WHOLE).unwrap();
+            (section.filter.clone(), section.title.clone())
+        };
+        tap(Id::Tags(WHOLE), &mut shelves);
+        let is = tap(Id::Tag(tags::Id::Outside), &mut shelves);
+        assert_eq!(is.0, Filter::All, "closed, and as it was");
+        let tag = Id::Tag(tags::Id::Tag(1));
+        assert_eq!(tap(tag, &mut shelves).0, Filter::All, "no card");
+        tap(Id::Tags(WHOLE), &mut shelves);
+        let is = tap(tag, &mut shelves);
+        assert_eq!(is, (Filter::Tag("Lakes".into()), "Lakes".into()));
+        tap(Id::Tags(WHOLE), &mut shelves);
+        let first = tap(Id::Tag(tags::Id::Tag(0)), &mut shelves);
+        assert_eq!(first, is, "the one it shows is first, and stays");
+        assert_eq!(
+            tap(Id::Filter(WHOLE, 0), &mut shelves).1,
+            "All documents"
+        );
+        shelves
+            .section(WHOLE)
+            .unwrap()
+            .filter = Filter::Tag("Seas".into());
+        tap(Id::Tags(WHOLE), &mut shelves);
+        let kept = tap(Id::Tag(tags::Id::Tag(0)), &mut shelves);
+        assert_eq!(
+            kept.0,
+            Filter::Tag("Seas".into()),
+            "though none has it"
         );
     }
 
@@ -617,9 +757,11 @@ mod test {
         assert!(shown(&shelves, Id::Divide(2, true)));
         FILTERS
             .iter()
-            .for_each(|(filter, name)| {
-                assert!(shown(&shelves, Id::Filter(3, *filter)), "{name}");
+            .enumerate()
+            .for_each(|(n, (_, name))| {
+                assert!(shown(&shelves, Id::Filter(3, n)), "{name}");
             });
+        assert!(!shown(&shelves, Id::Tags(3)), "no tags yet");
     }
 
     #[test]
@@ -629,6 +771,8 @@ mod test {
         shelves.share(1, 433);
         shelves.divide(2, true);
         shelves.share(2, 338);
+        let long = "Everything there is to know of rivers and lakes";
+        shelves.section(4).unwrap().filter = Filter::Tag(long.into());
         let mut scene: Scene<Id> = Scene::new();
         Arranging::default().view(
             &mut scene,
@@ -640,10 +784,9 @@ mod test {
             .iter()
             .find(|plot| plot.spot == 4)
             .unwrap();
-        let ids: Vec<Id> = FILTERS
-            .iter()
-            .map(|(filter, _)| Id::Filter(4, *filter))
-            .chain([Id::Rows(4, true), Id::Remove(4)])
+        let ids: Vec<Id> = (0..FILTERS.len())
+            .map(|n| Id::Filter(4, n))
+            .chain([Id::Tags(4), Id::Rows(4, true), Id::Remove(4)])
             .collect();
         ids.iter()
             .for_each(|id| assert!(scene.find(*id).is_some(), "{id:?}"));

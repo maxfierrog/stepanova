@@ -1,0 +1,593 @@
+//! # Layout Module
+//!
+//! How the library is divided and how panels are arranged, in the words the
+//! agent reads and writes them in: JSON in which a page is a section, or
+//! columns or rows of others, and a panel is an edge with the names of its
+//! items. It is told in the words it takes, so that what the agent does not
+//! mean to change it gives back as it was. What the tablet could not show is
+//! refused, and told why.
+
+use anyhow::Context;
+use anyhow::Result;
+use anyhow::bail;
+use serde_json::Value;
+use serde_json::json;
+use stepanova_core::config::Part;
+use stepanova_core::config::Piece;
+use stepanova_core::meta::Root;
+use stepanova_core::panels::EDGES;
+use stepanova_core::panels::ITEMS;
+use stepanova_core::panels::Listed;
+use stepanova_core::panels::check;
+use stepanova_core::panels::standard;
+use stepanova_core::profile::Docked;
+use stepanova_core::profile::Preset;
+use stepanova_core::profile::Profile;
+use stepanova_core::shelves::Filter;
+use stepanova_core::shelves::Order;
+use stepanova_core::shelves::PAGES;
+use stepanova_core::shelves::Page;
+use stepanova_core::shelves::SCREEN;
+use stepanova_core::shelves::SHARES;
+use stepanova_core::shelves::Section;
+use stepanova_core::shelves::Shelves;
+use stepanova_core::shelves::Split;
+
+use crate::shelf::clipped;
+use crate::tools::said;
+
+/* CONSTANTS */
+
+/// The most characters of a title or a name.
+const NAME: usize = 60;
+/// What a panel item is called without which a session cannot be asked
+/// anything.
+const SEND: &str = "Send";
+
+/// The kinds of document, by what the agent calls those of each.
+const KINDS: [(&str, Root); 4] = [
+    ("notes", Root::Canvas),
+    ("ais", Root::Session),
+    ("epubs", Root::Epub),
+    ("pdfs", Root::Pdf),
+];
+/// What a section's documents may be ordered by.
+const ORDERS: [(&str, Order); 3] = [
+    ("created", Order::Created),
+    ("opened", Order::Opened),
+    ("title", Order::Title),
+];
+/// The ways a part is divided, and whether that puts one below the other.
+const WAYS: [(&str, bool); 2] = [("columns", false), ("rows", true)];
+
+/* IMPLEMENTATIONS */
+
+/// Has `profile` say what `args` ask of the library's pages, of the panels
+/// of a kind of document, or of a preset: the part that is of, or none if
+/// they ask nothing of these.
+pub(crate) fn set(profile: &mut Profile, args: &Value) -> Result<Option<Part>> {
+    let piece = if let Some(pages) = args.get("pages") {
+        Piece::Pages(divided(pages)?)
+    } else if let Some(name) = said(args, "preset") {
+        preset(profile, name, &args["panels"])?
+    } else if let Some(kind) = said(args, "panels_of") {
+        let (_, root) = KINDS
+            .into_iter()
+            .find(|(name, _)| *name == kind)
+            .with_context(|| {
+                format!("panels_of is not {kind:?}: {}", kinds())
+            })?;
+        let Piece::Layout(_, before) = profile.piece(Part::Layout(root)) else {
+            return Ok(None);
+        };
+        let before = before.unwrap_or_default();
+        let panels = arranged(&args["panels"], Some(root), &before)?;
+        Piece::Layout(root, panels)
+    } else {
+        return Ok(None);
+    };
+    let part = piece.part();
+    profile.put(piece);
+    Ok(Some(part))
+}
+
+/// How `profile` has the library divided and panels arranged, and what a
+/// panel may have.
+pub(crate) fn told(profile: &Profile) -> String {
+    let Piece::Pages(pages) = profile.piece(Part::Pages) else {
+        return String::new();
+    };
+    let pages: Vec<Value> = pages.iter().map(paged).collect();
+    let panels: String = KINDS
+        .into_iter()
+        .map(
+            |(name, root)| match profile.piece(Part::Layout(root)) {
+                Piece::Layout(_, Some(panels)) => {
+                    format!("- {name}: {}\n", docked(&panels))
+                },
+                _ => format!(
+                    "- {name}, standard: {}\n",
+                    docked(&standard(root))
+                ),
+            },
+        )
+        .collect();
+    let presets: String = profile
+        .presets
+        .iter()
+        .map(|preset| {
+            format!(
+                "- {:?}: {}\n",
+                preset.name,
+                docked(&preset.panels)
+            )
+        })
+        .collect();
+    let presets = match presets.is_empty() {
+        true => "none\n".into(),
+        false => format!("\n{presets}"),
+    };
+    let items: Vec<String> = ITEMS.iter().map(suited).collect();
+    format!(
+        "The pages of the library: {}\n\nThe panels of each kind of \
+         document:\n{panels}\nPresets, arrangements the user can choose for \
+         a document: {presets}\nWhat a panel may have: {}.",
+        json!(pages),
+        items.join(", ")
+    )
+}
+
+/* Utilities for pages */
+
+/// The pages `given` lists.
+fn divided(given: &Value) -> Result<Vec<Page>> {
+    let pages = given
+        .as_array()
+        .filter(|pages| (1..=PAGES).contains(&pages.len()))
+        .with_context(|| {
+            format!("pages lists all the library is to have, 1 to {PAGES}.")
+        })?;
+    pages
+        .iter()
+        .enumerate()
+        .map(|(n, page)| {
+            page_of(page).with_context(|| format!("Page {}", n + 1))
+        })
+        .collect()
+}
+
+/// The page `given` describes: divided one way for both ways the screen can
+/// be held, or for each its own.
+fn page_of(given: &Value) -> Result<Page> {
+    let wide = (SCREEN.1, SCREEN.0);
+    let way = |name: &str, size| {
+        given
+            .get(name)
+            .map(|part| roomy(part, size))
+            .transpose()
+    };
+    let (upright, sideways) = (way("upright", SCREEN)?, way("sideways", wide)?);
+    Ok(match (upright, sideways) {
+        (Some(upright), Some(sideways)) => Page::Each(upright, sideways),
+        (Some(upright), None) => Page::Upright(upright),
+        (None, Some(sideways)) => Page::Sideways(sideways),
+        (None, None) => Page::Upright(roomy(given, SCREEN)?),
+    })
+}
+
+/// The part `given` describes, each of its sections with the room it needs
+/// on a `size` screen.
+fn roomy(given: &Value, size: (i32, i32)) -> Result<Shelves> {
+    let mut shelves = part(given)?;
+    if !shelves.fit(size) {
+        bail!(
+            "has more sections than there is room for: with the screen \
+             upright, two side by side and two below each other; sideways, \
+             three side by side and two below each other."
+        );
+    }
+    Ok(shelves)
+}
+
+fn part(given: &Value) -> Result<Shelves> {
+    let way = WAYS
+        .into_iter()
+        .find_map(|(name, below)| Some((given.get(name)?, below)));
+    let Some((parts, below)) = way else {
+        return Ok(Shelves::Section(section(given)?));
+    };
+    let parts = parts
+        .as_array()
+        .context("columns and rows list the parts, two at least.")?
+        .iter()
+        .map(part)
+        .collect::<Result<Vec<Shelves>>>()?;
+    let share = given["share"].as_f64();
+    split(parts, below, share)
+        .context("columns and rows list two parts at least.")
+}
+
+/// `parts` beside each other, or `below` each other: the first has `share`
+/// of the room, in hundredths, or else as much as each of the others.
+fn split(
+    parts: Vec<Shelves>,
+    below: bool,
+    share: Option<f64>,
+) -> Option<Shelves> {
+    let count = parts.len();
+    let mut parts = parts.into_iter().rev().enumerate();
+    let (_, last) = parts
+        .next()
+        .filter(|_| count > 1)?;
+    let whole = parts.fold(last, |second, (n, first)| {
+        let even = 1000 / (n as u16 + 1);
+        let asked = share
+            .filter(|_| n + 1 == count)
+            .map(|share| (share * 10.0).round() as u16);
+        let share = asked.unwrap_or(even);
+        Shelves::Split(Box::new(Split {
+            share: share.clamp(SHARES.0, SHARES.1),
+            second,
+            first,
+            below,
+        }))
+    });
+    Some(whole)
+}
+
+fn section(given: &Value) -> Result<Section> {
+    let filter = match (said(given, "tag"), said(given, "show")) {
+        (Some(tag), None) => Filter::Tag(clipped(tag, NAME)),
+        (None, Some("all")) => Filter::All,
+        (None, Some("hidden")) => Filter::Hidden,
+        (None, Some(kind)) => KINDS
+            .into_iter()
+            .find(|(name, _)| *name == kind)
+            .map(|(_, root)| Filter::Kind(root))
+            .with_context(|| {
+                format!(
+                    "shows {kind:?}, not all, hidden, or one of {}",
+                    kinds()
+                )
+            })?,
+        _ => bail!(
+            "is neither columns, nor rows, nor a section, which shows \
+             documents with one tag or, with show, of one kind: {}",
+            clipped(&given.to_string(), 2 * NAME)
+        ),
+    };
+    let sort = said(given, "sort").unwrap_or("opened");
+    let (_, order) = ORDERS
+        .into_iter()
+        .find(|(name, _)| *name == sort)
+        .with_context(|| {
+            format!("sorts by opened, created or title, not {sort:?}.")
+        })?;
+    let title = said(given, "title").unwrap_or(filter.title());
+    Ok(Section {
+        title: clipped(title, NAME),
+        rows: given["list"] == true,
+        filter,
+        order,
+    })
+}
+
+/// `page`, as the agent writes one.
+fn paged(page: &Page) -> Value {
+    match page {
+        Page::Each(upright, sideways) => {
+            json!({ "upright": told_of(upright), "sideways": told_of(sideways) })
+        },
+        Page::Sideways(shelves) => json!({ "sideways": told_of(shelves) }),
+        Page::Upright(shelves) => told_of(shelves),
+    }
+}
+
+/// `shelves`, as the agent writes them.
+fn told_of(shelves: &Shelves) -> Value {
+    match shelves {
+        Shelves::Split(split) => {
+            let (way, _) = WAYS[usize::from(split.below)];
+            json!({
+                way: [told_of(&split.first), told_of(&split.second)],
+                "share": f64::from(split.share) / 10.0,
+            })
+        },
+        Shelves::Section(section) => {
+            let sort = ORDERS
+                .into_iter()
+                .find(|(_, order)| *order == section.order)
+                .map(|(name, _)| name);
+            let (shows, what) = match &section.filter {
+                Filter::Tag(tag) => ("tag", &**tag),
+                Filter::Hidden => ("show", "hidden"),
+                Filter::All => ("show", "all"),
+                Filter::Kind(root) => ("show", kind(*root)),
+            };
+            json!({
+                shows: what,
+                "title": section.title,
+                "list": section.rows,
+                "sort": sort,
+            })
+        },
+    }
+}
+
+/* Utilities for panels */
+
+/// The preset of `profile` called `name` with the panels `given`, a new one
+/// if none is called so, or without it, if they are "none".
+fn preset(profile: &Profile, name: &str, given: &Value) -> Result<Piece> {
+    let known = profile
+        .presets
+        .iter()
+        .find(|preset| preset.name.to_lowercase() == name.to_lowercase());
+    if *given == "none" {
+        let id = known.map(|preset| preset.id);
+        let id = id.with_context(|| format!("There is no preset {name:?}."))?;
+        return Ok(Piece::Preset(id, None));
+    }
+    let before = known.map_or(&[][..], |preset| &preset.panels);
+    let panels = arranged(given, None, before)?
+        .context("A preset has panels of its own, or \"none\" to remove it.")?;
+    let id = known
+        .map(|preset| preset.id)
+        .or_else(|| profile.vacant())
+        .context("There are as many presets as there may be.")?;
+    let name = known.map_or(clipped(name, NAME), |preset| preset.name.clone());
+    Ok(Piece::Preset(
+        id,
+        Some(Preset { panels, name, id }),
+    ))
+}
+
+/// The panels `given`, for documents of kind `root`, or of any, each as far
+/// along its edge as the one `before` there; none if they are "standard".
+fn arranged(
+    given: &Value,
+    root: Option<Root>,
+    before: &[Docked],
+) -> Result<Option<Vec<Docked>>> {
+    if *given == "standard" {
+        return Ok(None);
+    }
+    let panels = given
+        .as_array()
+        .context("panels lists each with its edge and items.")?
+        .iter()
+        .map(|given| panel(given, before))
+        .collect::<Result<Vec<Docked>>>()?;
+    check(&panels, root)
+        .map_err(|flaw| anyhow::anyhow!("The panels: {flaw}."))?;
+    let sends = panels
+        .iter()
+        .flat_map(|panel| &panel.items)
+        .any(|code| Listed::of(*code).is_some_and(|item| item.name == SEND));
+    if root == Some(Root::Session) && !sends {
+        bail!("Without Send, no question could be asked.");
+    }
+    Ok(Some(panels))
+}
+
+/// The panel `given`, as far along its edge as the one `before` there.
+fn panel(given: &Value, before: &[Docked]) -> Result<Docked> {
+    let edge = EDGES
+        .iter()
+        .position(|edge| given["edge"] == *edge)
+        .context("A panel's edge is left, right or top.")?;
+    let items = given["items"]
+        .as_array()
+        .context("A panel lists its items by their names.")?
+        .iter()
+        .map(|item| {
+            let name = item.as_str().unwrap_or_default();
+            let at = ITEMS
+                .iter()
+                .position(|item| {
+                    item.name
+                        .eq_ignore_ascii_case(name)
+                })
+                .with_context(|| format!("No panel item is called {item}."))?;
+            Ok(u16::try_from(at + 1)?)
+        })
+        .collect::<Result<Vec<u16>>>()?;
+    let edge = u8::try_from(edge)?;
+    let place = before
+        .iter()
+        .find(|panel| panel.edge == edge)
+        .and_then(|panel| panel.place);
+    Ok(Docked { items, place, edge })
+}
+
+/// `panels`, as the agent writes them.
+fn docked(panels: &[Docked]) -> Value {
+    let named = |panel: &Docked| {
+        let items: Vec<&str> = panel
+            .items
+            .iter()
+            .filter_map(|code| Some(Listed::of(*code)?.name))
+            .collect();
+        let edge = EDGES.get(usize::from(panel.edge));
+        json!({ "edge": edge, "items": items })
+    };
+    panels.iter().map(named).collect()
+}
+
+/// `item`, with the kinds of document that can use it, unless all can.
+fn suited(item: &Listed) -> String {
+    let kinds: Vec<&str> = item
+        .kinds
+        .iter()
+        .copied()
+        .map(kind)
+        .collect();
+    match kinds.len() == KINDS.len() {
+        true => item.name.into(),
+        false => format!("{} ({})", item.name, kinds.join(", ")),
+    }
+}
+
+/// What the agent calls the documents of kind `root`.
+fn kind(root: Root) -> &'static str {
+    KINDS
+        .into_iter()
+        .find(|(_, kind)| *kind == root)
+        .map_or("all", |(name, _)| name)
+}
+
+/// What the agent calls each kind of document.
+fn kinds() -> String {
+    KINDS
+        .map(|(name, _)| name)
+        .join(", ")
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    /// `profile` once it says `args`, or why it does not.
+    fn so(profile: &Profile, args: &Value) -> Result<Profile, String> {
+        let mut profile = profile.clone();
+        set(&mut profile, args)
+            .map(|part| {
+                assert!(part.is_some());
+                profile
+            })
+            .map_err(|error| format!("{error:#}"))
+    }
+
+    #[test]
+    fn a_library_is_divided_as_written_and_told_the_same_way() {
+        let tagged = json!({
+            "tag": "Rivers", "title": "On rivers",
+            "sort": "title", "list": true,
+        });
+        let all = json!({
+            "show": "all", "title": "All documents",
+            "sort": "opened", "list": false,
+        });
+        let pages = json!([
+            { "rows": [tagged, all], "share": 40.5 },
+            {
+                "upright": all,
+                "sideways": { "columns": [tagged, all], "share": 33.3 },
+            },
+        ]);
+        let args = json!({ "pages": pages });
+        let profile = so(&Profile::default(), &args).unwrap();
+        let written: Vec<Value> = profile
+            .pages
+            .iter()
+            .map(paged)
+            .collect();
+        assert_eq!(json!(written), pages);
+        assert!(told(&profile).contains(&pages.to_string()));
+        let short = json!({ "pages": [{ "tag": "Rivers" }] });
+        let profile = so(&profile, &short).unwrap();
+        let [Page::Upright(Shelves::Section(section))] = &profile.pages[..]
+        else {
+            panic!("one section");
+        };
+        assert_eq!(section.title, "Rivers", "by its tag");
+        assert_eq!(section.order, Order::Opened);
+    }
+
+    #[test]
+    fn three_parts_share_alike_and_only_what_fits_is_taken() {
+        let notes = json!({ "show": "notes" });
+        let three = json!({ "columns": [notes, notes, notes] });
+        let sideways = json!({ "pages": [{ "sideways": three }] });
+        let profile = so(&Profile::default(), &sideways).unwrap();
+        let Page::Sideways(Shelves::Split(split)) = &profile.pages[0] else {
+            panic!("columns");
+        };
+        assert_eq!(split.share, 333);
+        let refused = |pages: Value| {
+            let args = json!({ "pages": pages });
+            so(&Profile::default(), &args).unwrap_err()
+        };
+        let why = refused(json!([{ "show": "all" }, three]));
+        assert!(
+            why.starts_with("Page 2: has more sections"),
+            "{why}"
+        );
+        refused(json!([]));
+        refused(json!([{ "columns": [notes] }]));
+        refused(json!([{ "show": "papers" }]));
+        refused(json!([{ "title": "What?" }]));
+        refused(json!([{ "show": "all", "tag": "Rivers" }]));
+        refused(json!([{ "show": "all", "sort": "size" }]));
+        refused(json!(vec![notes; PAGES + 1]));
+    }
+
+    #[test]
+    fn panels_are_arranged_by_the_names_of_their_items() {
+        let start = Profile::default();
+        let panels = json!([
+            { "edge": "left", "items": ["Pen", "Separator", "Eraser"] },
+            { "edge": "right", "items": ["previous", "Page", "next"] },
+        ]);
+        let args = json!({ "panels_of": "pdfs", "panels": panels });
+        let profile = so(&start, &args).unwrap();
+        assert_eq!(profile.layouts[0].panels[0].items, [1, 14, 3]);
+        let names = json!({ "edge": "right", "items": [
+            "Previous", "Page", "Next",
+        ] });
+        assert!(told(&profile).contains(&names.to_string()));
+        let mut moved = profile.clone();
+        moved.layouts[0].panels[1].place = Some(200);
+        let again = so(&moved, &args).unwrap();
+        assert_eq!(
+            again, moved,
+            "a panel stays where it was moved to"
+        );
+        let back = json!({ "panels_of": "pdfs", "panels": "standard" });
+        assert_eq!(so(&profile, &back).unwrap(), start);
+        let refused = |kind: &str, panels: &Value| {
+            let args = json!({ "panels_of": kind, "panels": panels });
+            so(&start, &args).unwrap_err()
+        };
+        let why = refused("ais", &panels);
+        assert!(why.contains("Send"), "{why}");
+        let why = refused("epubs", &panels);
+        assert!(why.contains("cannot use Pen"), "{why}");
+        refused("books", &panels);
+        let wrong = json!([{ "edge": "foot", "items": ["Pen"] }]);
+        refused("pdfs", &wrong);
+        let wrong = json!([{ "edge": "left", "items": ["Hammer"] }]);
+        refused("pdfs", &wrong);
+    }
+
+    #[test]
+    fn a_preset_is_made_changed_and_removed_by_its_name() {
+        let given = |items: &[&str]| {
+            json!({
+                "panels": [{ "edge": "left", "items": items }],
+                "preset": "Reading",
+            })
+        };
+        let gone = json!({ "preset": "reading", "panels": "none" });
+        let start = Profile::default();
+        assert!(so(&start, &gone).is_err(), "there is none");
+        let made = so(&start, &given(&["Pen"])).unwrap();
+        let other = so(&made, &given(&["Undo"])).unwrap();
+        assert_eq!(other.presets.len(), 1, "the same one");
+        assert_eq!(other.presets[0].panels[0].items, [8]);
+        assert!(told(&other).contains("- \"Reading\": [{"));
+        assert_eq!(so(&other, &gone).unwrap(), start);
+    }
+
+    #[test]
+    fn what_is_told_of_the_standard_panels_is_taken_back() {
+        KINDS
+            .into_iter()
+            .for_each(|(name, root)| {
+                let panels = docked(&standard(root));
+                let args = json!({ "panels_of": name, "panels": panels });
+                let profile = so(&Profile::default(), &args).unwrap();
+                assert_eq!(profile.layouts[0].panels, standard(root));
+            });
+    }
+}

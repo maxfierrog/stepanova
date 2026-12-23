@@ -10,6 +10,7 @@
 //! store has measured it.
 
 use stepanova_core::VERSION;
+use stepanova_core::config::Piece;
 use stepanova_core::hash::DocID;
 use stepanova_core::meta::Home;
 use stepanova_core::meta::Root;
@@ -17,7 +18,6 @@ use stepanova_core::profile::Clock;
 use stepanova_core::profile::Docked;
 use stepanova_core::profile::Hand;
 use stepanova_core::profile::Lamp;
-use stepanova_core::profile::Layout;
 use stepanova_core::profile::Open;
 use stepanova_core::profile::Preset;
 use stepanova_core::profile::Profile;
@@ -27,7 +27,6 @@ use stepanova_core::session::Effort;
 use stepanova_core::session::Tier;
 use stepanova_core::wire::AgentState;
 
-use std::collections::BTreeMap;
 use std::hash::Hash;
 use std::net::Ipv4Addr;
 use std::time::Duration;
@@ -316,46 +315,42 @@ impl Settings {
                 .map(Panel::docked)
                 .collect::<Vec<Docked>>()
         };
-        let Profile {
-            presets,
-            layouts,
-            uses,
-            ..
-        } = &mut self.profile;
-        let mut preset = presets
-            .iter_mut()
-            .find(|preset| Some(preset.id) == worn);
-        match (change, &mut preset) {
-            (Rearrangement::Wear(worn), _) => worn,
+        let profile = &mut self.profile;
+        let preset = profile
+            .presets
+            .iter()
+            .find(|preset| Some(preset.id) == worn)
+            .cloned();
+        let piece = match (change, preset) {
+            (Rearrangement::Wear(worn), _) => return worn,
             (Rearrangement::New(panels), _) => {
-                let panels = docked(panels);
-                made(presets, uses, panels)
+                return made(profile, docked(panels));
             },
-            (Rearrangement::Keep(panels), Some(preset)) => {
-                preset.panels = docked(panels);
-                worn
-            },
+            (Rearrangement::Name(_), None) => return None,
             (Rearrangement::Keep(panels), None) => {
-                layouts.retain(|layout| layout.root != root);
+                Piece::Layout(root, Some(docked(panels)))
+            },
+            (Rearrangement::Drop, None) => Piece::Layout(root, None),
+            (Rearrangement::Keep(panels), Some(preset)) => {
                 let panels = docked(panels);
-                layouts.push(Layout { panels, root });
-                None
+                Piece::Preset(preset.id, Some(Preset { panels, ..preset }))
             },
             (Rearrangement::Name(name), Some(preset)) => {
-                preset.name = name;
-                worn
+                Piece::Preset(preset.id, Some(Preset { name, ..preset }))
             },
-            (Rearrangement::Drop, None) => {
-                layouts.retain(|layout| layout.root != root);
-                None
+            (Rearrangement::Drop, Some(preset)) => {
+                profile
+                    .uses
+                    .retain(|_, used| *used != preset.id);
+                Piece::Preset(preset.id, None)
             },
-            (Rearrangement::Drop, Some(_)) => {
-                presets.retain(|preset| Some(preset.id) != worn);
-                uses.retain(|_, used| Some(*used) != worn);
-                None
-            },
-            (Rearrangement::Name(_), None) => None,
-        }
+        };
+        let wears = match &piece {
+            Piece::Preset(id, Some(_)) => Some(*id),
+            _ => None,
+        };
+        profile.put(piece);
+        wears
     }
 
     /// The panels of a document of kind `root` that wears `worn`: its
@@ -976,29 +971,20 @@ where
     y + 50
 }
 
-/// Adds a preset of `panels` to `presets`, under the first id no other has
-/// and none of `uses` still means one gone by, and the first name "Preset N"
-/// no other has; its id, if there is one left.
-fn made(
-    presets: &mut Vec<Preset>,
-    uses: &BTreeMap<DocID, u16>,
-    panels: Vec<Docked>,
-) -> Option<u16> {
-    let id = (1..=u16::MAX).find(|id| {
-        presets
-            .iter()
-            .map(|preset| preset.id)
-            .chain(uses.values().copied())
-            .all(|taken| taken != *id)
-    })?;
+/// Adds a preset of `panels` to those of `profile`, under the first name
+/// "Preset N" no other has; its id, if there is one left.
+fn made(profile: &mut Profile, panels: Vec<Docked>) -> Option<u16> {
+    let id = profile.vacant()?;
     let name = (1..)
         .map(|n| format!("Preset {n}"))
         .find(|name| {
-            presets
+            profile
+                .presets
                 .iter()
                 .all(|preset| preset.name != *name)
         })?;
-    presets.push(Preset { panels, name, id });
+    let preset = Preset { panels, name, id };
+    profile.put(Piece::Preset(id, Some(preset)));
     Some(id)
 }
 

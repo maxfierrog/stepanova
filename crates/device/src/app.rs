@@ -58,6 +58,7 @@ use crate::library::search;
 use crate::library::select;
 use crate::library::shelf;
 use crate::library::shelf::Shelf;
+use crate::library::tags;
 use crate::os::battery;
 use crate::os::battery::Charge;
 use crate::os::clock;
@@ -172,7 +173,7 @@ pub(crate) enum Id {
     /// A widget of the lock.
     #[from]
     Lock(lock::Id),
-    #[from(shelf::Id, about::Id, arrange::Id, grid::Id, search::Id)]
+    #[from(shelf::Id, about::Id, arrange::Id, grid::Id, search::Id, tags::Id)]
     #[from(select::Id)]
     Library(shelf::Id),
     #[from(desk::Id, panels::Id, outline::Id, versions::Id)]
@@ -2417,6 +2418,9 @@ mod test {
     use stepanova_core::session::Tier;
     use stepanova_core::session::Turn;
     use stepanova_core::shelves::Filter;
+    use stepanova_core::shelves::Page;
+    use stepanova_core::shelves::Section;
+    use stepanova_core::shelves::Shelves;
     use stepanova_core::version::Bump;
     use stepanova_core::version::Stamp;
     use stepanova_epub::pack;
@@ -2813,10 +2817,7 @@ mod test {
         act(&mut app, Event::Press(blank).into());
         let add = arrange::Id::Divide(1, true);
         tap(&mut app, add);
-        tap(
-            &mut app,
-            arrange::Id::Filter(3, Filter::Kind(Root::Pdf)),
-        );
+        tap(&mut app, arrange::Id::Filter(3, 2));
         let kept = tasks
             .try_iter()
             .filter_map(|task| match task {
@@ -2826,7 +2827,7 @@ mod test {
                         .first()?
                         .base(false)
                         .clone();
-                    Some(page.section(3)?.filter)
+                    Some(page.section(3)?.filter.clone())
                 },
                 _ => None,
             })
@@ -4687,6 +4688,51 @@ mod test {
         assert_eq!(past.len(), 7, "a version a tap");
         assert_eq!(past[0].profile, before.0, "and on the disk");
         assert!(!dir.path().join("promise").exists());
+    }
+
+    #[test]
+    fn a_bubble_tags_a_document_and_gives_the_tag_a_page_and_takes_it_back() {
+        let (_dir, mut app) = stored();
+        app.session();
+        act(&mut app, Report::Link(Reach::Up));
+        act(&mut app, Report::Stroke(1, line(500)));
+        let here = app.desk.doc().unwrap();
+        let rivers = Shelves::Section(Section {
+            filter: Filter::Tag("Rivers".into()),
+            title: "On rivers".into(),
+            ..Section::default()
+        });
+        let pages = vec![Page::default(), Page::Upright(rivers)];
+        let after = [
+            Value::Entry(here, Fact::Tag("rivers".into(), true)),
+            Value::Config(Piece::Pages(pages.clone())),
+        ];
+        let before = app.things_of(&after.each_ref());
+        app.change(&after);
+        app.leave(false);
+        app.view = View::Library;
+        assert_eq!(app.shelf.pages(), pages);
+        let shown = |app: &mut App| {
+            app.shelf
+                .tap(shelf::Id::Screen(2), &app.ports, app.size);
+            app.frame(Vec::new());
+            app.scene
+                .find(Id::from(grid::Id::Doc(here)))
+                .is_some()
+        };
+        assert!(
+            shown(&mut app),
+            "under its tag, whatever its capitals"
+        );
+        app.change(&before.values);
+        assert_eq!(app.shelf.pages(), [Page::default()]);
+        assert_eq!(
+            app.shelf.screen(),
+            1,
+            "the page that went is left"
+        );
+        let meta = app.shelf.filed(here).unwrap();
+        assert!(meta.work.tags.is_empty(), "and the tag is gone");
     }
 
     #[test]

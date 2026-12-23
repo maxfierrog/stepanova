@@ -4,16 +4,16 @@
 //! screen for each question, it reads the question, its pictures and what
 //! it links to, uses the library's tools, runs code and searches the web,
 //! for as many turns as it takes, and answers. It runs in a sandbox (see
-//! the Confine module) and reaches only a gate the server opens for the
-//! question (see the Gate module), which holds the API key and the
-//! question's limits. None of the settings, memory, tools or accounts its
-//! user has set up for it are read: its configuration is a folder of the
-//! job's own. Each session has a folder there too, where its files stay
-//! from one question to the next. A question taken back, or out of time or
-//! memory, ends the program and all it started.
+//! the Confine module), or, on a system without one, is given no tool that
+//! runs a command or opens a file. It asks the model through a gate the
+//! server opens for the question (see the Gate module), which holds the API
+//! key and the question's limits. None of the settings, memory, tools or
+//! accounts its user has set up for it are read: its configuration is a
+//! folder of the job's own. Each session has a folder there too, where its
+//! files stay from one question to the next. A question taken back, or out
+//! of time or memory, ends the program and all it started.
 
 use std::env;
-use std::ffi::OsString;
 use std::fs;
 use std::fs::DirBuilder;
 use std::fs::OpenOptions;
@@ -71,6 +71,7 @@ use crate::fetch::Web;
 use crate::gate::Gate;
 use crate::gate::Pass;
 use crate::gate::TOOLS;
+use crate::gate::named;
 use crate::jobs::Job;
 use crate::tools::Tools;
 
@@ -84,7 +85,27 @@ const FOLDER: &str = "agent";
 /// What the name of a job's own folder starts with, beside the session's.
 const RUN: &str = "run-";
 /// The program's own tools it is given; the library's come besides.
-pub(crate) const GIVEN: &str = "Bash,Read,Write,Edit,Glob,Grep,WebSearch";
+const GIVEN: &str = "Bash,Read,Write,Edit,Glob,Grep,WebSearch";
+/// Those it is given where nothing confines it: none that opens a file or
+/// starts a program.
+const SAFE: &str = "WebSearch";
+/// What it may use there without being asked, all else being refused: those,
+/// and the library's.
+const ALLOWED: &str = "WebSearch,mcp__library";
+/// What stands in [`SYSTEM`] for what its folder is for, and what that is:
+/// where it runs code, and where it does not.
+const WORKING: (&str, &str, &str) = (
+    "{working}",
+    "Your folder is yours: files you leave there stay for the session's \
+     later questions. Run code when it settles something: to compute, check \
+     or simulate. Commands have no network; search the web with WebSearch \
+     and read it with the library's fetch tool.",
+    "You have the library's tools and WebSearch, and no others: you cannot \
+     run code or open a file, so work out what you need to in the answer \
+     itself, and say so if it wants a computer. Read the web with the \
+     library's fetch tool; a file it saves in your folder can be added to \
+     the library.",
+);
 /// All it is set to: to say nothing of how to sign what it commits.
 const SETTINGS: &str = r#"{"attribution":{"commit":"","pr":""}}"#;
 /// How often a job is looked at: whether it was taken back, and what of
@@ -100,7 +121,7 @@ const MEMORY: u64 = 6 << 30;
 /// What a shell bounds each process to before it starts the program: the
 /// seconds of work, and the size of a file it writes, in blocks of 512
 /// bytes.
-const BOUNDS: &str = "ulimit -t 900 -f 2097152; exec \"$@\"";
+const BOUNDS: &str = "ulimit -t 900; ulimit -f 2097152; exec \"$@\"";
 /// How many letters of a session's id mark who wrote what.
 const MARK: usize = 8;
 /// The most of what the program says of its failure that is kept.
@@ -132,7 +153,7 @@ pub struct Harness {
     program: PathBuf,
     version: String,
     limits: Limits,
-    confined: bool,
+    reach: Reach,
 }
 
 /* STRUCTURES */
@@ -179,27 +200,26 @@ impl Default for Limits {
 }
 
 impl Harness {
-    /// Claude Code, for the library kept in `dir`, which must be there,
-    /// asking `claude`, each question held to `limits`; in the sandbox, or,
-    /// if `unconfined`, with all that the server's own user
-    /// may do. Fails, saying why, if it is not installed, does not start in
-    /// the sandbox, or the system has none.
+    /// Claude Code, as it is installed, for the library in `dir`, asking the
+    /// models of `claude`, each question held to `limits`, and reaching as
+    /// far as `reach` says. Fails, saying why, if it is not installed, does
+    /// not start, or is to be confined where the system has no sandbox.
     pub fn find(
         dir: &Path,
         claude: Arc<Claude>,
-        (limits, unconfined): (Limits, bool),
+        (limits, reach): (Limits, Reach),
     ) -> Result<Harness> {
         let program = found().context("Claude Code is not installed")?;
         ensure!(
-            unconfined || able(),
+            reach != Reach::Confined || able(),
             "this system has no sandbox for it"
         );
         let harness = Harness {
-            confined: !unconfined,
             version: String::new(),
             program,
             limits,
             claude,
+            reach,
         };
         let folder = dir.canonicalize()?.join(FOLDER);
         cleared(&folder)?;
@@ -216,26 +236,29 @@ impl Harness {
 
     /// How far it reaches on this computer.
     pub fn reach(&self) -> Reach {
-        match self.confined {
-            false => Reach::Unconfined,
-            true => Reach::Confined,
-        }
+        self.reach
     }
 
     /// What it may do, each in a few words.
     pub fn powers(&self) -> Vec<String> {
-        let runs = match self.confined {
-            true => "runs code in a sandbox, in the session's own folder",
-            false => "runs any command on the server, as its user",
+        let runs = match self.reach {
+            Reach::Confined => {
+                Some("runs code in a sandbox, in the session's own folder")
+            },
+            Reach::Unconfined => {
+                Some("runs any command on the server, as its user")
+            },
+            Reach::Nothing => None,
         };
         [
             "reads your library, and follows its links",
             "searches and reads the web",
             "adds PDFs and EPUBs to the library",
-            runs,
         ]
+        .into_iter()
+        .chain(runs)
         .map(str::to_owned)
-        .to_vec()
+        .collect()
     }
 
     /// The answer to the question `ask` puts, as `prompt` has it, from
@@ -264,6 +287,7 @@ impl Harness {
             },
             tier: prompt.params.tier,
             told: desk.told(),
+            given: self.given(),
             limits: self.limits,
             model: model.into(),
         })?;
@@ -287,6 +311,14 @@ impl Harness {
 /* Utilities for Harness */
 
 impl Harness {
+    /// The program's own tools it is given, by its reach.
+    fn given(&self) -> &'static str {
+        match self.reach {
+            Reach::Unconfined | Reach::Confined => GIVEN,
+            Reach::Nothing => SAFE,
+        }
+    }
+
     /// The command that starts it at `desk`, asking `model` with `effort`
     /// through `gate`.
     fn command(
@@ -298,6 +330,12 @@ impl Harness {
         let base = format!("http://127.0.0.1:{}", gate.port());
         let tools = desk.tools(&base, gate.key())?;
         let turns = (self.limits.turns + 4).to_string();
+        let (mark, runs, reads) = WORKING;
+        let (mode, working) = match self.reach {
+            Reach::Unconfined | Reach::Confined => ("bypassPermissions", runs),
+            Reach::Nothing => ("dontAsk", reads),
+        };
+        let system = SYSTEM.replace(mark, working);
         let arguments = [
             "--print",
             "--verbose",
@@ -313,11 +351,13 @@ impl Harness {
             "--output-format",
             "stream-json",
             "--permission-mode",
-            "bypassPermissions",
+            mode,
+            "--allowed-tools",
+            ALLOWED,
             "--tools",
-            GIVEN,
+            self.given(),
             "--system-prompt",
-            SYSTEM,
+            &system,
             "--max-turns",
             &turns,
             "--effort",
@@ -346,20 +386,21 @@ impl Harness {
             run: &desk.run,
             port,
         };
-        let mut command = match self.confined {
-            true => {
+        let mut command = match self.reach {
+            Reach::Confined => {
                 let mut command = Command::new(SANDBOX);
                 command
                     .args(bounds.arguments())
                     .arg("/bin/sh");
                 command
             },
-            false => Command::new("/bin/sh"),
+            _ => Command::new("/bin/sh"),
         };
         let own = |name| env::var_os(name).unwrap_or_default();
-        let (home, path) = match self.confined {
-            true => (desk.run.clone().into(), OsString::from(PATH)),
-            false => (own("HOME"), own("PATH")),
+        let (home, path) = match self.reach {
+            Reach::Confined => (desk.run.clone().into(), PATH.into()),
+            Reach::Nothing => (desk.run.clone().into(), own("PATH")),
+            Reach::Unconfined => (own("HOME"), own("PATH")),
         };
         command
             .args(["-c", BOUNDS, "sh"])
@@ -402,8 +443,8 @@ impl Harness {
     }
 
     /// What the program says until it has answered, or its time is up,
-    /// `job` told what it does; an error if it was taken back, or what it
-    /// runs takes more than it may.
+    /// `job` told what it does; an error if it was taken back, starts with
+    /// other tools than it was given, or what it runs takes more than it may.
     fn heard(&self, run: &mut Run, job: &Job) -> Result<Said> {
         let since = Instant::now();
         let mut looked = Instant::now();
@@ -412,7 +453,7 @@ impl Harness {
             match run.lines.recv_timeout(STEP) {
                 Err(RecvTimeoutError::Disconnected) => return Ok(said),
                 Err(RecvTimeoutError::Timeout) => {},
-                Ok(line) => said.hear(&line, job),
+                Ok(line) => said.hear(&line, (job, self.given()))?,
             }
             if said.result.is_some() {
                 return Ok(said);
@@ -593,10 +634,12 @@ impl Drop for Run {
 /* Utilities for Said */
 
 impl Said {
-    /// Takes in `line` of what the program says, `job` told what it does.
-    fn hear(&mut self, line: &str, job: &Job) {
+    /// Takes in `line` of what the program says, `job` told what it does. An
+    /// error if it says that it starts otherwise than with the library and
+    /// `given`, its own tools.
+    fn hear(&mut self, line: &str, (job, given): (&Job, &str)) -> Result<()> {
         let Ok(event) = serde_json::from_str::<Value>(line) else {
-            return;
+            return Ok(());
         };
         let message = &event["message"];
         let blocks = message["content"]
@@ -621,9 +664,13 @@ impl Said {
                     _ => {},
                 });
             },
+            Some("system") if event["subtype"] == "init" => {
+                return begun(&event, given);
+            },
             Some("result") => self.result = Some(event),
             _ => {},
         }
+        Ok(())
     }
 
     /// The answer, if it came: whole, or cut short if a limit ended it.
@@ -664,6 +711,31 @@ impl Said {
     }
 }
 
+/// Whether the program starts as it should, as `event`, the first it says,
+/// has it: with the library within reach, and no tool of its own but those
+/// `given`. An error that says what is amiss.
+fn begun(event: &Value, given: &str) -> Result<()> {
+    let listed = |name: &str| {
+        event[name]
+            .as_array()
+            .into_iter()
+            .flatten()
+    };
+    ensure!(
+        listed("mcp_servers").any(|server| {
+            server["name"] == "library" && server["status"] == "connected"
+        }),
+        "Claude Code cannot reach the library's tools."
+    );
+    let strange = listed("tools")
+        .filter_map(Value::as_str)
+        .find(|name| !named(given, name));
+    match strange {
+        Some(name) => bail!("Claude Code has a tool it was not given: {name}"),
+        None => Ok(()),
+    }
+}
+
 /// What `call`, the use of one of the program's own tools, does, in a few
 /// words; the library's tools say it themselves.
 fn doing(call: &Value) -> Option<&'static str> {
@@ -681,7 +753,9 @@ fn doing(call: &Value) -> Option<&'static str> {
 /// message, each turn under who said it, with `links`, what its question
 /// links to, on a line as the program takes one. Who said it is marked with
 /// the start of `session`'s id, which nothing the program reads can know
-/// beforehand, so that none can pass its words for the user's.
+/// beforehand, so that none can pass its words for the user's. The last
+/// text must be the server's own: the program reads in any file that it
+/// names after an `@`, with no tool at all.
 fn question(prompt: &Prompt, links: Option<&Part>, session: DocID) -> String {
     let mark = &session.to_string()[..MARK];
     let turns = prompt
@@ -810,10 +884,18 @@ pub(crate) mod test {
     use crate::trial::MODEL;
     use crate::trial::Use;
 
-    /// Whether it can be tried here: Claude Code is installed, and the
-    /// system has a sandbox for it. A test then expects it to start.
-    pub(crate) fn ready() -> bool {
-        let ready = found().is_some() && able();
+    /// Set where Claude Code must be there for the tests.
+    const TRIED: &str = "STEPANOVA_TRIED";
+
+    /// Whether it can be tried here, reaching as far as `reach` says: Claude
+    /// Code is installed, and the system has a sandbox, if it needs one. A
+    /// test then expects it to start. Where [`TRIED`] is set, one that needs
+    /// none must be.
+    pub(crate) fn ready(reach: Reach) -> bool {
+        let bare = reach != Reach::Confined;
+        let ready = found().is_some() && (bare || able());
+        let due = bare && env::var_os(TRIED).is_some();
+        assert!(ready || !due, "Claude Code is not installed");
         if !ready {
             eprintln!("Not tried: no Claude Code, or no sandbox");
         }
@@ -833,12 +915,17 @@ pub(crate) mod test {
         /// each question held to `limits`; nothing where Claude Code or its
         /// sandbox is missing.
         fn of(uses: Vec<Use>, limits: Limits) -> Option<Trial> {
-            Self::daily(uses, limits, None)
+            Self::daily(uses, (limits, Reach::Confined), None)
+        }
+
+        /// One where nothing confines it, as on a system with no sandbox.
+        fn bare(uses: Vec<Use>) -> Option<Trial> {
+            Self::daily(uses, (Limits::default(), Reach::Nothing), None)
         }
 
         fn daily(
             uses: Vec<Use>,
-            limits: Limits,
+            (limits, reach): (Limits, Reach),
             daily: Option<u64>,
         ) -> Option<Trial> {
             let api = Api::playing(uses, "Done.");
@@ -847,11 +934,11 @@ pub(crate) mod test {
             let claude = Claude::new(KEY.into(), models.clone(), false);
             let claude = Arc::new(claude.unwrap().at(&api.base));
             let service = Service::open(dir.path()).unwrap();
-            if !ready() {
+            if !ready(reach) {
                 return None;
             }
-            let harness = Harness::find(dir.path(), claude, (limits, false))
-                .expect("it starts in its sandbox");
+            let harness = Harness::find(dir.path(), claude, (limits, reach))
+                .expect("it starts");
             let never: Answerer = Arc::new(|_, _| bail!("Not asked."));
             let service = Arc::new(service.answering(Agent {
                 harness: Some(harness),
@@ -996,6 +1083,65 @@ pub(crate) mod test {
             asked * micros,
             "counted as it passed"
         );
+    }
+
+    #[test]
+    fn without_a_sandbox_it_has_the_library_and_opens_nothing() {
+        let write = json!({ "file_path": "kept", "content": "kept" });
+        let uses = vec![
+            ("mcp__library__list", json!({})),
+            ("Read", json!({ "file_path": "/etc/hosts" })),
+            ("Write", write),
+            bash("echo it ran".into()),
+        ];
+        let Some(trial) = Trial::bare(uses) else {
+            return;
+        };
+        let book = printed(&["Every river ends."]);
+        trial
+            .service
+            .file(&book, ("On Rivers", Work::default()))
+            .unwrap();
+        trial.answered();
+        let results = trial.api.results();
+        assert!(results[0].contains("[On Rivers](stepanova:"));
+        assert!(
+            results[1..]
+                .iter()
+                .all(|said| said.contains("No such tool")),
+            "{results:?}"
+        );
+        let kept = trial.session().join("work/kept");
+        assert!(!kept.exists());
+        let (_, first) = &trial.api.heard()[0];
+        let names = first["tools"].as_array().unwrap();
+        assert!(
+            names
+                .iter()
+                .filter_map(|tool| tool["name"].as_str())
+                .all(|name| named(SAFE, name)),
+            "{names:?}"
+        );
+        let told = first["system"].to_string();
+        assert!(
+            told.contains("you cannot run code"),
+            "{told:.300}"
+        );
+        assert!(!told.contains(WORKING.0));
+    }
+
+    #[test]
+    fn one_that_starts_otherwise_than_it_should_answers_nothing() {
+        let first = |status: &str, tool: &str| {
+            let library = json!({ "name": "library", "status": status });
+            let tools = [tool, "WebSearch", "mcp__library__list"];
+            json!({ "mcp_servers": [library], "tools": tools })
+        };
+        begun(&first("connected", "WebSearch"), SAFE).unwrap();
+        begun(&first("connected", "Bash"), GIVEN).unwrap();
+        assert!(begun(&first("connected", "Bash"), SAFE).is_err());
+        assert!(begun(&first("failed", "WebSearch"), SAFE).is_err());
+        assert!(begun(&json!({}), GIVEN).is_err());
     }
 
     #[test]
@@ -1491,7 +1637,8 @@ pub(crate) mod test {
             .collect();
         let daily = Some(5_000);
         let limits = Limits::default();
-        let Some(trial) = Trial::daily(uses, limits, daily) else {
+        let Some(trial) = Trial::daily(uses, (limits, Reach::Confined), daily)
+        else {
             return;
         };
         assert_eq!(trial.asked(), JobState::Failed(SPENT.into()));

@@ -64,7 +64,6 @@ use tokio::sync::oneshot;
 use tokio::task::spawn_blocking;
 
 use crate::claude::Claude;
-use crate::harness::GIVEN;
 use crate::harness::Limits;
 use crate::jobs::SPENT;
 use crate::jobs::spent;
@@ -132,6 +131,8 @@ pub(crate) struct Pass {
     /// The file that tells the program where they are and what opens them:
     /// gone at its first request, before it can run a command.
     pub(crate) told: PathBuf,
+    /// The program's own tools that the model may be offered.
+    pub(crate) given: &'static str,
     /// The model that may be asked.
     pub(crate) model: String,
     /// The tier that pays.
@@ -403,7 +404,7 @@ impl Keeper {
         let strange = offered
             .into_iter()
             .flatten()
-            .find(|tool| !given(tool));
+            .find(|tool| !given(self.pass.given, tool));
         if let Some(tool) = strange {
             bail!("The program offered a tool it was not given: {tool:.200}");
         }
@@ -531,19 +532,23 @@ impl Keeper {
     }
 }
 
-/// Whether the program was given `tool`, which it offers the model: one it
-/// runs itself, or the API's search of the web, the only one that runs
-/// there.
-fn given(tool: &Value) -> bool {
+/// Whether the program was given `tool`, which it offers the model: one of
+/// `own`, its own, or of the library's, or the API's search of the web, the
+/// only one that runs there.
+fn given(own: &str, tool: &Value) -> bool {
     let name = tool["name"]
         .as_str()
         .unwrap_or_default();
     match tool["type"].as_str() {
-        None | Some("custom") => {
-            name.starts_with(LIBRARY) || GIVEN.split(',').any(|n| n == name)
-        },
+        None | Some("custom") => named(own, name),
         Some(kind) => kind.starts_with(SEARCH),
     }
+}
+
+/// Whether `name` is that of a tool of the library, or among `own`, the
+/// program's own that it is given.
+pub(crate) fn named(own: &str, name: &str) -> bool {
+    name.starts_with(LIBRARY) || own.split(',').any(|n| n == name)
 }
 
 /// Tells the model that `body` asks to answer now, and to use no tool.
@@ -646,6 +651,7 @@ mod test {
             claude: Arc::new(claude.unwrap().at(&api.base)),
             tier: Tier::Balanced,
             model: MODEL.into(),
+            given: "Bash",
             limits,
             tools,
             told,

@@ -1163,7 +1163,8 @@ read journals set aside or `.old` files.
 | `agent/`     | what Claude Code works in, below                |
 
 `agent/<session>/work` holds the files Claude Code made for a session's
-questions, `<session>` being the session's id in hex, and is kept.
+questions, `<session>` being the session's id in hex, and is kept until the
+session is deleted.
 `agent/<session>/run-<ticket>` is one question's own, and is removed when
 that ends, or when the server next starts.
 

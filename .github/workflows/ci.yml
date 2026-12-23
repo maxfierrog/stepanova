@@ -28,7 +28,13 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: npm install -g @anthropic-ai/claude-code@2.1.354
       - run: cargo test --workspace
+        env:
+          STEPANOVA_TRIED: 1
 
   device:
     runs-on: ubuntu-latest

@@ -4,11 +4,11 @@
 //! library in a directory and answers devices on an address, and, with an
 //! Anthropic API key in `ANTHROPIC_API_KEY`, puts sessions' questions to
 //! Claude: through Claude Code, which can use tools, where that is
-//! installed and can be confined, and otherwise directly; or, for trying a
-//! device without spending API credit, answers each with the same canned
-//! Markdown. `pair`, run on the server's own computer, asks the running
-//! server for a code to pair a device with, and `import` files PDFs and
-//! EPUBs for the devices to pull.
+//! installed, and otherwise directly; or, for trying a device without
+//! spending API credit, answers each with the same canned Markdown. `pair`,
+//! run on the server's own computer, asks the running server for a code to
+//! pair a device with, and `import` files PDFs and EPUBs for the devices to
+//! pull.
 
 #![forbid(unsafe_code)]
 
@@ -42,6 +42,7 @@ use stepanova_server::agent::Prompt;
 use stepanova_server::claude::Claude;
 use stepanova_server::claude::Completion;
 use stepanova_server::claude::Models;
+use stepanova_server::confine::able;
 use stepanova_server::devices;
 use stepanova_server::harness::Harness;
 use stepanova_server::harness::Limits;
@@ -130,7 +131,7 @@ enum Command {
         #[arg(long, default_value_t = DAILY)]
         daily_tokens: u64,
         /// What answers questions. Without this, Claude Code does if it is
-        /// installed and this system can confine it.
+        /// installed: with a shell only where this system can confine it.
         #[arg(long, value_enum)]
         agent: Option<Answers>,
         /// The most a question may cost Claude Code, in dollars, about:
@@ -362,9 +363,14 @@ fn asking(
     claude: Arc<Claude>,
     (agent, limits, unconfined): (Option<Answers>, Limits, bool),
 ) -> Result<Agent> {
+    let reach = match (unconfined, able()) {
+        (false, false) => Reach::Nothing,
+        (false, true) => Reach::Confined,
+        (true, _) => Reach::Unconfined,
+    };
     let harness = match agent {
         Some(Answers::Direct) => None,
-        _ => Harness::find(dir, Arc::clone(&claude), (limits, unconfined))
+        _ => Harness::find(dir, Arc::clone(&claude), (limits, reach))
             .inspect_err(told)
             .ok(),
     };
@@ -409,7 +415,8 @@ fn announce(harness: Option<&Harness>) {
     };
     let how = match harness.reach() {
         Reach::Unconfined => "UNCONFINED: it can do anything you can",
-        _ => "in a sandbox",
+        Reach::Nothing => "without a shell, as this system has no sandbox",
+        Reach::Confined => "in a sandbox",
     };
     println!(
         "stepanova-server: questions go to {}, {how}",

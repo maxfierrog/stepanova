@@ -13,7 +13,6 @@ use std::iter;
 use anyhow::Result;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
-use stepanova_core::hash::NewsID;
 use stepanova_core::meta::Card;
 use stepanova_core::meta::Meta;
 use stepanova_core::meta::Sent;
@@ -121,14 +120,8 @@ impl Store {
         }))
     }
 
-    /// Records that the server, whose news then ended with item `heard`,
-    /// took version `to` of the entry of `doc`.
-    pub(crate) fn entered(
-        &self,
-        doc: DocID,
-        (to, heard): (Hash, NewsID),
-    ) -> Result<()> {
-        self.hear(heard)?;
+    /// Records that the server took version `to` of the entry of `doc`.
+    pub(crate) fn entered(&self, doc: DocID, to: Hash) -> Result<()> {
         if self
             .names(doc)?
             .and_then(|names| names.sent)

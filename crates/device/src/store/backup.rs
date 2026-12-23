@@ -95,11 +95,10 @@ pub(crate) struct Trail {
     pub(crate) read: Option<NewsID>,
 }
 
-/// What the server took of a push: its new head, how many of the document's
-/// versions it now holds, in all, and the last item of its news once it did.
+/// What the server took of a push: its new head, and how many of the
+/// document's versions it now holds, in all.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Acked {
-    pub(crate) heard: Option<NewsID>,
     pub(crate) head: Option<Hash>,
     pub(crate) mints: u32,
 }
@@ -501,16 +500,8 @@ impl Store {
         Ok(Some(meta))
     }
 
-    /// Records that the server, whose news then ended with item `heard`, if
-    /// it has any, took the deletion of `doc`.
-    pub(crate) fn forget(
-        &self,
-        doc: DocID,
-        heard: Option<NewsID>,
-    ) -> Result<()> {
-        heard
-            .into_iter()
-            .try_for_each(|heard| self.hear(heard))?;
+    /// Records that the server took the deletion of `doc`.
+    pub(crate) fn forget(&self, doc: DocID) -> Result<()> {
         self.deleting(doc, None)
     }
 
@@ -740,15 +731,9 @@ impl Store {
     }
 
     /// Records what the server took of a push of `doc`: its new base, and
-    /// the versions it now holds, once it has its entry; or nothing, for all
-    /// of it to be pushed again, if it named no item of its news to know it
-    /// by.
+    /// the versions it now holds, once it has its entry.
     pub(crate) fn pushed(&mut self, doc: DocID, acked: Acked) -> Result<()> {
         self.guards.remove(&Why::Synced);
-        let Some(heard) = acked.heard else {
-            return Ok(());
-        };
-        self.hear(heard)?;
         if let Some(head) = acked.head {
             let refs = self.refs(doc)?;
             self.point(doc, &refs.based(Some(head)))?;

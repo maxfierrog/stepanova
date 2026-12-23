@@ -2651,15 +2651,13 @@ pub(crate) mod test {
             .unwrap()
             .expect("something to push");
         let mints = outbox.sent + outbox.mints.len() as u32;
-        let heard = NewsID::new([1; 16]);
         let acked = Acked {
-            heard: Some(heard),
             head: Some(outbox.head),
             mints,
         };
         if let Some(draft) = store.draft(doc).unwrap() {
             store
-                .entered(doc, (draft.to, heard))
+                .entered(doc, draft.to)
                 .unwrap();
         }
         store.pushed(doc, acked).unwrap();

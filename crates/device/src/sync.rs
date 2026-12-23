@@ -939,9 +939,8 @@ impl Mirror {
             ..Acked::default()
         };
         let sent = self.send((doc, &outbox), &mut acked);
-        acked.heard = self.remote.heard();
-        self.keep(move |store| store.pushed(doc, acked));
-        sent
+        let kept = self.believe(move |store| store.pushed(doc, acked));
+        sent.and_then(|more| kept.map(|()| more))
     }
 
     /// Sends the objects the server lacks, then commits the latest
@@ -1092,13 +1091,7 @@ impl Mirror {
             self.filed(doc, filed);
             return Ok(true);
         }
-        let heard = self
-            .remote
-            .heard()
-            .ok_or_else(|| anyhow!("The server did not say when."))?;
-        self.need(UNKEPT, move |store| {
-            store.entered(doc, (to, heard))
-        })?;
+        self.believe(move |store| store.entered(doc, to))?;
         Ok(true)
     }
 
@@ -1261,10 +1254,7 @@ impl Mirror {
         if done != Shift::Done {
             bail!("The server holds others: {done:?}.");
         }
-        if let Some(heard) = self.remote.heard() {
-            self.keep(move |store| store.shifted(parcel.head, heard));
-        }
-        Ok(())
+        self.believe(move |store| store.shifted(parcel.head))
     }
 
     /// What a push of how the tablet is set carries, if anything.
@@ -1294,9 +1284,7 @@ impl Mirror {
             say!("sync: {doc} was written elsewhere, and comes back");
             return self.need(UNKEPT, move |store| store.regret(doc));
         }
-        let heard = self.remote.heard();
-        self.keep(move |store| store.forget(doc, heard));
-        Ok(())
+        self.believe(move |store| store.forget(doc))
     }
 
     /// The server's news after item `read`, or all of it, and its last item.
@@ -1876,6 +1864,24 @@ impl Mirror {
     ) -> Result<T> {
         self.ask(act)?
             .ok_or_else(|| anyhow!(why))
+    }
+
+    /// Has the store do `act`, which records what the server just took, once
+    /// it knows the last item of the server's news by then. By that item a
+    /// server put back to an earlier state is noticed: it may not hold what
+    /// it took. While none is known, as of a server that never had any,
+    /// each pass compares everything.
+    fn believe(
+        &self,
+        act: impl Fn(&mut Store) -> Result<()> + Send + 'static,
+    ) -> Result<()> {
+        let heard = self.remote.heard();
+        self.need(UNKEPT, move |store| {
+            heard
+                .into_iter()
+                .try_for_each(|heard| store.hear(heard))?;
+            act(store)
+        })
     }
 
     /// Has the store do `act`, unless a sync thread has started since this
@@ -2666,7 +2672,7 @@ mod test {
             let draft = store
                 .draft(doc)?
                 .expect("something to send");
-            store.entered(doc, (draft.to, TOLD))
+            store.entered(doc, draft.to)
         })
         .expect("room for it");
     }
@@ -4123,7 +4129,6 @@ mod test {
         tasks.send(Task::Epoch(1)).unwrap();
         let acked = |epoch| {
             let acked = Acked {
-                heard: Some(TOLD),
                 mints: 1,
                 ..Acked::default()
             };
@@ -4236,7 +4241,6 @@ mod test {
         let mirror = mirrored(&base, &tasks, device);
         passed(&mirror, Command::Sync).unwrap();
         let acked = Acked {
-            heard: Some(NewsID::new([1; 16])),
             mints: 1,
             ..Acked::default()
         };

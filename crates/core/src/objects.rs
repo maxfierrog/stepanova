@@ -75,13 +75,14 @@ impl Objects {
 
     /// Stores `bytes` durably and returns their name. Bytes already stored
     /// are made durable too, in case the write that stored them was cut
-    /// short before it was. Threads may store at once, even the same bytes:
-    /// each writes its own temporary file.
+    /// short before it was; a file there that holds others, damaged since,
+    /// is replaced. Threads may store at once, even the same bytes: each
+    /// writes its own temporary file.
     pub fn put(&self, bytes: &[u8]) -> io::Result<Hash> {
         let hash = Hash::of(bytes);
         let path = self.path(&hash);
         let shard = path.parent().unwrap_or(&self.root);
-        if path.exists() {
+        if fs::read(&path).is_ok_and(|held| held == bytes) {
             File::open(shard)?.sync_all()?;
             return Ok(hash);
         }
@@ -130,15 +131,11 @@ impl Objects {
     }
 
     /// Stores the file [`Objects::stage`] staged at `staged` as object
-    /// `hash`, durably, moving it into place; removes it if the object is
-    /// already stored.
+    /// `hash`, durably, moving it into place: that of any file there, which
+    /// may be damaged where this one was just hashed.
     pub fn adopt(&self, hash: &Hash, staged: &Path) -> io::Result<()> {
         let path = self.path(hash);
         let shard = path.parent().unwrap_or(&self.root);
-        if path.exists() {
-            let _ = fs::remove_file(staged);
-            return File::open(shard)?.sync_all();
-        }
         if !shard.exists() {
             fs::create_dir_all(shard)?;
             File::open(&self.root)?.sync_all()?;
@@ -317,7 +314,34 @@ mod test {
         objects
             .adopt(&hash, &again)
             .unwrap();
-        assert!(!again.exists(), "a second copy dropped");
+        assert!(!again.exists(), "a second copy takes its place");
+    }
+
+    #[test]
+    fn a_damaged_object_is_mended_by_its_own_bytes() {
+        let dir = tempdir().unwrap();
+        let objects = Objects::open(dir.path()).unwrap();
+        let bytes = b"a picture";
+        let hash = objects.put(bytes).unwrap();
+        let damage = |left: &[u8]| {
+            fs::remove_file(objects.path(&hash)).unwrap();
+            fs::write(objects.path(&hash), left).unwrap();
+        };
+        damage(b"");
+        objects.put(bytes).unwrap();
+        assert_eq!(
+            objects.read(&hash).unwrap(),
+            bytes,
+            "written again"
+        );
+        damage(b"a pixture");
+        let staged = objects
+            .stage(hash, &mut &bytes[..])
+            .unwrap();
+        objects
+            .adopt(&hash, &staged)
+            .unwrap();
+        assert_eq!(objects.read(&hash).unwrap(), bytes, "adopted");
     }
 
     #[test]

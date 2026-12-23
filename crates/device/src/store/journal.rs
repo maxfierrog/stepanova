@@ -160,9 +160,12 @@ impl Journal {
     }
 }
 
+/// The segments in `dir`, in order: none if there is no such folder. One
+/// that cannot be listed fails, rather than read as an empty journal.
 fn segments(dir: &Path) -> io::Result<Vec<PathBuf>> {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return Ok(Vec::new());
+    let entries = match fs::read_dir(dir) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        read => read?,
     };
     let mut paths = entries
         .map(|entry| entry.map(|e| e.path()))
@@ -244,6 +247,9 @@ fn next(bytes: &[u8]) -> Option<(Record, usize)> {
 mod test {
     use super::*;
 
+    use std::fs::Permissions;
+    use std::os::unix::fs::PermissionsExt;
+
     use tempfile::TempDir;
 
     use tempfile::tempdir;
@@ -277,6 +283,23 @@ mod test {
             .collect();
         assert_eq!(seqs, vec![2, 3, 4]);
         assert_eq!(records[2].1, b"four");
+    }
+
+    #[test]
+    fn a_journal_that_cannot_be_listed_is_not_an_empty_one() {
+        let (dir, _) = kept(&[b"one"]);
+        let mode = |m| {
+            fs::set_permissions(dir.path(), Permissions::from_mode(m)).unwrap();
+        };
+        mode(0o000);
+        let unread = Journal::replay(dir.path(), 0);
+        mode(0o700);
+        assert!(
+            unread.is_err(),
+            "nothing is told of what it holds"
+        );
+        let none = Journal::replay(&dir.path().join("none"), 0);
+        assert_eq!(none.unwrap(), (Vec::new(), false));
     }
 
     #[test]

@@ -186,6 +186,29 @@ impl Known {
         Ok(tree)
     }
 
+    /// Whether `objects` holds what `named` names: a checkpoint only with
+    /// its tree and the files that names, and only if both read. Versions
+    /// its links stamp may be missing, as where they come from has none.
+    pub(crate) fn holds(&mut self, objects: &Objects, named: Named) -> bool {
+        let head = match named {
+            Named::File(file) => return objects.has(&file),
+            Named::Head(head) => head,
+        };
+        let Ok(Some(tree)) = self.tree(objects, head) else {
+            return false;
+        };
+        let names = self.names(objects, tree);
+        let whole = names.is_ok_and(|names| {
+            names
+                .iter()
+                .all(|(_, named)| match named {
+                    Named::File(file) => objects.has(file),
+                    Named::Head(_) => true,
+                })
+        });
+        whole && objects.has(&head) && objects.has(&tree)
+    }
+
     /// What tree `tree` names, or nothing if it is not stored.
     fn names(&mut self, objects: &Objects, tree: Hash) -> Result<Vec<Sourced>> {
         if let Some(names) = self.trees.get(&tree) {

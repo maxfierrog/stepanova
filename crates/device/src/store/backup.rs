@@ -257,7 +257,9 @@ impl Store {
         Ok(Some(merged))
     }
 
-    /// Stores `objects`, pulled; or none of those staged, if any cannot be.
+    /// Stores `objects`, pulled, in their order, which has a checkpoint
+    /// after all it names: one cut short leaves none that lacks something.
+    /// Those still staged are removed if any cannot be stored.
     pub(super) fn adopt(&self, objects: Vec<(Hash, Kept)>) -> Result<()> {
         let kept = objects
             .iter()

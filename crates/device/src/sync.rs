@@ -110,9 +110,9 @@ const WAITING: Duration = Duration::from_secs(60);
 
 /* TYPE ALIASES */
 
-/// The objects fetched for one document, by name: small ones held, files
-/// staged.
-type Fetched = BTreeMap<Hash, Kept>;
+/// The objects fetched for one document: small ones held, files staged;
+/// a checkpoint after all it names, in the order they are to be stored.
+type Fetched = Vec<(Hash, Kept)>;
 
 /// A question as the store lists it: its ticket, and whether it is listed
 /// to take back.
@@ -680,7 +680,7 @@ impl Mirror {
                     .map(drop)
             })
             .and_then(|()| self.linked(wanted.stamps, &mut haul));
-        let objects = haul.fetched.into_iter().collect();
+        let objects = haul.fetched;
         if let Err(e) = fetched {
             discard(objects);
             return Err(e);
@@ -811,6 +811,7 @@ impl Mirror {
             .blocks
             .iter()
             .flat_map(Block::figures)
+            .map(Named::File)
             .collect();
         let objects = self
             .lacks(figures)?
@@ -993,7 +994,7 @@ impl Mirror {
             false => self.gather((head, &mints), &mut haul),
             true => Ok(Facts::default()),
         };
-        let objects = haul.fetched.into_iter().collect();
+        let objects = haul.fetched;
         let facts = match gathered {
             Ok(facts) => facts,
             Err(e) => {
@@ -1043,8 +1044,9 @@ impl Mirror {
             .iter()
             .flatten()
             .map(|mint| mint.head)
-            .filter(|version| !haul.fetched.contains_key(version));
-        self.lacks(versions.collect())?
+            .filter(|version| !haul.has(version));
+        let versions = versions.map(Named::Head).collect();
+        self.lacks(versions)?
             .into_iter()
             .try_for_each(|version| self.shown(version, haul).map(drop))?;
         Ok(facts)
@@ -1054,7 +1056,8 @@ impl Mirror {
     /// the device lacks it: what the file of the book it holds says of it,
     /// if it holds one.
     fn fetch(&self, head: Hash, haul: &mut Haul) -> Result<Facts> {
-        if self.lacks(vec![head])?.is_empty() {
+        let named = vec![Named::Head(head)];
+        if self.lacks(named)?.is_empty() {
             return Ok(Facts::default());
         }
         let tree = self.shown(head, haul)?;
@@ -1063,30 +1066,28 @@ impl Mirror {
             .unwrap_or_default())
     }
 
-    /// Fetches into `haul` checkpoint `head` and its tree, held, and the
-    /// files that tree names which neither the device nor `haul` holds,
-    /// staged as they arrive; then the same of the versions its links
-    /// stamp, but for those of documents whose content is to stay on the
-    /// server. Returns the tree.
+    /// Fetches into `haul` the files the tree of checkpoint `head` names
+    /// which neither the device nor `haul` holds, staged as they arrive;
+    /// then the same of the versions its links stamp, but for those of
+    /// documents whose content is to stay on the server; and last that tree
+    /// and `head`, held. Returns the tree.
     fn shown(&self, head: Hash, haul: &mut Haul) -> Result<Tree> {
         let checkpoint = self.remote.get(head)?;
         let name = open::<Head>(&checkpoint)?.tree;
         let bytes = self.remote.get(name)?;
         let tree: Tree = open(&bytes)?;
-        let held = [(head, checkpoint), (name, bytes)];
-        haul.fetched
-            .extend(held.map(|(hash, bytes)| (hash, Kept::Held(bytes))));
         let files = tree
             .files()
             .into_iter()
-            .filter(|file| !haul.fetched.contains_key(file))
+            .filter(|file| !haul.has(file))
+            .map(Named::File)
             .collect();
         self.lacks(files)?
             .into_iter()
             .try_for_each(|file| {
                 let staged = self.staged(file, &haul.objects)?;
                 haul.fetched
-                    .insert(file, Kept::Staged(staged));
+                    .push((file, Kept::Staged(staged)));
                 anyhow::Ok(())
             })?;
         let heads = tree
@@ -1101,6 +1102,9 @@ impl Mirror {
             })
             .collect();
         self.linked(heads, haul)?;
+        let held = [(name, bytes), (head, checkpoint)];
+        haul.fetched
+            .extend(held.map(|(hash, bytes)| (hash, Kept::Held(bytes))));
         Ok(tree)
     }
 
@@ -1110,7 +1114,8 @@ impl Mirror {
     fn linked(&self, heads: BTreeSet<Hash>, haul: &mut Haul) -> Result<()> {
         let heads = heads
             .into_iter()
-            .filter(|head| !haul.fetched.contains_key(head))
+            .filter(|head| !haul.has(head))
+            .map(Named::Head)
             .collect();
         self.lacks(heads)?
             .into_iter()
@@ -1141,7 +1146,10 @@ impl Mirror {
             Body::Pdf(pdf) => pdf.media,
             _ => return None,
         };
-        let bytes = match fetched.get(&media) {
+        let staged = fetched
+            .iter()
+            .find(|(hash, _)| *hash == media);
+        let bytes = match staged.map(|(_, kept)| kept) {
             Some(Kept::Staged(path)) => {
                 Bytes::new(map(&File::open(path).ok()?).ok()?)
             },
@@ -1154,9 +1162,9 @@ impl Mirror {
         Some(Facts::of(root, bytes))
     }
 
-    /// Those of `hashes` the device lacks.
-    fn lacks(&self, hashes: Vec<Hash>) -> Result<Vec<Hash>> {
-        self.ask(|reply| Task::Lacks { reply, hashes })?
+    /// Those of `named` the device lacks, or holds only in part.
+    fn lacks(&self, named: Vec<Named>) -> Result<Vec<Hash>> {
+        self.ask(|reply| Task::Lacks { reply, named })?
             .ok_or_else(|| anyhow!("The store cannot say what it lacks."))
     }
 
@@ -1202,6 +1210,15 @@ impl Mirror {
     /// stopped.
     fn stale(&self) -> bool {
         self.current.load(Ordering::SeqCst) != self.epoch
+    }
+}
+
+impl Haul {
+    /// Whether object `hash` was fetched.
+    fn has(&self, hash: &Hash) -> bool {
+        self.fetched
+            .iter()
+            .any(|(fetched, _)| fetched == hash)
     }
 }
 
@@ -2612,7 +2629,10 @@ mod test {
             .collect();
         assert_eq!(figures.len(), 1);
         let lacks = ask(&tasks, |reply| Task::Lacks {
-            hashes: figures,
+            named: figures
+                .into_iter()
+                .map(Named::File)
+                .collect(),
             reply,
         });
         assert_eq!(
@@ -2897,6 +2917,65 @@ mod test {
     }
 
     #[test]
+    fn a_checkpoint_is_stored_after_all_it_names() {
+        let dir = tempdir().unwrap();
+        let (service, base) = served(&dir.path().join("server"));
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
+        let mirror = mirrored(&base, &tasks, device);
+        let (_other, theirs, second) = kept(&dir.path().join("other"));
+        let other = mirrored(&base, &theirs, second);
+        (1..9).for_each(|n| {
+            let (doc, png) = written(&tasks, "Book", letter(n));
+            passed(&mirror, &[Command::Push(doc)], &mut 0).unwrap();
+            let head = held(&service, doc).unwrap();
+            let mut haul = other.haul(doc).unwrap();
+            let tree = other
+                .shown(head, &mut haul)
+                .unwrap();
+            let order: Vec<Hash> = haul
+                .fetched
+                .into_iter()
+                .map(|(hash, _)| hash)
+                .collect();
+            assert_eq!(order, [png, Hash::of(&seal(&tree)), head]);
+        });
+    }
+
+    #[test]
+    fn a_restore_cut_short_is_finished_by_the_next_pull() {
+        let dir = tempdir().unwrap();
+        let (service, base) = served(&dir.path().join("server"));
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
+        let (doc, png) = written(&tasks, "Book", letter(2));
+        let mirror = mirrored(&base, &tasks, device);
+        passed(&mirror, &[Command::Push(doc)], &mut 0).unwrap();
+        let head = held(&service, doc).unwrap();
+        let checkpoint = service.get(head).unwrap();
+        let tree = open::<Head>(&checkpoint)
+            .unwrap()
+            .tree;
+        let cuts = [vec![head], vec![head, tree]];
+        cuts.iter()
+            .zip(["first", "second"])
+            .for_each(|(stored, name)| {
+                let root = dir.path().join(name);
+                let (_keeper, tasks, device) = kept(&root);
+                stored.iter().for_each(|hash| {
+                    let bytes = service.get(*hash).unwrap();
+                    ask(&tasks, |reply| Task::Put { bytes, reply })
+                        .unwrap()
+                        .unwrap();
+                });
+                let mirror = mirrored(&base, &tasks, device);
+                passed(&mirror, &[Command::Pull], &mut 0).unwrap();
+                load(&tasks, doc);
+                let media = |reply| Task::Media { reply, media: png };
+                let file = ask(&tasks, media).unwrap();
+                assert!(file.is_some(), "its file, after the {name} cut");
+            });
+    }
+
+    #[test]
     fn a_restore_fetches_a_book_once_whatever_its_versions() {
         let dir = tempdir().unwrap();
         let (_service, base) = served(&dir.path().join("server"));
@@ -2988,8 +3067,8 @@ mod test {
         let tree = load(&tasks, doc).doc.tree();
         unloaded(&tasks, doc);
         let lacks = || {
-            let hashes = vec![png];
-            ask(&tasks, |reply| Task::Lacks { hashes, reply })
+            let named = vec![Named::File(png)];
+            ask(&tasks, |reply| Task::Lacks { reply, named })
                 .unwrap()
                 .unwrap()
         };
@@ -3060,10 +3139,7 @@ mod test {
         mirror
             .shown(mints[0].head, &mut haul)
             .unwrap();
-        assert!(
-            haul.fetched.contains_key(&png),
-            "asked for by itself"
-        );
+        assert!(haul.has(&png), "asked for by itself");
     }
 
     #[test]
@@ -3410,7 +3486,7 @@ mod test {
         assert_eq!(meta.count, Some(2));
         assert_eq!(seal(&load(&tasks, doc).doc.tree()), seal(&tree));
         let lacks = ask(&tasks, |reply| Task::Lacks {
-            hashes: vec![png, mints[0].head],
+            named: vec![Named::File(png), Named::Head(mints[0].head)],
             reply,
         });
         assert_eq!(

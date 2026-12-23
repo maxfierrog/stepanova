@@ -265,10 +265,11 @@ pub(crate) enum Task {
     Footprint(Reply<Footprint>),
     /// Answers on `reply` with the questions listed.
     Questions(Reply<Questions>),
-    /// Answers on `reply` with those of `hashes` the store lacks.
+    /// Answers on `reply` with those of `named` the store lacks: a
+    /// checkpoint also if it lacks its tree, or a file that names.
     Lacks {
         reply: Reply<Vec<Hash>>,
-        hashes: Vec<Hash>,
+        named: Vec<Named>,
     },
     /// Takes what the server holds of `doc`, as `pulled`, answering on
     /// `reply` once it has, with its entry if that changed.
@@ -709,10 +710,15 @@ impl Store {
             Task::Footprint(reply) => reply.send(self.footprint()),
             Task::Questions(reply) => reply.send(self.questions()),
             Task::Close => Ok(()),
-            Task::Lacks { reply, hashes } => {
-                let lacks = hashes
+            Task::Lacks { reply, named } => {
+                let lacks = named
                     .into_iter()
-                    .filter(|hash| !self.objects.has(hash))
+                    .filter(|named| {
+                        !self
+                            .known
+                            .holds(&self.objects, *named)
+                    })
+                    .map(|(Named::Head(hash) | Named::File(hash))| hash)
                     .collect();
                 reply.send(Ok(lacks))
             },

@@ -75,6 +75,7 @@ use crate::canvas::session::Heard;
 use crate::canvas::session::Known;
 use crate::canvas::session::Turns;
 use crate::os::clock::day;
+use crate::os::clock::instant;
 use crate::os::clock::stamp;
 use crate::os::random::fresh;
 use crate::overlay::destinations;
@@ -738,7 +739,7 @@ impl Sheet {
     /// Checkpoints the note if it is time to.
     pub(super) fn idle(&mut self, unsaved: bool, ports: &Ports) {
         let due = self.due(unsaved);
-        if due.is_some_and(|due| due <= Instant::now()) {
+        if due.is_some_and(|due| due <= instant()) {
             self.checkpoint(ports);
         }
     }
@@ -1614,7 +1615,7 @@ impl Entry {
             self.seq += 1;
             ports.journal(doc, self.seq, edit);
         });
-        let now = Instant::now();
+        let now = instant();
         let first = self
             .edited
             .map_or(now, |(first, _)| first);

@@ -308,9 +308,9 @@ impl App {
             readings: Readings::take(false),
             tuned: None,
             look: None,
-            seek: Instant::now(),
-            used: Instant::now(),
-            rests: Instant::now(),
+            seek: clock::instant(),
+            used: clock::instant(),
+            rests: clock::instant(),
             picker: Picker::default(),
             late: Vec::new(),
             behind: false,
@@ -400,7 +400,7 @@ impl App {
             }
         }
         self.shelf.name(&self.ports);
-        (self.rests, self.touched) = (Instant::now(), None);
+        (self.rests, self.touched) = (clock::instant(), None);
         let late = mem::take(&mut self.late);
         late.into_iter()
             .for_each(|report| {
@@ -440,8 +440,10 @@ impl App {
         let poll = self.readings.stale;
         let minute = self
             .quick
-            .then(|| Instant::now() + clock::turn());
-        let owed = self.owed().map(|_| Instant::now());
+            .then(|| clock::instant() + clock::turn());
+        let owed = self
+            .owed()
+            .map(|_| clock::instant());
         let late = self.waits().then(|| self.stills());
         let deadline = [
             Some(poll),
@@ -456,7 +458,8 @@ impl App {
         .flatten()
         .min()
         .unwrap_or(poll);
-        reports.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        reports
+            .recv_timeout(deadline.saturating_duration_since(clock::instant()))
     }
 
     /// Whether the desk shows.
@@ -482,11 +485,11 @@ impl App {
         }
         if self
             .ticks()
-            .is_some_and(|tick| tick <= Instant::now())
+            .is_some_and(|tick| tick <= clock::instant())
         {
             self.step(Vec::new());
         }
-        let stale = Instant::now() >= self.readings.stale;
+        let stale = clock::instant() >= self.readings.stale;
         let turned = self.quick && clock::now() != self.readings.now;
         if stale || turned {
             self.read();
@@ -495,7 +498,7 @@ impl App {
         self.seek();
         if self
             .look
-            .is_some_and(|look| Instant::now() >= look)
+            .is_some_and(|look| clock::instant() >= look)
         {
             self.look = None;
             self.ports.wifi(Errand::Look);
@@ -504,7 +507,7 @@ impl App {
         let alone = self
             .settings
             .idles()
-            .is_some_and(|idles| self.used.elapsed() >= idles);
+            .is_some_and(|idles| clock::instant() >= self.used + idles);
         if alone && self.asleep.is_none() {
             let damage = self.sleep();
             self.frame(damage.into_iter().collect());
@@ -602,9 +605,9 @@ impl App {
         let asleep = self.asleep.take_if(|_| wakes)?;
         asleep.store(false, Ordering::SeqCst);
         light::set(self.chosen().lamp.level());
-        self.tuned = Some(Instant::now());
+        self.tuned = Some(clock::instant());
         self.read();
-        self.seek = Instant::now();
+        self.seek = clock::instant();
         self.turned(self.felt);
         Some((self.area(), Class::Page))
     }
@@ -613,8 +616,8 @@ impl App {
     /// follow it and it is time to: at first, once Wi-Fi comes up, and
     /// every while, since a tablet travels.
     fn seek(&mut self) {
-        if self.chosen().roams && Instant::now() >= self.seek {
-            self.seek = Instant::now() + SEEK;
+        if self.chosen().roams && clock::instant() >= self.seek {
+            self.seek = clock::instant() + SEEK;
             self.ports.locate();
         }
     }
@@ -627,7 +630,7 @@ impl App {
             return None;
         }
         let Some(zone) = zone.filter(|zone| clock::settle(zone)) else {
-            self.seek = Instant::now() + SOON;
+            self.seek = clock::instant() + SOON;
             return None;
         };
         if self.settings.profile.zone != zone {
@@ -647,7 +650,7 @@ impl App {
         };
         let person = matches!(report, Report::Input(_) | Report::Tap(_));
         if person || self.moves(&report) {
-            self.used = Instant::now();
+            self.used = clock::instant();
         }
         self.pen(&report);
         if self.asleep.is_some() && person {
@@ -903,7 +906,7 @@ impl App {
 
     /// Whether nothing touches the page: no pen, and no finger.
     fn still(&self) -> bool {
-        Instant::now() >= self.stills()
+        clock::instant() >= self.stills()
     }
 
     /// From when nothing does, unless something touches it again.
@@ -922,7 +925,7 @@ impl App {
                 | Event::Pinching { .. }
                 | Event::Fingers(1..)
                 | Event::Press(_),
-            ) => self.touched = Some(Instant::now() + HAND),
+            ) => self.touched = Some(clock::instant() + HAND),
             Report::Input(
                 Event::Fingers(0)
                 | Event::Pinch { .. }
@@ -943,7 +946,7 @@ impl App {
             Report::Down(_) => HOLD,
             _ => return,
         };
-        self.rests = Instant::now() + more;
+        self.rests = clock::instant() + more;
     }
 
     /// Ends question `asked` as `state` says its job ended: on the desk if
@@ -999,7 +1002,7 @@ impl App {
     fn tap(&mut self, at: Point) -> Damage {
         let id = self.hit(at)?;
         let again = |(then, since): (Point, Instant)| {
-            since.elapsed() < TWICE.0 && at.gap(then) <= TWICE.1
+            clock::instant() < since + TWICE.0 && at.gap(then) <= TWICE.1
         };
         let flipped = self.flipped.take();
         if !flips(id) {
@@ -1009,7 +1012,7 @@ impl App {
             return None;
         }
         let damage = self.touch(id);
-        self.flipped = Some((at, Instant::now()));
+        self.flipped = Some((at, clock::instant()));
         damage
     }
 
@@ -1650,7 +1653,7 @@ impl App {
         }
         if (now.roams, &is.zone) != (then.roams, &was.zone) {
             clock::settle(&is.zone);
-            self.seek = Instant::now();
+            self.seek = clock::instant();
         }
         self.readings.now = clock::now();
         self.desk.suit(&now);
@@ -1745,7 +1748,7 @@ impl App {
     fn read(&mut self) {
         let joins = self
             .tuned
-            .is_some_and(|at| at.elapsed() < JOINS);
+            .is_some_and(|at| clock::instant() < at + JOINS);
         self.hear(Readings::take(joins));
     }
 
@@ -1758,7 +1761,7 @@ impl App {
         match (before, self.readings.link) {
             (Link::Online, Link::Online) => {},
             (_, Link::Online) => {
-                self.seek = Instant::now();
+                self.seek = clock::instant();
                 self.ports.sync();
             },
             (Link::Online, _) => self.settings.wifi.doubt(),
@@ -1790,14 +1793,14 @@ impl App {
         let shows = self.quick || self.airing();
         let on = self.readings.link != Link::Airplane;
         let again = shows && on && self.settings.wifi.unsettled();
-        self.look = again.then(|| Instant::now() + AGAIN);
+        self.look = again.then(|| clock::instant() + AGAIN);
     }
 
     /// Turns the radios on, or off: once on, the tablet joins a network it
     /// knows by itself, which takes it some seconds.
     fn radio(&mut self, on: bool) {
         network::fly(!on);
-        self.tuned = on.then(Instant::now);
+        self.tuned = on.then(clock::instant);
         self.read();
         self.relook();
     }
@@ -1817,7 +1820,7 @@ impl App {
         match wish {
             Some(Wish::Ask(errand)) => {
                 if matches!(errand, Errand::Join(_)) {
-                    self.tuned = Some(Instant::now());
+                    self.tuned = Some(clock::instant());
                 }
                 self.read();
                 self.ports.wifi(errand);
@@ -2036,7 +2039,7 @@ impl Readings {
             battery: battery::level(),
             charge: battery::charge(),
             pen: battery::pen(),
-            stale: Instant::now() + tick,
+            stale: clock::instant() + tick,
             now: clock::now(),
             link,
         }
@@ -3222,7 +3225,7 @@ mod test {
             app.readings.seeks,
             "it says so while it takes seconds"
         );
-        app.tuned = Instant::now().checked_sub(JOINS);
+        clock::pass(JOINS);
         app.read();
         assert!(!app.readings.seeks, "but not for ever");
         app.go(View::Settings);
@@ -3299,10 +3302,7 @@ mod test {
         let (mut app, _rx, tasks) = note();
         durable(tasks);
         let long = Duration::from_secs(21 * 60);
-        let Some(then) = Instant::now().checked_sub(long) else {
-            return;
-        };
-        app.used = then;
+        clock::pass(long);
         app.settings.profile.settings.idle = 0;
         app.due();
         assert!(app.asleep.is_none(), "never");
@@ -3310,7 +3310,7 @@ mod test {
         act(&mut app, Report::Stroke(1, stroke()));
         app.due();
         assert!(app.asleep.is_none(), "written in just now");
-        app.used = then;
+        clock::pass(long);
         app.due();
         assert!(app.asleep.is_some());
         act(&mut app, Event::Wake.into());
@@ -3567,7 +3567,7 @@ mod test {
             .house(&[first], Home::Server);
         app.follow(Outcome::Open(first.into(), None));
         assert!(app.awaited.is_some());
-        app.rests = Instant::now();
+        clock::pass(REST);
         act(&mut app, Report::Landed(first, Ok(())));
         assert_eq!(app.desk.doc(), Some(first));
         let strokes = app.desk.len();
@@ -4506,7 +4506,7 @@ mod test {
         let (mut app, _tasks) = library();
         app.go(View::Settings);
         app.frame(Vec::new());
-        let later = Instant::now() + SEEK;
+        let later = clock::instant() + SEEK;
         app.seek = later;
         tap(&mut app, sidebar::Id::Group(Group::Input));
         tap(&mut app, panes::Id::Set(config::Part::Hand, 1));
@@ -4902,7 +4902,7 @@ mod test {
         assert!(shown(&app), "its own");
         assert_eq!(held(), 1, "the store has it at once");
         act(&mut app, Report::Stroke(2, stroke()));
-        let soon = Instant::now() + Duration::from_secs(5);
+        let soon = clock::instant() + Duration::from_secs(5);
         let due = app.desk.due();
         assert!(due.is_some_and(|due| due <= soon), "and again");
         act(&mut app, Report::Saving(doc, None));
@@ -5355,7 +5355,7 @@ mod test {
         act(&mut app, Report::Erased);
         app.due();
         assert_eq!(app.told.0.view, before, "nor just after it");
-        app.rests = Instant::now();
+        clock::pass(REST);
         app.due();
         let corner = |view: Viewport| view.sp(Point::new(0, 0)).y;
         assert!(
@@ -5368,7 +5368,7 @@ mod test {
     /// Goes to the last turn of the session on view.
     fn last(app: &mut App) {
         tap(app, panels::Id::Paging(Paging::Last));
-        app.rests = Instant::now();
+        clock::pass(REST);
     }
 
     /// Writes a line `y` pixels down the screen, as stroke `seq`.
@@ -5416,7 +5416,7 @@ mod test {
             if away {
                 app.open(doc.into());
             }
-            app.rests = Instant::now();
+            clock::pass(REST);
             act(&mut app, done);
             last(&mut app);
             write(&mut app, 9, 200);
@@ -5445,7 +5445,7 @@ mod test {
                 .kids(turns[turns.len() - 1])
                 .len()
         };
-        app.rests = Instant::now();
+        clock::pass(REST);
         let report = ran(&app, doc, b"monday");
         act(&mut app, report);
         assert_eq!(count(&app), 2);
@@ -5477,7 +5477,7 @@ mod test {
         let shape = drawn(Width::Thin, &around).moved(corner);
         act(&mut app, Report::Stroke(10, shape));
         let before = find(&app, Act::Copy).expect("a menu");
-        app.rests = Instant::now();
+        clock::pass(REST);
         let report = ran(&app, doc, b"monday");
         act(&mut app, report);
         assert_eq!(find(&app, Act::Copy), Some(before));
@@ -5532,8 +5532,8 @@ mod test {
         act(&mut app, done);
         app.due();
         assert_eq!(app.late.len(), 1);
-        assert!(app.stills() <= Instant::now() + HAND);
-        app.touched = Some(Instant::now());
+        assert!(app.stills() <= clock::instant() + HAND);
+        clock::pass(HAND);
         app.due();
         assert!(app.late.is_empty(), "it rests, and moves nothing");
     }
@@ -5611,7 +5611,7 @@ mod test {
     /// finger does, however long the test took over it.
     fn again(app: &mut App, at: Point) {
         let (there, _) = app.flipped.unwrap();
-        app.flipped = Some((there, Instant::now()));
+        app.flipped = Some((there, clock::instant()));
         act(app, Report::Tap(at));
     }
 
@@ -5624,7 +5624,7 @@ mod test {
         let at = tap(&mut app, panels::Id::Prompt);
         again(&mut app, at);
         assert_eq!(waiting(&app).len(), 1);
-        app.flipped = Some((at, Instant::now() - TWICE.0));
+        clock::pass(TWICE.0);
         act(&mut app, Report::Tap(at));
         assert!(
             waiting(&app).is_empty(),
@@ -5671,7 +5671,7 @@ mod test {
         act(&mut app, Report::Filed(note, Box::new(meta)));
         assert!(app.waits());
         assert_eq!(at(&app), before, "not while writing");
-        app.rests = Instant::now();
+        clock::pass(REST);
         app.due();
         assert!(!app.waits());
         let after = at(&app);
@@ -5758,7 +5758,7 @@ mod test {
         let report = ran(&app, doc, b"tuesday");
         act(&mut app, report);
         assert_eq!(turns(&app).len(), 5, "not under the pen");
-        app.rests = Instant::now();
+        clock::pass(REST);
         app.due();
         let [.., was, _, is] = turns(&app)[..] else {
             panic!("one answer more, above it");
@@ -5783,9 +5783,9 @@ mod test {
         let before = app.desk.foot().unwrap();
         assert!((0..app.size.1).contains(&before.y), "{before:?}");
         let report = ran(&app, doc, b"wednesday");
-        app.rests = Instant::now();
+        clock::pass(REST);
         act(&mut app, report);
-        app.rests = Instant::now();
+        clock::pass(REST);
         app.due();
         assert_eq!(turns(&app).len(), 7);
         assert_eq!(
@@ -6393,7 +6393,7 @@ mod test {
         act(&mut app, Event::Press(from).into());
         act(&mut app, Report::Filed(note, Box::new(meta)));
         assert_ne!(app.desk.doc(), Some(note), "not under a finger");
-        app.touched = Some(Instant::now());
+        clock::pass(HAND);
         app.due();
         assert_eq!(
             app.desk.doc(),

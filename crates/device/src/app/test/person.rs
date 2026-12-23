@@ -37,6 +37,13 @@ const BOOK: DocID = DocID::new([8; 16]);
 /// How many steps a hand takes from one place to the next.
 const STEPS: i32 = 8;
 
+/// How long someone may wait before they do more, in milliseconds: not at
+/// all, until the hand rests, until a note is backed up, and until the
+/// tablet sleeps.
+const WAITS: [u64; 8] = [
+    0, 300, 900, 2_000, 2_000, 61_000, 601_000, 1_500_000,
+];
+
 /// The settings that are one of a few.
 const CHOICES: [Of; 9] = [
     Of::Answers,
@@ -177,16 +184,22 @@ impl Person {
             18 => self.undo(),
             _ => self.again(),
         }
-        self.rest();
+        let time = self.dice.pick(&WAITS).unwrap();
+        self.rest(Duration::from_millis(time));
         self.check();
+        if self.app.asleep.is_some() {
+            self.does(vec![Event::Wake]);
+            self.check();
+        }
     }
 
-    /// Lets the hand rest, and what waited for that happen.
-    fn rest(&mut self) {
-        self.app.rests = Instant::now();
-        self.app.touched = None;
-        self.app.flipped = None;
-        self.app.seek = Instant::now() + SEEK;
+    /// Has `time` pass, and what waited for that happen, but for the search
+    /// for where the tablet is.
+    fn rest(&mut self, time: Duration) {
+        self.done
+            .push(format!("rests {time:?}"));
+        clock::pass(time);
+        self.app.seek = clock::instant() + SEEK;
         self.app.due();
         self.act([]);
         let unset = |app: &App| {
@@ -520,7 +533,7 @@ impl Person {
         let before = (self.app.settings.profile.clone(), self.cards());
         self.touch(desk::Id::State(bubble, (n, to)));
         assert_eq!(self.chosen(bubble, n), Some(to), "chosen");
-        self.rest();
+        self.rest(HAND);
         self.check();
         let back = was.map(|was| desk::Id::State(bubble, (n, was)));
         if back.is_some_and(|back| self.touch(back)) {

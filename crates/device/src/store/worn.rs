@@ -23,7 +23,7 @@ use stepanova_core::version::Refs;
 
 use crate::os::clock::stamp;
 use crate::os::log::say;
-use crate::ports::Report;
+use crate::ports::News;
 use crate::store::docs::Loaded;
 use crate::store::docs::Store;
 
@@ -93,7 +93,7 @@ impl Store {
             home: Home::Wanted,
             ..self.entry(doc)?
         };
-        self.tell(Report::Filed(doc, Box::new(meta)));
+        self.tell(News::Filed(doc, Box::new(meta)));
         Ok(())
     }
 

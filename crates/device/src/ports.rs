@@ -115,10 +115,25 @@ pub(crate) type Landed = Result<(), (String, bool)>;
 
 /* ENUMERATIONS */
 
-/// What the app hears about from the other threads: the screen, the input
-/// readers, the store, the sync thread and those asking aside.
+/// What the app hears from the other threads. Only news waits until nothing
+/// touches the page; only what the person does wakes the tablet, or opens it.
 #[derive(From)]
 pub(crate) enum Report {
+    /// What came of itself.
+    #[from(News, Done, Arc<Edition>)]
+    News(News),
+    /// Something from the touchscreen or the buttons.
+    #[from]
+    Input(Event),
+    /// What the pen did.
+    #[from]
+    Pen(Pen),
+    /// The screen has stopped.
+    Quit,
+}
+
+/// What the pen did, as the screen has it.
+pub(crate) enum Pen {
     /// A finished stroke, numbered by the screen.
     Stroke(u32, Stroke),
     /// The shape a stroke was meant as, the pen having rested at its end,
@@ -128,9 +143,6 @@ pub(crate) enum Report {
         wet: Stroke,
         seq: u32,
     },
-    /// Something from the touchscreen or the buttons.
-    #[from]
-    Input(Event),
     /// The pen came down on the page that was numbered so when it did: what
     /// it writes, erases or puts there until it lifts is told next.
     Down(u32),
@@ -145,6 +157,12 @@ pub(crate) enum Report {
     Placed,
     /// The pen tapped chrome here.
     Tap(Point),
+}
+
+/// What comes of itself: from the store, the sync thread, the page worker,
+/// and those that ask aside.
+#[derive(From)]
+pub(crate) enum News {
     /// The page worker rendered a page.
     #[from]
     Rendered(Done),
@@ -193,8 +211,6 @@ pub(crate) enum Report {
     Older(Hash, Result<Vec<Past>, String>),
     /// A document cannot be saved, and why; or can again (none).
     Saving(DocID, Option<String>),
-    /// The screen has stopped.
-    Quit,
 }
 
 /// A question for the server that the person waits on: asked apart from
@@ -453,7 +469,7 @@ impl Ports {
     }
 
     /// Has `tome` set for `spec`, on a thread of its own. The app hears of
-    /// it once it is ([`Report::Set`]), unless something else is wanted of
+    /// it once it is ([`News::Set`]), unless something else is wanted of
     /// the book by then. Its preview is drawn there too, to be there when
     /// the book is left.
     pub(crate) fn set(&self, tome: &Arc<Tome>, spec: Spec) {
@@ -612,7 +628,7 @@ impl Ports {
 
     /// Asks the server for the versions of how the tablet was set from
     /// version `from` on, off the app's thread, which hears them, or why
-    /// there are none ([`Report::Older`]).
+    /// there are none ([`News::Older`]).
     pub(crate) fn older(&self, from: Hash) {
         let Some((reports, device)) = self.reports.clone() else {
             return;
@@ -628,7 +644,7 @@ impl Ports {
             });
             let told = panic::catch_unwind(asked)
                 .unwrap_or_else(|_| Err(FAILED.to_owned()));
-            let _ = reports.send(Report::Older(from, told));
+            let _ = reports.send(Report::News(News::Older(from, told)));
         });
     }
 
@@ -674,7 +690,7 @@ impl Ports {
     /// Asks the server `query`, off the app's thread, apart from backing
     /// up: pairing at the address it names, and the rest at the server
     /// the device is paired with. The app hears the answer, or why there
-    /// is none ([`Report::Queried`]).
+    /// is none ([`News::Queried`]).
     pub(crate) fn query(&self, query: Query) {
         let Some((reports, device)) = self.reports.clone() else {
             return;
@@ -696,7 +712,8 @@ impl Ports {
             let key = remote
                 .as_ref()
                 .and_then(Remote::key);
-            let _ = reports.send(Report::Queried(query, answer, key));
+            let _ =
+                reports.send(Report::News(News::Queried(query, answer, key)));
         });
     }
 
@@ -716,7 +733,7 @@ impl Ports {
     /// Runs `errand` with the network service, and looks for the networks in
     /// reach, off the app's thread, which hears first what came of it and
     /// which network the tablet is on, and seconds later what is in reach
-    /// ([`Report::Wifi`]).
+    /// ([`News::Wifi`]).
     pub(crate) fn wifi(&self, errand: Errand) {
         let Some((reports, _)) = self.reports.clone() else {
             return;
@@ -734,9 +751,9 @@ impl Ports {
             let glance = wifi::glance()
                 .inspect_err(told)
                 .ok();
-            let _ = reports.send(Report::Wifi(glance, joined));
+            let _ = reports.send(Report::News(News::Wifi(glance, joined)));
             let air = wifi::look().inspect_err(told).ok();
-            let _ = reports.send(Report::Wifi(air, None));
+            let _ = reports.send(Report::News(News::Wifi(air, None)));
         });
     }
 
@@ -747,7 +764,7 @@ impl Ports {
     }
 
     /// Finds out which time zone the tablet is in, off the app's thread,
-    /// which hears it ([`Report::Zoned`]).
+    /// which hears it ([`News::Zoned`]).
     pub(crate) fn locate(&self) {
         let Some((reports, _)) = self.reports.clone() else {
             return;
@@ -756,7 +773,7 @@ impl Ports {
             let zone = zone::locate()
                 .inspect_err(|e| say!("zone: {e:#}"))
                 .ok();
-            let _ = reports.send(Report::Zoned(zone));
+            let _ = reports.send(Report::News(News::Zoned(zone)));
         });
     }
 

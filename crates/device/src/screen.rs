@@ -33,6 +33,7 @@ use crate::ports::Cue;
 use crate::ports::Input;
 use crate::ports::Leaf;
 use crate::ports::Outline;
+use crate::ports::Pen;
 use crate::ports::Report;
 use crate::ui::geom::Area;
 use crate::ui::geom::Facing;
@@ -504,10 +505,10 @@ impl Screen {
             (true, _) => Contact::Tap,
         };
         if self.contact == Contact::Tap {
-            self.tell(Report::Tap(here));
+            self.tell(Pen::Tap(here));
             return;
         }
-        self.tell(Report::Down(self.leaf.number));
+        self.tell(Pen::Down(self.leaf.number));
         self.go(sample);
     }
 
@@ -665,7 +666,7 @@ impl Screen {
         self.seq += 1;
         self.pending
             .push((self.seq, held.ink));
-        self.tell(Report::Snap {
+        self.tell(Pen::Snap {
             wet: held.drawn,
             seq: self.seq,
             shape,
@@ -691,34 +692,34 @@ impl Screen {
     }
 
     fn erase(&mut self, at: Point) {
-        self.tell(Report::Erase(self.leaf.view.sp(at)));
+        self.tell(Pen::Erase(self.leaf.view.sp(at)));
     }
 
     /// Says where the pen has taken what goes with it, if that is news.
     fn point(&mut self) {
         if let Some(at) = self.place.take() {
             self.flushed = Instant::now();
-            self.tell(Report::Place(self.leaf.view.sp(at)));
+            self.tell(Pen::Place(self.leaf.view.sp(at)));
         }
     }
 
     fn lift(&mut self) {
         self.point();
         match self.contact {
-            Contact::Place => self.tell(Report::Placed),
-            Contact::Erase => self.tell(Report::Erased),
+            Contact::Place => self.tell(Pen::Placed),
+            Contact::Erase => self.tell(Pen::Erased),
             _ => {},
         }
         self.contact = Contact::Up;
         self.rest = None;
         self.release();
         if let Some((seq, glyph)) = self.finish() {
-            self.tell(Report::Stroke(seq, glyph));
+            self.tell(Pen::Stroke(seq, glyph));
         }
     }
 
-    fn tell(&mut self, report: Report) {
-        if self.app.send(report).is_err() && !self.lost {
+    fn tell(&mut self, pen: Pen) {
+        if self.app.send(pen.into()).is_err() && !self.lost {
             say!("the app stopped; quitting");
             self.lost = true;
         }
@@ -1049,7 +1050,7 @@ pub(crate) mod test {
             .heard
             .try_iter()
             .find_map(|report| match report {
-                Report::Stroke(seq, _) => Some(seq),
+                Report::Pen(Pen::Stroke(seq, _)) => Some(seq),
                 _ => None,
             });
         slate.told(Cmd::Retire(seq.expect("the stroke")));
@@ -1071,8 +1072,8 @@ pub(crate) mod test {
         slate.pen(400, true);
         slate.pen(400, false);
         let told: Vec<Report> = slate.heard.try_iter().collect();
-        assert!(matches!(told[0], Report::Down(7)));
-        let Report::Stroke(_, stroke) = &told[1] else {
+        assert!(matches!(told[0], Report::Pen(Pen::Down(7))));
+        let Report::Pen(Pen::Stroke(_, stroke)) = &told[1] else {
             panic!("a stroke");
         };
         let first = stroke.spots().next().unwrap().at;
@@ -1102,7 +1103,7 @@ pub(crate) mod test {
             .heard
             .try_iter()
             .filter_map(|report| match report {
-                Report::Erase(at) => Some(at),
+                Report::Pen(Pen::Erase(at)) => Some(at),
                 _ => None,
             })
             .zip(&views)
@@ -1122,7 +1123,7 @@ pub(crate) mod test {
         let kept = slate
             .heard
             .try_iter()
-            .any(|report| matches!(report, Report::Stroke(..)));
+            .any(|report| matches!(report, Report::Pen(Pen::Stroke(..))));
         assert!(kept, "what was written");
         assert_eq!(
             slate.screen.walls,
@@ -1155,11 +1156,11 @@ pub(crate) mod test {
                 .heard
                 .try_iter()
                 .find_map(|told| match told {
-                    Report::Stroke(_, stroke) => stroke
+                    Report::Pen(Pen::Stroke(_, stroke)) => stroke
                         .spots()
                         .next()
                         .map(|spot| spot.at),
-                    Report::Erase(at) => Some(at),
+                    Report::Pen(Pen::Erase(at)) => Some(at),
                     _ => None,
                 });
             let first = Viewport::default().px(first.unwrap());

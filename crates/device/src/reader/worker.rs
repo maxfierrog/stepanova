@@ -193,6 +193,8 @@ mod test {
     use stepanova_pdf::pack::letter;
     use stepanova_pdf::pack::swelling;
 
+    use crate::ports::News;
+
     /// The file every [`job`] is of.
     static FILE: LazyLock<Arc<Bytes>> =
         LazyLock::new(|| Bytes::new(Vec::new()));
@@ -246,7 +248,7 @@ mod test {
             })
             .unwrap();
             let drawn = heard.recv_timeout(Duration::from_secs(60));
-            matches!(drawn, Ok(Report::Rendered(done)) if done.page == page)
+            matches!(drawn, Ok(Report::News(News::Rendered(done))) if done.page == page)
         };
         assert!(ask(1, 0));
         assert!(ask(2, 1), "a page the file before had not");

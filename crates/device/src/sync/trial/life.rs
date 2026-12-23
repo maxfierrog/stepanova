@@ -380,11 +380,13 @@ impl Life {
         let told = self.world.tablets[n].pass();
         let synced = told
             .iter()
-            .any(|told| matches!(told, Report::Synced(..)));
+            .any(|told| matches!(told, Report::News(News::Synced(..))));
         let answers = told
             .into_iter()
             .filter_map(|told| match told {
-                Report::Answered(asked, state) => Some((asked, state)),
+                Report::News(News::Answered(asked, state)) => {
+                    Some((asked, state))
+                },
                 _ => None,
             })
             .map(|(asked, state)| self.take(n, &asked, state))

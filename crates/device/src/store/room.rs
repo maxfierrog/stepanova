@@ -28,7 +28,7 @@ use std::time::Instant;
 use stepanova_core::objects::replace;
 
 use crate::os::log::say;
-use crate::ports::Report;
+use crate::ports::News;
 use crate::store::docs::Loaded;
 use crate::store::docs::Store;
 use crate::store::docs::Why;
@@ -242,7 +242,7 @@ impl Store {
         }
         let listed = self.roomy(|store| store.condemn(doc));
         if let (Err(_), Ok(meta)) = (&listed, self.entry(doc)) {
-            self.tell(Report::Filed(doc, Box::new(meta)));
+            self.tell(News::Filed(doc, Box::new(meta)));
         }
         listed?;
         self.erase(doc)

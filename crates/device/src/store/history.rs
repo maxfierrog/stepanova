@@ -29,7 +29,7 @@ use stepanova_core::version::Refs;
 
 use crate::os::clock::stamp;
 use crate::os::log::say;
-use crate::ports::Report;
+use crate::ports::News;
 use crate::store::docs::Store;
 use crate::store::docs::sealed;
 
@@ -85,7 +85,7 @@ impl Store {
             self.unsettled();
         }
         if made? {
-            self.tell(Report::Versioned);
+            self.tell(News::Versioned);
         }
         Ok(())
     }

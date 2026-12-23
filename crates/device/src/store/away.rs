@@ -33,7 +33,7 @@ use stepanova_core::session::Asked;
 use stepanova_core::version::Refs;
 
 use crate::os::log::say;
-use crate::ports::Report;
+use crate::ports::News;
 use crate::store::backup::Kept;
 use crate::store::backup::owes;
 use crate::store::backup::rooted;
@@ -119,7 +119,7 @@ impl Store {
         };
         self.file(doc, &Meta { home, ..meta })?;
         if wanted && self.parting.contains(&doc) && self.land(doc, &[])? {
-            self.tell(Report::Landed(doc, Ok(())));
+            self.tell(News::Landed(doc, Ok(())));
         }
         Ok(())
     }

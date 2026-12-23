@@ -583,7 +583,7 @@ fn chip(scene: &mut Scene<Id>, id: Id, at: (i32, i32), token: &Token) -> i32 {
 }
 
 /// A document's row in `area`: its preview's frame, its title with the
-/// `marks` underlined, and its summary, if the title leaves room for it.
+/// `marks` underlined, and its summary, for which a long title is cut.
 pub(crate) fn row<I>(
     scene: &mut Scene<I>,
     id: I,
@@ -607,7 +607,7 @@ pub(crate) fn row<I>(
     let title_x = x + MINI.0 + 32;
     let room = width - MINI.0 - 32;
     let left = room - 32 - widget::measure(&meta.title, BODY_STRONG);
-    let summary = about::summary(meta, left);
+    let summary = about::summary(meta, (left, room / 2));
     let side = widget::measure(&summary, SMALL);
     let both = !summary.is_empty();
     let title_w = if both { room - side - 32 } else { room };

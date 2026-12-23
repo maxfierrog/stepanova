@@ -306,11 +306,13 @@ pub(crate) fn credits(meta: &Meta, width: i32) -> Vec<String> {
         .collect()
 }
 
-/// A document in one line, for a list with `width` pixels for it: that it
-/// holds an answer not seen yet, if it does, who wrote it, its kind and size, when it was written or appeared, and where its
-/// content is if that is elsewhere; or as [`credits`] has it if that is too
-/// long; or nothing.
-pub(crate) fn summary(meta: &Meta, width: i32) -> String {
+/// A document in one line, for a list whose titles leave it `free` pixels:
+/// that it holds an answer not seen yet, if it does, who wrote it, its kind
+/// and size, when it was written or appeared, and where its content is if
+/// that is elsewhere. Where that is too long, who and when; or who and the
+/// year it appeared, for which a title gives way to `most` pixels; or
+/// nothing.
+pub(crate) fn summary(meta: &Meta, (free, most): (i32, i32)) -> String {
     let away = match meta.home {
         Home::Server | Home::Wanted => home(meta).to_owned(),
         Home::Device => String::new(),
@@ -319,15 +321,26 @@ pub(crate) fn summary(meta: &Meta, width: i32) -> String {
         true => "New answer".to_owned(),
         false => String::new(),
     };
-    let (by, dated) = (by(meta, width), dated(meta));
-    let few = [news.clone(), by.clone(), dated.clone()];
+    let (by, dated) = (by(meta, free), dated(meta));
+    let year = match meta.work.date.is_empty() {
+        true => Some(&*dated),
+        false => dated.split(' ').next_back(),
+    };
+    let year = year.unwrap_or_default().to_owned();
+    let least = joined([news.clone(), by.clone(), year]);
+    let few = joined([news.clone(), by.clone(), dated.clone()]);
+    let all = joined([news, by, kind(meta), dated, away]);
+    let fits =
+        |(line, room): &(String, i32)| widget::measure(line, SMALL) <= *room;
     [
-        joined([news, by, kind(meta), dated, away]),
-        joined(few),
+        (all, free),
+        (few, free),
+        (least.clone(), free),
+        (least, most),
     ]
     .into_iter()
-    .find(|line| widget::measure(line, SMALL) <= width)
-    .unwrap_or_default()
+    .find(fits)
+    .map_or_else(String::new, |(line, _)| line)
 }
 
 /// Who wrote a document, if anything says: both of two if `width` pixels
@@ -434,7 +447,9 @@ mod test {
         meta.author = Some("Friedrich Nietzsche".into());
         assert_eq!(facts(&meta)[0], "By Friedrich Nietzsche");
         assert_eq!(facts(&meta).len(), 3);
-        assert!(summary(&meta, 900).starts_with("Friedrich Nietzsche · Note"));
+        assert!(
+            summary(&meta, (900, 0)).starts_with("Friedrich Nietzsche · Note")
+        );
     }
 
     #[test]
@@ -468,7 +483,7 @@ mod test {
                 .all(|line| widget::measure(line, SMALL) < WIDTH - 64)
         );
         assert_eq!(
-            summary(&meta, 900),
+            summary(&meta, (900, 0)),
             "Ashish Vaswani et al. · Note · 12 Jun 2017"
         );
         let written = ["1895", "2017-06", "2017-13-01", "c. 380 BC", ""];
@@ -518,14 +533,35 @@ mod test {
         let note = of(Root::Canvas, &[], "");
         assert_eq!(under(&note), day(added), "a note, when created");
         assert_eq!(under(&of(Root::Session, &[], "")), day(added));
-        assert_eq!(summary(&book, 330), "Friedrich Nietzsche · 1895");
-        assert_eq!(summary(&book, 100), "", "no room");
+        assert_eq!(
+            summary(&book, (330, 0)),
+            "Friedrich Nietzsche · 1895"
+        );
+        assert_eq!(summary(&book, (100, 100)), "", "no room");
+        let paper = Meta {
+            work: Work {
+                date: "2022-11-02".into(),
+                ..book.work.clone()
+            },
+            ..book.clone()
+        };
+        let said =
+            [(440, 0), (330, 0), (100, 330)].map(|room| summary(&paper, room));
+        assert_eq!(
+            said,
+            [
+                "Friedrich Nietzsche · 2 Nov 2022",
+                "Friedrich Nietzsche · 2022",
+                "Friedrich Nietzsche · 2022"
+            ],
+            "the year at least, though the title gives way"
+        );
         let away = Meta {
             home: Home::Server,
             ..book
         };
         assert_eq!(
-            summary(&away, 900),
+            summary(&away, (900, 0)),
             "Friedrich Nietzsche · EPUB · 1895 · On server"
         );
         let answered = Meta {
@@ -535,7 +571,7 @@ mod test {
         };
         let when = day(added);
         assert_eq!(
-            summary(&answered, 900),
+            summary(&answered, (900, 0)),
             format!("New answer · AIS · 4 turns · {when}")
         );
     }

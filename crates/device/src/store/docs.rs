@@ -105,7 +105,6 @@ use crate::store::backup::Kept;
 use crate::store::backup::Outbox;
 use crate::store::backup::Pulled;
 use crate::store::backup::Trail;
-use crate::store::backup::discard;
 use crate::store::elsewhere::Fate;
 use crate::store::entries::Draft;
 use crate::store::entries::Names;
@@ -877,7 +876,7 @@ impl Store {
                 objects,
                 doc,
             } => {
-                let landed = self.land(doc, objects);
+                let landed = self.land(doc, &objects);
                 self.promised.clear();
                 reply.send(landed)
             },
@@ -894,7 +893,7 @@ impl Store {
             },
             Task::Strays(reply) => reply.send(self.strays()),
             Task::Adopt { reply, objects } => {
-                let adopted = self.adopt(objects);
+                let adopted = self.adopt(&objects);
                 self.promised.clear();
                 reply.send(adopted)
             },
@@ -1029,7 +1028,7 @@ impl Store {
             Task::Close => Ok(()),
             Task::Lacks { reply, named } => reply.send(Ok(self.lacks(named))),
             Task::Pull { reply, pulled, doc } => {
-                let taken = self.pull(doc, pulled);
+                let taken = self.pull(doc, &pulled);
                 self.promised.clear();
                 reply.send(taken)
             },
@@ -1063,15 +1062,7 @@ impl Store {
                 self.task(*task);
                 Ok(())
             },
-            Task::Sync(_, task) => {
-                match *task {
-                    Task::Pull { pulled, .. } => discard(pulled.objects),
-                    Task::Land { objects, .. }
-                    | Task::Adopt { objects, .. } => discard(objects),
-                    _ => {},
-                }
-                Ok(())
-            },
+            Task::Sync(..) => Ok(()),
             Task::Epoch(epoch) => {
                 self.epoch = epoch;
                 Ok(())
@@ -2602,7 +2593,7 @@ pub(crate) mod test {
         );
         let wanted = store.wanted().unwrap();
         assert_eq!(wanted[0].latest, Some(head));
-        assert!(store.land(doc, server).unwrap());
+        assert!(store.land(doc, &server).unwrap());
         assert_eq!(store.wanted().unwrap(), Vec::new());
         let loaded = store.load(doc).unwrap();
         assert_eq!(
@@ -2631,7 +2622,7 @@ pub(crate) mod test {
         assert!(store.load(doc).is_err());
         let wanted = store.wanted().unwrap();
         assert_eq!(wanted[0].latest, Some(base));
-        assert!(store.land(doc, server).unwrap());
+        assert!(store.land(doc, &server).unwrap());
         let loaded = store.load(doc).unwrap();
         assert_eq!(
             loaded.doc.tree(),
@@ -2919,7 +2910,7 @@ pub(crate) mod test {
         let wanted = store.wanted().unwrap();
         let head = store.refs(doc).unwrap().head;
         assert_eq!(wanted[0].latest, Some(head));
-        assert!(store.land(doc, server).unwrap());
+        assert!(store.land(doc, &server).unwrap());
         assert_eq!(listed(&store, doc).home, Home::Device);
         assert_eq!(store.load(doc).unwrap().doc.tree(), content);
         store.tidy();
@@ -2953,7 +2944,7 @@ pub(crate) mod test {
             head: Some(store.refs(doc).unwrap().head),
             ..Pulled::default()
         };
-        store.pull(doc, echo).unwrap();
+        store.pull(doc, &echo).unwrap();
         store.want(doc, true).unwrap();
         assert!(matches!(
             heard.try_recv(),
@@ -2985,7 +2976,7 @@ pub(crate) mod test {
         store.tidy();
         store.want(doc, true).unwrap();
         store.want(doc, false).unwrap();
-        assert!(!store.land(doc, server).unwrap());
+        assert!(!store.land(doc, &server).unwrap());
         assert_eq!(store.objects.list().unwrap(), Vec::new());
         assert_eq!(listed(&store, doc).home, Home::Server);
     }
@@ -3064,7 +3055,7 @@ pub(crate) mod test {
             ..Pulled::default()
         };
         let taken = store
-            .pull(doc, pulled)
+            .pull(doc, &pulled)
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -3179,7 +3170,7 @@ pub(crate) mod test {
             "a note that does not read hides no other's links"
         );
         store.delete(broken).unwrap();
-        assert!(store.land(book, server).unwrap());
+        assert!(store.land(book, &server).unwrap());
         store.tidy();
         assert!(store.objects.has(&Hash::of(file)));
     }
@@ -3469,15 +3460,16 @@ pub(crate) mod test {
             .objects
             .stage(hash, &mut &bytes[..])
             .unwrap();
+        let path = staged.path().to_owned();
         let (reply, _answer) = asked();
         let pulled = Pulled {
-            objects: vec![(hash, Kept::Staged(staged.clone()))],
+            objects: vec![(hash, Kept::Staged(staged))],
             ..Pulled::default()
         };
         let doc = fresh();
         let pull = Task::Pull { reply, pulled, doc };
         store.task(Task::Sync(0, Box::new(pull)));
-        assert!(!staged.exists(), "dropped with the pull");
+        assert!(!path.exists(), "dropped with the pull");
         assert!(!store.objects.has(&hash), "and not adopted");
     }
 
@@ -3493,16 +3485,15 @@ pub(crate) mod test {
             .objects
             .stage(hash, &mut &bytes[..])
             .unwrap();
+        let path = staged.path().to_owned();
         let pulled = Pulled {
-            objects: vec![(hash, Kept::Staged(staged.clone()))],
+            objects: vec![(hash, Kept::Staged(staged))],
             ..Pulled::default()
         };
-        assert_eq!(
-            store.pull(doc, pulled).unwrap(),
-            None,
-            "not taken"
-        );
-        assert!(!staged.exists(), "nor left staged");
+        let taken = store.pull(doc, &pulled).unwrap();
+        assert_eq!(taken, None, "not taken");
+        drop(pulled);
+        assert!(!path.exists(), "nor left staged");
         assert!(!store.objects.has(&hash));
     }
 

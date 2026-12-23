@@ -33,7 +33,6 @@ use stepanova_core::version::Refs;
 use crate::os::log::say;
 use crate::ports::Report;
 use crate::store::backup::Kept;
-use crate::store::backup::discard;
 use crate::store::backup::owes;
 use crate::store::backup::rooted;
 use crate::store::docs::Store;
@@ -117,10 +116,7 @@ impl Store {
             (_, false) => Home::Server,
         };
         self.file(doc, &Meta { home, ..meta })?;
-        if wanted
-            && self.parting.contains(&doc)
-            && self.land(doc, Vec::new())?
-        {
+        if wanted && self.parting.contains(&doc) && self.land(doc, &[])? {
             self.tell(Report::Landed(doc, Ok(())));
         }
         Ok(())
@@ -322,7 +318,7 @@ impl Store {
     pub(super) fn land(
         &mut self,
         doc: DocID,
-        objects: Vec<(Hash, Kept)>,
+        objects: &[(Hash, Kept)],
     ) -> Result<bool> {
         let entry = self.entry(doc);
         let worn = self.worn.contains_key(&doc);
@@ -330,7 +326,6 @@ impl Store {
             .ok()
             .filter(|meta| worn || meta.home == Home::Wanted)
         else {
-            discard(objects);
             return Ok(false);
         };
         self.adopt(objects)?;

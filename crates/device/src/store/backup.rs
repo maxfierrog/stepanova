@@ -20,6 +20,7 @@ use stepanova_core::meta::Home;
 use stepanova_core::meta::Meta;
 use stepanova_core::meta::Root;
 use stepanova_core::meta::Synced;
+use stepanova_core::objects::Staged;
 use stepanova_core::objects::replace;
 use stepanova_core::version;
 use stepanova_core::version::Head;
@@ -35,8 +36,6 @@ use std::fs;
 use std::io;
 use std::io::ErrorKind;
 use std::iter;
-use std::mem;
-use std::path::PathBuf;
 
 use crate::import::Facts;
 use crate::os::clock::stamp;
@@ -96,7 +95,7 @@ pub(crate) struct Acked {
 /// device's that one is to replace, if it is; the objects the device lacked
 /// for them, by name; and, for a book the device lacked, what its file says
 /// of it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default)]
 pub(crate) struct Pulled {
     pub(crate) objects: Vec<(Hash, Kept)>,
     pub(crate) mints: Option<Vec<Mint>>,
@@ -107,10 +106,10 @@ pub(crate) struct Pulled {
 }
 
 /// An object pulled: its bytes, held, if it is small; or, if it is a
-/// file, where it was staged ([`Objects::stage`]), to adopt.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// file, staged ([`Objects::stage`]), to adopt.
+#[derive(Debug)]
 pub(crate) enum Kept {
-    Staged(PathBuf),
+    Staged(Staged),
     Held(Vec<u8>),
 }
 
@@ -331,27 +330,25 @@ impl Store {
     pub(super) fn pull(
         &mut self,
         doc: DocID,
-        mut pulled: Pulled,
+        pulled: &Pulled,
     ) -> Result<Option<Meta>> {
-        let objects = mem::take(&mut pulled.objects);
         if self.deletion(doc)?.is_some() {
-            discard(objects);
             return Ok(None);
         }
-        let adopted = self.adopt(objects);
+        let adopted = self.adopt(&pulled.objects);
         if self.exists(doc) {
             adopted?;
-            return self.roomy(|store| store.accept(doc, pulled.clone()));
+            return self.roomy(|store| store.accept(doc, pulled));
         }
         if let Err(e) = adopted {
             say!("store: {doc}: {e:#}");
         }
-        self.roomy(|store| store.restore(doc, pulled.clone()))
+        self.roomy(|store| store.restore(doc, pulled))
     }
 
     /// Takes what the server holds of `doc`, which the device has, as
     /// `pulled` says, its objects stored. Returns the entry if it changed.
-    fn accept(&mut self, doc: DocID, pulled: Pulled) -> Result<Option<Meta>> {
+    fn accept(&mut self, doc: DocID, pulled: &Pulled) -> Result<Option<Meta>> {
         let meta = self.entry(doc)?;
         let newer = match pulled.head {
             Some(head) if meta.home == Home::Device => self
@@ -365,11 +362,11 @@ impl Store {
         };
         let now = match &newer {
             Some((_, content)) => {
-                described(meta.clone(), content, pulled.facts)
+                described(meta.clone(), content, pulled.facts.clone())
             },
             None => meta.clone(),
         };
-        let merged = merged(now, pulled.entry, pulled.mints);
+        let merged = merged(now, pulled.entry.clone(), pulled.mints.clone());
         if merged != meta {
             self.file(doc, &merged)?;
         }
@@ -381,25 +378,20 @@ impl Store {
 
     /// Stores `objects`, pulled, in their order, which has a checkpoint
     /// after all it names: one cut short leaves none that lacks something.
-    /// Those still staged are removed if any cannot be stored.
-    pub(super) fn adopt(&mut self, objects: Vec<(Hash, Kept)>) -> Result<()> {
-        let kept = objects
+    pub(super) fn adopt(&mut self, objects: &[(Hash, Kept)]) -> Result<()> {
+        objects
             .iter()
             .try_for_each(|(hash, kept)| {
                 self.roomy(|store| match kept {
-                    Kept::Staged(path) => {
-                        Ok(store.objects.adopt(hash, path)?)
+                    Kept::Staged(staged) => {
+                        Ok(store.objects.adopt(hash, staged)?)
                     },
                     Kept::Held(bytes) => Ok(store
                         .objects
                         .put(bytes)
                         .map(drop)?),
                 })
-            });
-        if kept.is_err() {
-            discard(objects);
-        }
-        kept
+            })
     }
 
     /// Writes document `doc`, which the device lacks, as the server holds
@@ -412,27 +404,26 @@ impl Store {
     /// build's, the document is entered as one whose content is on the
     /// server alone: so it is seen, and comes once wanted, when that can be
     /// had.
-    fn restore(&mut self, doc: DocID, pulled: Pulled) -> Result<Option<Meta>> {
-        let Pulled {
-            mints,
-            facts,
-            entry,
-            head,
-            ..
-        } = pulled;
-        let Some(head) = head else {
+    fn restore(&mut self, doc: DocID, pulled: &Pulled) -> Result<Option<Meta>> {
+        let Some(head) = pulled.head else {
             return Ok(None);
         };
         let content = self
             .version(head)
             .inspect_err(|e| say!("store: {doc} left on the server: {e:#}"))
             .ok();
-        let mints = mints.unwrap_or_default();
-        let synced = entry.map(|entry| Synced {
-            mints: mints.len() as u32,
-            head: Some(entry.latest),
-            card: entry.card,
-        });
+        let mints = pulled
+            .mints
+            .clone()
+            .unwrap_or_default();
+        let synced = pulled
+            .entry
+            .clone()
+            .map(|entry| Synced {
+                mints: mints.len() as u32,
+                head: Some(entry.latest),
+                card: entry.card,
+            });
         let card = match &synced {
             Some(synced) => synced.card.clone(),
             None => Meta::new(UNTITLED.into(), stamp()).card(),
@@ -447,7 +438,7 @@ impl Store {
             ..Meta::new(String::new(), card.created)
         };
         let entry = match &content {
-            Some(content) => described(blank, content, facts),
+            Some(content) => described(blank, content, pulled.facts.clone()),
             None => Meta {
                 home: Home::Server,
                 ..blank
@@ -732,15 +723,4 @@ pub(super) fn rooted(content: &Doc) -> Option<Root> {
 pub(super) fn owes(refs: &Refs, meta: &Meta) -> bool {
     let more = !meta.unread() && meta.mints.len() > held(meta) as usize;
     refs.base != Some(refs.head) || unsent(meta) || more
-}
-
-/// Removes the files staged among `objects`, which were not adopted.
-pub(crate) fn discard(objects: Vec<(Hash, Kept)>) {
-    objects
-        .into_iter()
-        .for_each(|(_, kept)| {
-            if let Kept::Staged(path) = kept {
-                let _ = fs::remove_file(path);
-            }
-        });
 }

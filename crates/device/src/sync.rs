@@ -27,7 +27,6 @@ use std::io::ErrorKind;
 use std::iter;
 use std::panic;
 use std::panic::AssertUnwindSafe;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
@@ -59,6 +58,7 @@ use stepanova_core::meta::Home;
 use stepanova_core::meta::Meta;
 use stepanova_core::meta::Sent;
 use stepanova_core::objects::Objects;
+use stepanova_core::objects::Staged;
 use stepanova_core::pairing::Secret;
 use stepanova_core::pairing::proves;
 use stepanova_core::session::Answer;
@@ -99,7 +99,6 @@ use crate::store::backup::Kept;
 use crate::store::backup::Outbox;
 use crate::store::backup::Pulled;
 use crate::store::backup::Trail;
-use crate::store::backup::discard;
 use crate::store::docs;
 use crate::store::docs::Gone;
 use crate::store::docs::Reply;
@@ -836,7 +835,6 @@ impl Mirror {
         let fetched = self.regain(wanted, &mut haul);
         let objects = haul.fetched;
         if let Err(e) = fetched {
-            discard(objects);
             if !worn || again(&e) != Some(Again::Never) {
                 return Err(e);
             }
@@ -1633,20 +1631,12 @@ impl Mirror {
             None => head,
         };
         let over = names.and_then(|names| names.head);
-        let gathered = match away {
-            false => self.gather((head, &mints), &mut haul),
-            true => Ok(Facts::default()),
-        };
-        let objects = haul.fetched;
-        let facts = match gathered {
-            Ok(facts) => facts,
-            Err(e) => {
-                discard(objects);
-                return Err(e);
-            },
+        let facts = match away {
+            false => self.gather((head, &mints), &mut haul)?,
+            true => Facts::default(),
         };
         let pulled = Pulled {
-            objects,
+            objects: haul.fetched,
             mints,
             facts,
             entry,
@@ -1866,7 +1856,7 @@ impl Mirror {
     fn shown(&self, head: Hash, haul: &mut Haul) -> Result<Tree> {
         let before = haul.fetched.len();
         self.whole(head, haul)
-            .inspect_err(|_| discard(haul.fetched.split_off(before)))
+            .inspect_err(|_| haul.fetched.truncate(before))
     }
 
     /// Fetches into `haul` the files the tree of checkpoint `head` names
@@ -1935,10 +1925,10 @@ impl Mirror {
             })
     }
 
-    /// Streams file `file` from the server into `objects`: where it is
-    /// staged. If the disk has no room, it is streamed once more after the
+    /// Streams file `file` from the server into `objects`, staged.
+    /// If the disk has no room, it is streamed once more after the
     /// store makes some. Fails as the server lost only if reading it failed.
-    fn staged(&self, file: Hash, objects: &Objects) -> Result<PathBuf> {
+    fn staged(&self, file: Hash, objects: &Objects) -> Result<Staged> {
         let stage = || {
             let mut body = self.remote.stream(file)?;
             let staged = objects.stage(file, &mut body);
@@ -1974,8 +1964,8 @@ impl Mirror {
             .iter()
             .find(|(hash, _)| *hash == media);
         let bytes = match staged.map(|(_, kept)| kept) {
-            Some(Kept::Staged(path)) => {
-                Bytes::new(map(&File::open(path).ok()?).ok()?)
+            Some(Kept::Staged(staged)) => {
+                Bytes::new(map(&File::open(staged.path()).ok()?).ok()?)
             },
             Some(Kept::Held(bytes)) => Bytes::new(bytes.clone()),
             None => Bytes::new(
@@ -2370,6 +2360,7 @@ mod test {
     use std::net::TcpListener;
     use std::net::TcpStream;
     use std::path::Path;
+    use std::path::PathBuf;
     use std::sync::Arc;
     use std::sync::OnceLock;
     use std::sync::atomic::AtomicBool;

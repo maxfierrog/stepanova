@@ -1474,7 +1474,9 @@ impl Mirror {
             self.aside(&mut rest, pace, left)?;
         }
         ran.into_iter()
-            .for_each(|asked| self.keep(move |store| store.ran(asked)));
+            .try_for_each(|asked| {
+                self.need(UNKEPT, move |store| store.ran(asked))
+            })?;
         let unread = (unread > 0).then(|| anyhow!(NEWER));
         match rest.late.or(unread) {
             Some(e) => Err(e),
@@ -3006,6 +3008,22 @@ mod test {
             });
         service.attend();
         until(|| (runs(&service) == 2).then_some(()));
+        let list = dir
+            .path()
+            .join("device")
+            .join("asking");
+        fs::create_dir(&list).unwrap();
+        let _ = passed(&mirror, &[Command::Pull]);
+        fs::remove_dir(&list).unwrap();
+        passed(&mirror, &[Command::Pull]).unwrap();
+        let named = made(&tasks, |store| store.questions())
+            .unwrap()
+            .asking;
+        assert_eq!(
+            named.len(),
+            1,
+            "not lost as the list could not be kept"
+        );
         let (asked, state) = reported(&mirror, &[Command::Pull], &answers);
         assert!(asked.routine());
         assert_eq!(asked.doc, doc);

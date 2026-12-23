@@ -26,12 +26,13 @@ use std::path::PathBuf;
 use std::pin::pin;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
 use anyhow::Error;
 use anyhow::Result;
-use anyhow::bail;
 use anyhow::ensure;
 use http_body_util::BodyExt;
 use http_body_util::Channel;
@@ -67,6 +68,8 @@ use tokio::net::UnixListener;
 use tokio::runtime;
 use tokio::runtime::Handle;
 use tokio::runtime::Runtime;
+use tokio::sync::OwnedSemaphorePermit;
+use tokio::sync::Semaphore;
 use tokio::sync::oneshot;
 use tokio::task::spawn_blocking;
 
@@ -93,11 +96,44 @@ pub(crate) const TOOLS: &str = "/mcp";
 const LIBRARY: &str = "mcp__library__";
 /// What the kind of the API's own search of the web starts with.
 const SEARCH: &str = "web_search_";
-/// What a request may not name: servers of tools the API would reach, and a
-/// machine of its own to run code on.
-const FOREIGN: [&str; 2] = ["mcp_servers", "container"];
+/// What of a request goes on to the API. The rest is left out: what the API
+/// may come to offer, and what it does that costs more or reaches further,
+/// as servers of tools, a machine to run code on, or a dearer model.
+const SENT: [&str; 16] = [
+    "context_management",
+    "stop_sequences",
+    "cache_control",
+    "output_config",
+    "temperature",
+    "tool_choice",
+    "max_tokens",
+    "metadata",
+    "messages",
+    "thinking",
+    "stream",
+    "system",
+    "model",
+    "tools",
+    "top_k",
+    "top_p",
+];
+/// What a picture or a document in a request may come as: with it, never
+/// from an address that the API would read, nor from a file it keeps.
+const HELD: [&str; 3] = ["base64", "content", "text"];
+/// How many requests may be under way at once: what each costs is known
+/// only as it is answered, and each takes room.
+const ABREAST: usize = 3;
+/// How many values a request may be of: each takes far more room once read
+/// than it does written.
+const VALUES: usize = 200_000;
+/// How many searches of the web one request may lead to.
+const SEARCHES: u64 = 20;
+/// What the library's tools answer to a use the model did not ask for.
+const UNASKED: &str = "The model did not ask for this.";
 /// The largest a request may be, in bytes: the API's own limit.
 const LARGEST: usize = 32 << 20;
+/// The largest the use of a tool of the library may be, in bytes.
+const USED: usize = 4 << 20;
 /// How much of a limit is used, in hundredths, when the model is told to
 /// answer.
 const NEAR: u64 = 80;
@@ -165,11 +201,15 @@ pub(crate) struct Pass {
 
 /// What keeps a gate.
 struct Keeper {
+    /// The requests that may still come beside those under way.
+    abreast: Arc<Semaphore>,
     toll: Mutex<Toll>,
     since: Instant,
     secret: String,
     /// What opens the library's tools.
     key: String,
+    /// Whether the question is over.
+    shut: AtomicBool,
     pass: Pass,
 }
 
@@ -180,6 +220,8 @@ struct Toll {
     refused: Option<String>,
     /// How often the model was asked.
     asked: u32,
+    /// The library's tools it asked for and has not been given yet.
+    due: Vec<String>,
     spent: Spent,
     /// Whether the model was told to answer.
     told: bool,
@@ -219,6 +261,8 @@ impl Gate {
         let keeper = Arc::new(Keeper {
             secret: Hash::new(random()?).to_string(),
             key: Hash::new(random()?).to_string(),
+            abreast: Arc::new(Semaphore::new(ABREAST)),
+            shut: AtomicBool::new(false),
             toll: Mutex::default(),
             since: Instant::now(),
             pass,
@@ -273,6 +317,9 @@ impl Gate {
 
 impl Drop for Gate {
     fn drop(&mut self) {
+        self.keeper
+            .shut
+            .store(true, Ordering::Relaxed);
         if let Some(runtime) = self.runtime.take() {
             runtime.shutdown_background();
         }
@@ -344,19 +391,33 @@ async fn answer(keeper: Arc<Keeper>, request: Request<Incoming>) -> Reply {
         passed_over(body).await;
         return barred(status);
     }
-    let Ok(body) = Limited::new(body, LARGEST)
+    let (turn, most) = match asks {
+        true => {
+            let abreast = Arc::clone(&keeper.abreast);
+            (abreast.acquire_owned().await.ok(), LARGEST)
+        },
+        false => (None, USED),
+    };
+    let Ok(body) = Limited::new(body, most)
         .collect()
         .await
     else {
         return barred(StatusCode::PAYLOAD_TOO_LARGE);
     };
-    let Ok(body) = serde_json::from_slice::<Value>(&body.to_bytes()) else {
+    let body = body.to_bytes();
+    if values(&body) > VALUES {
+        return barred(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    let Ok(body) = serde_json::from_slice::<Value>(&body) else {
         return barred(StatusCode::BAD_REQUEST);
     };
     match asks {
-        true => asked(keeper, (path, head.headers), body).await,
+        true => asked(keeper, (path, head.headers), (body, turn)).await,
         false => {
-            let used = move || keeper.pass.tools.answer(&body);
+            let used = move || match keeper.due(&body) {
+                true => keeper.pass.tools.answer(&body),
+                false => Some(unasked(&body)),
+            };
             match spawn_blocking(used).await {
                 Ok(Some(reply)) => whole(StatusCode::OK, &reply),
                 Ok(None) => empty(StatusCode::ACCEPTED),
@@ -367,16 +428,17 @@ async fn answer(keeper: Arc<Keeper>, request: Request<Incoming>) -> Reply {
 }
 
 /// The API's reply to `body`, asked at `path` with `headers`, if the
-/// question may still ask, as it comes.
+/// question may still ask, as it comes; its `turn` lasts until it has.
 async fn asked(
     keeper: Arc<Keeper>,
     (path, headers): (String, HeaderMap),
-    body: Value,
+    (body, turn): (Value, Option<OwnedSemaphorePermit>),
 ) -> Reply {
     let (told, heard) = oneshot::channel::<Result<Head, Reply>>();
     let (sender, channel) = Channel::new(16);
     let door = Handle::current();
     spawn_blocking(move || {
+        let _turn = turn;
         let reply = keeper
             .let_through(&path, body)
             .map_err(|e| refusal(&format!("{e:#}")))
@@ -468,27 +530,25 @@ impl Keeper {
             "Only {model} answers this question."
         );
         ensure!(
-            FOREIGN
-                .iter()
-                .all(|name| body.get(name).is_none()),
-            "The program asked for what the server does not offer."
+            carried(&body["messages"]) && carried(&body["system"]),
+            "The program asked the API to read what is elsewhere."
         );
-        let offered = body["tools"].as_array();
-        let strange = offered
+        if let Some(asked) = body.as_object_mut() {
+            asked.retain(|name, _| SENT.contains(&name.as_str()));
+        }
+        body.get_mut("tools")
+            .and_then(Value::as_array_mut)
             .into_iter()
             .flatten()
-            .find(|tool| !given(self.pass.given, tool));
-        if let Some(tool) = strange {
-            bail!("The program offered a tool it was not given: {tool:.200}");
-        }
-        if path != MESSAGES {
-            return Ok(body);
-        }
+            .try_for_each(|tool| offered(self.pass.given, tool))?;
         let day = {
             let service = &self.pass.tools.service;
             service.day(&service.tables())?
         };
         ensure!(day < 100, SPENT);
+        if path != MESSAGES {
+            return Ok(body);
+        }
         let limits = &self.pass.limits;
         let mut toll = locked(&self.toll);
         toll.asked += 1;
@@ -529,13 +589,16 @@ impl Keeper {
     }
 
     /// Passes the reply `from` on to `sender` as it comes, counting what it
-    /// says it costs before it is passed on.
+    /// says it costs before it is passed on. One who hangs up pays all the
+    /// same: it says that last, so it is heard to its end, for as long as
+    /// the question is not over.
     fn pour(
         &self,
         from: impl BufRead,
         (mut sender, door): (Sender<Bytes, io::Error>, &Handle),
     ) {
         let mut meter = Meter::default();
+        let mut gone = false;
         for line in from.split(b'\n') {
             let mut line = match line {
                 Err(e) => {
@@ -546,11 +609,50 @@ impl Keeper {
             };
             self.hear(&mut meter, &line);
             line.push(b'\n');
-            let sent = door.block_on(sender.send_data(line.into()));
-            if sent.is_err() {
+            gone = gone
+                || door
+                    .block_on(sender.send_data(line.into()))
+                    .is_err();
+            if gone && self.shut.load(Ordering::Relaxed) {
                 return;
             }
         }
+    }
+
+    /// Whether the model asked for what `body` asks of the library's tools,
+    /// if it asks for the use of one: each time it asked is good for one.
+    /// What opens the tools may be read out of the program by a command.
+    fn due(&self, body: &Value) -> bool {
+        if body["method"] != "tools/call" {
+            return true;
+        }
+        let name = body["params"]["name"]
+            .as_str()
+            .unwrap_or_default();
+        let mut toll = locked(&self.toll);
+        let at = toll
+            .due
+            .iter()
+            .position(|due| due == name);
+        at.map(|at| toll.due.swap_remove(at))
+            .is_some()
+    }
+
+    /// Notes what use of the library's tools `event`, of a reply or a whole
+    /// one, asks for.
+    fn asks(&self, event: &Value) {
+        let whole = event["content"].as_array();
+        let named = whole
+            .into_iter()
+            .flatten()
+            .chain([&event["content_block"]])
+            .filter(|block| block["type"] == "tool_use")
+            .filter_map(|block| block["name"].as_str())
+            .filter_map(|name| name.strip_prefix(LIBRARY))
+            .map(str::to_owned);
+        locked(&self.toll)
+            .due
+            .extend(named);
     }
 
     /// Counts what `line` of a reply adds to its cost, as `meter` has it;
@@ -565,6 +667,7 @@ impl Keeper {
         if let Some(why) = event["error"]["message"].as_str() {
             self.refuses(why.to_owned());
         }
+        self.asks(&event);
         let message = match event["message"].is_object() {
             true => &event["message"],
             false => &event,
@@ -596,17 +699,66 @@ impl Keeper {
     }
 }
 
-/// Whether the program was given `tool`, which it offers the model: one of
-/// `own`, its own, or of the library's, or the API's search of the web, the
-/// only one that runs there.
-fn given(own: &str, tool: &Value) -> bool {
+/// Holds `tool`, which the program offers the model, to what it was given:
+/// one of `own`, its own, or of the library's, or some searches of the web,
+/// the only one that runs at the API. An error if it is another.
+fn offered(own: &str, tool: &mut Value) -> Result<()> {
     let name = tool["name"]
         .as_str()
         .unwrap_or_default();
-    match tool["type"].as_str() {
-        None | Some("custom") => named(own, name),
-        Some(kind) => kind.starts_with(SEARCH),
+    let searches = match tool["type"].as_str() {
+        Some(kind) if kind != "custom" => kind.starts_with(SEARCH),
+        _ if named(own, name) => return Ok(()),
+        _ => false,
+    };
+    ensure!(
+        searches,
+        "The program offered a tool it was not given: {tool:.200}"
+    );
+    let uses = tool["max_uses"].as_u64();
+    tool["max_uses"] = uses
+        .map_or(SEARCHES, |uses| uses.min(SEARCHES))
+        .into();
+    Ok(())
+}
+
+/// Whether all that `said` shows the model comes with it.
+fn carried(said: &Value) -> bool {
+    match said {
+        Value::Object(part) => {
+            let kind = part
+                .get("source")
+                .and_then(|source| source["type"].as_str());
+            kind.is_none_or(|kind| HELD.contains(&kind))
+                && part
+                    .iter()
+                    .filter(|(name, _)| *name != "input")
+                    .all(|(_, held)| carried(held))
+        },
+        Value::Array(parts) => parts.iter().all(carried),
+        _ => true,
     }
+}
+
+/// How many values `body`, a text of JSON, is of, about: how often one ends
+/// or begins outside its strings.
+fn values(body: &[u8]) -> usize {
+    let (mut quoted, mut escaped) = (false, false);
+    body.iter()
+        .filter(|&&byte| {
+            let quote = byte == b'"' && !escaped;
+            escaped = quoted && byte == b'\\' && !escaped;
+            quoted ^= quote;
+            !quoted && matches!(byte, b',' | b'[' | b'{')
+        })
+        .count()
+}
+
+/// What the library's tools reply to `body`, the use of one that the model
+/// did not ask for.
+fn unasked(body: &Value) -> Value {
+    let error = json!({ "code": -32_600, "message": UNASKED });
+    json!({ "jsonrpc": "2.0", "id": body["id"], "error": error })
 }
 
 /// Whether `name` is that of a tool of the library, or among `own`, the
@@ -709,7 +861,11 @@ fn empty(status: StatusCode) -> Reply {
 mod test {
     use super::*;
 
+    use std::io::Read;
+    use std::io::Write;
+    use std::net::TcpStream;
     use std::sync::atomic::AtomicUsize;
+    use std::thread;
 
     use stepanova_core::glyph::GlyphID;
     use stepanova_core::hash::DocID;
@@ -844,19 +1000,42 @@ mod test {
             body[name] = with;
             sent(&gate, at, ("accept", "*/*"), &body).0
         };
-        let server = json!([{ "url": "https://example.org", "name": "x" }]);
         let fetch = json!([{ "type": "web_fetch_1", "name": "web_fetch" }]);
-        assert_eq!(asked("mcp_servers", server), 400);
-        assert_eq!(asked("container", json!("one")), 400);
+        let shown = |source: Value| {
+            let shown = json!([{ "type": "image", "source": source }]);
+            asked(
+                "messages",
+                json!([{ "role": "user", "content": shown }]),
+            )
+        };
+        let away = json!({ "type": "url", "url": "https://example.org/a" });
+        assert_eq!(shown(away), 400);
+        assert_eq!(
+            shown(json!({ "type": "file", "file_id": "a" })),
+            400
+        );
+        let many = json!(vec![0; VALUES + 1]);
+        assert_eq!(asked("messages", many), 413, "too many values");
         assert_eq!(asked("tools", fetch), 400);
         assert_eq!(asked("tools", json!([{ "name": "Task" }])), 400);
         assert!(api.heard().is_empty(), "nothing went on");
         let given = json!([
-            { "type": "web_search_1", "name": "web_search" },
+            { "type": "web_search_1", "name": "a", "max_uses": 1_000_000 },
             { "name": "mcp__library__list" },
             { "name": "Bash" },
         ]);
         assert_eq!(asked("tools", given), 200);
+        let held = json!({ "type": "base64", "data": "" });
+        assert_eq!(shown(held), 200);
+        assert_eq!(
+            asked("mcp_servers", json!([{ "name": "x" }])),
+            200
+        );
+        assert_eq!(asked("fallbacks", json!([{ "model": "x" }])), 200);
+        let heard = api.heard();
+        assert_eq!(heard[0].1["tools"][0]["max_uses"], SEARCHES);
+        assert_eq!(heard[2].1, asking(MODEL), "without the rest");
+        assert_eq!(heard[3].1, asking(MODEL), "without the rest");
     }
 
     #[test]
@@ -910,8 +1089,57 @@ mod test {
     }
 
     #[test]
-    fn the_librarys_tools_speak_the_protocol() {
+    fn many_at_once_pass_no_limit_and_hanging_up_hides_nothing() {
         let api = Api::playing(Vec::new(), "Done.");
+        let limits = Limits {
+            micros: 1_600,
+            ..Limits::USUAL
+        };
+        let (_dir, service, gate) = gate(&api, limits);
+        let body = asking(MODEL).to_string();
+        let mut one = TcpStream::connect(("127.0.0.1", gate.port())).unwrap();
+        write!(
+            one,
+            "POST {MESSAGES} HTTP/1.1\r\nHost: a\r\nX-Api-Key: {}\r\n\
+             Content-Length: {}\r\n\r\n{body}",
+            gate.secret(),
+            body.len()
+        )
+        .unwrap();
+        one.read_exact(&mut [0]).unwrap();
+        drop(one);
+        let counted = || {
+            service
+                .total(today())
+                .unwrap()
+                .tokens
+        };
+        let since = Instant::now();
+        while counted() < 560 && since.elapsed() < limits.time / 100 {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(counted(), 560);
+        let at = (MESSAGES, gate.secret());
+        let none = ("accept", "*/*");
+        let through = thread::scope(|scope| {
+            let asked: Vec<_> = (0..12)
+                .map(|_| {
+                    scope.spawn(|| sent(&gate, at, none, &asking(MODEL)).0)
+                })
+                .collect();
+            asked
+                .into_iter()
+                .map(|asked| asked.join().unwrap())
+                .filter(|status| *status == 200)
+                .count()
+        });
+        assert!(through < 2 + ABREAST, "{through}");
+    }
+
+    #[test]
+    fn the_librarys_tools_speak_the_protocol_and_wait_for_the_model() {
+        let uses = vec![("mcp__library__delete", json!({}))];
+        let api = Api::playing(uses, "Done.");
         let (_dir, _, gate) = gate(&api, Limits::USUAL);
         let call = |body: Value| {
             let at = (TOOLS, gate.key());
@@ -939,11 +1167,22 @@ mod test {
         let (_, tools) = call(list);
         let tools = &tools.unwrap()["result"]["tools"];
         assert_eq!(tools.as_array().unwrap().len(), 11);
-        let (_, done) = call(json!({
+        let delete = json!({
             "params": { "name": "delete", "arguments": {} },
             "method": "tools/call",
             "id": 2,
-        }));
+        });
+        let (_, done) = call(delete.clone());
+        assert_eq!(done.unwrap()["error"]["message"], UNASKED);
+        let asks = (MESSAGES, gate.secret());
+        sent(&gate, asks, ("accept", "*/*"), &asking(MODEL));
+        let (_, done) = call(delete.clone());
         assert_eq!(done.unwrap()["result"]["isError"], true);
+        let (_, done) = call(delete);
+        assert_eq!(
+            done.unwrap()["error"]["message"],
+            UNASKED,
+            "once each"
+        );
     }
 }

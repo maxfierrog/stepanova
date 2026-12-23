@@ -9,7 +9,6 @@
 
 use std::env;
 use std::fs;
-use std::io;
 use std::io::BufRead;
 use std::io::BufReader;
 use std::io::Read;
@@ -129,11 +128,9 @@ impl Task {
 pub fn settle(dir: &Path) {
     let path = dir.join("apart");
     let copied = || {
-        match fs::remove_file(&path) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-            _ => {},
-        }
-        fs::copy(env::current_exe()?, &path)
+        let new = path.with_extension("new");
+        fs::copy(env::current_exe()?, &new)?;
+        fs::rename(new, &path)
     };
     if cfg!(target_os = "linux") {
         return;
@@ -262,7 +259,7 @@ impl Running {
                 Err(_) if since.elapsed() > time => {
                     bail!("It takes too much time.")
                 },
-                Err(_) if self.family.note() > memory => {
+                Err(_) if self.family.note()? > memory => {
                     bail!("It takes too much memory.")
                 },
                 Err(_) => {},

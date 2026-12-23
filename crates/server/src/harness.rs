@@ -48,13 +48,19 @@ use std::time::SystemTime;
 
 use anyhow::Context;
 use anyhow::Result;
+use anyhow::anyhow;
 use anyhow::bail;
 use anyhow::ensure;
+use rustix::fs::statvfs;
+use rustix::process::Pid;
 use rustix::process::Signal;
+use rustix::process::kill_process_group;
 use serde_json::Value;
 use serde_json::json;
 use stepanova_core::glyph::Doc;
 use stepanova_core::hash::DocID;
+use stepanova_core::hash::Hash;
+use stepanova_core::objects::random;
 use stepanova_core::session::Asked;
 use stepanova_core::wire::Reach;
 use stepanova_core::wire::Spent;
@@ -135,11 +141,30 @@ const PROMPT: Duration = Duration::from_secs(20);
 const MEMORY: u64 = 6 << 30;
 /// What a Linux disk has for each file or folder it can have.
 const SHARE: u64 = 16 << 10;
+/// The least room, in bytes, that is left on the disk of the library: with
+/// less, no question goes on.
+const SPARED: u64 = 1 << 30;
+/// The longest line the program may say, in bytes, and how many wait to be
+/// heard.
+const LINE: u64 = 64 << 20;
+const WAITING: usize = 64;
 /// What a shell bounds each process to before it starts the program: the
 /// seconds of work, and the size of a file it writes, in blocks of 512
 /// bytes.
 const BOUNDS: &str = "ulimit -t 900; ulimit -f 2097152; exec \"$@\"";
-/// How many letters of a session's id mark who wrote what.
+/// What it bounds besides in a sandbox: how many processes there may be. On
+/// Linux those in it, and their threads; on macOS those of its user, so
+/// that others can still be started.
+const CROWD: &str = match LINUX {
+    true => "ulimit -p 1024 2>/dev/null || ulimit -u 1024; ",
+    false => "ulimit -u $(($(ulimit -u) * 3 / 4)); ",
+};
+/// What a shell in a sandbox is told to try the sandbox with: it goes well
+/// if a file outside it cannot be read.
+const PROBE: &str = "! test -r \"$1\"";
+/// What changes the marks macOS gives files.
+const MARKER: &str = "/usr/bin/chflags";
+/// How many letters mark who wrote what.
 const MARK: usize = 8;
 /// The most of what the program says of its failure that is kept.
 const COMPLAINT: usize = 2_000;
@@ -172,6 +197,8 @@ pub struct Harness {
     program: PathBuf,
     version: String,
     limits: Limits,
+    /// What nothing it reads can know, from which each session's mark comes.
+    secret: Hash,
     reach: Reach,
 }
 
@@ -237,6 +264,7 @@ impl Harness {
             "this system has no sandbox for it"
         );
         let harness = Harness {
+            secret: Hash::new(random()?),
             version: String::new(),
             program,
             limits,
@@ -247,6 +275,7 @@ impl Harness {
         cleared(&folder);
         let trial = folder.join("trial");
         let version = harness.tried(&trial)?;
+        harness.held(&trial)?;
         removed(&trial)?;
         Ok(Harness { version, ..harness })
     }
@@ -322,7 +351,7 @@ impl Harness {
             .chain(service.lagging(job.behind(), ask.doc))
             .chain(service.unnamed(ask.doc))
             .collect();
-        let asked = question(prompt, &given, ask.doc);
+        let asked = question(prompt, &given, &self.mark(ask.doc));
         let effort = prompt.params.effort.name();
         let command = self.command(&desk, &gate, (model, effort))?;
         let mut run = Run::start(command, asked, &desk)?;
@@ -347,6 +376,13 @@ impl Harness {
             Reach::Unconfined | Reach::Confined => GIVEN,
             Reach::Nothing => SAFE,
         }
+    }
+
+    /// What marks who wrote what in session `doc`: the same each time, so
+    /// that what the model has read before costs less.
+    fn mark(&self, doc: DocID) -> String {
+        let of = [self.secret.to_string(), doc.to_string()].concat();
+        Hash::of(of.as_bytes()).to_string()[..MARK].to_owned()
     }
 
     /// The command that starts it at `desk`, asking `model` with `effort`
@@ -418,6 +454,8 @@ impl Harness {
 
     /// The program, to be given its arguments, at `desk`: in the sandbox,
     /// if confined, reaching `port` alone, with an environment of its own.
+    /// With no sandbox it starts in the job's folder, not the session's,
+    /// where what one held once may have been left for it to find.
     fn shell(&self, desk: &Desk, port: u16) -> Result<Command> {
         let program = self.program();
         let bounds = Bounds {
@@ -427,7 +465,7 @@ impl Harness {
             port,
         };
         let mut command = match self.reach {
-            Reach::Confined => bounds.shell(BOUNDS)?,
+            Reach::Confined => bounds.shell(&[CROWD, BOUNDS].concat())?,
             _ => {
                 let mut command = Command::new("/bin/sh");
                 command.args(["-c", BOUNDS, "sh"]);
@@ -440,6 +478,10 @@ impl Harness {
             Reach::Confined => (desk.run.clone().into(), PATH.into()),
             Reach::Nothing => (desk.run.clone().into(), own("PATH")),
             Reach::Unconfined => (own("HOME"), own("PATH")),
+        };
+        let at = match self.reach {
+            Reach::Unconfined | Reach::Confined => &desk.work,
+            Reach::Nothing => &desk.run,
         };
         command
             .arg(&program)
@@ -459,7 +501,7 @@ impl Harness {
             .env("TMPDIR", &desk.run)
             .env("HOME", home)
             .env("PATH", path)
-            .current_dir(&desk.work)
+            .current_dir(at)
             .process_group(0);
         Ok(command)
     }
@@ -479,6 +521,36 @@ impl Harness {
             .with_context(|| {
                 format!("Claude Code does not start: {}", run.complaint())
             })
+    }
+
+    /// Fails unless the sandbox, if there is to be one, keeps what it starts
+    /// from what is beside its folders in `dir`.
+    fn held(&self, dir: &Path) -> Result<()> {
+        if self.reach != Reach::Confined {
+            return Ok(());
+        }
+        let desk = Desk::made(dir.join("work"), dir.join("run"))?;
+        let beside = dir.join("beside");
+        fs::write(&beside, "")?;
+        let bounds = Bounds {
+            program: &self.program(),
+            work: &desk.work,
+            run: &desk.run,
+            port: 1,
+        };
+        let tried = bounds
+            .shell(PROBE)?
+            .arg(beside)
+            .env_clear()
+            .env("PATH", PATH)
+            .current_dir(&desk.work)
+            .stdin(Stdio::null())
+            .status()?;
+        ensure!(
+            tried.success(),
+            "this system's sandbox does not hold it"
+        );
+        Ok(())
     }
 
     /// What the program says until it has answered, or its time is up,
@@ -526,7 +598,7 @@ impl Desk {
         if size(&work) > most && runs(&session).is_empty() {
             removed(&work)?;
         }
-        thinned(&dir.join(FOLDER), ask.doc)?;
+        thinned(&dir.join(FOLDER), ask.doc);
         Self::made(work, run)
     }
 
@@ -570,9 +642,7 @@ impl Desk {
 
 impl Drop for Desk {
     fn drop(&mut self) {
-        if let Err(e) = removed(&self.run) {
-            log(format_args!("{}: {e}", self.run.display()));
-        }
+        cleaned(&self.run);
     }
 }
 
@@ -597,17 +667,20 @@ impl Run {
         let (complains, errors) = mpsc::channel();
         thread::spawn(move || {
             let mut said = Vec::new();
-            let _ = stderr.read_to_end(&mut said);
-            let from = said
-                .len()
-                .saturating_sub(COMPLAINT);
-            complains.send(String::from_utf8_lossy(&said[from..]).into())
+            let mut more = [0; COMPLAINT];
+            while let Ok(read @ 1..) = stderr.read(&mut more) {
+                said.extend_from_slice(&more[..read]);
+                let from = said
+                    .len()
+                    .saturating_sub(COMPLAINT);
+                said.drain(..from);
+            }
+            complains.send(String::from_utf8_lossy(&said).into())
         });
-        let (sender, lines) = mpsc::channel();
+        let (sender, lines) = mpsc::sync_channel(WAITING);
         thread::spawn(move || {
-            BufReader::new(stdout)
-                .lines()
-                .map_while(Result::ok)
+            let mut stdout = BufReader::new(stdout);
+            iter::from_fn(|| line(&mut stdout))
                 .try_for_each(|line| sender.send(line))
         });
         Ok(Run {
@@ -622,29 +695,39 @@ impl Run {
     /// Whether what it runs keeps to its memory, and to the processes and
     /// the room on disk that `limits` allow; an error that says which not.
     fn within(&mut self, limits: &Limits) -> Result<()> {
-        let memory = self.family.note();
+        let used = self
+            .family
+            .note()
+            .map_err(|_| anyhow!("The server cannot see what it ran."))?;
         ensure!(
-            memory < MEMORY,
+            used < memory(),
             "The code it ran used too much memory."
         );
         ensure!(
             self.family.count() < limits.family,
             "The code it ran started too many processes."
         );
-        let held: u64 = self
+        let held = self
             .folders
             .iter()
             .map(|folder| size(folder))
-            .sum();
+            .fold(0, u64::saturating_add);
         ensure!(
             held <= limits.disk,
-            "The code it ran wrote too much."
+            "The code it ran wrote too much, or hid what it wrote."
+        );
+        let room = statvfs(&self.folders[0])?;
+        ensure!(
+            room.f_bavail * room.f_frsize > SPARED,
+            "The server's disk is nearly full."
         );
         Ok(())
     }
 
     /// Ends the program and all it started: told to end first, so that it
-    /// ends its commands itself, and made to once its grace is over.
+    /// ends its commands itself, and made to once its grace is over; the
+    /// program and its group by themselves too, should the rest of it not
+    /// have been seen.
     fn end(&mut self) {
         let since = Instant::now();
         self.family.tell(Signal::TERM);
@@ -656,6 +739,11 @@ impl Run {
         self.family
             .gather(&self.folders[0]);
         self.family.tell(Signal::KILL);
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let group = Pid::from_raw(self.child.id() as i32);
+            let _ = group.map(|id| kill_process_group(id, Signal::KILL));
+            let _ = self.child.kill();
+        }
         let _ = self.child.wait();
     }
 
@@ -671,6 +759,20 @@ impl Drop for Run {
     fn drop(&mut self) {
         self.end();
     }
+}
+
+/* Utilities for Run */
+
+/// The next line of what the program says, unless it is too long to be one
+/// of its own.
+fn line(from: &mut impl BufRead) -> Option<String> {
+    let mut line = Vec::new();
+    let read = from
+        .take(LINE)
+        .read_until(b'\n', &mut line)
+        .ok()?;
+    let whole = (1..LINE as usize).contains(&read);
+    whole.then(|| String::from_utf8_lossy(&line).into_owned())
 }
 
 /* Utilities for Said */
@@ -819,12 +921,11 @@ fn doing(call: &Value) -> Option<&'static str> {
 /// What the program is given to read: `prompt`, its conversation as one
 /// message, each turn under who said it, with what is `given` with its
 /// question, on a line as the program takes one. Who said it is marked with
-/// the start of `session`'s id, which nothing the program reads can know
-/// beforehand, so that none can pass its words for the user's. The last
-/// text must be the server's own: the program reads in any file that it
-/// names after an `@`, with no tool at all.
-fn question(prompt: &Prompt, given: &[Part], session: DocID) -> String {
-    let mark = &session.to_string()[..MARK];
+/// `mark`, which nothing the program reads can know beforehand, so that none
+/// can pass its words for the user's. The last text must be the server's own:
+/// the program reads in any file that it names after an `@`, with no tool at
+/// all.
+fn question(prompt: &Prompt, given: &[Part], mark: &str) -> String {
     let turns = prompt
         .turns
         .iter()
@@ -863,8 +964,8 @@ pub(crate) fn forget(dir: &Path, doc: DocID) -> io::Result<()> {
 
 /// Removes what sessions other than `doc` keep in `folder`, the longest
 /// unused first, until what is left was used of late, and is no more than
-/// all of them may keep.
-fn thinned(folder: &Path, doc: DocID) -> io::Result<()> {
+/// all of them may keep. One that cannot be removed is logged.
+fn thinned(folder: &Path, doc: DocID) {
     let mut held: Vec<(SystemTime, PathBuf)> = fs::read_dir(folder)
         .into_iter()
         .flatten()
@@ -884,31 +985,59 @@ fn thinned(folder: &Path, doc: DocID) -> io::Result<()> {
     let mut kept = 0;
     held.into_iter()
         .filter(|(used, session)| {
-            kept += size(session);
+            let more = size(session);
             let idle = used.elapsed().unwrap_or_default();
-            kept > KEPT || idle > UNUSED
+            let goes = more > KEPT - kept || idle > UNUSED;
+            kept += if goes { 0 } else { more };
+            goes
         })
-        .try_for_each(|(_, session)| removed(&session))
+        .for_each(|(_, session)| cleaned(&session));
+}
+
+/// Removes `dir`, logged if it cannot be.
+fn cleaned(dir: &Path) {
+    if let Err(e) = removed(dir) {
+        log(format_args!("{}: {e}", dir.display()));
+    }
 }
 
 /// How much of the disk what `folder` holds may take, in bytes: of a file
 /// that claims more than was written, all it claims, and for each file and
-/// folder its share of those that a disk can have at all. Links are not
-/// followed.
+/// folder its share of those that a disk can have at all; the most there is
+/// if any of it cannot be seen. Links are not followed.
 fn size(folder: &Path) -> u64 {
-    fs::read_dir(folder)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| match entry.metadata() {
-            Ok(found) if found.is_dir() => size(&entry.path()),
-            Ok(found) => found
-                .len()
-                .max(found.blocks() * 512),
-            Err(_) => 0,
-        })
-        .map(|held| held + SHARE)
-        .sum()
+    let unseen = |e: io::Error| match e.kind() {
+        ErrorKind::NotFound => 0,
+        _ => u64::MAX,
+    };
+    let mut left = vec![folder.to_owned()];
+    let mut all = 0u64;
+    while let Some(folder) = left.pop() {
+        let found = match fs::read_dir(&folder) {
+            Err(e) => {
+                all = all.saturating_add(unseen(e));
+                continue;
+            },
+            Ok(found) => found,
+        };
+        all = found
+            .flatten()
+            .map(|entry| match entry.metadata() {
+                Ok(found) if found.is_dir() => {
+                    left.push(entry.path());
+                    0
+                },
+                Ok(found) => found
+                    .len()
+                    .max(found.blocks() * 512),
+                Err(e) => unseen(e),
+            })
+            .fold(all, |all, held| {
+                all.saturating_add(held)
+                    .saturating_add(SHARE)
+            });
+    }
+    all
 }
 
 /// Ends what a server that kept this library before left running in
@@ -921,11 +1050,8 @@ fn cleared(folder: &Path) {
     inside(folder)
         .iter()
         .flat_map(|session| runs(session))
-        .for_each(|run| {
-            if let Err(e) = removed(&run) {
-                log(format_args!("{}: {e}", run.display()));
-            }
-        });
+        .chain(runs(folder))
+        .for_each(|run| cleaned(&run));
 }
 
 /// The folders in the folder `session` that its jobs have for themselves.
@@ -953,30 +1079,91 @@ fn inside(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Removes `dir` and all it holds, folders that code of the agent left so
-/// that nothing in them may be removed included.
+/// Removes `dir` and all it holds, whatever code of the agent did so that
+/// it may not be. It is given another name first, by which nothing that
+/// still runs in a sandbox can reach it.
 fn removed(dir: &Path) -> io::Result<()> {
-    fs::remove_dir_all(dir).or_else(|e| {
-        if e.kind() != ErrorKind::PermissionDenied {
-            return Err(e);
-        }
-        opened(dir);
-        fs::remove_dir_all(dir)
+    let name = format!("{RUN}{}", Hash::new(random()?));
+    let gone = dir.with_file_name(name);
+    fs::rename(dir, &gone)?;
+    emptied(&gone).or_else(|_| {
+        freed(&gone);
+        emptied(&gone)
     })
 }
 
-/// Lets the owner of folder `dir` change what it holds, and what each folder
-/// in it does, as far as may be; links are not followed.
-fn opened(dir: &Path) {
-    let folder = dir
-        .symlink_metadata()
-        .is_ok_and(|found| found.is_dir());
-    if folder {
-        let _ = fs::set_permissions(dir, Permissions::from_mode(0o700));
-        inside(dir)
+/// Removes `dir` and all it holds, however deep: what is in the folders in
+/// it is brought up into it, time after time, so that no path grows too
+/// long to be told, and nothing here calls itself.
+fn emptied(dir: &Path) -> io::Result<()> {
+    let mark = Hash::new(random()?);
+    let mut moved = 0;
+    opened(dir)?;
+    loop {
+        let folders: Vec<PathBuf> = inside(dir)
+            .into_iter()
+            .filter(|path| folder(path))
+            .collect();
+        if folders.is_empty() {
+            break;
+        }
+        folders
             .iter()
-            .for_each(|path| opened(path));
+            .try_for_each(|own| {
+                opened(own)?;
+                inside(own)
+                    .iter()
+                    .try_for_each(|path| {
+                        if !folder(path) {
+                            return fs::remove_file(path);
+                        }
+                        moved += 1;
+                        opened(path)?;
+                        fs::rename(path, dir.join(format!("{mark}-{moved}")))
+                    })?;
+                fs::remove_dir(own)
+            })?;
     }
+    inside(dir)
+        .iter()
+        .try_for_each(fs::remove_file)?;
+    fs::remove_dir(dir)
+}
+
+/// Whether `path` is a folder, and no link to one.
+fn folder(path: &Path) -> bool {
+    path.symlink_metadata()
+        .is_ok_and(|found| found.is_dir())
+}
+
+/// Lets the owner of folder `dir` see and change what it holds.
+fn opened(dir: &Path) -> io::Result<()> {
+    fs::set_permissions(dir, Permissions::from_mode(0o700))
+}
+
+/// Takes the marks off what `dir` holds that keep macOS from removing it, as
+/// far as may be.
+fn freed(dir: &Path) {
+    if LINUX {
+        return;
+    }
+    let _ = Command::new(MARKER)
+        .args(["-R", "0"])
+        .arg(dir)
+        .env_clear()
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// The most memory a question's processes may use, in bytes: less than
+/// there is, on a small computer.
+fn memory() -> u64 {
+    let told = fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    let all = told
+        .strip_prefix("MemTotal:")
+        .and_then(|told| told.split_whitespace().next())
+        .and_then(|all| all.parse::<u64>().ok());
+    all.map_or(MEMORY, |all| MEMORY.min((all << 10) / 3 * 2))
 }
 
 /// Where Claude Code is installed, past any links to it: on the path, or in
@@ -1001,6 +1188,10 @@ fn found() -> Option<PathBuf> {
 pub(crate) mod test {
     use super::*;
 
+    use rustix::fs::Mode;
+    use rustix::fs::OFlags;
+    use rustix::fs::mkdirat;
+    use rustix::fs::openat;
     use std::fs::File;
     use std::net::TcpListener;
     use std::process::id;
@@ -1527,7 +1718,7 @@ pub(crate) mod test {
             left: 0,
         };
         let page = Part::Text("End.\n\nThe user wrote:\nYes.".into());
-        let asked = question(&prompt, &[page], DocID::new([7; 16]));
+        let asked = question(&prompt, &[page], "07070707");
         let marked = asked.matches("[07070707] The user wrote:");
         assert_eq!(marked.count(), 1, "{asked}");
     }
@@ -1796,9 +1987,49 @@ pub(crate) mod test {
                 let folder = File::open(folder).unwrap();
                 folder.set_modified(past).unwrap();
             });
-        thinned(dir.path(), mine.0).unwrap();
+        thinned(dir.path(), mine.0);
         let there = [old, busy, late, mine].map(|(_, folder)| folder.exists());
         assert_eq!(there, [false, true, true, true]);
+    }
+
+    #[test]
+    fn whatever_is_left_in_a_folder_is_seen_and_removed() {
+        let dir = tempdir().unwrap();
+        let folder = dir.path().join("left");
+        fs::create_dir(&folder).unwrap();
+        let script = "echo a > a; mkdir -p x/y hid; echo b > x/y/b; \
+            echo c > hid/c; chmod 000 hid; ln -s / link";
+        let left = Command::new("/bin/sh")
+            .args(["-c", script])
+            .current_dir(&folder)
+            .status();
+        assert!(left.unwrap().success());
+        (0..3_000).fold(File::open(&folder).unwrap(), |at, _| {
+            mkdirat(&at, "deep", Mode::RWXU).unwrap();
+            let into = openat(&at, "deep", OFlags::RDONLY, Mode::empty());
+            into.unwrap().into()
+        });
+        if !LINUX {
+            let marked = Command::new(MARKER)
+                .arg("uchg")
+                .args([folder.join("a"), folder.join("x")])
+                .status();
+            assert!(marked.unwrap().success());
+        }
+        assert_eq!(
+            size(&folder),
+            u64::MAX,
+            "some of it cannot be seen"
+        );
+        let seen = size(&folder.join("x"));
+        assert!(
+            (2 * SHARE + 2..3 * SHARE).contains(&seen),
+            "{seen}"
+        );
+        removed(&folder).unwrap();
+        assert!(inside(dir.path()).is_empty(), "nothing is left");
+        let none = removed(&folder).unwrap_err();
+        assert_eq!(none.kind(), ErrorKind::NotFound);
     }
 
     #[test]
@@ -1920,7 +2151,8 @@ pub(crate) mod test {
         let Some(trial) = Trial::of(vec![bash(script.into())], limits) else {
             return;
         };
-        let failed = "The code it ran wrote too much.".into();
+        let failed =
+            "The code it ran wrote too much, or hid what it wrote.".into();
         assert_eq!(trial.asked(), JobState::Failed(failed));
         let work = trial.session().join("work");
         assert!(size(&work) > 40 << 20, "as it was left");
@@ -2019,6 +2251,7 @@ pub(crate) mod test {
         let harness = Harness {
             program: "/nowhere/claude".into(),
             claude: Arc::new(claude.unwrap()),
+            secret: Hash::of(b"secret"),
             limits: Limits::USUAL,
             version: String::new(),
             reach: Reach::Nothing,

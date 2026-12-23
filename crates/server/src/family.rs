@@ -12,6 +12,8 @@
 //! with the program it was made for, and that with the server.
 
 use std::collections::HashMap;
+use std::io;
+use std::io::ErrorKind;
 use std::path::Path;
 use std::process::Command;
 
@@ -76,9 +78,10 @@ impl Family {
     }
 
     /// Notes the processes that have come of it, and forgets those that
-    /// ended: the memory it uses, in bytes.
-    pub(crate) fn note(&mut self) -> u64 {
-        let running = running();
+    /// ended: the memory it uses, in bytes. An error, and none forgotten, if
+    /// the system does not say what runs, as when it can start no more.
+    pub(crate) fn note(&mut self) -> io::Result<u64> {
+        let running = running()?;
         self.members.retain(|id, started| {
             let same = |p: &Process| p.id == *id && p.started == *started;
             running.iter().any(same)
@@ -94,11 +97,11 @@ impl Family {
             }
             self.members.extend(born);
         }
-        running
+        Ok(running
             .iter()
             .filter(|p| self.holds(p.id))
             .map(|p| p.memory)
-            .sum()
+            .sum())
     }
 
     /// Notes too the processes left behind that work in `folder`, those
@@ -113,16 +116,17 @@ impl Family {
             String::from_utf8_lossy(&found.unwrap_or_default()).into_owned();
         let left = strays(&found, folder);
         let running = running()
+            .unwrap_or_default()
             .into_iter()
             .filter(|p| p.parent == 1 && left.contains(&p.id))
             .map(|p| (p.id, p.started));
         self.members.extend(running);
-        self.note();
+        let _ = self.note();
     }
 
     /// Tells every process of it `signal`: how many there were.
     pub(crate) fn tell(&mut self, signal: Signal) -> usize {
-        self.note();
+        let _ = self.note();
         self.members
             .keys()
             .filter_map(|id| Pid::from_raw(*id))
@@ -164,17 +168,19 @@ fn strays(found: &str, folder: &Path) -> Vec<i32> {
     left
 }
 
-/// Every process of the system; none if it does not say.
-fn running() -> Vec<Process> {
+/// Every process of the system.
+fn running() -> io::Result<Vec<Process>> {
     let listed = Command::new(LISTER)
         .args(["-axo", FIELDS])
         .env_clear()
-        .output();
-    let listed = listed.map(|listed| listed.stdout);
-    String::from_utf8_lossy(&listed.unwrap_or_default())
+        .output()?;
+    if !listed.status.success() {
+        return Err(ErrorKind::Other.into());
+    }
+    Ok(String::from_utf8_lossy(&listed.stdout)
         .lines()
         .filter_map(read)
-        .collect()
+        .collect())
 }
 
 /// The process `line` of the list tells of.
@@ -221,7 +227,7 @@ mod test {
         assert!(left.unwrap().success());
         let mut family = Family::none();
         assert_eq!(
-            family.note(),
+            family.note().unwrap(),
             0,
             "nothing traces it to the program"
         );
@@ -243,12 +249,13 @@ mod test {
         let mut family = Family::of(child.id());
         let since = Instant::now();
         while family.members.len() < 3 {
-            family.note();
+            family.note().unwrap();
             assert!(since.elapsed() < Duration::from_secs(10));
             thread::sleep(Duration::from_millis(50));
         }
-        assert!(family.note() > 0, "they use some memory");
+        assert!(family.note().unwrap() > 0, "they use some memory");
         let groups = running()
+            .unwrap()
             .into_iter()
             .filter(|p| family.holds(p.id) && p.id == p.group);
         assert_eq!(groups.count(), 3, "each in a group of its own");

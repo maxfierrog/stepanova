@@ -2503,6 +2503,7 @@ impl App {
         self.told.0 = leaf;
         let holes = self.scene.holes().to_vec();
         self.ports.show(Cmd::Frame {
+            pads: self.scene.pads().to_vec(),
             strips,
             holes,
             leaf,
@@ -6582,6 +6583,12 @@ mod test {
             .report(Report::Pen(Pen::Stroke(2, line)))
             .unwrap();
         assert!(area.contains(over));
+        let pads = app.scene.pads();
+        assert!(
+            pads.iter()
+                .any(|pad| pad.contains(over)),
+            "the eraser takes it from there too"
+        );
     }
 
     #[test]

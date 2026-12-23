@@ -1030,7 +1030,7 @@ impl Desk {
             .into_iter()
             .for_each(|(area, (id, choice))| {
                 scene.target(Id::State(id, choice), area);
-                scene.hole(area);
+                scene.pad(area);
             });
         let tabs = self.tabs(size);
         tabs.iter().for_each(|tab| {
@@ -1820,7 +1820,7 @@ fn again(scene: &mut Scene<Id>, (_, y0, x1, y1): (i32, i32, i32, i32)) {
     let x = x1 + 1 - widget::breadth(label);
     let y = (y0 + y1 - widget::BUTTON) / 2;
     let width = widget::button(scene, Id::Again, (x, y), label);
-    scene.hole(Area::sized(x, y, width, widget::BUTTON));
+    scene.pad(Area::sized(x, y, width, widget::BUTTON));
 }
 
 /// The line saying the open note cannot be saved, and `why`, at the top

@@ -247,11 +247,13 @@ pub(crate) enum Input {
 
 /// What the app asks of the screen.
 pub(crate) enum Cmd {
-    /// Strips to present, and the chrome holes the panel shows after them,
-    /// round the page the pen then finds.
+    /// Strips to present, and where the pen taps once they show, in paint
+    /// order, round and on the page it then finds: on `pads`, controls of
+    /// the page itself, its eraser erases.
     Frame {
         strips: Vec<Strip>,
         holes: Vec<Area>,
+        pads: Vec<Area>,
         leaf: Leaf,
     },
     /// What the pen does from its next contact on.

@@ -107,6 +107,7 @@ pub(crate) struct Screen {
     app: Sender<Report>,
     holes: Vec<Area>,
     walls: Vec<Area>,
+    pads: Vec<Area>,
     display: Display,
     contact: Contact,
     flushed: Instant,
@@ -247,6 +248,7 @@ impl Screen {
             pending: Vec::new(),
             guide: Guide::default(),
             holes: Vec::new(),
+            pads: Vec::new(),
             walls: Vec::new(),
             turn: Facing::Up,
             clean: vec![WHITE; (PANEL.0 * PANEL.1) as usize],
@@ -310,9 +312,11 @@ impl Screen {
             Cmd::Frame {
                 strips,
                 holes,
+                pads,
                 leaf,
             } => {
                 self.leaf = leaf;
+                self.pads = pads;
                 self.present(strips, holes);
             },
             Cmd::Retire(seq) => self.retire(seq),
@@ -494,8 +498,9 @@ impl Screen {
         let hole = self
             .holes
             .iter()
-            .any(|h| h.contains(here));
-        let hole = hole || self.nib == Nib::Rest;
+            .rfind(|hole| hole.contains(here))
+            .filter(|hole| !sample.eraser || !self.pads.contains(hole));
+        let hole = hole.is_some() || self.nib == Nib::Rest;
         let erase = sample.eraser || self.nib == Nib::Erase;
         let place = self.nib == Nib::Place;
         self.contact = match (hole, erase) {
@@ -906,6 +911,7 @@ pub(crate) mod test {
             let strips = vec![Strip::new(area, Class::Page)];
             let leaf = self.screen.leaf;
             self.told(Cmd::Frame {
+                pads: Vec::new(),
                 strips,
                 holes,
                 leaf,
@@ -1067,6 +1073,7 @@ pub(crate) mod test {
             leaf: Leaf { number: 7, view },
             strips: Vec::new(),
             holes: Vec::new(),
+            pads: Vec::new(),
         });
         slate.pen(300, true);
         slate.pen(400, true);
@@ -1096,6 +1103,7 @@ pub(crate) mod test {
                 },
                 strips: Vec::new(),
                 holes: Vec::new(),
+                pads: Vec::new(),
             });
             slate.pen(300, true);
         });
@@ -1110,6 +1118,36 @@ pub(crate) mod test {
             .map(|(at, view)| view.px(at))
             .collect();
         assert_eq!(erased, [Point::new(300, 300); 2]);
+    }
+
+    #[test]
+    fn the_eraser_erases_on_a_control_of_the_page_and_taps_a_panel() {
+        let mut slate = Slate::new();
+        let pad = Area::sized(0, 0, 400, 400);
+        let panel = Area::sized(300, 0, 400, 400);
+        slate.told(Cmd::Frame {
+            leaf: Leaf {
+                view: Viewport::default(),
+                number: 7,
+            },
+            holes: vec![pad, panel],
+            strips: Vec::new(),
+            pads: vec![pad],
+        });
+        let mut contact = |x, eraser| {
+            let later = Duration::from_millis(5);
+            slate.touch(Point::new(x, 100), (true, eraser), later);
+            let contact = slate.screen.contact;
+            slate.touch(Point::new(x, 100), (false, eraser), later);
+            contact
+        };
+        assert_eq!(contact(100, false), Contact::Tap);
+        assert_eq!(contact(100, true), Contact::Erase);
+        assert_eq!(
+            contact(350, true),
+            Contact::Tap,
+            "over the control"
+        );
     }
 
     #[test]

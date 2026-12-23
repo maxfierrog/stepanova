@@ -111,7 +111,6 @@ impl Group {
 
 /// Adds the column on a `size` screen with `chosen` marked.
 pub(crate) fn view(scene: &mut Scene<Id>, size: (i32, i32), chosen: Group) {
-    scene.hole(Area::sized(0, 0, size.0, size.1));
     let title = Id::Title;
     let look = Look::label("Settings", TITLE, TEXT_PRIMARY, Align::Start);
     scene.push(title, Area::sized(MARGIN, MARGIN, 300, 53), look);
@@ -157,6 +156,5 @@ mod test {
         assert_eq!(hit(200, 496), Some(Id::Group(Group::Server)));
         assert_eq!(hit(200, 1088), Some(Id::Group(Group::About)));
         assert_eq!(hit(200, 2048), Some(Id::Exit));
-        assert_eq!(scene.holes().len(), 1);
     }
 }

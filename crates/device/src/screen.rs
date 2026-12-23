@@ -469,7 +469,12 @@ impl Screen {
     fn pen(&mut self, sample: Sample) {
         let at = Point::new(sample.x, sample.y);
         let Point { x, y } = self.turn.screen(at, PANEL);
-        let sample = Sample { x, y, ..sample };
+        self.go(Sample { x, y, ..sample });
+    }
+
+    /// Does what the pen does at `sample`, which is where it is on the
+    /// screen as turned.
+    fn go(&mut self, sample: Sample) {
         let down = sample.touching && sample.pressure > THRESHOLD;
         let here = Point::new(sample.x, sample.y);
         match (down, self.contact) {
@@ -503,7 +508,7 @@ impl Screen {
             return;
         }
         self.tell(Report::Down(self.leaf.number));
-        self.pen(sample);
+        self.go(sample);
     }
 
     fn ink(&mut self, sample: Sample) {
@@ -858,7 +863,7 @@ fn wave(class: Class, palette: Palette) -> (Mode, Content) {
 }
 
 #[cfg(test)]
-mod test {
+pub(crate) mod test {
     use super::*;
     use crate::ui::ink::Mark;
     use crate::ui::ink::Width;
@@ -869,15 +874,15 @@ mod test {
 
     /// A screen no engine shows, what it tells the app, and how long the pen
     /// has been at it.
-    struct Slate {
-        heard: Receiver<Report>,
+    pub(crate) struct Slate {
+        pub(crate) heard: Receiver<Report>,
         screen: Screen,
         time: Duration,
     }
 
     impl Slate {
         /// One with a pen in hand.
-        fn new() -> Self {
+        pub(crate) fn new() -> Self {
             let (app, heard) = channel();
             let mut slate = Self {
                 screen: Screen::new(Display::idle(PANEL), app),
@@ -890,7 +895,7 @@ mod test {
         }
 
         /// Does `cmd`, as the screen's loop does.
-        fn told(&mut self, cmd: Cmd) {
+        pub(crate) fn told(&mut self, cmd: Cmd) {
             let _ = self.screen.apply(cmd);
             self.screen.dirty = Area::default();
         }
@@ -908,16 +913,40 @@ mod test {
 
         /// The pen `down` or not at `x`, 300 down.
         fn pen(&mut self, x: i32, down: bool) {
-            self.time += Duration::from_millis(5);
+            let time = Duration::from_millis(5);
+            self.touch(Point::new(x, 300), (down, false), time);
+        }
+
+        /// The pen, or its `eraser`, `down` or not at `at`, a `while` later.
+        pub(crate) fn touch(
+            &mut self,
+            at: Point,
+            (down, eraser): (bool, bool),
+            later: Duration,
+        ) {
+            self.time += later;
             self.screen.pen(Sample {
                 pressure: if down { 2000 } else { 0 },
                 time: self.time,
                 touching: down,
-                eraser: false,
-                y: 300,
-                x,
+                y: at.y,
+                x: at.x,
+                eraser,
             });
             self.screen.dirty = Area::default();
+        }
+
+        /// What the panel shows, unless something goes over the page.
+        pub(crate) fn shown(&mut self) -> Option<Vec<u32>> {
+            let area = self.screen.display.screen();
+            let alone = self.screen.guide.round.is_none()
+                && self.screen.pending.is_empty();
+            alone.then(|| {
+                self.screen
+                    .display
+                    .pixels()
+                    .copy(area)
+            })
         }
 
         /// How many pixels of the panel are inked.
@@ -1105,5 +1134,36 @@ mod test {
             Contact::Tap,
             "until it lifts"
         );
+    }
+
+    #[test]
+    fn the_pen_begins_where_it_lands_however_the_tablet_is_held() {
+        let ways = Facing::ALL
+            .into_iter()
+            .flat_map(|turn| [(turn, false), (turn, true)]);
+        ways.for_each(|(turn, rubs)| {
+            let mut slate = Slate::new();
+            slate.told(Cmd::Turn(turn));
+            let lands = Point::new(300, 400);
+            let at = turn.panel(lands, PANEL);
+            [true, false]
+                .into_iter()
+                .for_each(|down| {
+                    slate.touch(at, (down, rubs), Duration::ZERO);
+                });
+            let first = slate
+                .heard
+                .try_iter()
+                .find_map(|told| match told {
+                    Report::Stroke(_, stroke) => stroke
+                        .spots()
+                        .next()
+                        .map(|spot| spot.at),
+                    Report::Erase(at) => Some(at),
+                    _ => None,
+                });
+            let first = Viewport::default().px(first.unwrap());
+            assert_eq!(first, lands, "{turn:?}, erasing: {rubs}");
+        });
     }
 }

@@ -2539,6 +2539,9 @@ impl App {
             scene.nest(|scene| lock.view(scene, size));
             return scene;
         }
+        if self.view != View::Note {
+            scene.hole(self.area());
+        }
         match self.view {
             View::Settings => {
                 let jobs = self
@@ -2632,6 +2635,8 @@ fn flips(id: Id) -> bool {
 
 #[cfg(test)]
 mod test {
+    mod person;
+
     use super::*;
 
     use std::fs;
@@ -2794,8 +2799,13 @@ mod test {
 
     /// A stroke of `width` through `points`.
     fn drawn(width: Width, points: &[(i32, i32)]) -> Stroke {
+        inked(Viewport::default(), width, points)
+    }
+
+    /// The same, where the page shows as `view` has it.
+    fn inked(view: Viewport, width: Width, points: &[(i32, i32)]) -> Stroke {
         let mark = Mark::ink(width, Color::Black);
-        let mut ink = Ink::new(mark, Viewport::default());
+        let mut ink = Ink::new(mark, view);
         points.iter().for_each(|&(x, y)| {
             ink.push(Point::new(x, y), 100);
         });
@@ -6484,5 +6494,59 @@ mod test {
         assert_ne!(fate(&app), Fate::Open, "answered while closed");
         app.develop();
         assert_ne!(fate(&app), Fate::Open, "its preview drawn");
+    }
+
+    /// A bubble's control is a hole in what the pen writes on, so the app
+    /// draws what is written over one.
+    #[test]
+    fn ink_over_a_bubbles_control_shows_once_the_pen_lifts() {
+        let says = |n| vec![Value::Own(0, n)];
+        let (_dir, mut app, _, bubble) = bubbled(|_| {
+            vec![control(
+                applet::Look::Choice,
+                vec![says(0), says(1)],
+            )]
+        });
+        let state = desk::Id::State(bubble, (0, 1));
+        let over = find(&app, state).unwrap();
+        let ends = [(over.x, over.y + 900), (over.x, over.y - 60)];
+        let line = inked(app.desk.seen(), Width::Medium, &ends);
+        let (area, _) = app
+            .report(Report::Stroke(2, line))
+            .unwrap();
+        assert!(area.contains(over));
+    }
+
+    #[test]
+    fn a_shape_no_page_takes_leaves_the_screen_with_the_stroke() {
+        let (_dir, mut app, note) = answered();
+        let Point { x, y } =
+            find(&app, desk::Id::Lead(Goal::Doc(note))).unwrap();
+        let view = app.desk.seen();
+        let to = |end| inked(view, Width::Medium, &[(x, y), end]);
+        let snap = Report::Snap {
+            shape: to((x + 200, y + 300)),
+            wet: to((x + 200, y)),
+            seq: 2,
+        };
+        let (area, _) = app.report(snap).unwrap();
+        assert!(area.contains(Point::new(x + 199, y + 299)));
+    }
+
+    #[test]
+    fn the_pen_taps_wherever_there_is_no_note() {
+        let mut app = shelved(3);
+        assert!(
+            app.scene
+                .holes()
+                .contains(&app.area())
+        );
+        tap(&mut app, shelf::Id::Screen(0));
+        assert!(
+            app.scene
+                .holes()
+                .contains(&app.area()),
+            "in search"
+        );
     }
 }

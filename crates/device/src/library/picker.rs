@@ -110,7 +110,6 @@ impl Picker {
         shelve(scene, notes, note, (&templates.notes, self.notes));
         let shown = (&templates.sessions[..], self.sessions);
         shelve(scene, sessions, ais, shown);
-        scene.hole(Area::sized(0, 0, w, h));
     }
 }
 

@@ -1488,9 +1488,19 @@ impl Sheet {
             false => None,
         };
         match added {
-            Some(area) => (area, Class::Ui),
+            Some(area) => (area.join(self.bared(wet)), Class::Ui),
             None => (wet, Class::Mark),
         }
+    }
+
+    /// What of `wet`, where a stroke was written, lies on the controls of
+    /// bubbles: the screen leaves ink out there, so it shows only once the
+    /// app draws it.
+    fn bared(&self, wet: Area) -> Area {
+        self.choices()
+            .into_iter()
+            .map(|(area, _)| area.clip(wet))
+            .fold(Area::default(), Area::join)
     }
 
     /// Takes `shape`, which `wet` was meant as. A line that `marks` text,
@@ -1518,7 +1528,7 @@ impl Sheet {
         let (area, class) = self.ink(wet, false);
         match self.note.reshape(id, shape) {
             Some(_) => (area.join(drawn).join(exact), Class::Ui),
-            None => (area, class),
+            None => (area.join(exact), class),
         }
     }
 

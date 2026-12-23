@@ -13,17 +13,31 @@
 #![forbid(unsafe_code)]
 
 pub mod agent;
+mod book;
 pub mod claude;
+pub mod confine;
 mod db;
+mod family;
+mod fetch;
+mod gate;
+pub mod harness;
 pub mod http;
 pub mod import;
 mod ink;
-mod jobs;
+pub mod jobs;
 pub mod math;
 pub mod pair;
+pub mod prices;
+#[cfg(test)]
+mod real;
 pub mod reply;
 mod search;
+mod shelf;
+mod spending;
 pub mod tls;
+mod tools;
+#[cfg(test)]
+mod trial;
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -33,11 +47,16 @@ use std::io;
 use std::io::ErrorKind;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::PoisonError;
 use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::thread;
+use std::time::Duration;
+use std::time::Instant;
 
 use anyhow::Context;
 use anyhow::Result;
@@ -64,10 +83,14 @@ use stepanova_core::wire::Request;
 use stepanova_core::wire::Response;
 
 use crate::agent::Prompt;
+use crate::book::Book;
+use crate::claude::Claude;
 use crate::claude::Completion;
 use crate::claude::Models;
 use crate::db::Db;
 use crate::db::TABLES;
+use crate::harness::Harness;
+use crate::jobs::Job;
 use crate::reply::Formula;
 
 /* CONSTANTS */
@@ -78,6 +101,10 @@ pub const BUDGET: u64 = 100_000;
 /// How many tokens the tiers may spend in a day, all told, unless the
 /// server is told otherwise.
 pub const DAILY: u64 = 5_000_000;
+
+/// How long the server waits, as it ends, for what answers questions to.
+const ENDING: Duration = Duration::from_secs(10);
+const STEP: Duration = Duration::from_millis(50);
 
 /* TYPE ALIASES */
 
@@ -94,7 +121,12 @@ pub type Draw = Arc<dyn Fn(&str, bool) -> Option<Formula> + Send + Sync>;
 
 /// The agent: what answers its questions, and the model behind each tier.
 pub struct Agent {
-    /// What answers.
+    /// The program that answers, able to use tools; without one, the
+    /// answerer does.
+    pub harness: Option<Harness>,
+    /// Claude, which says what the server's key may use, if it has one.
+    pub claude: Option<Arc<Claude>>,
+    /// What answers without a harness.
     pub answerer: Answerer,
     /// The model behind each tier.
     pub models: Models,
@@ -107,20 +139,37 @@ pub struct Agent {
 
 /// The server.
 pub struct Service {
-    running: Mutex<HashMap<Hash, Arc<AtomicBool>>>,
+    running: Mutex<HashMap<Hash, Arc<Job>>>,
     failing: Mutex<HashSet<Tier>>,
+    books: Mutex<Vec<Arc<Book>>>,
     tls: Arc<ServerConfig>,
     agent: Option<Agent>,
     math: Option<Draw>,
     objects: Objects,
     db: Mutex<Db>,
     _lock: File,
+    dir: PathBuf,
     id: DeviceID,
     open: bool,
     key: Hash,
 }
 
 /* IMPLEMENTATIONS */
+
+impl Agent {
+    /// An agent that only answers, by `answerer`, a tier backed by each of
+    /// `models`, with no limit on a day's tokens.
+    pub fn new(answerer: Answerer, models: Models) -> Self {
+        Self {
+            budget: BUDGET,
+            harness: None,
+            claude: None,
+            daily: None,
+            answerer,
+            models,
+        }
+    }
+}
 
 impl Service {
     /// The server keeping its objects and tables in `dir`, which is created
@@ -147,9 +196,11 @@ impl Service {
             running: Mutex::new(HashMap::new()),
             db: Mutex::new(db),
             failing: Mutex::default(),
+            books: Mutex::default(),
             agent: None,
             open: false,
             math: None,
+            dir: dir.canonicalize()?,
             _lock: lock,
             tls,
             key,
@@ -215,6 +266,22 @@ impl Service {
             })
     }
 
+    /// Stops the questions being answered, as when the server ends, and
+    /// waits a while for what answers them to end. They stay recorded as
+    /// running, so that a device that asks again has them answered anew.
+    pub fn halt(&self) {
+        let since = Instant::now();
+        locked(&self.running)
+            .values()
+            .for_each(|job| {
+                job.stop()
+                    .store(true, Ordering::Relaxed)
+            });
+        while !locked(&self.running).is_empty() && since.elapsed() < ENDING {
+            thread::sleep(STEP);
+        }
+    }
+
     /// Stores `bytes`, refusing them unless they are object `hash`.
     pub fn put(&self, hash: Hash, bytes: &[u8]) -> io::Result<bool> {
         if Hash::of(bytes) != hash {
@@ -246,8 +313,10 @@ impl Service {
     }
 
     fn answer(self: &Arc<Self>, request: Request) -> Result<Response> {
-        if let Request::Ask(ask) = request {
-            return self.ask(ask);
+        match request {
+            Request::Ask(ask) => return self.ask(ask),
+            Request::Agent => return self.agent(),
+            _ => {},
         }
         let mut db = self.tables();
         Ok(match request {
@@ -296,7 +365,8 @@ impl Service {
             },
             Request::Mint { mint, doc } => self.mint(&mut db, doc, mint)?,
             Request::Cancel(ticket) => self.cancel(&mut db, ticket)?,
-            Request::Ask(_) => unreachable!("asked above"),
+            Request::Ask(_) | Request::Agent => unreachable!("done above"),
+            Request::Doing(ticket) => self.doing(&ticket),
             Request::Tiers { since } => self.tiers(&db, since)?,
             Request::Search(text) => self.search(&db, &text)?,
             Request::Pair { device, proof } => {

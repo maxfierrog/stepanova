@@ -3,16 +3,19 @@
 //! Entry point of the self-hosted Stepanova server: `serve` keeps the
 //! library in a directory and answers devices on an address, and, with an
 //! Anthropic API key in `ANTHROPIC_API_KEY`, puts sessions' questions to
-//! Claude; or, for trying a device without spending API credit, answers
-//! each with the same canned Markdown. `pair`, run on the server's own
-//! computer, asks the running server for a code to pair a device with, and
-//! `import` files PDFs for the devices to pull.
+//! Claude: through Claude Code, which can use tools, where that is
+//! installed and can be confined, and otherwise directly; or, for trying a
+//! device without spending API credit, answers each with the same canned
+//! Markdown. `pair`, run on the server's own computer, asks the running
+//! server for a code to pair a device with, and `import` files PDFs for the
+//! devices to pull.
 
 #![forbid(unsafe_code)]
 
 use std::env;
 use std::fs;
 use std::net::SocketAddr;
+use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -20,11 +23,15 @@ use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::Duration;
 
+use anyhow::Error;
 use anyhow::Result;
 use anyhow::bail;
 use clap::Parser;
 use clap::Subcommand;
+use clap::ValueEnum;
 use stepanova_core::VERSION;
+use stepanova_core::wire::Reach;
+use stepanova_core::wire::Spent;
 use stepanova_server::Agent;
 use stepanova_server::BUDGET;
 use stepanova_server::DAILY;
@@ -34,12 +41,18 @@ use stepanova_server::claude::Claude;
 use stepanova_server::claude::Completion;
 use stepanova_server::claude::Models;
 use stepanova_server::devices;
+use stepanova_server::harness::Harness;
+use stepanova_server::harness::Limits;
 use stepanova_server::http;
 use stepanova_server::import::import;
 use stepanova_server::math::MathJax;
 use stepanova_server::pair::HOLDS;
 use stepanova_server::pair::code;
 use stepanova_server::revoke;
+use tokio::select;
+use tokio::signal::ctrl_c;
+use tokio::signal::unix::SignalKind;
+use tokio::signal::unix::signal;
 
 /* CONSTANTS */
 
@@ -48,7 +61,19 @@ const KEY: &str = "ANTHROPIC_API_KEY";
 const CANNED: Duration = Duration::from_secs(4);
 const STEP: Duration = Duration::from_millis(100);
 
+/// The least each limit of a question is, in dollars, minutes and turns.
+const LEAST: (f64, u64, u32) = (0.01, 1, 1);
+
 /* ENUMERATIONS */
+
+/// What answers questions.
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum Answers {
+    /// Claude, asked directly: it answers, and can do nothing else.
+    Direct,
+    /// Claude Code, which reads the library, runs code and reads the web.
+    Code,
+}
 
 /// What to do.
 #[derive(Subcommand)]
@@ -95,6 +120,25 @@ enum Command {
         /// past it, questions fail until midnight. 0 sets no limit.
         #[arg(long, default_value_t = DAILY)]
         daily_tokens: u64,
+        /// What answers questions. Without this, Claude Code does if it is
+        /// installed and this system can confine it.
+        #[arg(long, value_enum)]
+        agent: Option<Answers>,
+        /// The most a question may cost Claude Code, in dollars, about:
+        /// near it, it is told to answer with what it has.
+        #[arg(long, default_value_t = 1.0)]
+        question_dollars: f64,
+        /// The most minutes it may take over a question.
+        #[arg(long, default_value_t = 10)]
+        question_minutes: u64,
+        /// The most times it may ask the model for a question.
+        #[arg(long, default_value_t = 40)]
+        question_turns: u32,
+        /// Runs Claude Code with no sandbox: whatever it is asked to, and
+        /// whatever a document or web page tricks it into, it does as you,
+        /// with all your files, accounts and network.
+        #[arg(long)]
+        unconfined: bool,
     },
     /// Prints a code to pair a device with the server keeping its library
     /// in `dir`, running or not.
@@ -177,14 +221,19 @@ async fn main() -> Result<()> {
             Ok(())
         },
         Command::Serve {
+            question_dollars,
+            question_minutes,
+            question_turns,
             daily_tokens,
             long_cache,
+            unconfined,
             strongest,
             balanced,
             mathjax,
             address,
             canned,
             budget,
+            agent,
             fast,
             open,
             dir,
@@ -206,26 +255,27 @@ async fn main() -> Result<()> {
                     let answerer = move |_: &Prompt, stop: &AtomicBool| {
                         can(&markdown, stop)
                     };
-                    let answerer = Arc::new(answerer);
                     let models = Models::all("canned");
                     service.answering(Agent {
-                        answerer,
-                        models,
                         budget,
                         daily,
+                        ..Agent::new(Arc::new(answerer), models)
                     })
                 },
                 (None, Ok(key)) => {
-                    let claude = Claude::new(key, models.clone(), long_cache)?;
-                    let answerer = move |prompt: &Prompt, stop: &AtomicBool| {
-                        claude.complete(prompt, stop)
+                    let (dollars, minutes, turns) = LEAST;
+                    let minutes = question_minutes.max(minutes);
+                    let limits = Limits {
+                        micros: (question_dollars.max(dollars) * 1e6) as u64,
+                        time: Duration::from_secs(60 * minutes),
+                        turns: question_turns.max(turns),
                     };
-                    let answerer = Arc::new(answerer);
+                    let claude = Claude::new(key, models, long_cache)?;
+                    let how = (agent, limits, unconfined);
                     service.answering(Agent {
-                        answerer,
-                        models,
                         budget,
                         daily,
+                        ..asking(&dir, Arc::new(claude), how)?
                     })
                 },
                 (None, Err(_)) => {
@@ -245,10 +295,78 @@ async fn main() -> Result<()> {
             let listener = http::bind(address).await?;
             let print = service.key().fingerprint();
             println!("stepanova-server {VERSION} on {address}, key {print}");
-            http::serve(service, listener).await;
+            let serving = http::serve(Arc::clone(&service), listener);
+            select! {
+                () = serving => {},
+                ended = ended() => ended?,
+            }
+            service.halt();
             Ok(())
         },
     }
+}
+
+/// The agent that puts questions to `claude`, for the library in `dir`:
+/// through Claude Code, each question held to `limits`, unless `agent` says
+/// otherwise or it cannot run here. Says which.
+fn asking(
+    dir: &Path,
+    claude: Arc<Claude>,
+    (agent, limits, unconfined): (Option<Answers>, Limits, bool),
+) -> Result<Agent> {
+    let harness = match agent {
+        Some(Answers::Direct) => None,
+        _ => Harness::find(dir, Arc::clone(&claude), (limits, unconfined))
+            .inspect_err(told)
+            .ok(),
+    };
+    if agent == Some(Answers::Code) && harness.is_none() {
+        bail!("Claude Code was asked for, and cannot run.");
+    }
+    announce(harness.as_ref());
+    let models = claude.models().clone();
+    let asked = Arc::clone(&claude);
+    let answerer =
+        move |prompt: &Prompt, stop: &AtomicBool| asked.complete(prompt, stop);
+    Ok(Agent {
+        claude: Some(claude),
+        harness,
+        ..Agent::new(Arc::new(answerer), models)
+    })
+}
+
+/// Waits until the server is told to end: from its terminal, or by the
+/// system.
+async fn ended() -> Result<()> {
+    let mut stop = signal(SignalKind::terminate())?;
+    let mut closed = signal(SignalKind::hangup())?;
+    select! {
+        told = ctrl_c() => told?,
+        _ = closed.recv() => {},
+        _ = stop.recv() => {},
+    }
+    Ok(())
+}
+
+/// Says why Claude Code cannot answer questions.
+fn told(why: &Error) {
+    println!("stepanova-server: Claude Code is not used: {why:#}");
+}
+
+/// Says what answers questions: `harness`, or Claude alone.
+fn announce(harness: Option<&Harness>) {
+    let Some(harness) = harness else {
+        println!("stepanova-server: questions go to Claude directly");
+        return;
+    };
+    let how = match harness.reach() {
+        Reach::Unconfined => "UNCONFINED: it can do anything you can",
+        _ => "in a sandbox",
+    };
+    println!(
+        "stepanova-server: questions go to {}, {how}",
+        harness.name()
+    );
 }
 
 /// `markdown` as the model's answer, after [`CANNED`], unless `stop` is
@@ -264,7 +382,7 @@ fn can(markdown: &str, stop: &AtomicBool) -> Result<Completion> {
     })?;
     Ok(Completion {
         cut: false,
-        tokens: 0,
+        spent: Spent::default(),
         markdown: markdown.to_owned(),
         model: "canned".into(),
     })

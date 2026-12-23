@@ -1,0 +1,734 @@
+//! # Gate Module
+//!
+//! All that the program answering a question reaches: a door on this
+//! computer's own address, open for one job, to those who hold the job's
+//! secret. Through it the program asks the model, with the job's secret in
+//! place of the API key, which never leaves the server: the gate puts the
+//! key in, lets only the job's own model be asked, counts what each answer
+//! costs as it passes, and holds the question to its limits. Near one of
+//! them the model is told to answer with what it has, with no more tools,
+//! so that a question that takes too long still gets an answer. Through it
+//! too the program uses the library's tools.
+
+use std::convert::Infallible;
+use std::io;
+use std::io::BufRead;
+use std::io::BufReader;
+use std::net::Ipv4Addr;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::time::Duration;
+use std::time::Instant;
+
+use anyhow::Context;
+use anyhow::Result;
+use anyhow::ensure;
+use http_body_util::BodyExt;
+use http_body_util::Channel;
+use http_body_util::Either;
+use http_body_util::Full;
+use http_body_util::Limited;
+use http_body_util::channel::Sender;
+use hyper::Method;
+use hyper::Request;
+use hyper::Response;
+use hyper::StatusCode;
+use hyper::body::Bytes;
+use hyper::body::Incoming;
+use hyper::header::AUTHORIZATION;
+use hyper::header::CONTENT_TYPE;
+use hyper::header::HeaderMap;
+use hyper::header::HeaderName;
+use hyper::header::HeaderValue;
+use hyper::header::ORIGIN;
+use hyper::server::conn::http1::Builder;
+use hyper::service::service_fn;
+use hyper_util::rt::TokioIo;
+use serde_json::Value;
+use serde_json::json;
+use stepanova_core::hash::Hash;
+use stepanova_core::objects::random;
+use stepanova_core::session::Tier;
+use stepanova_core::wire::Spent;
+use tokio::net::TcpListener;
+use tokio::net::TcpStream;
+use tokio::runtime;
+use tokio::runtime::Handle;
+use tokio::runtime::Runtime;
+use tokio::sync::oneshot;
+use tokio::task::spawn_blocking;
+
+use crate::claude::Claude;
+use crate::harness::Limits;
+use crate::jobs::SPENT;
+use crate::jobs::spent;
+use crate::locked;
+use crate::prices::Usage;
+use crate::tools::Tools;
+
+/* CONSTANTS */
+
+/// Where the model is asked, and its tokens counted, as the API has it.
+const MESSAGES: &str = "/v1/messages";
+const COUNT: &str = "/v1/messages/count_tokens";
+/// Where the library's tools are.
+pub(crate) const TOOLS: &str = "/mcp";
+/// The largest a request may be, in bytes: the API's own limit.
+const LARGEST: usize = 32 << 20;
+/// How much of a limit is used, in hundredths, when the model is told to
+/// answer.
+const NEAR: u64 = 80;
+/// The same of the day's tokens, which other questions share.
+const DAYS: u64 = 95;
+/// How many requests more than its turns a question may make, to answer.
+const SPARE: u32 = 3;
+/// The headers of a request that go on to the API.
+const PASSED: [&str; 2] = ["anthropic-version", "anthropic-beta"];
+/// The headers of the API's reply that go on to the program.
+const RETURNED: [&str; 2] = ["content-type", "retry-after"];
+/// What a model near a limit is told.
+const CLOSE: &str = "(From the server, not the user: this question has used \
+    nearly all it may of time, turns or money. Use no more tools. Answer \
+    now, with what you have, and say what you did not get to.)";
+
+/* TYPE ALIASES */
+
+/// A reply: whole, or as it comes.
+type Reply = Response<Either<Full<Bytes>, Channel<Bytes, io::Error>>>;
+
+/// The status of the API's reply, and its headers that are passed on.
+type Head = (u16, Vec<(&'static str, HeaderValue)>);
+
+/* API STRUCTURES */
+
+/// A gate, open until dropped.
+pub(crate) struct Gate {
+    runtime: Option<Runtime>,
+    keeper: Arc<Keeper>,
+    port: u16,
+}
+
+/// What a gate lets through.
+pub(crate) struct Pass {
+    /// What the question may take.
+    pub(crate) limits: Limits,
+    pub(crate) claude: Arc<Claude>,
+    /// The library's tools.
+    pub(crate) tools: Tools,
+    /// The model that may be asked.
+    pub(crate) model: String,
+    /// The tier that pays.
+    pub(crate) tier: Tier,
+}
+
+/* STRUCTURES */
+
+/// What keeps a gate.
+struct Keeper {
+    toll: Mutex<Toll>,
+    since: Instant,
+    secret: String,
+    pass: Pass,
+}
+
+/// What a question has taken so far.
+#[derive(Default)]
+struct Toll {
+    /// Why the last request was refused, by the gate or the API.
+    refused: Option<String>,
+    /// How often the model was asked.
+    asked: u32,
+    spent: Spent,
+    /// Whether the model was told to answer.
+    told: bool,
+}
+
+/// What the stream of an answer has cost, as far as it was heard.
+#[derive(Default)]
+struct Meter {
+    counted: Spent,
+    usage: Usage,
+    model: String,
+}
+
+/* IMPLEMENTATIONS */
+
+impl Gate {
+    /// A gate letting `pass` through, under a secret of its own.
+    pub(crate) fn open(pass: Pass) -> Result<Gate> {
+        let runtime = runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()?;
+        let address = (Ipv4Addr::LOCALHOST, 0);
+        let listener = runtime.block_on(TcpListener::bind(address))?;
+        let port = listener.local_addr()?.port();
+        let keeper = Arc::new(Keeper {
+            secret: Hash::new(random()?).to_string(),
+            toll: Mutex::default(),
+            since: Instant::now(),
+            pass,
+        });
+        runtime.spawn(answering(Arc::clone(&keeper), listener));
+        Ok(Gate {
+            runtime: Some(runtime),
+            keeper,
+            port,
+        })
+    }
+
+    /// The secret that opens it.
+    pub(crate) fn secret(&self) -> &str {
+        &self.keeper.secret
+    }
+
+    /// Its port, on this computer's own address.
+    pub(crate) fn port(&self) -> u16 {
+        self.port
+    }
+
+    /// Why it, or the API, refused the last request, if it did.
+    pub(crate) fn refused(&self) -> Option<String> {
+        locked(&self.keeper.toll)
+            .refused
+            .clone()
+    }
+
+    /// What the question took, in words, for the server's own log.
+    pub(crate) fn took(&self) -> String {
+        let toll = locked(&self.keeper.toll);
+        let (asked, spent) = (toll.asked, toll.spent);
+        let dollars = spent.micros as f64 / 1e6;
+        let time = self
+            .keeper
+            .since
+            .elapsed()
+            .as_secs();
+        format!(
+            "asked {asked} time(s) in {time} s, {} tokens, ${dollars:.4}",
+            spent.tokens
+        )
+    }
+}
+
+impl Drop for Gate {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
+
+/* Utilities for Gate */
+
+/// Answers whoever comes to `listener`, for as long as the gate is open.
+async fn answering(keeper: Arc<Keeper>, listener: TcpListener) {
+    while let Ok((stream, _)) = listener.accept().await {
+        let keeper = Arc::clone(&keeper);
+        tokio::spawn(converse(keeper, stream));
+    }
+}
+
+/// Answers the requests that come over `stream`.
+async fn converse(keeper: Arc<Keeper>, stream: TcpStream) {
+    let _ = stream.set_nodelay(true);
+    let service = service_fn(|request| {
+        let keeper = Arc::clone(&keeper);
+        async move { Ok::<_, Infallible>(answer(keeper, request).await) }
+    });
+    let _ = Builder::new()
+        .serve_connection(TokioIo::new(stream), service)
+        .await;
+}
+
+/// The reply to `request`: refused without the secret, or from a page in a
+/// browser.
+async fn answer(keeper: Arc<Keeper>, request: Request<Incoming>) -> Reply {
+    let (head, body) = request.into_parts();
+    let foreign = head.headers.contains_key(ORIGIN);
+    if foreign || !keeper.knows(&head.headers) {
+        return empty(StatusCode::UNAUTHORIZED);
+    }
+    let path = head.uri.path().to_owned();
+    let asks = [MESSAGES, COUNT].contains(&path.as_str());
+    if !asks && path != TOOLS {
+        return empty(StatusCode::NOT_FOUND);
+    }
+    if head.method != Method::POST {
+        return empty(StatusCode::METHOD_NOT_ALLOWED);
+    }
+    let Ok(body) = Limited::new(body, LARGEST)
+        .collect()
+        .await
+    else {
+        return empty(StatusCode::PAYLOAD_TOO_LARGE);
+    };
+    let Ok(body) = serde_json::from_slice::<Value>(&body.to_bytes()) else {
+        return empty(StatusCode::BAD_REQUEST);
+    };
+    match asks {
+        true => asked(keeper, (path, head.headers), body).await,
+        false => {
+            let used = move || keeper.pass.tools.answer(&body);
+            match spawn_blocking(used).await {
+                Ok(Some(reply)) => whole(StatusCode::OK, &reply),
+                Ok(None) => empty(StatusCode::ACCEPTED),
+                Err(_) => empty(StatusCode::INTERNAL_SERVER_ERROR),
+            }
+        },
+    }
+}
+
+/// The API's reply to `body`, asked at `path` with `headers`, if the
+/// question may still ask, as it comes.
+async fn asked(
+    keeper: Arc<Keeper>,
+    (path, headers): (String, HeaderMap),
+    body: Value,
+) -> Reply {
+    let (told, heard) = oneshot::channel::<Result<Head, String>>();
+    let (sender, channel) = Channel::new(16);
+    let door = Handle::current();
+    spawn_blocking(move || {
+        let body = keeper.let_through(&path, body);
+        let reply = body.and_then(|body| {
+            keeper.carried(&path, &headers, &body.to_string())
+        });
+        match reply {
+            Err(e) => drop(told.send(Err(format!("{e:#}")))),
+            Ok(reply) => {
+                let passed = RETURNED
+                    .into_iter()
+                    .filter_map(|name| {
+                        let value = HeaderValue::from_str(reply.header(name)?);
+                        Some((name, value.ok()?))
+                    })
+                    .collect();
+                let _ = told.send(Ok((reply.status(), passed)));
+                let from = BufReader::new(reply.into_reader());
+                keeper.pour(from, (sender, &door));
+            },
+        }
+    });
+    match heard.await {
+        Ok(Ok((status, headers))) => {
+            let mut reply = Response::new(Either::Right(channel));
+            *reply.status_mut() =
+                StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
+            let headers = headers
+                .into_iter()
+                .map(|(name, value)| (HeaderName::from_static(name), value));
+            reply.headers_mut().extend(headers);
+            reply
+        },
+        Ok(Err(why)) => refusal(&why),
+        Err(_) => refusal("The server failed."),
+    }
+}
+
+/* Utilities for Keeper */
+
+impl Keeper {
+    /// Whether `headers` hold the secret, as the API or the protocol of the
+    /// tools has it.
+    fn knows(&self, headers: &HeaderMap) -> bool {
+        let given = headers
+            .get(AUTHORIZATION)
+            .and_then(|held| held.to_str().ok())
+            .and_then(|held| held.strip_prefix("Bearer "))
+            .or_else(|| {
+                headers
+                    .get("x-api-key")?
+                    .to_str()
+                    .ok()
+            });
+        given.is_some_and(|given| {
+            Hash::of(given.as_bytes()) == Hash::of(self.secret.as_bytes())
+        })
+    }
+
+    /// `body`, to be asked at `path`, if the question may still ask it;
+    /// near a limit, with word to answer.
+    fn let_through(&self, path: &str, body: Value) -> Result<Value> {
+        let passed = self.passed(path, body);
+        if let Err(e) = &passed {
+            locked(&self.toll).refused = Some(format!("{e:#}"));
+        }
+        passed
+    }
+
+    fn passed(&self, path: &str, mut body: Value) -> Result<Value> {
+        let model = self.pass.model.as_str();
+        ensure!(
+            body["model"] == model,
+            "Only {model} answers this question."
+        );
+        if path != MESSAGES {
+            return Ok(body);
+        }
+        let day = self.day()?;
+        ensure!(day < 100, SPENT);
+        let limits = &self.pass.limits;
+        let mut toll = locked(&self.toll);
+        toll.asked += 1;
+        let over = toll.asked > limits.turns + SPARE
+            || toll.spent.micros > 2 * limits.micros;
+        ensure!(!over, "The question has used all it may.");
+        let time = part(self.since.elapsed(), limits.time);
+        let money = 100 * toll.spent.micros / limits.micros.max(1);
+        let near = time.max(money) >= NEAR || day >= DAYS;
+        toll.told |= near || toll.asked >= limits.turns;
+        if toll.told {
+            self.pass
+                .tools
+                .job
+                .does("writing the answer");
+            close(&mut body);
+        }
+        Ok(body)
+    }
+
+    /// How much of the day's tokens are spent, in hundredths.
+    fn day(&self) -> Result<u64> {
+        let service = &self.pass.tools.service;
+        let daily = service
+            .agent
+            .as_ref()
+            .and_then(|agent| agent.daily);
+        let Some(daily) = daily else {
+            return Ok(0);
+        };
+        Ok(100 * spent(&service.tables())? / daily.max(1))
+    }
+
+    /// The API's reply to `body`, asked at `path` with the headers of
+    /// `headers` that go on to it.
+    fn carried(
+        &self,
+        path: &str,
+        headers: &HeaderMap,
+        body: &str,
+    ) -> Result<ureq::Response> {
+        let said: Vec<(&str, &str)> = PASSED
+            .into_iter()
+            .filter_map(|name| Some((name, headers.get(name)?.to_str().ok()?)))
+            .collect();
+        self.pass
+            .claude
+            .carry(path, &said, body)
+            .context("The model's API cannot be reached")
+    }
+
+    /// Passes the reply `from` on to `sender` as it comes, counting what it
+    /// says it costs before it is passed on.
+    fn pour(
+        &self,
+        from: impl BufRead,
+        (mut sender, door): (Sender<Bytes, io::Error>, &Handle),
+    ) {
+        let mut meter = Meter::default();
+        for line in from.split(b'\n') {
+            let mut line = match line {
+                Err(e) => return sender.abort(e),
+                Ok(line) => line,
+            };
+            self.hear(&mut meter, &line);
+            line.push(b'\n');
+            let sent = door.block_on(sender.send_data(line.into()));
+            if sent.is_err() {
+                return;
+            }
+        }
+    }
+
+    /// Counts what `line` of a reply adds to its cost, as `meter` has it;
+    /// or notes why the API refused.
+    fn hear(&self, meter: &mut Meter, line: &[u8]) {
+        let data = line
+            .strip_prefix(b"data: ")
+            .unwrap_or(line);
+        let Ok(event) = serde_json::from_slice::<Value>(data) else {
+            return;
+        };
+        if let Some(why) = event["error"]["message"].as_str() {
+            locked(&self.toll).refused = Some(why.to_owned());
+        }
+        let message = match event["message"].is_object() {
+            true => &event["message"],
+            false => &event,
+        };
+        if let Some(model) = message["model"].as_str() {
+            locked(&self.toll).refused = None;
+            meter.model = model.to_owned();
+        }
+        if !message["usage"].is_object() {
+            return;
+        }
+        meter.usage.hear(&message["usage"]);
+        let all = meter.usage.spent(&meter.model);
+        let spent = Spent {
+            micros: all
+                .micros
+                .saturating_sub(meter.counted.micros),
+            tokens: all
+                .tokens
+                .saturating_sub(meter.counted.tokens),
+        };
+        meter.counted = all;
+        let mut toll = locked(&self.toll);
+        toll.spent.micros += spent.micros;
+        toll.spent.tokens += spent.tokens;
+        drop(toll);
+        let (service, tier) = (&self.pass.tools.service, self.pass.tier);
+        service.count(tier, spent);
+    }
+}
+
+/// Tells the model that `body` asks to answer now, and to use no tool.
+fn close(body: &mut Value) {
+    let tooled = body["tools"]
+        .as_array()
+        .is_some_and(|tools| !tools.is_empty());
+    if tooled {
+        body["tool_choice"] = json!({ "type": "none" });
+    }
+    let last = body["messages"]
+        .as_array_mut()
+        .and_then(|messages| {
+            messages
+                .iter_mut()
+                .rfind(|message| message["role"] == "user")
+        });
+    let Some(last) = last else {
+        return;
+    };
+    let word = json!({ "type": "text", "text": CLOSE });
+    match &mut last["content"] {
+        Value::Array(blocks) => blocks.push(word),
+        content => {
+            let text = json!({ "type": "text", "text": content.take() });
+            *content = json!([text, word]);
+        },
+    }
+}
+
+/// How much of `limit` is `used`, in hundredths.
+fn part(used: Duration, limit: Duration) -> u64 {
+    let hundredths = 100 * used.as_millis() / limit.as_millis().max(1);
+    hundredths as u64
+}
+
+/// A reply refusing for good, as the API writes one, so that the program
+/// does not ask again.
+fn refusal(why: &str) -> Reply {
+    let error = json!({ "type": "invalid_request_error", "message": why });
+    let body = json!({ "type": "error", "error": error });
+    whole(StatusCode::BAD_REQUEST, &body)
+}
+
+/// A reply with `status` and `body`.
+fn whole(status: StatusCode, body: &Value) -> Reply {
+    let body = Full::new(Bytes::from(body.to_string()));
+    let mut reply = Response::new(Either::Left(body));
+    let json = HeaderValue::from_static("application/json");
+    reply
+        .headers_mut()
+        .insert(CONTENT_TYPE, json);
+    *reply.status_mut() = status;
+    reply
+}
+
+/// A reply with `status` and nothing else.
+fn empty(status: StatusCode) -> Reply {
+    let mut reply = Response::new(Either::Left(Full::default()));
+    *reply.status_mut() = status;
+    reply
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use std::sync::atomic::AtomicUsize;
+
+    use tempfile::TempDir;
+    use tempfile::tempdir;
+    use ureq::post;
+
+    use crate::Service;
+    use crate::claude::Models;
+    use crate::fetch::Web;
+    use crate::jobs::Job;
+    use crate::jobs::today;
+    use crate::trial::Api;
+    use crate::trial::KEY;
+    use crate::trial::MODEL;
+
+    /// A gate to `api`, for a question held to `limits`, of a library in a
+    /// new folder.
+    fn gate(api: &Api, limits: Limits) -> (TempDir, Arc<Service>, Gate) {
+        let dir = tempdir().unwrap();
+        let service = Arc::new(Service::open(dir.path()).unwrap());
+        let claude = Claude::new(KEY.into(), Models::all(MODEL), false);
+        let tools = Tools {
+            filed: AtomicUsize::new(0),
+            work: dir.path().to_owned(),
+            job: Arc::new(Job::default()),
+            service: Arc::clone(&service),
+            web: Web::new().unwrap(),
+        };
+        let gate = Gate::open(Pass {
+            claude: Arc::new(claude.unwrap().at(&api.base)),
+            tier: Tier::Balanced,
+            model: MODEL.into(),
+            limits,
+            tools,
+        });
+        (dir, service, gate.unwrap())
+    }
+
+    /// The status and body `gate` answers `body` with at `path`, asked with
+    /// `secret` and the header `extra`.
+    fn sent(
+        gate: &Gate,
+        (path, secret): (&str, &str),
+        extra: (&str, &str),
+        body: &Value,
+    ) -> (u16, String) {
+        let sent = post(&format!("http://127.0.0.1:{}{path}", gate.port()))
+            .set("authorization", &format!("Bearer {secret}"))
+            .set(extra.0, extra.1)
+            .send_string(&body.to_string());
+        match sent {
+            Ok(reply) | Err(ureq::Error::Status(_, reply)) => (
+                reply.status(),
+                reply
+                    .into_string()
+                    .unwrap_or_default(),
+            ),
+            Err(e) => panic!("{e}"),
+        }
+    }
+
+    fn asking(model: &str) -> Value {
+        json!({
+            "messages": [{ "role": "user", "content": "Why?" }],
+            "tools": [{ "name": "Bash" }],
+            "model": model,
+        })
+    }
+
+    #[test]
+    fn only_who_holds_the_secret_comes_through() {
+        let api = Api::playing(Vec::new(), "Done.");
+        let (_dir, _, gate) = gate(&api, Limits::default());
+        let none = ("accept", "*/*");
+        let secret = gate.secret().to_owned();
+        let body = asking(MODEL);
+        [MESSAGES, COUNT, TOOLS]
+            .into_iter()
+            .for_each(|path| {
+                let at = (path, "guessed");
+                assert_eq!(sent(&gate, at, none, &body).0, 401, "{path}");
+                let page = ("origin", "https://example.org");
+                let at = (path, secret.as_str());
+                assert_eq!(sent(&gate, at, page, &body).0, 401, "a page");
+            });
+        let other = ("/v1/files", secret.as_str());
+        assert_eq!(sent(&gate, other, none, &body).0, 404);
+        assert!(api.heard().is_empty(), "nothing went on");
+        let port = gate.port();
+        drop(gate);
+        let shut = post(&format!("http://127.0.0.1:{port}{TOOLS}")).call();
+        assert!(matches!(shut, Err(ureq::Error::Transport(_))));
+    }
+
+    #[test]
+    fn the_model_is_asked_with_the_servers_key_and_its_cost_counted() {
+        let api = Api::playing(Vec::new(), "Done.");
+        let (_dir, service, gate) = gate(&api, Limits::default());
+        let secret = gate.secret().to_owned();
+        let at = (MESSAGES, secret.as_str());
+        let beta = ("anthropic-beta", "some-beta");
+        let (status, said) = sent(&gate, at, beta, &asking(MODEL));
+        assert_eq!(status, 200);
+        assert!(said.contains("\"text\":\"Done.\""), "{said}");
+        let heard = api.heard();
+        assert_eq!(heard[0], (KEY.into(), asking(MODEL)), "as it was");
+        let spent = service.total(today()).unwrap();
+        assert_eq!(spent.tokens, 10 + 200 + 3_000 + 50);
+        let (status, why) = sent(&gate, at, beta, &asking("claude-fable-5-2"));
+        assert_eq!(status, 400, "{why}");
+        assert!(
+            gate.refused()
+                .unwrap()
+                .contains("Only claude-sonnet")
+        );
+        assert_eq!(api.heard().len(), 1, "no other model is asked");
+    }
+
+    #[test]
+    fn a_question_that_has_cost_enough_is_told_to_answer_then_refused() {
+        let api = Api::playing(Vec::new(), "Done.");
+        let limits = Limits {
+            micros: 1_600,
+            ..Limits::default()
+        };
+        let (_dir, _, gate) = gate(&api, limits);
+        let secret = gate.secret().to_owned();
+        let ask = || {
+            let at = (MESSAGES, secret.as_str());
+            sent(&gate, at, ("accept", "*/*"), &asking(MODEL)).0
+        };
+        assert_eq!([ask(), ask(), ask(), ask()], [200, 200, 200, 400]);
+        let told: Vec<bool> = api
+            .heard()
+            .iter()
+            .map(|(_, body)| body["tool_choice"]["type"] == "none")
+            .collect();
+        assert_eq!(told, [false, true, true]);
+        let (_, last) = &api.heard()[1];
+        let content = &last["messages"][0]["content"];
+        assert_eq!(content[0]["text"], "Why?");
+        assert_eq!(content[1]["text"], CLOSE);
+    }
+
+    #[test]
+    fn the_librarys_tools_speak_the_protocol() {
+        let api = Api::playing(Vec::new(), "Done.");
+        let (_dir, _, gate) = gate(&api, Limits::default());
+        let secret = gate.secret().to_owned();
+        let call = |body: Value| {
+            let at = (TOOLS, secret.as_str());
+            let (status, reply) = sent(&gate, at, ("accept", "*/*"), &body);
+            (status, serde_json::from_str::<Value>(&reply).ok())
+        };
+        let (status, hello) = call(json!({
+            "params": { "protocolVersion": "2025-06-18" },
+            "method": "initialize",
+            "jsonrpc": "2.0",
+            "id": 0,
+        }));
+        assert_eq!(status, 200);
+        let result = &hello.unwrap()["result"];
+        assert_eq!(result["protocolVersion"], "2025-06-18");
+        let noted = json!({
+            "method": "notifications/initialized",
+            "jsonrpc": "2.0",
+        });
+        assert_eq!(call(noted), (202, None), "a notice gets no reply");
+        let unknown = json!({ "jsonrpc": "2.0", "id": 1, "method": "x" });
+        let (_, unknown) = call(unknown);
+        assert_eq!(unknown.unwrap()["error"]["code"], -32_601);
+        let list = json!({ "id": "a", "method": "tools/list" });
+        let (_, tools) = call(list);
+        let tools = &tools.unwrap()["result"]["tools"];
+        assert_eq!(tools.as_array().unwrap().len(), 7);
+        let (_, done) = call(json!({
+            "params": { "name": "delete", "arguments": {} },
+            "method": "tools/call",
+            "id": 2,
+        }));
+        assert_eq!(done.unwrap()["result"]["isError"], true);
+    }
+}

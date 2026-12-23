@@ -53,8 +53,9 @@ pub const PLAIN: Extractor = Extractor {
 pub enum Turn {
     /// The agent's reply.
     Reply {
-        /// What its grey line says: the tier and the effort asked with,
-        /// and anything the server left out of the context.
+        /// What its grey line says: the model that answered, the tier and
+        /// the effort asked with, and anything the server left out of the
+        /// context.
         label: String,
     },
     /// The user's question.

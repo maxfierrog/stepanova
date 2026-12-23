@@ -1,0 +1,427 @@
+//! # Real Module
+//!
+//! Sessions held with the real model, through the real program, over a
+//! small library of its own: what no stand-in can show. They spend money,
+//! a few cents each, so they run only when asked for, with the key in the
+//! environment, never on a command line:
+//!
+//! ```sh
+//! cargo test -p stepanova-server real:: -- --ignored --nocapture
+//! ```
+//!
+//! What is asked is written on the page as ink, and each session is
+//! printed as it goes.
+
+use std::env;
+use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
+
+use serde_json::json;
+use stepanova_core::codec::seal;
+use stepanova_core::geom::Point;
+use stepanova_core::geom::Sp;
+use stepanova_core::glyph::Body;
+use stepanova_core::glyph::Brush;
+use stepanova_core::glyph::Doc;
+use stepanova_core::glyph::GlyphID;
+use stepanova_core::glyph::Paint;
+use stepanova_core::glyph::Spot;
+use stepanova_core::glyph::Stroke;
+use stepanova_core::glyph::Tree;
+use stepanova_core::hash::DeviceID;
+use stepanova_core::hash::DocID;
+use stepanova_core::hash::Hash;
+use stepanova_core::richtext::Block;
+use stepanova_core::richtext::Inline;
+use stepanova_core::session::Answer;
+use stepanova_core::session::Asked;
+use stepanova_core::session::Cut;
+use stepanova_core::session::Params;
+use stepanova_core::session::Session;
+use stepanova_core::session::Stage;
+use stepanova_core::session::Turn;
+use stepanova_core::version::Head;
+use stepanova_core::version::Stamp;
+use stepanova_core::wire::JobState;
+use stepanova_core::wire::Request;
+use stepanova_core::wire::Response;
+use tempfile::TempDir;
+use tempfile::tempdir;
+
+use crate::Agent;
+use crate::Service;
+use crate::book::Book;
+use crate::book::test::printed;
+use crate::claude::Claude;
+use crate::claude::Models;
+use crate::harness::Harness;
+use crate::harness::Limits;
+use crate::shelf::test::kept;
+use crate::shelf::test::pasted;
+use crate::shelf::test::quoting;
+use crate::shelf::test::whole;
+use crate::trial::Api;
+use crate::trial::MODEL;
+
+/* CONSTANTS */
+
+const KEY: &str = "ANTHROPIC_API_KEY";
+/// The most one question may cost here, in millionths of a dollar.
+const MOST: u64 = 300_000;
+/// The value the library gives a constant, on the last page of a book.
+const VALUE: &str = "3.71428";
+
+/// A paper anyone may download.
+const PAPER: &str = "https://arxiv.org/pdf/1706.03762";
+
+/* STRUCTURES */
+
+/// A session under way, over a library of its own.
+struct Talk {
+    service: Arc<Service>,
+    turns: Vec<Tree>,
+    _dir: TempDir,
+}
+
+/* IMPLEMENTATIONS */
+
+impl Talk {
+    /// One with the real model, its key in the environment, or, for `api`,
+    /// with a stand-in.
+    fn with(api: Option<&Api>) -> Option<Talk> {
+        let dir = tempdir().unwrap();
+        let service = Service::open(dir.path()).unwrap();
+        let models = Models::all(MODEL);
+        let key = match api {
+            None => env::var(KEY).expect("the key, in the environment"),
+            Some(_) => "none".into(),
+        };
+        let claude = Claude::new(key, models.clone(), false).unwrap();
+        let claude = Arc::new(match api {
+            Some(api) => claude.at(&api.base),
+            None => claude,
+        });
+        let limits = Limits {
+            micros: MOST,
+            ..Limits::default()
+        };
+        let harness =
+            Harness::find(dir.path(), Arc::clone(&claude), (limits, false));
+        let agent = Agent {
+            harness: Some(harness.ok()?),
+            claude: Some(Arc::clone(&claude)),
+            ..Agent::new(
+                Arc::new(move |prompt, stop| claude.complete(prompt, stop)),
+                models,
+            )
+        };
+        Some(Talk {
+            service: Arc::new(service.answering(agent)),
+            turns: Vec::new(),
+            _dir: dir,
+        })
+    }
+
+    /// The answer to `text`, written by hand, with `links` pasted beside
+    /// it.
+    fn ask(&mut self, text: &str, links: &[Tree]) -> Answer {
+        println!("\n=== The user: {text}");
+        let line = vec![at(0, 900), at(500, 900)];
+        let params = Params::default();
+        let cut = Cut { line, params };
+        let next = 1_000 * self.turns.len() as u64 + 1;
+        let turn = |turn| Body::Turn(Box::new(turn));
+        let asks = Tree {
+            kids: ink(text)
+                .into_iter()
+                .zip(next + 1..)
+                .map(|(stroke, id)| Tree::leaf(GlyphID(id), stroke))
+                .collect(),
+            ..Tree::leaf(
+                GlyphID(next),
+                turn(Turn::Ask(Stage::Cut(cut.clone()))),
+            )
+        };
+        let session = Body::Session(Session {
+            width: Sp(500 << 16),
+        });
+        let tree = Tree {
+            kids: [self.turns.clone(), vec![asks]].concat(),
+            ..Tree::leaf(GlyphID::ROOT, session)
+        };
+        let doc = Doc::from(tree, 1_000_000).unwrap();
+        let doc = links
+            .iter()
+            .fold(doc, |doc, link| pasted(doc, GlyphID(next), link));
+        let answer = self.settled(&doc, GlyphID(next));
+        let asks = doc.tree_of(GlyphID(next)).unwrap();
+        let answered = Turn::Ask(Stage::Answered {
+            context: answer.context,
+            cut,
+        });
+        let label = answer.label.clone();
+        let reply = Body::Reply(Arc::new(answer.reply.clone()));
+        self.turns.extend([
+            Tree {
+                kids: asks.kids,
+                ..Tree::leaf(GlyphID(next), turn(answered))
+            },
+            Tree {
+                kids: vec![Tree::leaf(GlyphID(next + 999), reply)],
+                ..Tree::leaf(GlyphID(next + 998), turn(Turn::Reply { label }))
+            },
+        ]);
+        answer
+    }
+
+    /// The answer to turn `turn` of `doc`, printing what is done for it.
+    fn settled(&self, doc: &Doc, turn: GlyphID) -> Answer {
+        let objects = &self.service.objects;
+        let head = Head {
+            tree: objects
+                .put(&seal(&doc.tree()))
+                .unwrap(),
+            device: DeviceID::new([1; 16]),
+            next: doc.next(),
+            time: Stamp(1),
+            parent: None,
+        };
+        let ask = Asked {
+            version: objects.put(&seal(&head)).unwrap(),
+            ticket: Hash::of(&turn.0.to_le_bytes()),
+            doc: DocID::new([3; 16]),
+            turn,
+        };
+        let mut last = String::new();
+        loop {
+            let state = self
+                .service
+                .handle(Request::Ask(ask));
+            match state {
+                Response::Job(JobState::Running) => {},
+                Response::Job(JobState::Done(answer)) => {
+                    println!("{}\n--- {}", answer.reply.source, answer.label);
+                    return answer;
+                },
+                other => panic!("an answer: {other:?}"),
+            }
+            let doing = self
+                .service
+                .handle(Request::Doing(ask.ticket));
+            if let Response::Doing(now) = doing
+                && now != last
+            {
+                println!("    ({now})");
+                last = now;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// A link to a note that itself links to a book: where the book names
+    /// a constant, but not where it gives its value.
+    fn linked(&self) -> Tree {
+        let pages = [
+            "The meander constant, of which we make much use,\nis given in \
+             the table at the end of this book.",
+            "Rivers wind, and their winding can be measured.",
+            &format!("Table. The meander constant: {VALUE}."),
+        ];
+        let book = self
+            .service
+            .file(&printed(&pages), "On Rivers");
+        let service = &self.service;
+        let quoted = quoting(service, book.unwrap(), 0, "meander constant");
+        let blank = Doc::new(Body::Canvas);
+        let note = pasted(blank, GlyphID::ROOT, &quoted);
+        let id = DocID::new([9; 16]);
+        kept(service, (id, "Reading notes"), &note);
+        whole(service, id)
+    }
+}
+
+/* Utilities for Talk */
+
+fn at(x: i64, y: i64) -> Point {
+    Point::new(Sp(x << 16), Sp(y << 16))
+}
+
+/// `text` as ink: printed, and each run of dark pixels drawn as a stroke,
+/// at twice its size.
+fn ink(text: &str) -> Vec<Body> {
+    let page = Book::open(printed(&[text]), Hash::of(b"ink")).unwrap();
+    let (sheet, _) = page.picture(0).unwrap();
+    let wide = sheet.width() as usize;
+    let brush = Brush {
+        min: Sp(1 << 16),
+        max: Sp(1 << 16),
+        version: 1,
+    };
+    let paint = Paint { tone: 0, color: 0 };
+    let stroke = |row: usize, from: usize, to: usize| {
+        let spot = |x: usize| Spot {
+            at: at(x as i64 - 140, row as i64 - 160),
+            pressure: 30_000,
+        };
+        Stroke::new(brush, paint, &[spot(from), spot(to)]).map(Body::Stroke)
+    };
+    sheet
+        .pixels()
+        .chunks(wide)
+        .enumerate()
+        .flat_map(|(row, pixels)| {
+            let dark: Vec<usize> = (0..wide)
+                .filter(|x| pixels[*x].red() < 128)
+                .collect();
+            dark.chunk_by(|a, b| b - a == 1)
+                .filter_map(|run| stroke(row, run[0], *run.last()?))
+                .collect::<Vec<Body>>()
+        })
+        .collect()
+}
+
+/// Every document `blocks` lead to.
+fn led(blocks: &[Block]) -> Vec<DocID> {
+    let run = |run: &Inline| match run {
+        Inline::Strong(runs) | Inline::Emph(runs) => runs
+            .iter()
+            .filter_map(Inline::leads)
+            .collect(),
+        run => run
+            .leads()
+            .into_iter()
+            .collect::<Vec<DocID>>(),
+    };
+    blocks
+        .iter()
+        .flat_map(|block| match block {
+            Block::Heading { text, .. } | Block::Para(text) => {
+                text.iter().flat_map(run).collect()
+            },
+            Block::List { items, .. } => items
+                .iter()
+                .flat_map(|item| led(item))
+                .collect(),
+            Block::Quote(blocks) => led(blocks),
+            _ => Vec::new(),
+        })
+        .collect()
+}
+
+#[test]
+fn a_session_held_with_a_stand_in_reads_as_one() {
+    let api = Api::playing(Vec::new(), "Three.");
+    let Some(mut talk) = Talk::with(Some(&api)) else {
+        return;
+    };
+    let note = talk.linked();
+    talk.ask("How many?", &[note]);
+    talk.ask("Are you sure?", &[]);
+    let heard = api.heard();
+    let said = heard[1].1["messages"].to_string();
+    let words = [
+        "The user wrote:",
+        "You answered:",
+        "Three.",
+        "Linked earlier",
+    ];
+    assert!(
+        words
+            .iter()
+            .all(|word| said.contains(word)),
+        "{said:.900}"
+    );
+    let first = heard[0].1["messages"].to_string();
+    assert!(first.contains("[Reading notes](stepanova:"));
+    assert!(
+        first.contains("[On Rivers](stepanova:"),
+        "the note's link too"
+    );
+}
+
+#[test]
+#[ignore = "downloads a paper"]
+fn a_paper_is_downloaded_through_the_program() {
+    let paper = json!({ "url": PAPER });
+    let titled = json!({ "url": PAPER, "title": "Attention" });
+    let listed = json!({ "text": "attention" });
+    let uses = vec![
+        ("mcp__library__fetch", paper),
+        (
+            "Bash",
+            json!({ "command": "ls -l; head -c 5 1706*" }),
+        ),
+        ("mcp__library__import", titled),
+        ("mcp__library__list", listed),
+    ];
+    let api = Api::playing(uses, "Added.");
+    let mut talk = Talk::with(Some(&api)).unwrap();
+    talk.ask("Yes please", &[]);
+    let results = api.results();
+    results
+        .iter()
+        .for_each(|result| println!("> {result:.700}"));
+    assert!(results[1].contains("%PDF-"), "in its folder");
+    assert!(
+        results[3].starts_with("1 document(s)"),
+        "in the library"
+    );
+}
+
+#[test]
+#[ignore = "spends money"]
+fn a_linked_document_is_explored() {
+    let mut talk = Talk::with(None).unwrap();
+    let note = talk.linked();
+    let text = "What is the value of the constant\nmy note is about?";
+    let answer = talk.ask(text, &[note]);
+    assert!(
+        answer.reply.source.contains(VALUE),
+        "read on to the end"
+    );
+    assert!(
+        !led(&answer.reply.blocks).is_empty(),
+        "the book is linked"
+    );
+}
+
+#[test]
+#[ignore = "spends money"]
+fn code_is_run_for_an_answer() {
+    let mut talk = Talk::with(None).unwrap();
+    let text = "What is the 1000th prime times the 77th\nFibonacci number, \
+                exactly? (F1 = F2 = 1)";
+    let answer = talk.ask(text, &[]);
+    let digits: String = answer
+        .reply
+        .source
+        .chars()
+        .filter(|c| !matches!(c, ',' | '\\' | '{' | '}' | ' ' | '\u{202f}'))
+        .collect();
+    assert!(
+        digits.contains("43775754491306390683"),
+        "{digits}"
+    );
+}
+
+#[test]
+#[ignore = "spends money"]
+fn a_paper_is_offered_and_added_once_it_is_wanted() {
+    let mut talk = Talk::with(None).unwrap();
+    let text = "Which paper introduced the transformer?\nI would like to \
+                read it myself.";
+    let docs = |talk: &Talk| {
+        talk.service
+            .tables()
+            .docs()
+            .unwrap()
+            .len()
+    };
+    let offer = talk.ask(text, &[]);
+    assert_eq!(docs(&talk), 0, "not before it is wanted");
+    assert!(offer.reply.source.contains('?'), "it asks");
+    let added = talk.ask("Yes please", &[]);
+    assert_eq!(docs(&talk), 1, "added");
+    assert_eq!(led(&added.reply.blocks).len(), 1, "and linked");
+}

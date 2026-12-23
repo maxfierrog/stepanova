@@ -42,7 +42,9 @@ Cross-compilation, the emulator, and deploying to a device are covered in
    Copyrights and Licenses*.
 2. Start the server on your computer, its library in a folder you back up,
    on the USB link's address. With `ANTHROPIC_API_KEY` set, AI sessions are
-   answered; `--daily-tokens` caps what they spend in a day:
+   answered, by Claude Code in a sandbox if it is installed (on macOS; see
+   [`docs/hosting.md`](docs/hosting.md)); `--daily-tokens` caps what they
+   spend in a day:
 
    ```sh
    cargo run --release -p stepanova-server -- serve \

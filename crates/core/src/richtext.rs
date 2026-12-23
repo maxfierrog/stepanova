@@ -14,7 +14,9 @@ use crate::codec::Reader;
 use crate::codec::Result;
 use crate::codec::Writer;
 use crate::codec::record;
+use crate::codec::whole;
 use crate::geom::Sp;
+use crate::hash::DocID;
 use crate::hash::Hash;
 
 use std::num::NonZeroU32;
@@ -22,6 +24,10 @@ use std::num::NonZeroU32;
 /* CONSTANTS */
 
 const DEPTH: u8 = 16;
+/// The kind of run that leads to a document of the library, in the frame
+/// kept for later kinds: its plain text is the title it shows, and it
+/// holds the document's id.
+const LINK: u64 = 1;
 
 /* ENUMERATIONS */
 
@@ -117,6 +123,28 @@ pub struct Figure {
 }
 
 /* IMPLEMENTATIONS */
+
+impl Inline {
+    /// A run leading to `doc`, showing `title`.
+    pub fn link(doc: DocID, title: String) -> Inline {
+        Inline::Unknown(Unknown {
+            bytes: doc.bytes().to_vec(),
+            figures: Vec::new(),
+            plain: title,
+            kind: LINK,
+        })
+    }
+
+    /// The document it leads to, if it is a run [`Inline::link`] makes.
+    pub fn leads(&self) -> Option<DocID> {
+        match self {
+            Inline::Unknown(Unknown {
+                kind: LINK, bytes, ..
+            }) => whole(bytes).ok(),
+            _ => None,
+        }
+    }
+}
 
 impl Block {
     /// Every stored object the block and what it holds name.
@@ -457,6 +485,27 @@ mod test {
         assert_eq!(written(0), [2, 0, 0], "not numbered");
         assert_eq!(written(1), [2, 1, 0], "as numbered lists were");
         assert_eq!(written(300), [2, 0xac, 2, 0], "from any number");
+    }
+
+    #[test]
+    fn a_run_leading_to_a_document_reads_as_its_title() {
+        let doc = DocID::new([9; 16]);
+        let link = Inline::link(doc, "On Rivers".into());
+        let mut w = Writer::new();
+        w.put(&vec![Block::Para(vec![link.clone()])]);
+        let bytes = w.finish();
+        let read: Vec<Block> = Reader::new(&bytes).get().unwrap();
+        assert_eq!(read, [Block::Para(vec![link.clone()])]);
+        assert_eq!(link.leads(), Some(doc));
+        assert_eq!(link.plain(), "On Rivers");
+        let other = Inline::Unknown(Unknown {
+            bytes: doc.bytes().to_vec(),
+            figures: Vec::new(),
+            plain: String::new(),
+            kind: LINK + 1,
+        });
+        assert_eq!(other.leads(), None, "a kind of a newer build");
+        assert_eq!(Inline::Text("text".into()).leads(), None);
     }
 
     #[test]

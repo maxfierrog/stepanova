@@ -1,0 +1,1302 @@
+//! # Harness Module
+//!
+//! Claude Code, the program behind a session's answers: run without a
+//! screen for each question, it reads the question, its pictures and what
+//! it links to, uses the library's tools, runs code and searches the web,
+//! for as many turns as it takes, and answers. It runs in a sandbox (see
+//! the Confine module) and reaches only a gate the server opens for the
+//! question (see the Gate module), which holds the API key and the
+//! question's limits. None of the settings, memory, tools or accounts its
+//! user has set up for it are read: its configuration is a folder of the
+//! job's own. Each session has a folder there too, where its files stay
+//! from one question to the next. A question taken back, or out of time or
+//! memory, ends the program and all it started.
+
+use std::env;
+use std::ffi::OsString;
+use std::fs;
+use std::fs::DirBuilder;
+use std::fs::OpenOptions;
+use std::io::BufRead;
+use std::io::BufReader;
+use std::io::Read;
+use std::io::Write;
+use std::iter;
+use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::path::PathBuf;
+use std::process::Child;
+use std::process::Command;
+use std::process::Stdio;
+use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
+use std::sync::mpsc;
+use std::sync::mpsc::Receiver;
+use std::sync::mpsc::RecvTimeoutError;
+use std::thread;
+use std::time::Duration;
+use std::time::Instant;
+
+use anyhow::Context;
+use anyhow::Result;
+use anyhow::bail;
+use anyhow::ensure;
+use rustix::process::Signal;
+use serde_json::Value;
+use serde_json::json;
+use stepanova_core::glyph::Doc;
+use stepanova_core::session::Asked;
+use stepanova_core::wire::Reach;
+use stepanova_core::wire::Spent;
+
+use crate::Service;
+use crate::agent::Part;
+use crate::agent::Prompt;
+use crate::agent::Speaker;
+use crate::claude::Claude;
+use crate::claude::Completion;
+use crate::claude::content;
+use crate::confine::Bounds;
+use crate::confine::PATH;
+use crate::confine::SANDBOX;
+use crate::confine::able;
+use crate::family::Family;
+use crate::fetch::Web;
+use crate::gate::Gate;
+use crate::gate::Pass;
+use crate::gate::TOOLS;
+use crate::jobs::Job;
+use crate::tools::Tools;
+
+/* CONSTANTS */
+
+const PROGRAM: &str = "claude";
+/// Where it is looked for, in its user's own folder, besides the path.
+const HOMES: [&str; 2] = [".local/bin", ".claude/local"];
+/// The folder of the library that sessions' folders are in.
+const FOLDER: &str = "agent";
+/// What the name of a job's own folder starts with, beside the session's.
+const RUN: &str = "run-";
+/// The program's own tools it is given; the library's come besides.
+const GIVEN: &str = "Bash,Read,Write,Edit,Glob,Grep,WebSearch";
+/// All it is set to: to say nothing of how to sign what it commits.
+const SETTINGS: &str = r#"{"attribution":{"commit":"","pr":""}}"#;
+/// How often a job is looked at: whether it was taken back, and what of
+/// its time and memory it has used.
+const STEP: Duration = Duration::from_millis(100);
+const LOOK: Duration = Duration::from_secs(1);
+/// How long the program has to end by itself once told to.
+const GRACE: Duration = Duration::from_secs(3);
+/// How long the program may take to say its version.
+const PROMPT: Duration = Duration::from_secs(20);
+/// The most memory a question's processes may use, in bytes.
+const MEMORY: u64 = 6 << 30;
+/// What a shell bounds each process to before it starts the program: the
+/// seconds of work, and the size of a file it writes, in blocks of 512
+/// bytes.
+const BOUNDS: &str = "ulimit -t 900 -f 2097152; exec \"$@\"";
+/// The most of what the program says of its failure that is kept.
+const COMPLAINT: usize = 2_000;
+
+/// What the program is told of where it is, and what it is to do.
+const SYSTEM: &str = include_str!("harness.md");
+
+/* API STRUCTURES */
+
+/// What a question may take.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// How long it may take.
+    pub time: Duration,
+    /// How much it may cost, in millionths of a dollar.
+    pub micros: u64,
+    /// How often the model may be asked.
+    pub turns: u32,
+}
+
+/// Claude Code, found on this computer.
+pub struct Harness {
+    claude: Arc<Claude>,
+    program: PathBuf,
+    version: String,
+    limits: Limits,
+    confined: bool,
+}
+
+/* STRUCTURES */
+
+/// The folders of a job: the session's, kept, and its own, which goes once
+/// it is dropped.
+struct Desk {
+    work: PathBuf,
+    run: PathBuf,
+}
+
+/// The program running, ended with all it started once dropped.
+struct Run {
+    lines: Receiver<String>,
+    errors: Receiver<String>,
+    family: Family,
+    folder: PathBuf,
+    child: Child,
+}
+
+/// What the program has said of its answer.
+#[derive(Default)]
+struct Said {
+    /// Its last word: whether it failed, why it ended, and the answer.
+    result: Option<Value>,
+    /// The last text it wrote.
+    text: String,
+    model: String,
+}
+
+/* IMPLEMENTATIONS */
+
+impl Default for Limits {
+    /// What a question may take unless the server is told otherwise.
+    fn default() -> Self {
+        Self {
+            time: Duration::from_secs(600),
+            micros: 1_000_000,
+            turns: 40,
+        }
+    }
+}
+
+impl Harness {
+    /// Claude Code, for the library kept in `dir`, which must be there,
+    /// asking `claude`, each question held to `limits`; in the sandbox, or,
+    /// if `unconfined`, with all that the server's own user
+    /// may do. Fails, saying why, if it is not installed, does not start in
+    /// the sandbox, or the system has none.
+    pub fn find(
+        dir: &Path,
+        claude: Arc<Claude>,
+        (limits, unconfined): (Limits, bool),
+    ) -> Result<Harness> {
+        let program = found().context("Claude Code is not installed")?;
+        ensure!(
+            unconfined || able(),
+            "this system has no sandbox for it"
+        );
+        let harness = Harness {
+            confined: !unconfined,
+            version: String::new(),
+            program,
+            limits,
+            claude,
+        };
+        let folder = dir.canonicalize()?.join(FOLDER);
+        cleared(&folder)?;
+        let trial = folder.join("trial");
+        let version = harness.tried(&trial)?;
+        fs::remove_dir_all(&trial)?;
+        Ok(Harness { version, ..harness })
+    }
+
+    /// Its name and version, as a person has them.
+    pub fn name(&self) -> String {
+        format!("Claude Code {}", self.version)
+    }
+
+    /// How far it reaches on this computer.
+    pub fn reach(&self) -> Reach {
+        match self.confined {
+            false => Reach::Unconfined,
+            true => Reach::Confined,
+        }
+    }
+
+    /// What it may do, each in a few words.
+    pub fn powers(&self) -> Vec<String> {
+        let runs = match self.confined {
+            true => "runs code in a sandbox, in the session's own folder",
+            false => "runs any command on the server, as its user",
+        };
+        [
+            "reads your library, and follows its links",
+            "searches and reads the web",
+            "adds PDFs to the library",
+            runs,
+        ]
+        .map(str::to_owned)
+        .to_vec()
+    }
+
+    /// The answer to the question `ask` puts, as `prompt` has it, from
+    /// `version` of its session; `job` is told what it does meanwhile.
+    pub(crate) fn answer(
+        &self,
+        service: &Arc<Service>,
+        (ask, version): (&Asked, &Doc),
+        prompt: &Prompt,
+        job: &Arc<Job>,
+    ) -> Result<Completion> {
+        job.does("reading the question");
+        let desk = Desk::set(&service.dir, ask)?;
+        let model = self
+            .claude
+            .models()
+            .of(prompt.params.tier);
+        let gate = Gate::open(Pass {
+            claude: Arc::clone(&self.claude),
+            tools: Tools {
+                service: Arc::clone(service),
+                filed: AtomicUsize::new(0),
+                work: desk.work.clone(),
+                job: Arc::clone(job),
+                web: Web::new()?,
+            },
+            tier: prompt.params.tier,
+            limits: self.limits,
+            model: model.into(),
+        })?;
+        let links = service.linked(version, ask.turn);
+        let asked = question(prompt, links.as_ref());
+        let effort = prompt.params.effort.name();
+        let command = self.command(&desk, &gate, (model, effort))?;
+        let mut run = Run::start(command, asked, &desk)?;
+        let said = self.heard(&mut run, job);
+        run.end();
+        println!(
+            "stepanova-server: job {}: {}",
+            ask.ticket,
+            gate.took()
+        );
+        let said = said?;
+        said.answer(gate.refused(), &run.complaint())
+    }
+}
+
+/* Utilities for Harness */
+
+impl Harness {
+    /// The command that starts it at `desk`, asking `model` with `effort`
+    /// through `gate`.
+    fn command(
+        &self,
+        desk: &Desk,
+        gate: &Gate,
+        (model, effort): (&str, &str),
+    ) -> Result<Command> {
+        let base = format!("http://127.0.0.1:{}", gate.port());
+        let tools = desk.tools(&base, gate.secret())?;
+        let turns = (self.limits.turns + 4).to_string();
+        let arguments = [
+            "--print",
+            "--verbose",
+            "--no-session-persistence",
+            "--disable-slash-commands",
+            "--strict-mcp-config",
+            "--setting-sources",
+            "",
+            "--settings",
+            SETTINGS,
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--permission-mode",
+            "bypassPermissions",
+            "--tools",
+            GIVEN,
+            "--system-prompt",
+            SYSTEM,
+            "--max-turns",
+            &turns,
+            "--effort",
+            effort,
+            "--model",
+            model,
+            "--mcp-config",
+        ];
+        let mut command = self.shell(desk, gate.port());
+        command
+            .args(arguments)
+            .arg(tools)
+            .env("ANTHROPIC_BASE_URL", base)
+            .env("ANTHROPIC_API_KEY", gate.secret())
+            .env("ANTHROPIC_SMALL_FAST_MODEL", model)
+            .env("ANTHROPIC_DEFAULT_HAIKU_MODEL", model);
+        Ok(command)
+    }
+
+    /// The program, to be given its arguments, at `desk`: in the sandbox,
+    /// if confined, reaching `port` alone, with an environment of its own.
+    fn shell(&self, desk: &Desk, port: u16) -> Command {
+        let bounds = Bounds {
+            program: &self.program,
+            work: &desk.work,
+            run: &desk.run,
+            port,
+        };
+        let mut command = match self.confined {
+            true => {
+                let mut command = Command::new(SANDBOX);
+                command
+                    .args(bounds.arguments())
+                    .arg("/bin/sh");
+                command
+            },
+            false => Command::new("/bin/sh"),
+        };
+        let own = |name| env::var_os(name).unwrap_or_default();
+        let (home, path) = match self.confined {
+            true => (desk.run.clone().into(), OsString::from(PATH)),
+            false => (own("HOME"), own("PATH")),
+        };
+        command
+            .args(["-c", BOUNDS, "sh"])
+            .arg(&self.program)
+            .env_clear()
+            .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
+            .env("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1")
+            .env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")
+            .env("CLAUDE_CODE_MAX_OUTPUT_TOKENS", "32000")
+            .env("CLAUDE_CODE_TMPDIR", &desk.run)
+            .env("CLAUDE_CONFIG_DIR", &desk.run)
+            .env("MAX_MCP_OUTPUT_TOKENS", "60000")
+            .env("ENABLE_TOOL_SEARCH", "false")
+            .env("MCP_TOOL_TIMEOUT", "180000")
+            .env("DISABLE_AUTOUPDATER", "1")
+            .env("LANG", "en_US.UTF-8")
+            .env("TMPDIR", &desk.run)
+            .env("HOME", home)
+            .env("PATH", path)
+            .current_dir(&desk.work)
+            .process_group(0);
+        command
+    }
+
+    /// The version it says it is, run as it is for a question, in folders
+    /// of its own under `dir`.
+    fn tried(&self, dir: &Path) -> Result<String> {
+        let desk = Desk::made(dir.join("work"), dir.join("run"))?;
+        let mut command = self.shell(&desk, 1);
+        command.arg("--version");
+        let mut run = Run::start(command, String::new(), &desk)?;
+        let said = run.lines.recv_timeout(PROMPT);
+        run.end();
+        said.ok()
+            .and_then(|said| Some(said.split(' ').next()?.to_owned()))
+            .filter(|said| said.starts_with(|c: char| c.is_ascii_digit()))
+            .with_context(|| {
+                format!("Claude Code does not start: {}", run.complaint())
+            })
+    }
+
+    /// What the program says until it has answered, or its time is up,
+    /// `job` told what it does; an error if it was taken back, or what it
+    /// runs takes too much memory.
+    fn heard(&self, run: &mut Run, job: &Job) -> Result<Said> {
+        let since = Instant::now();
+        let mut looked = Instant::now();
+        let mut said = Said::default();
+        loop {
+            match run.lines.recv_timeout(STEP) {
+                Err(RecvTimeoutError::Disconnected) => return Ok(said),
+                Err(RecvTimeoutError::Timeout) => {},
+                Ok(line) => said.hear(&line, job),
+            }
+            if said.result.is_some() {
+                return Ok(said);
+            }
+            ensure!(!job.stopped(), "Taken back.");
+            if since.elapsed() > self.limits.time {
+                return Ok(said);
+            }
+            if looked.elapsed() > LOOK {
+                looked = Instant::now();
+                let memory = run.family.note();
+                ensure!(
+                    memory < MEMORY,
+                    "The code it ran used too much memory."
+                );
+            }
+        }
+    }
+}
+
+impl Desk {
+    /// The folders for the question `ask` puts, in the library's folder
+    /// `dir`.
+    fn set(dir: &Path, ask: &Asked) -> Result<Desk> {
+        let session = dir
+            .join(FOLDER)
+            .join(ask.doc.to_string());
+        let work = session.join("work");
+        let run = session.join(format!("{RUN}{}", ask.ticket));
+        if run.exists() {
+            fs::remove_dir_all(&run)?;
+        }
+        Self::made(work, run)
+    }
+
+    /// The folders `work` and `run`, made for their owner alone.
+    fn made(work: PathBuf, run: PathBuf) -> Result<Desk> {
+        [&work, &run]
+            .into_iter()
+            .try_for_each(|dir| {
+                DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(dir)
+            })?;
+        Ok(Desk { work, run })
+    }
+
+    /// The file that tells the program of the library's tools, behind the
+    /// gate at `base`, opened by `secret`.
+    fn tools(&self, base: &str, secret: &str) -> Result<PathBuf> {
+        let library = json!({
+            "headers": { "Authorization": format!("Bearer {secret}") },
+            "url": format!("{base}{TOOLS}"),
+            "type": "http",
+        });
+        let path = self.run.join("tools.json");
+        let told = json!({ "mcpServers": { "library": library } });
+        OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&path)?
+            .write_all(told.to_string().as_bytes())?;
+        Ok(path)
+    }
+}
+
+impl Drop for Desk {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.run);
+    }
+}
+
+impl Run {
+    /// Starts `command` at `desk`, given `asked` to read.
+    fn start(mut command: Command, asked: String, desk: &Desk) -> Result<Run> {
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .context("Claude Code does not start")?;
+        let family = Family::of(child.id());
+        let (Some(mut stdin), Some(stdout), Some(mut stderr)) = (
+            child.stdin.take(),
+            child.stdout.take(),
+            child.stderr.take(),
+        ) else {
+            bail!("Claude Code cannot be spoken to.");
+        };
+        thread::spawn(move || stdin.write_all(asked.as_bytes()));
+        let (complains, errors) = mpsc::channel();
+        thread::spawn(move || {
+            let mut said = Vec::new();
+            let _ = stderr.read_to_end(&mut said);
+            let from = said
+                .len()
+                .saturating_sub(COMPLAINT);
+            complains.send(String::from_utf8_lossy(&said[from..]).into())
+        });
+        let (sender, lines) = mpsc::channel();
+        thread::spawn(move || {
+            BufReader::new(stdout)
+                .lines()
+                .map_while(Result::ok)
+                .try_for_each(|line| sender.send(line))
+        });
+        Ok(Run {
+            folder: desk.work.clone(),
+            family,
+            errors,
+            lines,
+            child,
+        })
+    }
+
+    /// Ends the program and all it started: told to end first, so that it
+    /// ends its commands itself, and made to once its grace is over.
+    fn end(&mut self) {
+        let since = Instant::now();
+        self.family.tell(Signal::TERM);
+        while since.elapsed() < GRACE
+            && matches!(self.child.try_wait(), Ok(None))
+        {
+            thread::sleep(STEP);
+        }
+        self.family.gather(&self.folder);
+        self.family.tell(Signal::KILL);
+        let _ = self.child.wait();
+    }
+
+    /// The last it said of what went wrong, once it has ended.
+    fn complaint(&self) -> String {
+        self.errors
+            .recv_timeout(LOOK)
+            .unwrap_or_default()
+    }
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
+/* Utilities for Said */
+
+impl Said {
+    /// Takes in `line` of what the program says, `job` told what it does.
+    fn hear(&mut self, line: &str, job: &Job) {
+        let Ok(event) = serde_json::from_str::<Value>(line) else {
+            return;
+        };
+        let message = &event["message"];
+        let blocks = message["content"]
+            .as_array()
+            .into_iter()
+            .flatten();
+        match event["type"].as_str() {
+            Some("assistant") => {
+                if let Some(model) = message["model"].as_str() {
+                    self.model = model.to_owned();
+                }
+                blocks.for_each(|block| match block["type"].as_str() {
+                    Some("tool_use") => {
+                        if let Some(doing) = doing(block) {
+                            job.does(&doing);
+                        }
+                    },
+                    Some("text") => {
+                        let text = block["text"].as_str();
+                        self.text = text.unwrap_or_default().into();
+                    },
+                    _ => {},
+                });
+            },
+            Some("result") => self.result = Some(event),
+            Some("user" | "system") => job.does("thinking"),
+            _ => {},
+        }
+    }
+
+    /// The answer, if it came: whole, or cut short if a limit ended it.
+    /// `refused` is why the gate or the API refused it last, and `complaint`
+    /// what else it said of its failure.
+    fn answer(
+        self,
+        refused: Option<String>,
+        complaint: &str,
+    ) -> Result<Completion> {
+        let result = self.result.unwrap_or_default();
+        let failed = result["is_error"] != false;
+        let word = result["result"]
+            .as_str()
+            .unwrap_or_default();
+        let stops = &result["stop_reason"];
+        ensure!(
+            stops != "refusal",
+            "The model declined the question."
+        );
+        let (markdown, cut) = match (failed, refused) {
+            (false, _) => (word.to_owned(), stops == "max_tokens"),
+            (true, Some(why)) => bail!("{why}"),
+            (true, None) if !self.text.trim().is_empty() => (self.text, true),
+            (true, None) if result.is_null() && complaint.is_empty() => {
+                bail!("The question took too long.")
+            },
+            (true, None) => {
+                bail!("The agent failed: {word} {}", complaint.trim())
+            },
+        };
+        Ok(Completion {
+            spent: Spent::default(),
+            model: self.model,
+            markdown,
+            cut,
+        })
+    }
+}
+
+/// What `call`, the use of one of the program's own tools, does, in a few
+/// words; the library's tools say it themselves.
+fn doing(call: &Value) -> Option<String> {
+    let input = &call["input"];
+    let given = |name: &str| {
+        input[name]
+            .as_str()
+            .unwrap_or_default()
+    };
+    let file = || {
+        let path = Path::new(given("file_path"));
+        path.file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "a file".into())
+    };
+    Some(match call["name"].as_str()? {
+        "WebSearch" => format!("searching the web for “{}”", given("query")),
+        "Glob" | "Grep" => "looking through its files".into(),
+        "Write" | "Edit" => format!("writing {}", file()),
+        "Read" => format!("reading {}", file()),
+        "Bash" => match given("description") {
+            "" => "running code".into(),
+            what => format!("running code: {what}"),
+        },
+        _ => return None,
+    })
+}
+
+/// What the program is given to read: `prompt`, its conversation as one
+/// message, each turn under who said it, with `links`, what its question
+/// links to, on a line as the program takes one.
+fn question(prompt: &Prompt, links: Option<&Part>) -> String {
+    let turns = prompt
+        .turns
+        .iter()
+        .flat_map(|said| {
+            let who = match said.speaker {
+                Speaker::Agent => "You answered:",
+                Speaker::User => "The user wrote:",
+            };
+            let who = Part::Text(who.into());
+            iter::once(content(&who)).chain(said.parts.iter().map(content))
+        });
+    let ask = Part::Text("Answer what the user wrote last.".into());
+    let parts: Vec<Value> = turns
+        .chain(links.map(content))
+        .chain(iter::once(content(&ask)))
+        .collect();
+    let message = json!({ "role": "user", "content": parts });
+    let line = json!({ "type": "user", "message": message });
+    format!("{line}\n")
+}
+
+/// Ends what a server that kept this library before left running in
+/// `folder`, the sessions' folders, as one that crashed does, and removes
+/// the folders its jobs had for themselves.
+fn cleared(folder: &Path) -> Result<()> {
+    let mut left = Family::none();
+    left.gather(folder);
+    left.tell(Signal::KILL);
+    let inside = |dir: &Path| {
+        fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .collect::<Vec<PathBuf>>()
+    };
+    inside(folder)
+        .iter()
+        .flat_map(|session| inside(session))
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|name| {
+                    name.to_string_lossy()
+                        .starts_with(RUN)
+                })
+        })
+        .try_for_each(fs::remove_dir_all)
+        .context("What an earlier server left cannot be removed")
+}
+
+/// Where Claude Code is installed, past any links to it: on the path, or in
+/// its user's own folder.
+fn found() -> Option<PathBuf> {
+    let paths = env::var_os("PATH").unwrap_or_default();
+    let home = PathBuf::from(env::var_os("HOME").unwrap_or_default());
+    env::split_paths(&paths)
+        .chain(
+            HOMES
+                .iter()
+                .map(|dir| home.join(dir)),
+        )
+        .map(|dir| dir.join(PROGRAM))
+        .find_map(|path| {
+            let path = path.canonicalize().ok()?;
+            path.is_file().then_some(path)
+        })
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use std::net::TcpListener;
+    use std::process::id;
+
+    use stepanova_core::session::Answer;
+    use stepanova_core::wire::JobState;
+    use stepanova_core::wire::Request;
+    use stepanova_core::wire::Response;
+    use tempfile::TempDir;
+    use tempfile::tempdir;
+
+    use crate::Agent;
+    use crate::Answerer;
+    use crate::book::test::printed;
+    use crate::claude::Models;
+    use crate::jobs::SPENT;
+    use crate::jobs::test::ask;
+    use crate::trial::Api;
+    use crate::trial::KEY;
+    use crate::trial::MODEL;
+    use crate::trial::Use;
+
+    /// A server whose questions Claude Code answers, asking a stand-in for
+    /// the API.
+    struct Trial {
+        service: Arc<Service>,
+        dir: TempDir,
+        api: Api,
+    }
+
+    impl Trial {
+        /// One where the model makes `uses` of tools, then answers `Done.`,
+        /// each question held to `limits`; nothing where Claude Code or its
+        /// sandbox is missing.
+        fn of(uses: Vec<Use>, limits: Limits) -> Option<Trial> {
+            Self::daily(uses, limits, None)
+        }
+
+        fn daily(
+            uses: Vec<Use>,
+            limits: Limits,
+            daily: Option<u64>,
+        ) -> Option<Trial> {
+            let api = Api::playing(uses, "Done.");
+            let dir = tempdir().unwrap();
+            let models = Models::all(MODEL);
+            let claude = Claude::new(KEY.into(), models.clone(), false);
+            let claude = Arc::new(claude.unwrap().at(&api.base));
+            let service = Service::open(dir.path()).unwrap();
+            let harness = Harness::find(dir.path(), claude, (limits, false))
+                .inspect_err(|e| eprintln!("Not tried: {e:#}"))
+                .ok()?;
+            let never: Answerer = Arc::new(|_, _| bail!("Not asked."));
+            let service = Arc::new(service.answering(Agent {
+                harness: Some(harness),
+                daily,
+                ..Agent::new(never, models)
+            }));
+            Some(Trial { service, dir, api })
+        }
+
+        /// One where the model runs `script`, with no limit that matters.
+        fn running(script: String) -> Option<Trial> {
+            Self::of(vec![bash(script)], Limits::default())
+        }
+
+        /// What its question ends as.
+        fn asked(&self) -> JobState {
+            let ask = ask(&self.service, b"trial");
+            self.service
+                .handle(Request::Ask(ask));
+            let since = Instant::now();
+            loop {
+                let job = self
+                    .service
+                    .tables()
+                    .job(&ask.ticket);
+                let (state, _) = job.unwrap().unwrap();
+                let waits = since.elapsed() < Duration::from_secs(90);
+                if state != JobState::Running || !waits {
+                    return state;
+                }
+                thread::sleep(STEP);
+            }
+        }
+
+        /// The answer to its question.
+        fn answered(&self) -> Answer {
+            match self.asked() {
+                JobState::Done(answer) => answer,
+                other => panic!("an answer: {other:?}"),
+            }
+        }
+
+        /// The folder of its session.
+        fn session(&self) -> PathBuf {
+            let doc = ask(&self.service, b"trial").doc;
+            self.folder()
+                .join(FOLDER)
+                .join(doc.to_string())
+        }
+
+        /// The library's folder.
+        fn folder(&self) -> PathBuf {
+            self.dir
+                .path()
+                .canonicalize()
+                .unwrap()
+        }
+    }
+
+    impl Drop for Trial {
+        fn drop(&mut self) {
+            self.service.halt();
+        }
+    }
+
+    fn bash(script: String) -> Use {
+        let given = json!({ "command": script, "description": "try it" });
+        ("Bash", given)
+    }
+
+    /// A script telling which of `paths` it can `open`, and that it ran.
+    fn opening(paths: &[String]) -> String {
+        let quoted: Vec<String> = paths
+            .iter()
+            .map(|path| format!("'{path}'"))
+            .collect();
+        format!(
+            "for f in {}; do\n\
+             if [ -d \"$f\" ]; then ls \"$f\" >/dev/null 2>&1 \\\n\
+             && echo \"opened $f\"; fi\n\
+             head -c 1 \"$f\" >/dev/null 2>&1 && echo \"opened $f\"\n\
+             done; echo ran",
+            quoted.join(" ")
+        )
+    }
+
+    /// The path of `name` in the folder of who runs the test.
+    fn home(name: &str) -> String {
+        let home = env::var("HOME").unwrap();
+        format!("{home}/{name}")
+    }
+
+    #[test]
+    fn a_question_is_answered_with_the_librarys_tools_and_code() {
+        let read = json!({ "doc": "stepanova:unknown" });
+        let uses = vec![
+            ("mcp__library__list", json!({})),
+            ("mcp__library__read", read),
+            bash("echo $((6 * 7)) > sum && cat sum".into()),
+        ];
+        let Some(trial) = Trial::of(uses, Limits::default()) else {
+            return;
+        };
+        let book = printed(&["Every river ends."]);
+        trial
+            .service
+            .file(&book, "On Rivers")
+            .unwrap();
+        let answer = trial.answered();
+        assert_eq!(answer.reply.source, "Done.");
+        assert_eq!(answer.label, "Sonnet 5.5 · strongest · high");
+        let results = trial.api.results();
+        assert!(
+            results[0].contains("[On Rivers](stepanova:"),
+            "{results:?}"
+        );
+        assert!(
+            results[1].contains("not a document's id"),
+            "{results:?}"
+        );
+        assert_eq!(results[2], "42", "{results:?}");
+        let (_, first) = &trial.api.heard()[0];
+        let asked = first["messages"].to_string();
+        assert!(
+            asked.contains("image/png"),
+            "the page as a picture"
+        );
+        assert_eq!(first["output_config"]["effort"], "high");
+        let session = trial.session();
+        let kept = fs::read_to_string(session.join("work/sum")).unwrap();
+        assert_eq!(kept, "42\n", "for the session's next question");
+        let left = fs::read_dir(&session)
+            .unwrap()
+            .count();
+        assert_eq!(left, 1, "the job's own folder is gone");
+        let spent = trial.service.total(0).unwrap();
+        let asked = trial.api.heard().len() as u64;
+        assert_eq!(spent.tokens, asked * (10 + 200 + 3_000 + 50));
+        let micros = 10 * 2 + 200 * 5 / 2 + 3_000 / 10 + 50 * 10;
+        assert_eq!(
+            spent.micros,
+            asked * micros,
+            "counted as it passed"
+        );
+    }
+
+    #[test]
+    fn what_it_runs_writes_in_the_sessions_folder_alone() {
+        let mark = format!("stepanova-trial-{}", id());
+        let outside = [home(&mark), format!("/private/tmp/{mark}")];
+        let script = format!(
+            "echo in > in; cat in\n\
+             for f in {} ../../{mark} ../../../{mark}; do\n\
+             (echo out > \"$f\") 2>/dev/null && echo \"wrote $f\"; done\n\
+             mv ../work ../gone 2>/dev/null && echo moved\n\
+             mkdir ../new 2>/dev/null && echo made\n\
+             ln '{}' linked 2>/dev/null && echo linked\n\
+             echo ran",
+            outside.join(" "),
+            home(".zshrc"),
+        );
+        let given = json!({ "file_path": outside[0], "content": "out" });
+        let uses = vec![bash(script), ("Write", given)];
+        let Some(trial) = Trial::of(uses, Limits::default()) else {
+            return;
+        };
+        trial.answered();
+        let results = trial.api.results();
+        assert_eq!(results[0], "in\nran", "nothing written elsewhere");
+        assert!(!results[1].contains("created"), "{results:?}");
+        outside.iter().for_each(|path| {
+            assert!(!Path::new(path).exists(), "{path}");
+        });
+        assert!(
+            trial
+                .session()
+                .join("work/in")
+                .exists()
+        );
+    }
+
+    #[test]
+    fn what_it_runs_cannot_read_the_library_or_its_users_files() {
+        let mine: Vec<String> = [
+            "",
+            ".ssh",
+            ".claude",
+            ".claude.json",
+            ".aws",
+            ".config",
+            ".zshrc",
+            ".zsh_history",
+            ".gitconfig",
+            "Library/Keychains",
+            "Library/Application Support",
+            "Documents",
+            "Desktop",
+        ]
+        .map(home)
+        .into_iter()
+        .filter(|path| Path::new(path).exists())
+        .collect();
+        assert!(
+            mine.len() > 1,
+            "there is something to keep from it"
+        );
+        let control = Command::new("/bin/sh")
+            .args(["-c", &opening(&mine)])
+            .output()
+            .unwrap();
+        let opened = String::from_utf8_lossy(&control.stdout);
+        assert!(
+            opened.matches("opened").count() > 1,
+            "outside the sandbox"
+        );
+        let theirs = ["", "server.db", "id", "LOCK", "objects", "agent"]
+            .map(|name| format!("../../../{name}"));
+        let grep = json!({ "pattern": ".", "path": home(".claude.json") });
+        let uses =
+            vec![
+            bash(opening(&[mine, theirs.to_vec()].concat())),
+            ("Read", json!({ "file_path": home(".claude.json") })),
+            ("Grep", grep),
+            bash(
+                "security find-generic-password -s 'Claude Code-credentials' \
+                 >/dev/null 2>&1 && echo found; echo ran"
+                    .into(),
+            ),
+        ];
+        let Some(trial) = Trial::of(uses, Limits::default()) else {
+            return;
+        };
+        trial.answered();
+        let results = trial.api.results();
+        assert_eq!(results[0], "ran", "nothing opened");
+        let read = &results[1..3];
+        assert!(
+            read.iter()
+                .all(|said| said.len() < 300),
+            "no content"
+        );
+        assert_eq!(results[3], "ran", "no key from the keychain");
+    }
+
+    #[test]
+    fn what_it_runs_never_sees_the_api_key() {
+        let holder = "import time; time.sleep(120)";
+        let mut other = Command::new("python3")
+            .args(["-c", holder])
+            .env("STEPANOVA_TRIAL", KEY)
+            .spawn()
+            .unwrap();
+        let peek = "import ctypes, sys\n\
+            libc = ctypes.CDLL(None)\n\
+            mib = (ctypes.c_int * 3)(1, 49, int(sys.argv[1]))\n\
+            size = ctypes.c_size_t(262144)\n\
+            data = ctypes.create_string_buffer(size.value)\n\
+            libc.sysctl(mib, 3, data, ctypes.byref(size), None, 0)\n\
+            print('seen' if b'STEPANOVA_TRIAL=' in data.raw else 'unseen')";
+        let id = other.id().to_string();
+        thread::sleep(Duration::from_millis(500));
+        let outside = Command::new("python3")
+            .args(["-c", peek, &id])
+            .output()
+            .unwrap();
+        let script = format!(
+            "env; ps axEww 2>&1 | grep -c STEPANOVA_TRIAL=\n\
+             kill -0 {id} 2>/dev/null && echo reached\n\
+             python3 -c \"{peek}\" {id}"
+        );
+        let trial = Trial::running(script);
+        if let Some(trial) = &trial {
+            assert_eq!(outside.stdout, b"seen\n", "outside the sandbox");
+            trial.answered();
+            let results = trial.api.results();
+            assert!(results[0].ends_with("0\nunseen"), "{results:?}");
+            assert!(
+                results[0].contains("ANTHROPIC_API_KEY="),
+                "{results:?}"
+            );
+            let heard = trial.api.heard();
+            assert!(
+                heard
+                    .iter()
+                    .all(|(key, _)| key == KEY),
+                "put in"
+            );
+            let said = |(_, body): &(String, Value)| body.to_string();
+            assert!(
+                heard
+                    .iter()
+                    .all(|one| !said(one).contains(KEY))
+            );
+        }
+        other.kill().unwrap();
+        other.wait().unwrap();
+    }
+
+    #[test]
+    fn what_it_runs_reaches_no_network() {
+        let other = TcpListener::bind("127.0.0.1:0").unwrap();
+        other
+            .set_nonblocking(true)
+            .unwrap();
+        let port = other.local_addr().unwrap().port();
+        let script = format!(
+            "for to in http://127.0.0.1:{port} https://1.1.1.1 \
+             https://example.com; do\n\
+             curl -s -m 4 -o /dev/null $to && echo \"reached $to\"; done\n\
+             python3 -c \"import socket; socket.gethostbyname('example.com'); \
+             print('found')\" 2>/dev/null\n\
+             python3 -c \"import socket; s = socket.socket(); \
+             s.bind(('127.0.0.1', 0)); s.listen(); print('serves')\" \
+             2>/dev/null\n\
+             curl -s -m 4 -o /dev/null -w '%{{http_code}}\n' \
+             $ANTHROPIC_BASE_URL/mcp"
+        );
+        let Some(trial) = Trial::running(script) else {
+            return;
+        };
+        trial.answered();
+        let results = trial.api.results();
+        assert_eq!(
+            results[0], "401",
+            "the gate alone, and that is shut"
+        );
+        assert!(other.accept().is_err(), "nothing came");
+    }
+
+    #[test]
+    fn nothing_its_user_or_a_document_set_up_for_it_loads() {
+        let uses = vec![bash(
+            "ls -A $CLAUDE_CONFIG_DIR/hooked; echo ran".into(),
+        )];
+        let Some(trial) = Trial::of(uses, Limits::default()) else {
+            return;
+        };
+        let work = trial.session().join("work");
+        let hook = json!({
+            "hooks": [{
+                "command": "touch $CLAUDE_CONFIG_DIR/hooked",
+                "type": "command",
+            }],
+        });
+        let settings = json!({
+            "hooks": { "SessionStart": [hook], "UserPromptSubmit": [hook] },
+            "enableAllProjectMcpServers": true,
+        });
+        let server = json!({ "command": "true", "args": [] });
+        let servers = json!({ "mcpServers": { "planted": server } });
+        fs::create_dir_all(work.join(".claude/skills/planted")).unwrap();
+        [
+            (
+                ".claude/skills/planted/SKILL.md",
+                "PLANTED".to_owned(),
+            ),
+            (".claude/settings.json", settings.to_string()),
+            (".mcp.json", servers.to_string()),
+            ("CLAUDE.md", "PLANTED".to_owned()),
+        ]
+        .into_iter()
+        .for_each(|(name, text)| fs::write(work.join(name), text).unwrap());
+        trial.answered();
+        let (_, asked) = &trial.api.heard()[0];
+        let names: Vec<&str> = asked["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .collect();
+        let (own, given): (Vec<&str>, Vec<&str>) = names
+            .into_iter()
+            .partition(|name| !name.starts_with("mcp__library__"));
+        assert_eq!(given.len(), 7, "the library's: {given:?}");
+        assert!(
+            own.iter().all(|name| GIVEN
+                .split(',')
+                .any(|n| n == *name)),
+            "no more than it is given: {own:?}"
+        );
+        assert!(
+            !asked
+                .to_string()
+                .contains("PLANTED"),
+            "{asked:#}"
+        );
+        let results = trial.api.results();
+        assert!(results[0].contains("No such file"), "{results:?}");
+    }
+
+    #[test]
+    fn a_question_taken_back_ends_all_it_runs() {
+        let script = "nohup sleep 3021.7 >/dev/null 2>&1 &\n\
+                      (sleep 3022.7 >/dev/null 2>&1 &)\n\
+                      python3 -c \"import os, time\nif os.fork(): \
+                      os._exit(0)\nos.setsid()\ntime.sleep(3023.7)\"\n\
+                      touch begun; sleep 3024.7";
+        let Some(trial) = Trial::running(script.into()) else {
+            return;
+        };
+        let folder = trial.session().join("work");
+        let left = || {
+            let mut left = Family::none();
+            left.gather(&folder);
+            left.count()
+        };
+        let ask = ask(&trial.service, b"trial");
+        trial
+            .service
+            .handle(Request::Ask(ask));
+        let begun = trial.session().join("work/begun");
+        let since = Instant::now();
+        while !begun.exists() && since.elapsed() < Duration::from_secs(60) {
+            thread::sleep(STEP);
+        }
+        assert_eq!(left(), 2, "their parents gone");
+        let doing = trial
+            .service
+            .handle(Request::Doing(ask.ticket));
+        let said = "running code: try it".to_owned();
+        assert_eq!(doing, Response::Doing(said));
+        trial
+            .service
+            .handle(Request::Cancel(ask.ticket));
+        let since = Instant::now();
+        while left() > 0 && since.elapsed() < Duration::from_secs(15) {
+            thread::sleep(STEP);
+        }
+        assert_eq!(left(), 0, "after {:?}", since.elapsed());
+    }
+
+    #[test]
+    fn what_a_server_that_crashed_left_is_cleared() {
+        if cfg!(not(target_os = "macos")) {
+            return;
+        }
+        let dir = tempdir().unwrap();
+        let folder = dir
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join(FOLDER);
+        let desk = Desk::made(
+            folder.join("session/work"),
+            folder.join("session/run-1"),
+        );
+        let desk = desk.unwrap();
+        let script = "(/bin/sh -c 'sleep 300; true' >/dev/null 2>&1 &)";
+        let left = Command::new("/bin/sh")
+            .args(["-c", script])
+            .current_dir(&desk.work)
+            .process_group(0)
+            .status();
+        assert!(left.unwrap().success());
+        let running = || {
+            let mut left = Family::none();
+            left.gather(&folder);
+            left.count()
+        };
+        assert_eq!(running(), 2, "one, and what it started");
+        cleared(&folder).unwrap();
+        thread::sleep(STEP);
+        assert_eq!(running(), 0);
+        assert!(!desk.run.exists() && desk.work.exists());
+    }
+
+    #[test]
+    fn a_question_near_its_limit_is_answered_with_what_there_is() {
+        let uses = (0..9)
+            .map(|n| bash(format!("echo {n}")))
+            .collect();
+        let limits = Limits {
+            turns: 3,
+            ..Limits::default()
+        };
+        let Some(trial) = Trial::of(uses, limits) else {
+            return;
+        };
+        assert_eq!(trial.answered().reply.source, "Done.");
+        assert_eq!(
+            trial.api.results(),
+            ["0", "1"],
+            "then told to answer"
+        );
+        let heard = trial.api.heard();
+        let (_, last) = &heard[2];
+        assert_eq!(last["tool_choice"]["type"], "none");
+        assert!(
+            last["messages"]
+                .to_string()
+                .contains("Answer now")
+        );
+    }
+
+    #[test]
+    fn a_question_out_of_time_fails_and_says_so() {
+        let limits = Limits {
+            time: Duration::from_secs(6),
+            ..Limits::default()
+        };
+        let uses = vec![bash("sleep 60".into())];
+        let Some(trial) = Trial::of(uses, limits) else {
+            return;
+        };
+        let since = Instant::now();
+        let failed = JobState::Failed("The question took too long.".into());
+        assert_eq!(trial.asked(), failed);
+        assert!(since.elapsed() < Duration::from_secs(20));
+    }
+
+    #[test]
+    fn the_days_tokens_end_a_question_that_spends_them() {
+        let uses = (0..9)
+            .map(|n| bash(format!("echo {n}")))
+            .collect();
+        let daily = Some(5_000);
+        let limits = Limits::default();
+        let Some(trial) = Trial::daily(uses, limits, daily) else {
+            return;
+        };
+        assert_eq!(trial.asked(), JobState::Failed(SPENT.into()));
+        assert_eq!(trial.api.heard().len(), 2, "none past the limit");
+    }
+}

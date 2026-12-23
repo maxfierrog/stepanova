@@ -423,6 +423,12 @@ kind sets its plain text in its place (a block as a paragraph), keeps
 what it names, and writes it back as it came. Highlights index into the
 plain text the newer build wrote, so both read the same offsets.
 
+The kinds of run written in it:
+
+| Kind | Run    | Plain text   | Names   | Fields                         |
+| ---- | ------ | ------------ | ------- | ------------------------------ |
+| 1    | `Link` | what it says | nothing | the document it leads to: its id, 16 bytes |
+
 `Figure`: the object `hash` (SVG for a formula, PNG for an image), width
 `Sp`, height `Sp`. Blocks and inlines nest at most 16 deep, counting each
 list, quote, table and run of runs; deeper is `Range`. A reply names every
@@ -1062,6 +1068,12 @@ or `.old` files.
 | `tls.der`    | its self-signed TLS certificate, DER            |
 | `tls.key`    | the certificate's private key, PKCS#8 DER, 0600 |
 | `LOCK`       | empty, locked by the one server running on it   |
+| `agent/`     | what Claude Code works in, below                |
+
+`agent/<session>/work` holds the files Claude Code made for a session's
+questions, `<session>` being the session's id in hex, and is kept.
+`agent/<session>/run-<ticket>` is one question's own, and is removed when
+that ends, or when the server next starts.
 
 The folder, when the server makes it, is readable by its owner alone.
 
@@ -1099,6 +1111,10 @@ so is one with tables but no layout, from before there was one.
 |         |        |                 | `tier`                             |
 |         | `tier` | INTEGER         | 0 fast, 1 balanced, 2 strongest    |
 |         | `tokens` | INTEGER       | tokens read and written that day   |
+| `costs` | `day`  | INTEGER         | as in `usage`; key with `tier`     |
+|         | `tier` | INTEGER         | as in `usage`                      |
+|         | `micros` | INTEGER       | what they cost, in millionths of a |
+|         |        |                 | dollar                             |
 | `words` | `text` | TEXT, FTS5      | what one glyph says                |
 |         | `doc`  | BLOB, unindexed | `DocID`                            |
 |         | `chain` | BLOB, unindexed | count `uint`, then each `GlyphID` |
@@ -1123,10 +1139,12 @@ A stored `Card`, `Mint` or `Item` must decode with no bytes left over.
 
 Every write to a document's head, card or versions adds one `feed` row
 and changes one table in one transaction; the row's `seq` is the write's
-sequence. `jobs` and `usage` are not fed: a device asks for a job's state
+sequence. `jobs`, `usage` and `costs` are not fed: a device asks for a job's state
 under its ticket, and each attempt at an answer, whether it comes or not,
 adds its tokens to its day's and tier's row, as the API counted them
-(input, cache writes and reads, and output). A job recorded as running
+(input, cache writes and reads, and output), and what they cost, by the
+prices in `crates/server/src/prices.rs`, to its row of `costs`. Claude
+Code's are added at each of its requests to the model. A job recorded as running
 when the server starts is started again when it is next asked for, up to
 two starts in all (`TRIES` in `crates/server/src/jobs.rs`); then it fails.
 
@@ -1158,7 +1176,8 @@ object, `{"parts": [...]}`, listing the parts in order, each
 context is that object's hash. Later questions in the session give the
 model each answered question as stored under its context, and draw it
 again only if the context is not stored or does not read, so the model's
-view of the history stays as it was.
+view of the history stays as it was. What a question links to, which
+Claude Code is told beside it, is not kept: it is read anew each time.
 
 ## Wire
 
@@ -1238,6 +1257,8 @@ of their own. Every tag below is a `uint`; any other is `Range`.
 | 10  | `Tiers`  | since `uint`                                       |
 | 11  | `Search` | the query `str`                                    |
 | 14  | `Pair`   | device `raw 16`, proof `hash`                      |
+| 15  | `Doing`  | ticket `hash`                                      |
+| 16  | `Agent`  |                                                    |
 
 In `Commit`, base is a `hash` present only if has base. In `Card`, fields
 holds card field bits.
@@ -1256,6 +1277,10 @@ of the agent's tiers is, and what it cost from day since on, counted in
 days since 1970 (UTC). `Search` asks for the glyphs whose text holds
 every word of the query as a word begins, whatever its case and accents,
 best first, at most 50.
+
+`Doing` asks what is being done for the job under `ticket`, to show while
+it runs. `Agent` asks what answers questions, what it may do, and what it
+has cost. Both are protocol 5.
 
 Tag 8 asked for a job's state, though no device did, and tags 12 and 13
 were protocol 3's pairing: they are not used again.
@@ -1289,6 +1314,12 @@ token. It is protocol 4.
 | 7   | `Tiers`    | `[TierState]`                               |
 | 8   | `Hits`     | `[Hit]`                                     |
 | 11  | `Grant`    | token `str`, proof `hash`                   |
+| 12  | `Doing`    | `str`                                       |
+| 13  | `Agent`    | has `bool`, `AgentState` if has             |
+
+`Doing` is a few words in lower case, such as "reading On Rivers, page 4",
+or empty if there is nothing to say or no such job runs. `Agent` has no
+state if the server has no agent.
 
 A refusal says why, in a sentence the device may show, and when the
 request is worth sending again:
@@ -1337,6 +1368,39 @@ does not know is skipped; one it knows must fill its frame exactly.
 agent. Whether a tier is up is kept in memory, and is true again after a
 restart.
 
+### AgentState
+
+| Field   | Type          | Meaning                                       |
+| ------- | ------------- | --------------------------------------------- |
+| program | `str`         | what answers, such as "Claude Code 2.1.354"   |
+| reach   | `uint`        | 0 it runs nothing, 1 it runs commands in a    |
+|         |               | sandbox, 2 it runs them as the server's user  |
+| powers  | `[str]`       | what it may do, each in a few words           |
+| tiers   | `[TierCost]`  | every tier, fastest first                     |
+| daily   | has `bool`,   | the most tokens the tiers may cost in a day   |
+|         | `uint` if has | (UTC), all told, if there is a limit          |
+| priced  | `str`         | the day the server's prices were read         |
+| ext     | `ext`         | none yet                                      |
+
+### TierCost
+
+| Field   | Type          | Meaning                                       |
+| ------- | ------------- | --------------------------------------------- |
+| tier    | `uint`        | 0 fast, 1 balanced, 2 strongest               |
+| model   | `str`         | its model as the API names it                 |
+| name    | `str`         | its model as a person does, "Sonnet 5.5"      |
+| allowed | has `bool`,   | whether the server's key may use it, if the   |
+|         | `bool` if has | API said                                      |
+| price   | has `bool`,   | a million tokens read, and a million written, |
+|         | two `uint`    | in millionths of a dollar, if known           |
+| today   | `Spent`       | what it cost since midnight (UTC)             |
+| month   | `Spent`       | what it cost since the month began (UTC)      |
+| up      | `bool`        | as in `TierState`                             |
+| ext     | `ext`         | none yet                                      |
+
+`Spent` is tokens `uint`, read and written, and what they cost in
+millionths of a dollar, `uint`.
+
 ### JobState
 
 | Tag | State       | Fields after the tag                     |
@@ -1347,8 +1411,9 @@ restart.
 | 2   | `Failed`    | why `str`                                |
 | 3   | `Cancelled` |                                          |
 
-An `Answer`'s label is the grey line put under the reply: the tier and
-effort asked; then " · N earlier turns left out" if the session was too
+An `Answer`'s label is the grey line put under the reply: the model that
+answered, and the tier and effort asked ("Sonnet 5.5 · balanced ·
+medium"); then " · N earlier turns left out" if the session was too
 long for the server's token budget and its earliest turns were left out
 of what the model read; then " · cut short" if the model stopped at its
 length limit, an answer kept as far as it went. Its context
@@ -1376,7 +1441,7 @@ put back to an earlier state, as from a backup: the device then counts
 nothing as acknowledged, reads the feed from the start and pushes every
 document, as it does for a server with a new identity.
 
-`wire::PROTOCOL` is (3, 4). Its newest protocol is bumped with each new
+`wire::PROTOCOL` is (3, 5). Its newest protocol is bumped with each new
 request, response, item or refusal, and a side sends one only if the
 protocol both speak has it. Protocol 3 paired by a code sent, and protocol
 4 replaced it with one proved (`Pair`, `Grant`; response tags 9 and 10 are

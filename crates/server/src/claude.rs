@@ -5,15 +5,19 @@
 //! the question asks with is the model's effort. The answer is streamed, so
 //! a job taken back stops reading at once and drops the connection. Where
 //! the API offers it, a question a model declines on safety grounds is
-//! answered by the fallback the API picks, server-side.
+//! answered by the fallback the API picks, server-side. A program that asks
+//! Claude for itself has its requests carried here, so that the key stays
+//! with the server.
 
 use std::io::BufRead;
 use std::io::BufReader;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::Duration;
+use std::time::Instant;
 
 use anyhow::Result;
 use anyhow::bail;
@@ -23,19 +27,23 @@ use native_tls::TlsConnector;
 use serde_json::Value;
 use serde_json::json;
 use stepanova_core::session::Tier;
+use stepanova_core::wire::Spent;
 use thiserror::Error;
 use ureq::Agent;
 use ureq::AgentBuilder;
+use ureq::Response;
 
 use crate::agent::Part;
 use crate::agent::Prompt;
 use crate::agent::SYSTEM;
 use crate::agent::Speaker;
+use crate::locked;
+use crate::prices::Usage;
 
 /* CONSTANTS */
 
 const FALLBACK: &str = "server-side-fallback-2026-07-01";
-const URL: &str = "https://api.anthropic.com/v1/messages";
+const API: &str = "https://api.anthropic.com";
 const VERSION: &str = "2026-10-21";
 const MAXIMUM: u32 = 64_000;
 /// How long to wait for the API to take the connection.
@@ -47,18 +55,27 @@ const RETRIES: u32 = 2;
 /// The longest wait before trying again, whatever the API asks.
 const LONGEST: Duration = Duration::from_secs(60);
 const STEP: Duration = Duration::from_millis(100);
+/// How long to wait for the list of the models the key may use.
+const LISTING: Duration = Duration::from_secs(10);
+/// How long that list is taken to hold.
+const HOLDS: Duration = Duration::from_secs(3600);
+
+/* TYPE ALIASES */
+
+/// The models the key may use, and when the API listed them.
+type Listed = Option<(Instant, Vec<String>)>;
 
 /* API STRUCTURES */
 
-/// An answer that did not come, as `why` says, and the tokens the model
-/// had read and written by then, which are paid for all the same.
+/// An answer that did not come, as `why` says, and what it had cost by
+/// then, which is paid for all the same.
 #[derive(Debug, Error)]
 #[error("{why}")]
 pub struct Unanswered {
     /// Why it did not come.
     pub why: String,
-    /// What it cost.
-    pub tokens: u64,
+    /// What it cost, if that is not counted yet.
+    pub spent: Spent,
 }
 
 /// The model behind each tier.
@@ -80,8 +97,8 @@ pub struct Completion {
     pub markdown: String,
     /// The model.
     pub model: String,
-    /// The tokens it cost, read and written.
-    pub tokens: u64,
+    /// What it cost, if that is not counted yet.
+    pub spent: Spent,
     /// Whether it stopped at its length limit, rather than where the model
     /// ended it.
     pub cut: bool,
@@ -91,24 +108,25 @@ pub struct Completion {
 pub struct Claude {
     /// Whether what it reads is cached an hour, rather than five minutes.
     hour: bool,
+    listed: Mutex<Listed>,
     models: Models,
     agent: Agent,
+    base: String,
     key: String,
 }
 
 /* STRUCTURES */
 
 /// What a stream of events has said so far: the answer's Markdown, the
-/// model, whether the message stopped and why it ended, and the tokens
-/// read and written.
+/// model, whether the message stopped and why it ended, and what it read
+/// and wrote.
 #[derive(Default)]
 struct Said {
     ended: Option<String>,
     markdown: String,
     model: String,
     stopped: bool,
-    written: u64,
-    read: u64,
+    usage: Usage,
 }
 
 /* IMPLEMENTATIONS */
@@ -134,7 +152,6 @@ impl Models {
 }
 
 impl Claude {
-    /// Claude through API key `key`, its tiers backed by `models`.
     /// Claude through `key`, `models` behind the tiers, what it reads
     /// cached an hour if `hour`, and else five minutes.
     pub fn new(key: String, models: Models, hour: bool) -> Result<Self> {
@@ -145,11 +162,91 @@ impl Claude {
             .timeout_read(QUIET)
             .build();
         Ok(Self {
+            listed: Mutex::default(),
+            base: API.into(),
             models,
             agent,
             hour,
             key,
         })
+    }
+
+    /// The same, reached at `base` instead of Anthropic's address, as a
+    /// test's own server is.
+    pub fn at(self, base: &str) -> Self {
+        let base = base.to_owned();
+        Self { base, ..self }
+    }
+
+    /// The model behind each tier.
+    pub fn models(&self) -> &Models {
+        &self.models
+    }
+
+    /// Whether the key may use `model`, by the API's list of those it may;
+    /// nothing if the list cannot be had. Asking costs nothing, and the
+    /// list is asked for again only once an hour.
+    pub fn allows(&self, model: &str) -> Option<bool> {
+        let mut listed = locked(&self.listed);
+        let holds = listed
+            .as_ref()
+            .is_some_and(|(when, _)| when.elapsed() < HOLDS);
+        if !holds {
+            *listed = Some((Instant::now(), self.list().ok()?));
+        }
+        let dated = |id: &str| {
+            id.strip_prefix(model)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with("-20"))
+        };
+        listed
+            .as_ref()
+            .map(|(_, ids)| ids.iter().any(|id| dated(id)))
+    }
+
+    /// The models the API lists for the key.
+    fn list(&self) -> Result<Vec<String>> {
+        let text = self
+            .agent
+            .get(&format!("{}/v1/models?limit=1000", self.base))
+            .set("anthropic-version", VERSION)
+            .set("x-api-key", &self.key)
+            .timeout(LISTING)
+            .call()?
+            .into_string()?;
+        let list: Value = serde_json::from_str(&text)?;
+        let ids = list["data"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|model| model["id"].as_str())
+            .map(str::to_owned)
+            .collect();
+        Ok(ids)
+    }
+
+    /// Carries a request another program wrote to `path` of the API, with
+    /// the headers `said` and the server's key: the API's reply, whatever
+    /// its status.
+    pub(crate) fn carry(
+        &self,
+        path: &str,
+        said: &[(&str, &str)],
+        body: &str,
+    ) -> Result<Response> {
+        let request = self
+            .agent
+            .post(&format!("{}{path}", self.base))
+            .set("content-type", "application/json")
+            .set("x-api-key", &self.key);
+        let request = said
+            .iter()
+            .fold(request, |request, (name, value)| {
+                request.set(name, value)
+            });
+        match request.send_string(body) {
+            Ok(reply) | Err(ureq::Error::Status(_, reply)) => Ok(reply),
+            Err(other) => Err(other.into()),
+        }
     }
 
     /// The model's answer to `prompt`, read until it ends or `stop` is set.
@@ -168,7 +265,7 @@ impl Claude {
         let reply = loop {
             let request = self
                 .agent
-                .post(URL)
+                .post(&format!("{}/v1/messages", self.base))
                 .set("x-api-key", &self.key)
                 .set("anthropic-version", VERSION)
                 .set("content-type", "application/json");
@@ -264,7 +361,7 @@ fn messages(prompt: &Prompt, hour: bool) -> Vec<Value> {
 }
 
 /// `part` as a content block.
-fn content(part: &Part) -> Value {
+pub(crate) fn content(part: &Part) -> Value {
     match part {
         Part::Image(png) => json!({
             "type": "image",
@@ -319,10 +416,10 @@ fn read(events: impl BufRead, stop: &AtomicBool) -> Result<Completion> {
     let heard = events
         .lines()
         .try_for_each(|line| said.hear(&line?, stop));
-    let tokens = said.read + said.written;
+    let spent = said.usage.spent(&said.model);
     let unanswered = |why: &str| -> Result<Completion> {
         let why = why.to_owned();
-        Err(Unanswered { tokens, why }.into())
+        Err(Unanswered { spent, why }.into())
     };
     if let Err(e) = heard {
         return unanswered(&format!("{e:#}"));
@@ -340,7 +437,7 @@ fn read(events: impl BufRead, stop: &AtomicBool) -> Result<Completion> {
             cut: end != "end_turn",
             markdown: said.markdown,
             model: said.model,
-            tokens,
+            spent,
         }),
         (true, Some("refusal")) => {
             unanswered("The model declined the question.")
@@ -369,18 +466,7 @@ impl Said {
                     .as_str()
                     .unwrap_or_default()
                     .into();
-                let usage = &message["usage"];
-                self.read = [
-                    "input_tokens",
-                    "cache_creation_input_tokens",
-                    "cache_read_input_tokens",
-                ]
-                .into_iter()
-                .filter_map(|key| usage[key].as_u64())
-                .sum();
-                self.written = usage["output_tokens"]
-                    .as_u64()
-                    .unwrap_or(0);
+                self.usage.hear(&message["usage"]);
             },
             Some("content_block_delta") => {
                 let delta = &event["delta"];
@@ -395,8 +481,7 @@ impl Said {
                 self.ended = event["delta"]["stop_reason"]
                     .as_str()
                     .map(str::to_owned);
-                let total = event["usage"]["output_tokens"].as_u64();
-                self.written = total.unwrap_or(self.written);
+                self.usage.hear(&event["usage"]);
             },
             Some("message_stop") => self.stopped = true,
             Some("error") => {
@@ -544,7 +629,11 @@ mod test {
         let answer = read(Cursor::new(stream), &running).unwrap();
         assert_eq!(answer.markdown, "It is $4$.");
         assert_eq!(answer.model, "claude-opus-5-5");
-        assert_eq!(answer.tokens, 10 + 5 + 7, "read, cached, written");
+        let spent = Spent {
+            micros: 10 * 4 + 1 + 7 * 20,
+            tokens: 10 + 5 + 7,
+        };
+        assert_eq!(answer.spent, spent, "read, cached, written");
         let refused = stream.replace("end_turn", "refusal");
         assert!(read(Cursor::new(refused), &running).is_err());
         assert!(!answer.cut);

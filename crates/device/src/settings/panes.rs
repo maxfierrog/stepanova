@@ -27,6 +27,7 @@ use stepanova_core::session::Effort;
 use stepanova_core::session::Tier;
 use stepanova_core::wire::AgentState;
 
+use std::collections::BTreeMap;
 use std::hash::Hash;
 use std::net::Ipv4Addr;
 use std::time::Duration;
@@ -43,6 +44,8 @@ use crate::overlay::quick;
 use crate::overlay::quick::Facts;
 use crate::settings::agent;
 use crate::settings::agent::Period;
+use crate::settings::history;
+use crate::settings::history::History;
 use crate::settings::server;
 use crate::settings::server::Server;
 use crate::settings::sidebar;
@@ -143,6 +146,7 @@ pub(crate) struct Settings {
     pub(crate) server: Server,
     pub(crate) agent: Option<AgentState>,
     pub(crate) profile: Profile,
+    pub(crate) history: History,
     pub(crate) wifi: Wifi,
     pub(crate) period: Period,
     system: System,
@@ -205,6 +209,7 @@ impl Settings {
         profile.knows = knew.max(panels::NEWEST);
         Self {
             server: Server::new(None),
+            history: History::default(),
             wifi: Wifi::default(),
             system: System::default(),
             period: Period::default(),
@@ -273,23 +278,28 @@ impl Settings {
         }
     }
 
-    /// The preset `doc` wears, if not what all of its kind share.
+    /// The preset `doc` wears, if not what all of its kind share, as when
+    /// the preset is gone.
     pub(crate) fn worn(&self, doc: DocID) -> Option<u16> {
+        let worn = *self.profile.uses.get(&doc)?;
         self.profile
-            .uses
-            .get(&doc)
-            .copied()
+            .presets
+            .iter()
+            .any(|preset| preset.id == worn)
+            .then_some(worn)
     }
 
     /// Has `doc` wear preset `worn`, or what all of its kind share; whether
     /// that is news.
     pub(crate) fn dress(&mut self, doc: DocID, worn: Option<u16>) -> bool {
-        let uses = &mut self.profile.uses;
-        let before = match worn {
-            Some(id) => uses.insert(doc, id),
-            None => uses.remove(&doc),
+        if self.worn(doc) == worn {
+            return false;
+        }
+        match worn {
+            Some(id) => self.profile.uses.insert(doc, id),
+            None => self.profile.uses.remove(&doc),
         };
-        before != worn
+        true
     }
 
     /// Makes `change` to what a document of kind `root` that wears `worn`
@@ -319,7 +329,7 @@ impl Settings {
             (Rearrangement::Wear(worn), _) => worn,
             (Rearrangement::New(panels), _) => {
                 let panels = docked(panels);
-                made(presets, panels)
+                made(presets, uses, panels)
             },
             (Rearrangement::Keep(panels), Some(preset)) => {
                 preset.panels = docked(panels);
@@ -413,6 +423,7 @@ impl Settings {
             + Hash
             + From<Id>
             + From<sidebar::Id>
+            + From<history::Id>
             + From<server::Id>
             + From<wifi::Id>,
     {
@@ -461,6 +472,10 @@ impl Settings {
                     let y = size.1 - wifi::FOOT;
                     network(scene, (y, right), &self.system);
                 }
+            },
+            Group::History => {
+                self.history
+                    .view(scene, (y, right), size, &self.profile);
             },
             Group::About => about(scene, y, right, &self.system),
             Group::Server => self
@@ -690,7 +705,7 @@ fn input<I>(scene: &mut Scene<I>, y: i32, right: i32, hand: Hand)
 where
     I: Copy + Eq + Hash + From<Id>,
 {
-    label(scene, Id::Pane.into(), y, 97, "Hand");
+    label(scene, Id::Pane.into(), y, 97, "Writing hand");
     let options = [
         (
             Id::Hand(Hand::Right).into(),
@@ -961,13 +976,20 @@ where
     y + 50
 }
 
-/// Adds a preset of `panels` to `presets`, under the first id and the
-/// first name "Preset N" no other has; its id, if there is one left.
-fn made(presets: &mut Vec<Preset>, panels: Vec<Docked>) -> Option<u16> {
+/// Adds a preset of `panels` to `presets`, under the first id no other has
+/// and none of `uses` still means one gone by, and the first name "Preset N"
+/// no other has; its id, if there is one left.
+fn made(
+    presets: &mut Vec<Preset>,
+    uses: &BTreeMap<DocID, u16>,
+    panels: Vec<Docked>,
+) -> Option<u16> {
     let id = (1..=u16::MAX).find(|id| {
         presets
             .iter()
-            .all(|preset| preset.id != *id)
+            .map(|preset| preset.id)
+            .chain(uses.values().copied())
+            .all(|taken| taken != *id)
     })?;
     let name = (1..)
         .map(|n| format!("Preset {n}"))

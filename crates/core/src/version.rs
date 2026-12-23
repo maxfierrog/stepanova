@@ -7,6 +7,11 @@
 //! last one as Semantic Versioning 2.0.0 has it, without pre-release or
 //! build labels; the first version is 0.1.0. The device and the moment of a
 //! mint's checkpoint are in its head.
+//!
+//! What has a latest version is a [`Line`]: what a document holds, and how a
+//! device is set. The versions of every line are heads, each naming the one
+//! it followed; only what their trees are differs. A line moves from one
+//! version to the next, by whoever says which it moves from.
 
 use std::fmt;
 use std::io;
@@ -26,12 +31,14 @@ use crate::codec::Writer;
 use crate::codec::bytes;
 use crate::codec::open;
 use crate::codec::record;
+use crate::codec::tagged;
 use crate::codec::whole;
 use crate::digest::Print;
 use crate::edit::Refusal;
 use crate::glyph::Doc;
 use crate::glyph::Tree;
 use crate::hash::DeviceID;
+use crate::hash::DocID;
 use crate::hash::Hash;
 use crate::objects::Objects;
 
@@ -59,6 +66,15 @@ pub enum Unread {
     /// An object it needs could not be read.
     #[error(transparent)]
     Io(#[from] io::Error),
+}
+
+/// A thing with a latest version.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Line {
+    /// How a device is set: the trees of its versions are profiles.
+    Config(DeviceID),
+    /// What a document holds.
+    Content(DocID),
 }
 
 /// The part of a version number a new version raises.
@@ -303,6 +319,11 @@ impl Decode for Stamp {
 }
 
 record!(Head { parent, tree, next, device, time } ext);
+
+tagged!(Line {
+    0 => Content(doc),
+    1 => Config(device),
+});
 
 #[cfg(test)]
 mod test {

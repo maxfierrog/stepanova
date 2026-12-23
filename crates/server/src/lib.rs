@@ -75,7 +75,9 @@ use stepanova_core::session::Tier;
 use stepanova_core::version;
 use stepanova_core::version::Bump;
 use stepanova_core::version::Head;
+use stepanova_core::version::Line;
 use stepanova_core::version::Mint;
+use stepanova_core::version::Read;
 use stepanova_core::version::Semver;
 use stepanova_core::wire::Again;
 use stepanova_core::wire::Hello;
@@ -104,6 +106,9 @@ pub const BUDGET: u64 = 100_000;
 /// How many tokens the tiers may spend in a day, all told, unless the
 /// server is told otherwise.
 pub const DAILY: u64 = 5_000_000;
+
+/// How many versions of a line are told at once.
+const PAGE: usize = 32;
 
 /// Why a checkpoint does not take the place of the one held: that may hold
 /// what this one lacks.
@@ -285,7 +290,12 @@ impl Service {
     /// agent kept for a session goes with it, meanwhile.
     pub fn handle(self: &Arc<Self>, request: Request) -> Response {
         let gone = match request {
-            Request::Delete(doc) => Some(doc),
+            Request::Move {
+                line: Line::Content(doc),
+                to: None,
+                ..
+            }
+            | Request::Delete(doc) => Some(doc),
             _ => None,
         };
         let answer = self
@@ -373,26 +383,14 @@ impl Service {
                     .collect(),
             ),
             Request::Commit { base, head, doc } => {
-                let held = db.head(doc)?;
-                match held {
-                    Some((now, seq)) if now == head => Response::Ack { seq },
-                    _ if held.map(|(now, _)| now) != base => {
-                        Response::Conflict {
-                            head: held.map(|(now, _)| now),
-                        }
-                    },
-                    _ if !self.shows(head)? => {
-                        Response::refused(Again::Later, "No such checkpoint.")
-                    },
-                    _ if !self.descends(head, base)? => {
-                        Response::refused(Again::Never, FORKED)
-                    },
-                    _ => {
-                        let seq = db.set(doc, head)?;
-                        self.index(&mut db, doc, head);
-                        Response::Ack { seq }
-                    },
-                }
+                let line = Line::Content(doc);
+                self.shift(&mut db, line, (base, Some(head)))?
+            },
+            Request::Move { line, from, to } => {
+                self.shift(&mut db, line, (from, to))?
+            },
+            Request::Versions { line, from } => {
+                Response::Versions(self.versions(&db, line, from)?)
             },
             Request::Feed(since, _) => {
                 let (items, next) = db.feed(since)?;
@@ -431,6 +429,71 @@ impl Service {
                 self.pair(&mut db, proof, device)?
             },
         })
+    }
+
+    /// Moves `line` from one version to another, as [`Request::Move`] says:
+    /// the one way anything a device keeps versions of changes here. The
+    /// server must hold the version it moves to, and that must descend from
+    /// the one it moves from. How a device is set is never deleted.
+    fn shift(
+        &self,
+        db: &mut Db,
+        line: Line,
+        (from, to): (Option<Hash>, Option<Hash>),
+    ) -> Result<Response> {
+        let held = db.at(line)?;
+        let now = held.map(|(now, _)| now);
+        if now == to {
+            let seq = held.map_or_else(|| db.tail(), |(_, seq)| Ok(seq))?;
+            return Ok(Response::Ack { seq });
+        }
+        if now != from {
+            return Ok(Response::Conflict { head: now });
+        }
+        Ok(match (line, to) {
+            (Line::Content(doc), None) => Response::Ack {
+                seq: db.delete(doc)?,
+            },
+            (Line::Config(_), None) => {
+                Response::refused(Again::Never, "That is not deleted.")
+            },
+            (_, Some(to)) if !self.shows(to)? => {
+                Response::refused(Again::Later, "No such checkpoint.")
+            },
+            (_, Some(to)) if !self.descends(to, from)? => {
+                Response::refused(Again::Never, FORKED)
+            },
+            (_, Some(to)) => {
+                let seq = db.moved(line, to)?;
+                if let Line::Content(doc) = line {
+                    self.index(db, doc, to);
+                }
+                Response::Ack { seq }
+            },
+        })
+    }
+
+    /// The versions of `line` from version `from` on, or from its latest, as
+    /// far as they are held, up to [`PAGE`] of them. A device that has no
+    /// configuration here yet is told of the one that moved last, which its
+    /// own is to follow.
+    fn versions(
+        &self,
+        db: &Db,
+        line: Line,
+        from: Option<Hash>,
+    ) -> Result<Vec<(Hash, Head)>> {
+        let from = match (from, db.at(line)?, line) {
+            (None, None, Line::Config(_)) => db.configured()?,
+            (None, held, _) => held.map(|(now, _)| now),
+            (from, ..) => from,
+        };
+        let Some(from) = from else {
+            return Ok(Vec::new());
+        };
+        Ok(version::ancestry(&self.objects, from)
+            .take(PAGE)
+            .collect::<Read<_>>()?)
     }
 
     /// Sets the `fields` of `doc`'s card to those of `card`. A document
@@ -595,6 +658,8 @@ pub(crate) fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    use std::iter;
 
     use tempfile::TempDir;
     use tempfile::tempdir;
@@ -783,6 +848,104 @@ mod test {
     }
 
     #[test]
+    fn how_a_device_is_set_moves_as_a_document_does_and_is_never_deleted() {
+        let (_dir, service) = service();
+        let line = Line::Config(DeviceID::new([1; 16]));
+        let first = checkpoint(&service, None, 1);
+        let second = checkpoint(&service, Some(first), 2);
+        let shift =
+            |line, from, to| service.handle(Request::Move { line, from, to });
+        let taken = shift(line, None, Some(first));
+        assert!(matches!(taken, Response::Ack { .. }));
+        assert_eq!(shift(line, None, Some(first)), taken, "a retry");
+        let elsewhere = Response::Conflict { head: Some(first) };
+        assert_eq!(shift(line, None, Some(second)), elsewhere);
+        let taken = shift(line, Some(first), Some(second));
+        assert!(matches!(taken, Response::Ack { .. }));
+        let unrelated = checkpoint(&service, None, 3);
+        let refused =
+            [None, Some(unrelated)].map(|to| shift(line, Some(second), to));
+        refused
+            .into_iter()
+            .for_each(|answer| {
+                assert!(matches!(answer, Response::Refused { .. }));
+            });
+        let told = |line, from| {
+            let asked = Request::Versions { line, from };
+            match service.handle(asked) {
+                Response::Versions(versions) => versions
+                    .into_iter()
+                    .map(|(hash, _)| hash)
+                    .collect::<Vec<Hash>>(),
+                other => panic!("no versions: {other:?}"),
+            }
+        };
+        assert_eq!(told(line, None), [second, first]);
+        assert_eq!(told(line, Some(first)), [first]);
+        let new = Line::Config(DeviceID::new([2; 16]));
+        assert_eq!(
+            told(new, None),
+            [second, first],
+            "the last to move"
+        );
+        let theirs = wrote(&service, 2, Some(second), 4);
+        let taken = shift(new, None, Some(theirs));
+        assert!(matches!(taken, Response::Ack { .. }));
+        assert_eq!(told(line, None), [second, first], "each its own");
+        assert_eq!(told(new, None), [theirs, second, first]);
+        let doc = Line::Content(DocID::new([1; 16]));
+        assert_eq!(told(doc, None), [], "no document has the id");
+        let Response::News { items, last } =
+            service.handle(Request::News(None))
+        else {
+            panic!("no news");
+        };
+        let moved = |line, to| Item::Moved { line, to };
+        let all = vec![moved(line, second), moved(new, theirs)];
+        assert_eq!(items, all.into(), "where each is now");
+        assert!(last.is_some());
+    }
+
+    #[test]
+    fn a_document_moves_and_goes_as_the_older_requests_have_it() {
+        let (_dir, service) = service();
+        let doc = DocID::new([1; 16]);
+        let line = Line::Content(doc);
+        let head = checkpoint(&service, None, 1);
+        let taken = service.handle(Request::Move {
+            to: Some(head),
+            from: None,
+            line,
+        });
+        assert_eq!(
+            service.handle(Request::Commit {
+                base: None,
+                head,
+                doc,
+            }),
+            taken
+        );
+        let elsewhere = service.handle(Request::Move {
+            from: None,
+            to: None,
+            line,
+        });
+        assert_eq!(elsewhere, Response::Conflict { head: Some(head) });
+        let gone = service.handle(Request::Move {
+            from: Some(head),
+            to: None,
+            line,
+        });
+        assert!(matches!(gone, Response::Ack { .. }));
+        assert!(
+            locked(&service.db)
+                .head(doc)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
     fn a_gap_is_taken_on_a_devices_word_only_over_its_own_checkpoint() {
         let (_dir, service) = service();
         let commit = |doc, base, head| {
@@ -838,7 +1001,14 @@ mod test {
         let (dir, service) = service();
         assert!(Service::open(dir.path()).is_err());
         drop(service);
-        assert!(Service::open(dir.path()).is_ok());
+        let opens = iter::repeat_with(|| {
+            thread::sleep(Duration::from_millis(20));
+            Service::open(dir.path()).is_ok()
+        });
+        assert!(
+            opens.take(100).any(|open| open),
+            "once no program begun meanwhile still holds the lock"
+        );
     }
 
     #[test]

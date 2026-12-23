@@ -98,6 +98,7 @@ mod reader {
 }
 mod settings {
     pub(crate) mod agent;
+    pub(crate) mod history;
     pub(crate) mod panes;
     pub(crate) mod server;
     pub(crate) mod sidebar;
@@ -111,6 +112,7 @@ mod store {
     pub(crate) mod docs;
     pub(crate) mod passcode;
     mod gc;
+    pub(crate) mod history;
     pub(crate) mod journal;
     mod room;
     mod worn;

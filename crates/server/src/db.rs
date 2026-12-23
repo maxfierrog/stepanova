@@ -26,6 +26,7 @@ use stepanova_core::hash::Hash;
 use stepanova_core::hash::NewsID;
 use stepanova_core::meta::Card;
 use stepanova_core::session::Tier;
+use stepanova_core::version::Line;
 use stepanova_core::version::Mint;
 use stepanova_core::wire::Item;
 use stepanova_core::wire::JobState;
@@ -46,6 +47,11 @@ const SCHEMA: &str = "
     PRAGMA synchronous = FULL;
     CREATE TABLE IF NOT EXISTS docs (
         doc BLOB PRIMARY KEY,
+        head BLOB NOT NULL,
+        seq INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS lines (
+        line BLOB PRIMARY KEY,
         head BLOB NOT NULL,
         seq INTEGER NOT NULL
     );
@@ -162,6 +168,52 @@ impl Db {
             bail!("There is no library in {}.", dir.display());
         }
         Db::open(&path)
+    }
+
+    /// The version `line` is at, if it has any, and the feed sequence it
+    /// was moved there at.
+    pub fn at(&self, line: Line) -> Result<Option<(Hash, u64)>> {
+        if let Line::Content(doc) = line {
+            return self.head(doc);
+        }
+        let row = self.sql.query_row(
+            "SELECT head, seq FROM lines WHERE line = ?1",
+            [bytes(&line)],
+            |row| Ok((Hash::new(row.get(0)?), row.get(1)?)),
+        );
+        Ok(row.optional()?)
+    }
+
+    /// The version the configuration that moved last is at, whichever
+    /// device's it is, if there is any.
+    pub fn configured(&self) -> Result<Option<Hash>> {
+        let mut kind = bytes(&Line::Config(DeviceID::new([0; 16])));
+        kind.truncate(1);
+        let row = self.sql.query_row(
+            "SELECT head FROM lines WHERE substr(line, 1, 1) = ?1
+             ORDER BY seq DESC LIMIT 1",
+            [kind],
+            |row| row.get(0).map(Hash::new),
+        );
+        Ok(row.optional()?)
+    }
+
+    /// Moves `line` to version `to`. Returns the feed sequence.
+    pub fn moved(&mut self, line: Line, to: Hash) -> Result<u64> {
+        let id = match line {
+            Line::Content(doc) => return self.set(doc, to),
+            Line::Config(device) => *device.bytes(),
+        };
+        let step = self.sql.transaction()?;
+        let item = Item::Moved { line, to };
+        let seq = record(&step, DocID::new(id), &item)?;
+        step.execute(
+            "INSERT INTO lines (line, head, seq) VALUES (?1, ?2, ?3)
+             ON CONFLICT (line) DO UPDATE SET head = ?2, seq = ?3",
+            params![bytes(&line), to.bytes(), seq],
+        )?;
+        step.commit()?;
+        Ok(seq)
     }
 
     /// The head of `doc`, if it has one, and the feed sequence it was set
@@ -632,8 +684,8 @@ fn entered(step: &Transaction<'_>, doc: DocID, card: Card) -> Result<u64> {
     Ok(seq)
 }
 
-/// Adds `item`, about `doc`, to the feed within `step`. Returns its
-/// sequence.
+/// Adds `item`, about `doc`, or the device whose id it is, to the feed
+/// within `step`. Returns its sequence.
 fn record(step: &Transaction<'_>, doc: DocID, item: &Item) -> Result<u64> {
     step.execute(
         "INSERT INTO feed (doc, item, name)

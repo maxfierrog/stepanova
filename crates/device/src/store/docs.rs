@@ -14,6 +14,8 @@
 //! - `docs/<doc>/journal/`: the edits since that checkpoint
 //! - `docs/<doc>/cover`: the preview of one whose content is on the server
 //! - `buffer` and `profile`: the selection buffer and the device's settings
+//! - `config`: the latest version of those settings, and the one the server
+//!   last took
 //! - `bond` and `cursor`: the server to back up to, and how far its news
 //!   was pulled
 //! - `coverless`, `covering`, `suspect`: previews that stopped the app
@@ -101,6 +103,9 @@ use crate::store::backup::Trail;
 use crate::store::backup::discard;
 use crate::store::gc;
 use crate::store::gc::Known;
+use crate::store::history::PROFILE;
+use crate::store::history::Parcel;
+use crate::store::history::Past;
 use crate::store::journal::Journal;
 use crate::store::passcode::Passcode;
 use crate::store::room::Unsaved;
@@ -110,7 +115,7 @@ use crate::store::room::full;
 
 /// The revisions read as they are: every change since only added kinds and
 /// tags, so their bytes decode unchanged (a converter that does nothing).
-const READS: RangeInclusive<u32> = 1..=28;
+const READS: RangeInclusive<u32> = 1..=29;
 /// The file holding the passcode.
 const PASSCODE: &str = "passcode";
 const ANSWER: Duration = Duration::from_secs(30);
@@ -233,6 +238,25 @@ pub(crate) enum Task {
     Doubt(Reply<()>),
     /// Replaces the device's profile.
     Profile(Profile),
+    /// Makes a version of how the tablet is set, if it changed since the
+    /// latest, without waiting for the person to leave it alone.
+    Snapshot,
+    /// Answers on the reply with the versions of how the tablet was set that
+    /// it holds, latest first.
+    Past(Reply<Vec<Past>>),
+    /// Answers on the reply with what a push of those versions carries, or
+    /// nothing if the server has them all.
+    Parcel(Reply<Option<Parcel>>),
+    /// Records that the server, whose news then ended with an item, took
+    /// those versions up to this one.
+    Shifted(Hash, NewsID),
+    /// Has the versions the server has yet to take follow `latest`, one it
+    /// holds and they do not, stored as `objects`.
+    Rejoin {
+        objects: Vec<Vec<u8>>,
+        reply: Reply<()>,
+        latest: Hash,
+    },
     /// Keeps the passcode the tablet asks for, or that it asks for none.
     Passcode(Option<Passcode>),
     /// Backs up to the server the bond names from now on, sending the
@@ -363,7 +387,8 @@ pub(crate) struct Minting {
 /// journal takes no more records, each with the last it refused; and
 /// `unkept`, the root files yet to be written, each with what it is to
 /// hold, or nothing if it is to go; `retrying`, when those and what is
-/// `unsaved` are next tried, and after what wait;
+/// `unsaved` are next tried, and after what wait; `settles`, when what the
+/// tablet is set to is next made a version of;
 /// and `parting`, the documents unloaded whose content is still here, until
 /// the server is seen to hold all of it.
 pub(crate) struct Store {
@@ -381,6 +406,7 @@ pub(crate) struct Store {
     telling: Option<Sender<Report>>,
     promised: Vec<Sourced>,
     pub(super) retrying: Option<(Instant, Duration)>,
+    pub(super) settles: Option<Instant>,
     held: Vec<Sourced>,
     pub(super) untidy: bool,
     epoch: u64,
@@ -436,6 +462,7 @@ impl Store {
             root: root.to_path_buf(),
             telling: None,
             retrying: None,
+            settles: None,
             untidy: true,
             epoch: 0,
             loose: 0,
@@ -453,6 +480,7 @@ impl Store {
         };
         store.held = named(&store.buffer()?);
         store.finish();
+        store.unsettled();
         store.parting = store.leaving();
         Ok(store)
     }
@@ -512,7 +540,7 @@ impl Store {
 
     /// The device's profile, or a fresh one if there is none yet.
     pub(crate) fn profile(&self) -> Result<Profile> {
-        self.kept("profile")
+        self.kept(PROFILE)
     }
 
     /// The passcode the tablet asks for, if one is set. A file that cannot
@@ -642,6 +670,9 @@ impl Store {
             }
         }
         self.retry();
+        if let Err(e) = self.snapshot() {
+            say!("store: {e:#}");
+        }
         self.tidy();
     }
 }
@@ -662,28 +693,36 @@ impl Store {
     }
 
     /// How long to wait for a task before there is anything else to do.
-    fn pause(&self) -> Option<Duration> {
+    pub(super) fn pause(&self) -> Option<Duration> {
         let now = Instant::now();
         let retry = self
             .retrying
             .map(|(due, _)| due.saturating_duration_since(now));
+        let settle = self
+            .settles
+            .map(|due| due.saturating_duration_since(now));
         self.untidy
             .then_some(PAUSE)
             .into_iter()
+            .chain(settle)
             .chain(retry)
             .min()
     }
 
     /// Does what waited for no task to come: saves what could not be saved,
-    /// if that is due, or else sweeps.
-    fn idle(&mut self) {
-        match self.retrying {
-            Some((due, _)) if due <= Instant::now() => self.retry(),
+    /// or makes a version of how the tablet is set, if either is due, or else
+    /// sweeps.
+    pub(super) fn idle(&mut self) {
+        let now = Instant::now();
+        let retries = self.retrying.map(|(at, _)| at);
+        match (retries, self.settles) {
+            (Some(at), _) if at <= now => self.retry(),
+            (_, Some(at)) if at <= now => self.task(Task::Snapshot),
             _ => self.tidy(),
         }
     }
 
-    fn task(&mut self, task: Task) {
+    pub(super) fn task(&mut self, task: Task) {
         let outcome = match task {
             Task::Checkpoint {
                 tree,
@@ -810,8 +849,22 @@ impl Store {
                 let read = file.and_then(|f| map(&f));
                 reply.send(read.with_context(|| format!("media {media}")))
             },
-            Task::Profile(profile) => sealed(&profile)
-                .and_then(|bytes| self.keep("profile", Some(bytes))),
+            Task::Profile(profile) => {
+                self.unsettled();
+                sealed(&profile)
+                    .and_then(|bytes| self.keep(PROFILE, Some(bytes)))
+            },
+            Task::Snapshot => self.snapshot(),
+            Task::Past(reply) => reply.send(self.past()),
+            Task::Parcel(reply) => reply.send(self.parcel()),
+            Task::Shifted(head, heard) => {
+                self.roomy(|store| store.shifted(head, heard))
+            },
+            Task::Rejoin {
+                objects,
+                reply,
+                latest,
+            } => reply.send(self.rejoin(latest, &objects)),
             Task::Passcode(code) => {
                 let text = code.map(|code| code.text().into());
                 self.keep(PASSCODE, text)
@@ -1408,9 +1461,13 @@ impl Store {
             .chain(self.promised.iter().copied())
             .chain(self.parted())
             .collect();
-        let known = &mut self.known;
         self.loose = 0;
-        match gc::sweep(&self.root, &self.objects, (&held, known)) {
+        let swept = self.recent().and_then(|recent| {
+            let held = [held, recent].concat();
+            let known = &mut self.known;
+            gc::sweep(&self.root, &self.objects, (&held, known))
+        });
+        match swept {
             Ok(0) => {},
             Ok(n) => say!("store: swept {n} old objects"),
             Err(e) => {
@@ -2113,10 +2170,10 @@ mod test {
         worker.join().unwrap();
         assert_eq!(
             objects.list().unwrap().len(),
-            2,
+            4,
             "after the first batch, even with a half-made entry: the latest \
              head and tree; the heads before it are not kept, as the server \
-             never had the note"
+             never had the note; and those of how the tablet is set"
         );
     }
 

@@ -79,6 +79,7 @@ use crate::store::docs;
 use crate::store::docs::Footprint;
 use crate::store::docs::Reply;
 use crate::store::docs::Task;
+use crate::store::history::Past;
 use crate::store::passcode::Passcode;
 use crate::sync;
 use crate::sync::Backup;
@@ -175,6 +176,11 @@ pub(crate) enum Report {
     /// The Wi-Fi networks in reach, if they could be looked for, and, if
     /// one was to be joined, the number of that join and what came of it.
     Wifi(Option<Air>, Option<(u32, Result<(), Refusal>)>),
+    /// A version was made of how the tablet is set.
+    Versioned,
+    /// Older versions of how the tablet was set, from the one with a name
+    /// on, as the server holds them, or why there are none.
+    Older(Hash, Result<Vec<Past>, String>),
     /// A document cannot be saved, and why; or can again (none).
     Saving(DocID, Option<String>),
     /// The screen has stopped.
@@ -497,6 +503,7 @@ impl Ports {
     /// the session, then asks what the store lists, until the agent is
     /// done with it.
     pub(crate) fn pose(&self, doc: DocID) {
+        self.snapshot();
         self.back(Command::Push(doc));
         self.back(Command::Asks);
     }
@@ -562,6 +569,46 @@ impl Ports {
     /// Keeps `profile` as the device's.
     pub(crate) fn profile(&self, profile: Profile) {
         self.keep(Task::Profile(profile));
+    }
+
+    /// Makes a version of how the tablet is set, if it changed since the
+    /// latest, and backs it up, now.
+    pub(crate) fn snapshot(&self) {
+        self.keep(Task::Snapshot);
+        self.back(Command::Config);
+    }
+
+    /// Backs up the versions of how the tablet is set.
+    pub(crate) fn configure(&self) {
+        self.back(Command::Config);
+    }
+
+    /// The versions of how the tablet was set that it holds, latest first.
+    pub(crate) fn past(&self) -> Vec<Past> {
+        self.ask(Task::Past)
+            .unwrap_or_default()
+    }
+
+    /// Asks the server for the versions of how the tablet was set from
+    /// version `from` on, off the app's thread, which hears them, or why
+    /// there are none ([`Report::Older`]).
+    pub(crate) fn older(&self, from: Hash) {
+        let Some((reports, device)) = self.reports.clone() else {
+            return;
+        };
+        let remote = self
+            .backup
+            .as_ref()
+            .and_then(Backup::remote);
+        thread::spawn(move || {
+            let asked = AssertUnwindSafe(|| match &remote {
+                Some(remote) => sync::older(remote, device, from),
+                None => Err(NOT_PAIRED.to_owned()),
+            });
+            let told = panic::catch_unwind(asked)
+                .unwrap_or_else(|_| Err(FAILED.to_owned()));
+            let _ = reports.send(Report::Older(from, told));
+        });
     }
 
     /// Keeps `buffer` as the selection buffer.

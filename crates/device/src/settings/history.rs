@@ -1,0 +1,625 @@
+//! # History Module
+//!
+//! The History pane of Settings: the versions of how the tablet was set,
+//! latest first, each with when it was made and what it changed. A tap on one
+//! shows what it has otherwise than the tablet has now, a row for each
+//! setting: what it is and what it would be, and a button that has it so,
+//! which then takes it back; and one that does so to all of them. The latest
+//! is how the tablet is set, so there is nothing to tap in it. Versions the
+//! tablet does not hold are asked of the server once the person goes there.
+
+use std::hash::Hash as Hashed;
+
+use stepanova_core::config::Change;
+use stepanova_core::config::Piece;
+use stepanova_core::hash::Hash;
+use stepanova_core::profile::Clock;
+use stepanova_core::profile::Profile;
+use stepanova_core::version::Stamp;
+
+use crate::os::clock;
+use crate::settings::panes::LEFT;
+use crate::settings::panes::rule;
+use crate::store::history::Past;
+use crate::ui::geom::Area;
+use crate::ui::scene::Align;
+use crate::ui::scene::Look;
+use crate::ui::scene::Scene;
+use crate::ui::token::BODY_STRONG;
+use crate::ui::token::HEADING;
+use crate::ui::token::SMALL;
+use crate::ui::token::TEXT_PRIMARY;
+use crate::ui::token::TEXT_SECONDARY;
+use crate::ui::widget;
+
+/* CONSTANTS */
+
+/// How far apart rows are.
+const ROW: i32 = 108;
+/// How much of the pane's bottom its buttons take.
+const FOOT: i32 = 60 + widget::BUTTON + 24;
+/// How much of its top a version's heading takes.
+const HEAD: i32 = widget::BUTTON + 50;
+
+/* ENUMERATIONS */
+
+/// The widgets of the pane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Id {
+    /// A version, by its place in the list.
+    Version(usize),
+    /// Makes a change of the version chosen, by its place, or takes it back.
+    Change(usize),
+    /// Shows the rows from this place on.
+    From(usize),
+    /// Leaves a version, back to the list.
+    Others,
+    /// What only informs.
+    Page,
+    /// Makes every change of the version chosen, or takes them all back.
+    All,
+}
+
+/// What the pane asks of the app.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Deed {
+    /// To have the tablet set as these say, in this order.
+    Set(Vec<Piece>),
+    /// To ask the server for the versions from this one on.
+    Older(Hash),
+}
+
+/* API STRUCTURES */
+
+/// What the pane shows: the versions had so far, and a row for each whose
+/// changes are known; the one chosen, if one is; the row it shows from; the
+/// version the server is asked to tell from, and why it last told none.
+#[derive(Default)]
+pub(crate) struct History {
+    chosen: Option<Chosen>,
+    fault: Option<String>,
+    asking: Option<Hash>,
+    past: Vec<Past>,
+    rows: Vec<Row>,
+    skip: usize,
+}
+
+/* STRUCTURES */
+
+/// A version chosen: when it was made, and what makes how the tablet was set
+/// as it was chosen into it.
+struct Chosen {
+    changes: Vec<Change>,
+    time: Stamp,
+}
+
+/// A version in the list: when it was made, and the names of what changed.
+struct Row {
+    names: String,
+    time: Stamp,
+}
+
+/* IMPLEMENTATIONS */
+
+impl History {
+    /// Shows the list from its top, of `past`, the versions the tablet holds.
+    pub(crate) fn open(&mut self, past: Vec<Past>) {
+        *self = Self {
+            rows: rows(&past),
+            past,
+            ..Self::default()
+        };
+    }
+
+    /// Takes `past`, the versions the tablet holds after one more was made,
+    /// keeping those had of the server.
+    pub(crate) fn renew(&mut self, past: Vec<Past>) {
+        let last = past.last().map(|past| &past.head);
+        let older = self
+            .past
+            .iter()
+            .skip_while(|past| Some(&past.head) != last)
+            .skip(1);
+        self.past = [past.clone(), older.cloned().collect()].concat();
+        self.rows = rows(&self.past);
+    }
+
+    /// Takes what the server told of the versions from `from` on, and shows
+    /// them, if they were asked for.
+    pub(crate) fn heard(
+        &mut self,
+        from: Hash,
+        told: Result<Vec<Past>, String>,
+    ) {
+        if self
+            .asking
+            .take_if(|asked| *asked == from)
+            .is_none()
+        {
+            return;
+        }
+        match told {
+            Err(why) => self.fault = Some(why),
+            Ok(older) => {
+                self.skip = self.rows.len();
+                self.past.extend(older);
+                self.rows = rows(&self.past);
+                let last = self.rows.len().saturating_sub(1);
+                self.skip = self.skip.min(last);
+            },
+        }
+    }
+
+    /// Takes a tap on `id`, the tablet being set as `now` says. Returns what
+    /// that asks for, if anything.
+    pub(crate) fn tap(&mut self, id: Id, now: &Profile) -> Option<Deed> {
+        self.fault = None;
+        match id {
+            Id::Version(n) => {
+                let past = self.past.get(n)?;
+                self.chosen = Some(Chosen {
+                    changes: now.changes(&past.profile),
+                    time: past.head.time,
+                });
+                self.skip = 0;
+            },
+            Id::Change(n) => {
+                let change = self
+                    .chosen
+                    .as_ref()?
+                    .changes
+                    .get(n)?;
+                return Some(Deed::Set(vec![change.turned(now)]));
+            },
+            Id::All => {
+                let changes = &self.chosen.as_ref()?.changes;
+                return Some(Deed::Set(turned(changes, now)));
+            },
+            Id::From(n) if self.chosen.is_none() && n >= self.rows.len() => {
+                self.asking = self.rest();
+                return self.asking.map(Deed::Older);
+            },
+            Id::From(n) => self.skip = n,
+            Id::Others => {
+                self.chosen = None;
+                self.skip = 0;
+            },
+            Id::Page => {},
+        }
+        None
+    }
+
+    /// Adds the pane from `y` down to `right`, on a `size` screen, the tablet
+    /// being set as `now` says.
+    pub(crate) fn view<I>(
+        &self,
+        scene: &mut Scene<I>,
+        (y, right): (i32, i32),
+        size: (i32, i32),
+        now: &Profile,
+    ) where
+        I: Copy + Eq + Hashed + From<Id>,
+    {
+        let floor = size.1 - FOOT;
+        let clock = now.settings.clock;
+        let Some(chosen) = &self.chosen else {
+            let fits = self.fits((y, floor));
+            self.rows
+                .iter()
+                .enumerate()
+                .skip(self.skip)
+                .take(fits)
+                .zip(0..)
+                .for_each(|((n, row), at)| {
+                    let area =
+                        Area::sized(LEFT, y + at * ROW, right - LEFT, ROW);
+                    row.view(scene, n, area, clock);
+                });
+            let more = self.rest().is_some();
+            let ends = (self.rows.len(), more);
+            let x = feet(scene, floor, (self.skip, fits), ends, LEFT);
+            if let Some(fault) = &self.fault {
+                let at = Area::sized(x, floor + 24 + 20, right - x, 31);
+                let id = I::from(Id::Page);
+                widget::text(scene, id, at, fault, SMALL, TEXT_SECONDARY);
+            }
+            return;
+        };
+        chosen.view(scene, (y, right), now);
+        let y = y + HEAD;
+        let fits = self.fits((y, floor));
+        chosen
+            .changes
+            .iter()
+            .enumerate()
+            .skip(self.skip)
+            .take(fits)
+            .zip(0..)
+            .for_each(|((n, change), at)| {
+                let area = Area::sized(LEFT, y + at * ROW, right - LEFT, ROW);
+                shown(scene, n, area, (change, now));
+            });
+        let others = I::from(Id::Others);
+        let at = (LEFT, floor + 24);
+        let x = LEFT + widget::button(scene, others, at, "Other versions") + 16;
+        let ends = (chosen.changes.len(), false);
+        feet(scene, floor, (self.skip, fits), ends, x);
+    }
+}
+
+impl Chosen {
+    /// Adds when it was made, and the button for all its changes, from `y`
+    /// up to `right`.
+    fn view<I>(
+        &self,
+        scene: &mut Scene<I>,
+        (y, right): (i32, i32),
+        now: &Profile,
+    ) where
+        I: Copy + Eq + Hashed + From<Id>,
+    {
+        let id = I::from(Id::Page);
+        let at = Area::sized(LEFT, y + 15, right - LEFT, 41);
+        let time = when(self.time, now.settings.clock);
+        widget::text(scene, id, at, &time, HEADING, TEXT_PRIMARY);
+        let made = self
+            .changes
+            .iter()
+            .all(|change| now.says(&change.after));
+        let label = match made {
+            false => "Restore all",
+            true => "Undo all",
+        };
+        if self.changes.len() > 1 {
+            let x = right - widget::breadth(label);
+            widget::button(scene, Id::All.into(), (x, y), label);
+        }
+        rule(scene, id, (y + widget::BUTTON, right));
+    }
+}
+
+impl Row {
+    /// Adds the row, version `n`, in `area`.
+    fn view<I>(&self, scene: &mut Scene<I>, n: usize, area: Area, clock: Clock)
+    where
+        I: Copy + Eq + Hashed + From<Id>,
+    {
+        let id = I::from(match n {
+            0 => Id::Page,
+            n => Id::Version(n),
+        });
+        lines(
+            scene,
+            id,
+            area,
+            (&when(self.time, clock), &self.names),
+        );
+        match n {
+            0 => {
+                let look =
+                    Look::label("Now", SMALL, TEXT_SECONDARY, Align::End);
+                scene.push(id, area, look);
+            },
+            _ => scene.target(id, area),
+        }
+    }
+}
+
+/// Adds row `n`, `change`, in `area`: what it is of, what it is and would be,
+/// and the button that makes it, or takes it back if that is how the tablet
+/// is set `now`.
+fn shown<I>(
+    scene: &mut Scene<I>,
+    n: usize,
+    area: Area,
+    (change, now): (&Change, &Profile),
+) where
+    I: Copy + Eq + Hashed + From<Id>,
+{
+    let (x, y, right, _) = area.bounds().unwrap_or_default();
+    let wide = widget::breadth("Restore");
+    let edge = right - wide;
+    let text = Area::sized(x, y, edge - x - 32, ROW);
+    let (from, to) = (change.before.told(), change.after.told());
+    let told = format!("{from} \u{2192} {to}");
+    lines(
+        scene,
+        Id::Page.into(),
+        text,
+        (change.name(), &told),
+    );
+    let line = Area::sized(edge - 32, y + ROW - 1, wide + 32, 2);
+    widget::divider(scene, Id::Page.into(), line);
+    let label = match now.says(&change.after) {
+        false => "Restore",
+        true => "Undo",
+    };
+    let at = (
+        right - widget::breadth(label),
+        y + (ROW - widget::BUTTON) / 2,
+    );
+    widget::button(scene, Id::Change(n).into(), at, label);
+}
+
+/// Adds a row's two lines in `area`, `strong` over `small`, and a rule under
+/// them.
+fn lines<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    area: Area,
+    (strong, small): (&str, &str),
+) where
+    I: Copy + Eq + Hashed,
+{
+    let (x, y, right, _) = area.bounds().unwrap_or_default();
+    let at = Area::sized(x, y + 18, right - x, 36);
+    widget::text(scene, id, at, strong, BODY_STRONG, TEXT_PRIMARY);
+    let at = Area::sized(x, y + 58, right - x, 32);
+    widget::text(scene, id, at, small, SMALL, TEXT_SECONDARY);
+    let line = Area::sized(x, y + ROW - 1, right - x, 2);
+    widget::divider(scene, id, line);
+}
+
+/// Adds the buttons to the rows after and before the `fits` shown from
+/// `skip`, of `len`, or of more than those, under `floor` from `x` on.
+/// Returns where the next goes.
+fn feet<I>(
+    scene: &mut Scene<I>,
+    floor: i32,
+    (skip, fits): (usize, usize),
+    (len, more): (usize, bool),
+    x: i32,
+) -> i32
+where
+    I: Copy + Eq + Hashed + From<Id>,
+{
+    let next = skip + fits;
+    let older = (next < len || more).then_some((next.min(len), "Older"));
+    let newer = (skip > 0).then(|| (skip.saturating_sub(fits), "Newer"));
+    older
+        .into_iter()
+        .chain(newer)
+        .fold(x, |x, (from, label)| {
+            let id = I::from(Id::From(from));
+            x + widget::button(scene, id, (x, floor + 24), label) + 16
+        })
+}
+
+/// What has `changes` made, the tablet being set as `now` says; or, if they
+/// are, taken back, the last first.
+fn turned(changes: &[Change], now: &Profile) -> Vec<Piece> {
+    let made = changes
+        .iter()
+        .all(|change| now.says(&change.after));
+    let changes = changes.iter().cloned();
+    match made {
+        true => changes
+            .rev()
+            .map(|change| change.before)
+            .collect(),
+        false => changes
+            .map(|change| change.after)
+            .collect(),
+    }
+}
+
+/// The row of each of `past`, latest first, as far as the version it followed
+/// is known; the first of all followed the settings a tablet begins with.
+fn rows(past: &[Past]) -> Vec<Row> {
+    let first = Profile::default();
+    past.iter()
+        .enumerate()
+        .map_while(|(n, version)| {
+            let before = match (past.get(n + 1), version.head.parent) {
+                (Some(before), _) => &before.profile,
+                (None, Some(_)) => return None,
+                (None, None) => &first,
+            };
+            let changes = before.changes(&version.profile);
+            let names: Vec<&str> = changes
+                .iter()
+                .map(Change::name)
+                .collect();
+            Some(Row {
+                names: match names.is_empty() {
+                    false => names.join(" \u{b7} "),
+                    true => "Standard".to_owned(),
+                },
+                time: version.head.time,
+            })
+        })
+        .collect()
+}
+
+/// When `at` was, as a row says it: "Today, 14:05".
+fn when(at: Stamp, clock: Clock) -> String {
+    let day = clock::ago(at);
+    let (first, rest) = day.split_at(1);
+    format!(
+        "{}{rest}, {}",
+        first.to_uppercase(),
+        clock::hour(at, clock)
+    )
+}
+
+/* Utilities for History */
+
+impl History {
+    /// The version the last had follows, which the server is to tell from, if
+    /// it follows one.
+    fn rest(&self) -> Option<Hash> {
+        self.past.last()?.head.parent
+    }
+
+    /// How many rows fit between `y.0` and `y.1`.
+    fn fits(&self, y: (i32, i32)) -> usize {
+        ((y.1 - y.0) / ROW).max(1) as usize
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use stepanova_core::hash::DeviceID;
+    use stepanova_core::version::Head;
+
+    const SIZE: (i32, i32) = (1620, 2160);
+
+    /// The versions numbered `numbers`, each having the tablet sleep after as
+    /// many minutes and following the one numbered one less, down to 0.
+    fn versions(numbers: impl DoubleEndedIterator<Item = u16>) -> Vec<Past> {
+        numbers
+            .rev()
+            .map(|n| Past {
+                profile: slept(n),
+                head: Head {
+                    parent: n.checked_sub(1).map(named),
+                    device: DeviceID::new([1; 16]),
+                    time: Stamp(n.into()),
+                    tree: named(n),
+                    next: 0,
+                },
+            })
+            .collect()
+    }
+
+    /// The hash of version `n`.
+    fn named(n: u16) -> Hash {
+        Hash::of(&n.to_le_bytes())
+    }
+
+    /// How the tablet is set to sleep after `idle` minutes.
+    fn slept(idle: u16) -> Profile {
+        let mut profile = Profile::default();
+        profile.settings.idle = idle;
+        profile
+    }
+
+    /// The pane as it is drawn, the tablet being set as `now` says.
+    fn drawn(history: &History, now: &Profile) -> Scene<Id> {
+        let mut scene = Scene::new();
+        history.view(&mut scene, (180, 1540), SIZE, now);
+        scene
+    }
+
+    /// The words `history` shows.
+    fn words(history: &History) -> Vec<String> {
+        drawn(history, &slept(0))
+            .nodes()
+            .iter()
+            .filter_map(|node| match &node.look {
+                Look::Label { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn older_versions_are_asked_of_the_server_once_gone_to() {
+        let now = slept(0);
+        let mut history = History::default();
+        history.open(versions(5..40));
+        assert_eq!(
+            history.rows.len(),
+            34,
+            "the last follows one unknown"
+        );
+        let fits = history.fits((180, SIZE.1 - FOOT));
+        let next = Id::From(fits);
+        assert!(
+            drawn(&history, &now)
+                .find(next)
+                .is_some()
+        );
+        assert_eq!(
+            history.tap(next, &now),
+            None,
+            "there are more here"
+        );
+        assert!(
+            drawn(&history, &now)
+                .find(Id::From(34))
+                .is_none()
+        );
+        history.tap(Id::From(2 * fits), &now);
+        let last = Id::From(34);
+        assert!(
+            drawn(&history, &now)
+                .find(last)
+                .is_some()
+        );
+        let asked = history.tap(last, &now);
+        assert_eq!(asked, Some(Deed::Older(named(4))));
+        let why = "The server cannot be reached.".to_owned();
+        history.heard(named(4), Err(why.clone()));
+        assert!(words(&history).contains(&why));
+        assert_eq!(history.tap(last, &now), asked, "and again");
+        assert!(!words(&history).contains(&why));
+        history.heard(named(9), Ok(versions(0..9)));
+        assert_eq!(history.rows.len(), 34, "not what was asked for");
+        history.heard(named(4), Ok(versions(0..5)));
+        assert_eq!(history.rows.len(), 40, "down to the first");
+        assert_eq!(history.rest(), None);
+        history.renew(versions(6..42));
+        assert_eq!(
+            history.rows.len(),
+            42,
+            "what the server told is kept"
+        );
+    }
+
+    #[test]
+    fn a_version_shows_what_it_has_otherwise_until_all_of_it_is_made() {
+        let mut history = History::default();
+        history.open(versions(0..3));
+        let mut now = slept(2);
+        now.settings.clock = Clock::Half;
+        assert_eq!(history.tap(Id::Version(2), &now), None);
+        let then = slept(0);
+        let pieces = then.changes(&now);
+        assert_eq!(pieces.len(), 2);
+        let label = |now: &Profile, id: Id| {
+            let shown = drawn(&history, now);
+            let label = shown
+                .nodes()
+                .iter()
+                .filter(|node| node.id == id)
+                .find_map(|node| match &node.look {
+                    Look::Label { text, .. } => Some(text.clone()),
+                    _ => None,
+                });
+            label.unwrap()
+        };
+        assert_eq!(label(&now, Id::All), "Restore all");
+        assert_eq!(label(&now, Id::Change(0)), "Restore");
+        assert_eq!(label(&then, Id::All), "Undo all");
+        assert_eq!(label(&then, Id::Change(1)), "Undo");
+        let mut half = then.clone();
+        half.settings.clock = Clock::Half;
+        assert_eq!(
+            label(&half, Id::All),
+            "Restore all",
+            "not all is made"
+        );
+        let made = |deed: Option<Deed>, now: &Profile| {
+            let mut now = now.clone();
+            let Some(Deed::Set(pieces)) = deed else {
+                panic!("nothing to set: {deed:?}");
+            };
+            pieces
+                .into_iter()
+                .for_each(|piece| now.put(piece));
+            now
+        };
+        assert_eq!(made(history.tap(Id::All, &now), &now), then);
+        assert_eq!(made(history.tap(Id::All, &then), &then), now);
+        assert_eq!(made(history.tap(Id::All, &half), &half), then);
+        history.tap(Id::Others, &now);
+        assert!(
+            drawn(&history, &now)
+                .find(Id::Version(2))
+                .is_some()
+        );
+    }
+}

@@ -12,6 +12,10 @@
 //! apart from its heads, field by field, and its versions one at a time.
 //! Every write is idempotent. A server is reached at an [`Address`].
 //!
+//! Every write of a [`Line`] says what it replaces, and is one of three: the
+//! line is where it says, and moves; or it moved already, and that is all
+//! there is to say; or it is elsewhere, and the answer says where.
+//!
 //! Every answer to a paired device names the last item of the news as it is
 //! given. What a device believes of a server rests on the last such name it
 //! was told: in its hello it says that name, and a server whose news holds
@@ -44,6 +48,8 @@ use crate::path::Path;
 use crate::session::Answer;
 use crate::session::Asked;
 use crate::session::Tier;
+use crate::version::Head;
+use crate::version::Line;
 use crate::version::Mint;
 
 /* CONSTANTS */
@@ -172,6 +178,26 @@ pub enum Request {
     Agent,
     /// What changed since an item of the news, or all of it. Protocol 7.
     News(Option<NewsID>),
+    /// Points `line` at version `to`, if it is at `from` (none for a new
+    /// line) and `to` descends from it; or at nothing, which deletes it.
+    /// Protocol 7.
+    Move {
+        /// The version the line is at.
+        from: Option<Hash>,
+        /// The version it is to be at.
+        to: Option<Hash>,
+        /// The line.
+        line: Line,
+    },
+    /// The versions of `line` from one on, that one first, then the one it
+    /// followed, and so on, as many as go in an answer; from its latest if
+    /// none is given. Protocol 7.
+    Versions {
+        /// The version to tell from.
+        from: Option<Hash>,
+        /// The line.
+        line: Line,
+    },
 }
 
 /// What the server answers.
@@ -237,6 +263,9 @@ pub enum Response {
         /// The changes, oldest first.
         items: Items,
     },
+    /// Versions of a line, latest first, each following the next.
+    /// Protocol 7.
+    Versions(Vec<(Hash, Head)>),
 }
 
 /// How far what answers questions reaches on the server's computer.
@@ -278,6 +307,13 @@ pub enum Item {
         mints: Vec<Mint>,
         /// The document.
         doc: DocID,
+    },
+    /// `line`, not what a document holds, is at another version.
+    Moved {
+        /// The line.
+        line: Line,
+        /// The version it is at.
+        to: Hash,
     },
 }
 
@@ -584,6 +620,8 @@ tagged!(Request {
     15 => Doing(ticket),
     16 => Agent,
     17 => News(after),
+    18 => Move { line, from, to },
+    19 => Versions { line, from },
 });
 
 tagged!(Response {
@@ -600,6 +638,7 @@ tagged!(Response {
     12 => Doing { secs, what },
     13 => Agent(state),
     14 => News { items, last },
+    15 => Versions(versions),
 });
 
 tagged!(Reach {
@@ -613,6 +652,7 @@ tagged!(Item {
     1 => Deleted(doc),
     2 => Card { doc, card },
     3 => Mints { doc, mints },
+    5 => Moved { line, to },
 });
 
 /// Each item is framed with its length, and one whose tag this build does
@@ -657,7 +697,7 @@ impl Item {
     /// build does not know, whatever follows the tag.
     pub fn read(bytes: &[u8]) -> Result<Option<Item>> {
         match Reader::new(bytes).uint()? {
-            0..=3 => whole(bytes).map(Some),
+            0..=3 | 5 => whole(bytes).map(Some),
             _ => Ok(None),
         }
     }
@@ -705,7 +745,9 @@ impl Request {
             | Request::Ask(_) => PROTOCOL.0,
             Request::Doing(_) | Request::Agent => 5,
             Request::Pair { .. } => 4,
-            Request::News(_) => 7,
+            Request::Versions { .. }
+            | Request::Move { .. }
+            | Request::News(_) => 7,
         }
     }
 }
@@ -1016,6 +1058,14 @@ mod test {
             print: None,
             head: a,
         };
+        let config = Line::Config(DeviceID::new([7; 16]));
+        let version = Head {
+            device: DeviceID::new([7; 16]),
+            time: Stamp(1_766_448_000_000),
+            parent: Some(a),
+            tree: b,
+            next: 0,
+        };
         let messages = [
             Message::Request(Request::Hello(hello((2, 4)))),
             Message::Request(Request::Have(vec![a, b])),
@@ -1175,6 +1225,35 @@ mod test {
                 Some(news),
             ),
             Message::Response(Response::Ack { seq: 42 }, Some(news)),
+            Message::Request(Request::Move {
+                line: Line::Content(doc),
+                from: Some(a),
+                to: None,
+            }),
+            Message::Request(Request::Move {
+                line: config,
+                to: Some(b),
+                from: None,
+            }),
+            Message::Request(Request::Versions {
+                line: config,
+                from: None,
+            }),
+            Message::Response(
+                Response::Versions(vec![(b, version)]),
+                Some(news),
+            ),
+            Message::Response(
+                Response::News {
+                    items: vec![Item::Moved {
+                        line: config,
+                        to: b,
+                    }]
+                    .into(),
+                    last: Some(news),
+                },
+                Some(news),
+            ),
         ];
         messages
             .iter()
@@ -1207,7 +1286,7 @@ mod test {
     const PINNED: &str = include_str!("../tests/messages.txt");
 
     /// How many kinds of message there are.
-    const KINDS: u8 = 28;
+    const KINDS: u8 = 31;
 
     /// The kind of `message`, numbered over requests and then responses.
     /// Every kind is named, so a new one fails to compile here until it
@@ -1215,12 +1294,14 @@ mod test {
     fn kind(message: &Message) -> u8 {
         match message {
             Message::Request(request) => match request {
+                Request::Versions { .. } => 29,
                 Request::Commit { .. } => 2,
                 Request::Tiers { .. } => 10,
                 Request::Feed(..) => 3,
                 Request::Card { .. } => 5,
                 Request::Mint { .. } => 6,
                 Request::Pair { .. } => 12,
+                Request::Move { .. } => 28,
                 Request::Search(_) => 11,
                 Request::Delete(_) => 4,
                 Request::Cancel(_) => 9,
@@ -1234,6 +1315,7 @@ mod test {
             Message::Response(response, _) => match response {
                 Response::Conflict { .. } => 16,
                 Response::Refused { .. } => 18,
+                Response::Versions(_) => 30,
                 Response::Feed { .. } => 17,
                 Response::Missing(_) => 14,
                 Response::Ack { .. } => 15,

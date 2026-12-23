@@ -20,7 +20,7 @@ use crate::ui::widget;
 /// The width of the column, up to the divider.
 pub(crate) const WIDTH: i32 = 440;
 
-const GROUPS: [Group; 10] = [
+const GROUPS: [Group; 11] = [
     Group::Display,
     Group::Input,
     Group::Library,
@@ -30,6 +30,7 @@ const GROUPS: [Group; 10] = [
     Group::Power,
     Group::Storage,
     Group::Security,
+    Group::History,
     Group::About,
 ];
 const MARGIN: i32 = 60;
@@ -47,6 +48,7 @@ pub(crate) enum Group {
     Display,
     Library,
     Network,
+    History,
     Storage,
     Server,
     Input,
@@ -75,6 +77,7 @@ impl Group {
             Group::Display => "Display",
             Group::Library => "Library",
             Group::Network => "Network",
+            Group::History => "History",
             Group::Storage => "Storage",
             Group::Server => "Server",
             Group::Input => "Input",
@@ -90,6 +93,7 @@ impl Group {
             Group::Display => Icon::Display,
             Group::Library => Icon::Library,
             Group::Network => Icon::Network,
+            Group::History => Icon::Recent,
             Group::Storage => Icon::Storage,
             Group::Server => Icon::Server,
             Group::Input => Icon::Input,
@@ -154,7 +158,7 @@ mod test {
         assert_eq!(hit(200, 238), Some(Id::Group(Group::Display)));
         assert_eq!(hit(200, 390), Some(Id::Group(Group::Library)));
         assert_eq!(hit(200, 496), Some(Id::Group(Group::Server)));
-        assert_eq!(hit(200, 1012), Some(Id::Group(Group::About)));
+        assert_eq!(hit(200, 1088), Some(Id::Group(Group::About)));
         assert_eq!(hit(200, 2048), Some(Id::Exit));
         assert_eq!(scene.holes().len(), 1);
     }

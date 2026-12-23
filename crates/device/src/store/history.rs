@@ -1,0 +1,490 @@
+//! # History Module
+//!
+//! The versions of how the tablet is set: a [`Line`] like a document's, each
+//! version a checkpoint whose tree is the whole [`Profile`]. One is made once
+//! the person has left the settings alone for a minute, and whenever the app
+//! asks for one, as before what changes many at once; but none that says what
+//! the latest does. The root file `config` is where the line stands: its
+//! latest version, and the one the server last took.
+//!
+//! The server keeps every version. The tablet keeps those the server has yet
+//! to take, and the last hundred in any case, so that the recent past is at
+//! hand when the server is not.
+//!
+//! [`Line`]: stepanova_core::version::Line
+
+use std::time::Duration;
+use std::time::Instant;
+
+use anyhow::Result;
+use stepanova_core::codec::open;
+use stepanova_core::glyph::Named;
+use stepanova_core::glyph::Sourced;
+use stepanova_core::hash::Hash;
+use stepanova_core::hash::NewsID;
+use stepanova_core::objects::replace;
+use stepanova_core::profile::Profile;
+use stepanova_core::version;
+use stepanova_core::version::Head;
+use stepanova_core::version::Read;
+use stepanova_core::version::Refs;
+
+use crate::os::clock::stamp;
+use crate::os::log::say;
+use crate::ports::Report;
+use crate::store::docs::Store;
+use crate::store::docs::sealed;
+use crate::store::docs::stored;
+
+/* CONSTANTS */
+
+/// The root file that holds how the tablet is set.
+pub(super) const PROFILE: &str = "profile";
+/// The root file that says where its versions stand.
+const CONFIG: &str = "config";
+/// How long the settings are left alone before what they are is a version.
+const QUIET: Duration = Duration::from_secs(60);
+/// How many of the latest versions stay on the tablet in any case.
+const KEPT: usize = 100;
+
+/* API STRUCTURES */
+
+/// A version of how the tablet was set.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Past {
+    pub(crate) profile: Profile,
+    pub(crate) head: Head,
+}
+
+/// What a push of the versions carries: the one the server last took, the
+/// latest, and the objects of each since, checkpoints and what they hold.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Parcel {
+    pub(crate) base: Option<Hash>,
+    pub(crate) hashes: Vec<Hash>,
+    pub(crate) head: Hash,
+}
+
+/* IMPLEMENTATIONS */
+
+impl Store {
+    /// Has a version made once the settings are left alone from now on.
+    pub(super) fn unsettled(&mut self) {
+        self.settles = Some(Instant::now() + QUIET);
+    }
+
+    /// Makes a version of how the tablet is set, following the latest, and
+    /// tells the app, unless the latest says the same. Of settings that are
+    /// yet to be saved none is made until they are; and one that cannot be
+    /// written is tried again.
+    pub(super) fn snapshot(&mut self) -> Result<()> {
+        self.settles = None;
+        if self.unkept.contains_key(PROFILE) {
+            self.unsettled();
+            return Ok(());
+        }
+        let made = self.versioned();
+        if made.is_err() {
+            self.unsettled();
+        }
+        if made? {
+            self.tell(Report::Versioned);
+        }
+        Ok(())
+    }
+
+    /// The versions the tablet holds, latest first, each following the next,
+    /// up to one it does not hold or that does not read.
+    pub(super) fn past(&self) -> Result<Vec<Past>> {
+        let steps = self
+            .config()?
+            .map(|refs| self.steps(refs.head).collect());
+        Ok(steps.unwrap_or_default())
+    }
+
+    /// What a push of the versions carries, or nothing if the server has
+    /// them all.
+    pub(super) fn parcel(&self) -> Result<Option<Parcel>> {
+        let refs = self.config()?;
+        let Some(refs) = refs.filter(|refs| refs.base != Some(refs.head))
+        else {
+            return Ok(None);
+        };
+        let hashes = self
+            .ahead(&refs)?
+            .into_iter()
+            .flat_map(|(hash, head)| [hash, head.tree])
+            .collect();
+        Ok(Some(Parcel {
+            base: refs.base,
+            head: refs.head,
+            hashes,
+        }))
+    }
+
+    /// Records that the server, whose news then ended with item `heard`,
+    /// took the versions up to `head`.
+    pub(super) fn shifted(&mut self, head: Hash, heard: NewsID) -> Result<()> {
+        self.hear(heard)?;
+        let Some(refs) = self.config()? else {
+            return Ok(());
+        };
+        self.untidy = true;
+        self.place(&Refs {
+            base: Some(head),
+            ..refs
+        })
+    }
+
+    /// Has the versions the server has yet to take follow `latest`, a
+    /// version it holds that they do not know of, whose checkpoint and what
+    /// that holds are `objects`; then makes one of how the tablet is set, if
+    /// that differs. What the tablet is set to stays: only it writes that.
+    pub(super) fn rejoin(
+        &mut self,
+        latest: Hash,
+        objects: &[Vec<u8>],
+    ) -> Result<()> {
+        objects
+            .iter()
+            .try_for_each(|bytes| self.objects.put(bytes).map(drop))?;
+        let unsent = match self.config()? {
+            Some(refs) => self.ahead(&refs)?,
+            None => Vec::new(),
+        };
+        let head = unsent.into_iter().rev().try_fold(
+            latest,
+            |parent, (_, head)| {
+                self.checkpointing(Head {
+                    parent: Some(parent),
+                    ..head
+                })
+            },
+        )?;
+        self.place(&Refs {
+            base: Some(latest),
+            seq: 0,
+            head,
+        })?;
+        self.snapshot()
+    }
+
+    /// Believes nothing of which versions the server holds any more.
+    pub(super) fn unshifted(&self) -> Result<()> {
+        match self.config()? {
+            Some(refs) => self.place(&Refs { base: None, ..refs }),
+            None => Ok(()),
+        }
+    }
+
+    /// What sweeps keep of the versions: all the server has yet to take, the
+    /// one it last took, and the last hundred.
+    pub(super) fn recent(&self) -> Result<Vec<Sourced>> {
+        let Some(refs) = self.config()? else {
+            return Ok(Vec::new());
+        };
+        let steps = version::ancestry(&self.objects, refs.head)
+            .collect::<Read<Vec<(Hash, Head)>>>()?;
+        let taken = steps
+            .iter()
+            .position(|(hash, _)| Some(*hash) == refs.base)
+            .map_or(steps.len(), |taken| taken + 1);
+        Ok(steps
+            .into_iter()
+            .take(taken.max(KEPT))
+            .flat_map(|(hash, head)| [hash, head.tree])
+            .map(|hash| (None, Named::File(hash)))
+            .collect())
+    }
+}
+
+/* Utilities for Store */
+
+impl Store {
+    /// Where the versions stand, if there are any.
+    fn config(&self) -> Result<Option<Refs>> {
+        stored(&self.root.join(CONFIG))
+    }
+
+    /// Has the versions stand at `refs`, durably.
+    fn place(&self, refs: &Refs) -> Result<()> {
+        Ok(replace(&self.root.join(CONFIG), &sealed(refs)?)?)
+    }
+
+    /// The versions from `from` on, as [`Store::past`] says.
+    fn steps(&self, from: Hash) -> impl Iterator<Item = Past> + '_ {
+        let read = |(_, head): (Hash, Head)| {
+            let profile = open(&self.objects.read(&head.tree)?)?;
+            anyhow::Ok(Past { profile, head })
+        };
+        version::ancestry(&self.objects, from)
+            .map(move |step| read(step?))
+            .map_while(|past| {
+                past.inspect_err(|e| say!("store: history: {e:#}"))
+                    .ok()
+            })
+    }
+
+    /// Writes a version of how the tablet is set, unless the latest says the
+    /// same. Returns whether it did. After one that does not read, it does.
+    fn versioned(&self) -> Result<bool> {
+        let (profile, refs) = (self.profile()?, self.config()?);
+        let latest = refs.and_then(|refs| self.steps(refs.head).next());
+        let same = |past: Past| {
+            past.profile
+                .changes(&profile)
+                .is_empty()
+        };
+        if latest.is_some_and(same) {
+            return Ok(false);
+        }
+        let head = self.checkpointing(Head {
+            tree: self
+                .objects
+                .put(&sealed(&profile)?)?,
+            parent: refs.map(|refs| refs.head),
+            device: self.device(),
+            time: stamp(),
+            next: 0,
+        })?;
+        self.place(&Refs {
+            base: refs.and_then(|refs| refs.base),
+            seq: 0,
+            head,
+        })?;
+        Ok(true)
+    }
+
+    /// Stores checkpoint `head`. Returns its hash.
+    fn checkpointing(&self, head: Head) -> Result<Hash> {
+        Ok(self.objects.put(&sealed(&head)?)?)
+    }
+
+    /// The versions the server has yet to take, latest first, as far as they
+    /// are held.
+    fn ahead(&self, refs: &Refs) -> Result<Vec<(Hash, Head)>> {
+        let taken = |step: &Read<(Hash, Head)>| match step {
+            Ok((hash, _)) => Some(*hash) == refs.base,
+            Err(_) => false,
+        };
+        Ok(version::ancestry(&self.objects, refs.head)
+            .take_while(|step| !taken(step))
+            .collect::<Read<_>>()?)
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use std::fs;
+    use std::fs::Permissions;
+    use std::iter;
+    use std::os::unix::fs::PermissionsExt;
+
+    use stepanova_core::codec::seal;
+    use stepanova_core::hash::DeviceID;
+    use stepanova_core::objects::Objects;
+    use stepanova_core::portal::Buffer;
+    use stepanova_core::version::Stamp;
+    use tempfile::TempDir;
+    use tempfile::tempdir;
+
+    use crate::store::docs::Task;
+
+    /// A store in a new directory.
+    fn store() -> (TempDir, Store) {
+        let dir = tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        (dir, store)
+    }
+
+    /// Has the tablet sleep after `idle` minutes.
+    fn idle(store: &mut Store, idle: u16) {
+        let mut profile = store.profile().unwrap();
+        profile.settings.idle = idle;
+        store.task(Task::Profile(profile));
+    }
+
+    /// As [`idle`], and makes a version of it. Returns its hash.
+    fn made(store: &mut Store, minutes: u16) -> Hash {
+        idle(store, minutes);
+        store.task(Task::Snapshot);
+        store
+            .config()
+            .unwrap()
+            .unwrap()
+            .head
+    }
+
+    /// After how many minutes each version `store` holds had the tablet
+    /// sleep, latest first.
+    fn told(store: &Store) -> Vec<u16> {
+        let idles = |past: Past| past.profile.settings.idle;
+        store
+            .past()
+            .unwrap()
+            .into_iter()
+            .map(idles)
+            .collect()
+    }
+
+    /// Sweeps `store`.
+    fn swept(store: &mut Store) {
+        store.task(Task::Buffer(Buffer::default()));
+        store.untidy = true;
+        store.tidy();
+    }
+
+    #[test]
+    fn a_version_is_made_of_what_changed_once_it_is_left_alone() {
+        let (_dir, mut store) = store();
+        let first = Profile::default().settings.idle;
+        store.settles = Some(Instant::now());
+        store.idle();
+        assert_eq!(
+            told(&store),
+            [first],
+            "what it is set to at first"
+        );
+        store.task(Task::Snapshot);
+        assert_eq!(told(&store), [first], "nothing changed");
+        idle(&mut store, 5);
+        idle(&mut store, 30);
+        assert!(store.pause().unwrap() <= QUIET);
+        assert_eq!(
+            told(&store),
+            [first],
+            "not while it may change on"
+        );
+        store.settles = Some(Instant::now());
+        store.idle();
+        assert_eq!(told(&store), [30, first], "one for all of it");
+        assert!(store.settles.is_none(), "and then no more");
+        idle(&mut store, 5);
+        idle(&mut store, 30);
+        store.task(Task::Snapshot);
+        assert_eq!(told(&store), [30, first], "back as it was");
+    }
+
+    #[test]
+    fn settings_yet_to_be_saved_make_no_version_until_they_are() {
+        let (dir, mut store) = store();
+        made(&mut store, 5);
+        let mode = |m| {
+            fs::set_permissions(dir.path(), Permissions::from_mode(m)).unwrap()
+        };
+        mode(0o500);
+        idle(&mut store, 30);
+        store.task(Task::Snapshot);
+        assert_eq!(told(&store), [5]);
+        assert!(store.settles.is_some(), "it is tried again");
+        mode(0o700);
+        store.retry();
+        store.task(Task::Snapshot);
+        assert_eq!(told(&store), [30, 5]);
+    }
+
+    #[test]
+    fn a_push_carries_all_the_server_has_yet_to_take() {
+        let (_dir, mut store) = store();
+        let first = made(&mut store, 5);
+        let second = made(&mut store, 30);
+        let parcel = store.parcel().unwrap().unwrap();
+        assert_eq!((parcel.base, parcel.head), (None, second));
+        assert!(parcel.hashes.contains(&first));
+        assert_eq!(parcel.hashes.len(), 4, "each and what it says");
+        store
+            .shifted(first, NewsID::new([1; 16]))
+            .unwrap();
+        let parcel = store.parcel().unwrap().unwrap();
+        assert_eq!(
+            (parcel.base, parcel.hashes.len()),
+            (Some(first), 2)
+        );
+        store
+            .shifted(second, NewsID::new([2; 16]))
+            .unwrap();
+        assert_eq!(store.parcel().unwrap(), None);
+        store.unshifted().unwrap();
+        let all = store.parcel().unwrap().unwrap();
+        assert_eq!((all.base, all.hashes.len()), (None, 4));
+    }
+
+    #[test]
+    fn sweeps_keep_the_last_hundred_and_all_the_server_lacks() {
+        let (_dir, mut store) = store();
+        let many = KEPT as u16 + 5;
+        let heads: Vec<Hash> = (1..=many)
+            .map(|n| made(&mut store, n))
+            .collect();
+        swept(&mut store);
+        assert_eq!(
+            told(&store).len(),
+            KEPT + 5,
+            "the server has none"
+        );
+        let last = *heads.last().unwrap();
+        store
+            .shifted(last, NewsID::new([1; 16]))
+            .unwrap();
+        swept(&mut store);
+        let latest: Vec<u16> = (6..=many).rev().collect();
+        assert_eq!(told(&store), latest);
+        made(&mut store, 0);
+        assert_eq!(told(&store).len(), KEPT + 1, "and on from there");
+    }
+
+    #[test]
+    fn versions_the_server_lacks_come_to_follow_one_it_has() {
+        let (_dir, mut store) = store();
+        made(&mut store, 5);
+        idle(&mut store, 30);
+        let mut profile = Profile::default();
+        profile.settings.idle = 45;
+        let tree = seal(&profile);
+        let theirs = seal(&Head {
+            device: DeviceID::new([9; 16]),
+            tree: Hash::of(&tree),
+            time: Stamp(1),
+            parent: None,
+            next: 0,
+        });
+        let latest = Hash::of(&theirs);
+        store
+            .rejoin(latest, &[tree, theirs])
+            .unwrap();
+        assert_eq!(
+            told(&store),
+            [30, 5, 45],
+            "nothing is lost of either"
+        );
+        let parcel = store.parcel().unwrap().unwrap();
+        assert_eq!(
+            (parcel.base, parcel.hashes.len()),
+            (Some(latest), 4)
+        );
+        let now = store
+            .profile()
+            .unwrap()
+            .settings
+            .idle;
+        assert_eq!(now, 30, "and the tablet stays as it is set");
+    }
+
+    #[test]
+    fn a_version_that_does_not_read_ends_what_is_told_and_nothing_else() {
+        let (dir, mut store) = store();
+        let hashes: Vec<Hash> = iter::successors(Some(5), |n| Some(n + 5))
+            .take(3)
+            .map(|n| made(&mut store, n))
+            .collect();
+        let objects = Objects::beside(&dir.path().join("objects"));
+        let path = objects.path(&hashes[1]);
+        fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
+        fs::write(&path, b"damaged").unwrap();
+        assert_eq!(told(&store), [15]);
+        made(&mut store, 20);
+        assert_eq!(told(&store), [20, 15]);
+    }
+}

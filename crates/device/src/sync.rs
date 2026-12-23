@@ -844,8 +844,10 @@ impl Mirror {
         let told = self
             .remote
             .ask(Request::Doing(asked.ticket));
-        if let Ok(Response::Doing(what)) = told {
-            self.tell(Report::Doing(asked, what));
+        if let Ok(Response::Doing { what, secs }) = told
+            && !what.is_empty()
+        {
+            self.tell(Report::Doing(asked, (secs, what)));
         }
     }
 

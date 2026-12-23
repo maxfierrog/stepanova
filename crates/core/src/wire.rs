@@ -202,10 +202,14 @@ pub enum Response {
         /// (`pairing::Secret::grants`).
         proof: Hash,
     },
-    /// What a job is doing now, in a few words to show while it is waited
-    /// for, such as "reading On Rivers, page 4": empty if there is nothing
-    /// to say, or no such job runs. Protocol 5.
-    Doing(String),
+    /// How far a job is, to show while it is waited for. Protocol 5.
+    Doing {
+        /// The step it is on, in a few words, such as "Comparing the two
+        /// papers": empty if no such job runs.
+        what: String,
+        /// How many seconds ago the server took the question.
+        secs: u64,
+    },
     /// What answers questions, if anything does. Protocol 5.
     Agent(Option<AgentState>),
 }
@@ -523,7 +527,7 @@ tagged!(Response {
     7 => Tiers(tiers),
     8 => Hits(hits),
     11 => Grant { token, proof },
-    12 => Doing(what),
+    12 => Doing { secs, what },
     13 => Agent(state),
 });
 
@@ -1008,7 +1012,10 @@ mod test {
             }),
             Message::Request(Request::Doing(b)),
             Message::Request(Request::Agent),
-            Message::Response(Response::Doing("reading On Rivers".into())),
+            Message::Response(Response::Doing {
+                what: "Reading On Rivers".into(),
+                secs: 370,
+            }),
             Message::Response(Response::Agent(None)),
             Message::Response(Response::Agent(Some(AgentState {
                 tiers: vec![TierCost {
@@ -1098,7 +1105,7 @@ mod test {
                 Response::Tiers(_) => 20,
                 Response::Hello(_) => 13,
                 Response::Grant { .. } => 8,
-                Response::Doing(_) => 24,
+                Response::Doing { .. } => 24,
                 Response::Agent(_) => 25,
                 Response::Hits(_) => 21,
                 Response::Job(_) => 19,

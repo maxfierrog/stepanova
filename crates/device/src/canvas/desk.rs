@@ -1228,9 +1228,24 @@ impl Desk {
     /// questions.
     pub(crate) fn arrange(&mut self) -> Option<(Area, Class)> {
         let doc = self.sheet.entry.doc;
-        let heard = doc.and_then(|doc| self.heard.get(&doc));
+        let mut heard = doc.and_then(|doc| self.heard.get_mut(&doc));
+        heard
+            .iter_mut()
+            .flat_map(|heard| heard.values_mut())
+            .for_each(Told::tick);
         self.sheet
-            .arrange(heard.unwrap_or(&Heard::new()), self.size)
+            .arrange(heard.unwrap_or(&mut Heard::new()), self.size)
+    }
+
+    /// When what shows of the questions the open session waits on is next
+    /// to change, if it waits on any.
+    pub(crate) fn ticks(&self) -> Option<Instant> {
+        self.heard
+            .get(&self.doc()?)?
+            .iter()
+            .filter(|(turn, told)| told.holds(self.sheet.note.doc(), **turn))
+            .filter_map(|(_, told)| told.ticks())
+            .min()
     }
 
     /// Hears `told` of question turn `turn` of session `doc`, or that
@@ -1242,10 +1257,13 @@ impl Desk {
         told: Option<Told>,
     ) {
         let heard = self.heard.entry(doc).or_default();
-        match told {
-            Some(told) => heard.insert(turn, told),
-            None => heard.remove(&turn),
+        let told = match (heard.remove(&turn), told) {
+            (Some(Told::Doing(before)), Some(Told::Doing(progress))) => {
+                Some(Told::Doing(before.then(progress)))
+            },
+            (_, told) => told,
         };
+        heard.extend(told.map(|told| (turn, told)));
     }
 
     /// Takes that the server holds what question turn `turn` of session

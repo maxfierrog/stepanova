@@ -1373,12 +1373,12 @@ token. It is protocol 4.
 | 7   | `Tiers`    | `[TierState]`                               |
 | 8   | `Hits`     | `[Hit]`                                     |
 | 11  | `Grant`    | token `str`, proof `hash`                   |
-| 12  | `Doing`    | `str`                                       |
+| 12  | `Doing`    | seconds `uint`, step `str`                  |
 | 13  | `Agent`    | has `bool`, `AgentState` if has             |
 
-`Doing` is a few words in lower case, such as "reading On Rivers, page 4",
-or empty if there is nothing to say or no such job runs. `Agent` has no
-state if the server has no agent.
+`Doing` is how long ago the server took the question, and the step it is on
+in a few words, such as "Comparing the two papers": 0 and empty if no such
+job runs. `Agent` has no state if the server has no agent.
 
 A refusal says why, in a sentence the device may show, and when the
 request is worth sending again:

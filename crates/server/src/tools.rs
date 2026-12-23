@@ -34,12 +34,14 @@ use serde_json::Value;
 use serde_json::json;
 use stepanova_core::VERSION;
 use stepanova_core::backdrop::Again;
+use stepanova_core::entry::Fact;
 use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
-use stepanova_core::meta::Card;
+use stepanova_core::meta::Meta;
 use stepanova_core::meta::Work;
 use stepanova_core::session::Asked;
+use stepanova_core::version::Stamp;
 use stepanova_core::wire::Hit;
 use stepanova_core::wire::Response;
 use stepanova_core::wire::Spent;
@@ -71,7 +73,7 @@ use crate::sketch::Sketch;
 use crate::sketch::mark;
 use crate::template::Paper;
 use crate::work::added;
-use crate::work::filled;
+use crate::work::facts;
 use crate::work::missing;
 
 /* CONSTANTS */
@@ -422,12 +424,13 @@ impl Tools {
         }
         let opening = opened(bytes.clone(), 1)?;
         self.another()?;
+        let mut card = Meta::new(title.to_owned(), Stamp::default()).card();
         let from = said(args, "url").unwrap_or_default();
-        let known = Work {
-            source: from.to_owned(),
-            ..Work::default()
-        };
-        let work = filled(args, known);
+        iter::once(Fact::Source(from.into()))
+            .chain(facts(args))
+            .filter(|fact| !fact.blank())
+            .for_each(|fact| card.put(fact));
+        let work = card.work;
         let doc = self
             .service
             .file(&bytes, (title, work))?;
@@ -575,11 +578,10 @@ impl Tools {
         let (card, _) = db
             .card(doc)?
             .context("The server has yet to hear of it from the tablet.")?;
-        let work = added(args, card.work.clone())?;
-        if work != card.work {
-            let card = Card { work, ..card };
+        let full = added(args, &card)?;
+        if full != card {
             self.service
-                .enter(&mut db, doc, card)?;
+                .enter(&mut db, doc, full)?;
         }
         drop(db);
         let link = linked(&title, doc);
@@ -720,7 +722,10 @@ fn extra(name: &str, args: &Value) -> Option<String> {
         .as_object()?
         .keys()
         .find(|arg| !takes.contains_key(*arg))?;
-    let takes: Vec<&str> = takes.keys().map(String::as_str).collect();
+    let takes: Vec<&str> = takes
+        .keys()
+        .map(String::as_str)
+        .collect();
     Some(format!(
         "Nothing was done: {name} takes no {other}, only {}.",
         takes.join(", ")
@@ -1055,14 +1060,20 @@ mod test {
     fn a_tool_refuses_what_it_does_not_take() {
         let (_dir, tools) = tools();
         [
-            ("describe", json!({ "doc": "x", "author": "Ann Writer" })),
+            (
+                "describe",
+                json!({ "doc": "x", "author": "Ann Writer" }),
+            ),
             ("read", json!({ "doc": "x", "page": 3 })),
             ("list", json!({ "query": "rivers" })),
         ]
         .into_iter()
         .for_each(|(name, args)| {
             let (told, failed) = used(&tools, name, args);
-            assert!(failed && told.contains("Nothing was done"), "{told}");
+            assert!(
+                failed && told.contains("Nothing was done"),
+                "{told}"
+            );
         });
         let (told, failed) = used(&tools, "list", json!({ "from": 1 }));
         assert!(!failed, "{told}");
@@ -1106,6 +1117,21 @@ mod test {
             .split(['(', ')'])
             .nth(1)
             .unwrap();
+        let base = site("application/pdf", pages(&["Lakes stay."]));
+        let lakes = json!({ "url": base, "title": "Lakes", "source": " " });
+        let (lakes, _) = used(&tools, "import", lakes);
+        let lakes = lakes
+            .split(['(', ')'])
+            .nth(1)
+            .unwrap();
+        let lakes = named(&json!({ "doc": lakes })).unwrap();
+        let (card, _) = tools
+            .service
+            .tables()
+            .card(lakes)
+            .unwrap()
+            .unwrap();
+        assert_eq!(card.work.source, base, "blank, it says nothing");
         let known = json!({
             "about": "Where rivers end, and why.",
             "publisher": "Water Letters",

@@ -40,6 +40,7 @@ use crate::settings;
 use crate::shelf::clipped;
 use crate::tools::identified;
 use crate::tools::said;
+use crate::work::facts;
 
 /* CONSTANTS */
 
@@ -49,8 +50,6 @@ const PARTS: usize = 80;
 const STATES: usize = 50;
 const THINGS: usize = 1_000;
 const LABEL: usize = 120;
-/// The most characters of what is said of a document.
-const TEXT: usize = 1_500;
 
 /// The controls, by what the agent calls each.
 const LOOKS: [(&str, Look); 5] = [
@@ -60,24 +59,6 @@ const LOOKS: [(&str, Look); 5] = [
     ("slider", Look::Slider),
     ("check", Look::Check),
 ];
-
-/// What may be said of a document in a few words, by what the agent calls
-/// each.
-const SAYS: [(&str, Said); 8] = [
-    ("publisher", Fact::Publisher),
-    ("language", Fact::Language),
-    ("edition", Fact::Edition),
-    ("source", Fact::Source),
-    ("title", Fact::Title),
-    ("about", Fact::About),
-    ("date", Fact::Date),
-    ("id", Fact::Id),
-];
-
-/* TYPE ALIASES */
-
-/// Makes what is said of a document of a few words.
-type Said = fn(String) -> Fact;
 
 /* STRUCTURES */
 
@@ -159,34 +140,23 @@ impl Service {
         value: &Value,
         device: Option<DeviceID>,
     ) -> Option<Value> {
-        match value {
-            Value::Entry(doc, fact) => {
-                let (card, _) = self.tables().card(*doc).ok()??;
-                Some(Value::Entry(*doc, card.fact(fact)))
-            },
-            Value::Config(piece) => {
-                let profile = self.profile(device?).ok()??;
-                Some(Value::Config(profile.piece(piece.part())))
-            },
-            Value::Own(..) => None,
-        }
+        let card = |doc| Some(self.tables().card(doc).ok()??.0);
+        let piece = |part| {
+            Some(
+                self.profile(device?)
+                    .ok()??
+                    .piece(part),
+            )
+        };
+        value.now(card, piece)
     }
 }
 
 impl World {
     /// How the thing `value` is of is in it.
     fn says(&self, value: &Value) -> Option<Value> {
-        match value {
-            Value::Entry(doc, fact) => {
-                let card = self.cards.get(doc)?;
-                Some(Value::Entry(*doc, card.fact(fact)))
-            },
-            Value::Config(piece) => {
-                let profile = self.profile.as_ref()?;
-                Some(Value::Config(profile.piece(piece.part())))
-            },
-            Value::Own(..) => None,
-        }
+        let piece = |part| Some(self.profile.as_ref()?.piece(part));
+        value.now(|doc| self.cards.get(&doc).cloned(), piece)
     }
 }
 
@@ -525,7 +495,10 @@ impl World {
         {
             return Ok(vec![value]);
         }
-        let facts = facts(item)?;
+        let facts = facts(item);
+        if facts.contains(&Fact::Title(String::new())) {
+            bail!("leaves a document without a title.");
+        }
         if docs.is_empty() || facts.is_empty() {
             bail!(
                 "sets nothing of a document, nor how the tablet is set: {}",
@@ -604,44 +577,6 @@ fn documents(item: &Json) -> Result<Vec<DocID>> {
         .chain(many)
         .map(|doc| identified(doc.as_str().unwrap_or_default()))
         .collect()
-}
-
-/// What `item` says of the documents it names.
-fn facts(item: &Json) -> Result<Vec<Fact>> {
-    let texts = SAYS
-        .iter()
-        .filter_map(|(name, fact)| {
-            let text = item.get(name)?.as_str()?;
-            Some(fact(clipped(text.trim(), TEXT)))
-        });
-    let flag = |name: &str| {
-        item.get(name)
-            .and_then(Json::as_bool)
-    };
-    let tag = said(item, "tag").map(|tag| {
-        let has = flag("to").unwrap_or(true);
-        Fact::Tag(clipped(tag, LABEL), has)
-    });
-    let authors = item["authors"]
-        .as_array()
-        .map(|authors| {
-            let authors = authors
-                .iter()
-                .filter_map(Json::as_str)
-                .map(|author| clipped(author.trim(), LABEL))
-                .collect();
-            Fact::Authors(authors)
-        });
-    let facts: Vec<Fact> = texts
-        .chain(tag)
-        .chain(authors)
-        .chain(flag("hidden").map(Fact::Hidden))
-        .chain(flag("locked").map(Fact::Locked))
-        .collect();
-    if facts.contains(&Fact::Title(String::new())) {
-        bail!("leaves a document without a title.");
-    }
-    Ok(facts)
 }
 
 /// Which of `states` `at` names: by its label, or, of two, by whether it is

@@ -24,12 +24,14 @@ use crate::codec::bytes;
 use crate::codec::record;
 use crate::codec::tagged;
 use crate::codec::whole;
+use crate::config::Part as Of;
 use crate::config::Piece;
 use crate::entry::Fact;
 use crate::glyph::Named;
 use crate::glyph::Opaque;
 use crate::hash::DocID;
 use crate::hash::Hash;
+use crate::meta::Card;
 use crate::richtext::Block;
 
 /* CONSTANTS */
@@ -437,6 +439,22 @@ impl Value {
         }
     }
 
+    /// How what it is of is, `card` saying what the library does of a
+    /// document, and `piece` how a part of the tablet is set.
+    pub fn now(
+        &self,
+        card: impl Fn(DocID) -> Option<Card>,
+        piece: impl Fn(Of) -> Option<Piece>,
+    ) -> Option<Value> {
+        match self {
+            Value::Entry(doc, fact) => {
+                Some(Value::Entry(*doc, card(*doc)?.fact(fact)))
+            },
+            Value::Config(is) => piece(is.part()).map(Value::Config),
+            Value::Own(..) => None,
+        }
+    }
+
     /// Whether an applet may change it: anything the person sets, but not
     /// what a device only notes, as where a document was left.
     pub fn settable(&self) -> bool {
@@ -543,10 +561,8 @@ pub(crate) mod test {
     use super::*;
 
     use crate::codec::Ext;
-    use crate::config::Part as Of;
     use crate::geom::Sp;
     use crate::glyph::Body;
-    use crate::meta::Card;
     use crate::meta::Root;
     use crate::meta::Work;
     use crate::panels::standard;
@@ -657,20 +673,14 @@ pub(crate) mod test {
         }
 
         fn now(&self, value: &Value) -> Option<Value> {
-            self.applet
-                .now(value, &|value| match value {
-                    Value::Entry(doc, fact) => {
-                        let (_, card) = self
-                            .cards
-                            .iter()
-                            .find(|(id, _)| id == doc)?;
-                        Some(Value::Entry(*doc, card.fact(fact)))
-                    },
-                    Value::Config(piece) => {
-                        Some(Value::Config(self.profile.piece(piece.part())))
-                    },
-                    Value::Own(..) => None,
-                })
+            self.applet.now(value, &|value| {
+                let card = |doc| {
+                    let mut cards = self.cards.iter();
+                    let (_, card) = cards.find(|(id, _)| *id == doc)?;
+                    Some(card.clone())
+                };
+                value.now(card, |part| Some(self.profile.piece(part)))
+            })
         }
 
         /// Makes all of `values` so.

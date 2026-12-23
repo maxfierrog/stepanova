@@ -1312,15 +1312,9 @@ impl App {
         let values = asked
             .iter()
             .filter(|value| value.settable())
-            .filter_map(|value| match value {
-                Value::Config(piece) => {
-                    Some(Value::Config(profile.piece(piece.part())))
-                },
-                Value::Entry(doc, fact) => {
-                    let card = self.entry(*doc)?.card();
-                    Some(Value::Entry(*doc, card.fact(fact)))
-                },
-                Value::Own(..) => None,
+            .filter_map(|value| {
+                let card = |doc| Some(self.entry(doc)?.card());
+                value.now(card, |part| Some(profile.piece(part)))
             })
             .collect();
         let titles = asked

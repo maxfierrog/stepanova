@@ -297,6 +297,7 @@ impl Shape {
             | Body::Raster(_)
             | Body::Reply(_)
             | Body::Turn(_)
+            | Body::Epub(_)
             | Body::Canvas
             | Body::Pdf(_)
             | Body::Page
@@ -308,20 +309,34 @@ impl Shape {
     /// Decodes a stored highlight onto the panel, seen at `view`: a band
     /// with round ends along each line it covers, as tall as the line.
     pub(crate) fn bands(highlight: &Highlight, view: &Viewport) -> Self {
-        let dots: Vec<Dot> = highlight
+        let lines: Vec<geom::Rect> = highlight
             .span
             .quads
             .iter()
-            .flat_map(|(_, quad)| capsule(view.px(quad.min), view.px(quad.max)))
+            .map(|(_, quad)| *quad)
+            .collect();
+        Self::along(&lines, highlight.paint, view)
+    }
+
+    /// A highlight of `paint` along `lines`, seen at `view`, as
+    /// [`Shape::bands`] draws one.
+    pub(crate) fn along(
+        lines: &[geom::Rect],
+        paint: Paint,
+        view: &Viewport,
+    ) -> Self {
+        let dots: Vec<Dot> = lines
+            .iter()
+            .flat_map(|line| capsule(view.px(line.min), view.px(line.max)))
             .collect();
         let bounds = dots
             .iter()
             .map(|(p, r)| Area::around(p.x, p.y, *r))
             .fold(Area::default(), Area::join);
         Self {
-            paint: highlight.paint,
             apart: true,
             bounds,
+            paint,
             dots,
         }
     }

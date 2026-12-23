@@ -15,7 +15,6 @@ use stepanova_core::geom;
 use stepanova_core::geom::Place;
 use stepanova_core::geom::Scale;
 use stepanova_core::geom::Sp;
-use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Stroke;
@@ -43,6 +42,7 @@ use stepanova_core::wire::JobState;
 use std::collections::BTreeMap;
 use std::hash::Hash;
 use std::mem;
+use std::sync::Arc;
 use std::time::Instant;
 
 use crate::canvas::buffer::Buffer;
@@ -81,6 +81,7 @@ use crate::overlay::editor::Editor;
 use crate::overlay::editor::Upshot;
 use crate::overlay::editor::Wardrobe;
 use crate::overlay::outline;
+use crate::overlay::typography;
 use crate::overlay::versions;
 use crate::overlay::versions::Ask;
 use crate::ports::Arrival;
@@ -89,8 +90,10 @@ use crate::ports::Cue;
 use crate::ports::Loaded;
 use crate::ports::Location;
 use crate::ports::Outcome;
+use crate::ports::Part;
 use crate::ports::Ports;
 use crate::ports::Visit;
+use crate::reader::edition::Edition;
 use crate::reader::worker::Done;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
@@ -173,6 +176,8 @@ pub(crate) enum Id {
     Lead(DocID),
     /// The card listing a region's destinations.
     Destinations(destinations::Id),
+    /// The card an EPUB is set with.
+    Type(typography::Id),
     /// The line saying the note cannot be saved.
     Unsaved,
     /// The way back to where the last link was followed from.
@@ -390,6 +395,10 @@ impl Desk {
                 Some(title) => Outcome::Cited(to, title),
                 None => Outcome::Drawn(None),
             },
+            Id::Type(id) => {
+                self.sheet.dial(id);
+                Outcome::Drawn(None)
+            },
             Id::Unsaved => Outcome::Drawn(None),
             Id::Return => self.back(),
         }
@@ -497,6 +506,9 @@ impl Desk {
     /// What `stroke`, drawn with the selecting instrument in hand, encloses.
     fn enclosed(&self, stroke: &Stroke) -> Option<Selection> {
         let shape = Selection::drawn(stroke, self.kit.held)?;
+        if self.sheet.flows() {
+            return self.sheet.within(&shape);
+        }
         let note = self.sheet.shown();
         let (owner, glyphs) = note.chosen(&shape);
         let shows = self
@@ -505,6 +517,7 @@ impl Desk {
             .shows(note.doc(), owner);
         let some = shows || !glyphs.is_empty();
         some.then_some(Selection {
+            passage: None,
             whole: None,
             glyphs,
             shape,
@@ -675,6 +688,7 @@ impl Desk {
             .agent()
             .is_some_and(|agent| agent.cuts);
         self.kit.suit(cuts);
+        self.kit.rest(self.root());
         let live = self.sheet.access().writable() || self.kit.held.selects();
         let nib = match live && self.sheet.viewing.open() {
             true => self.kit.nib(),
@@ -856,6 +870,10 @@ impl Desk {
                 }
                 None
             },
+            panels::Id::Type => {
+                self.sheet.card = Some(Card::Type);
+                None
+            },
             panels::Id::Undo | panels::Id::Redo
                 if !self.sheet.access().writable() =>
             {
@@ -978,6 +996,7 @@ impl Desk {
             + From<outline::Id>
             + From<versions::Id>
             + From<destinations::Id>
+            + From<typography::Id>
             + From<editor::Id>
             + From<Act>
             + From<Id>,
@@ -1057,6 +1076,12 @@ impl Desk {
                     card.view(scene, size, (right + 1, foot + 1), &rows);
                 }
             },
+            (Some(Card::Type), _) => {
+                if let Some(setting) = self.sheet.setting() {
+                    let live = self.sheet.dials();
+                    typography::view(scene, size, (&setting, live));
+                }
+            },
             _ => {},
         }
         if let (Some(chosen), None) = (&self.sheet.chosen, &self.sheet.card) {
@@ -1091,6 +1116,12 @@ impl Desk {
         let last = ours.last;
         *ours = ours.clone().carded(meta.card());
         ours.last = last;
+    }
+
+    /// As [`Sheet::paging`].
+    #[cfg(test)]
+    pub(crate) fn paged(&self) -> Option<(usize, usize)> {
+        self.sheet.paging()
     }
 
     /// Locks the note, as Lock in the library would.
@@ -1168,17 +1199,27 @@ impl Desk {
     /// As [`Sheet::bring`].
     pub(crate) fn bring(
         &mut self,
-        (owner, region): (GlyphID, Option<geom::Rect>),
+        part: &Part,
         ports: &Ports,
         size: (i32, i32),
     ) {
-        self.sheet
-            .bring((owner, region), ports, size)
+        self.sheet.bring(part, ports, size)
     }
 
     /// As [`Sheet::accept`].
     pub(crate) fn accept(&mut self, done: Done) -> Option<(Area, Class)> {
         self.sheet.accept(done)
+    }
+
+    /// As [`Sheet::bind`].
+    pub(crate) fn bind(
+        &mut self,
+        edition: Arc<Edition>,
+        ports: &Ports,
+        size: (i32, i32),
+    ) -> Option<(Area, Class)> {
+        self.sheet
+            .bind(edition, ports, size)
     }
 
     /// As [`Sheet::arrange`], with what is heard of the session's
@@ -1299,9 +1340,9 @@ impl Desk {
 
     /// What kind of document is on view.
     pub(crate) fn root(&self) -> Root {
-        match self.sheet.paper {
+        match &self.sheet.paper {
             Paper::Session(_) => Root::Session,
-            Paper::Book(_) => Root::Pdf,
+            Paper::Book(reading) => reading.root(),
             Paper::Note => Root::Canvas,
         }
     }
@@ -1342,10 +1383,10 @@ impl Desk {
 
     /// The tabs of the links on the note and of what links lead to on it,
     /// where they show on a `size` screen: those whose corner is on it, at
-    /// that corner, a quotation's beside it, a highlight's at the edge of
-    /// its page, in line with it, and a page's or the whole document's just
-    /// inside it; all kept off the open panels, the status indicator, and
-    /// each other.
+    /// that corner, a quotation's beside it, a highlight's or a passage's at
+    /// the edge of its page, in line with it, and a page's or the whole
+    /// document's just inside it; all kept off the open panels, the status
+    /// indicator, and each other.
     fn tabs(&self, size: (i32, i32)) -> Vec<Tab> {
         let note = self.sheet.shown();
         let doc = note.doc();
@@ -1379,13 +1420,9 @@ impl Desk {
                 let area = note.area(rect);
                 let (right, top) = corner(area)?;
                 let paper = region.paper(doc);
-                let leaf = region.key.leaf;
-                let page = doc
-                    .up(leaf)
-                    .filter(|_| {
-                        matches!(doc.body(leaf), Some(Body::Highlight(_)))
-                    })
-                    .and_then(|page| self.sheet.extent(page))
+                let page = self
+                    .sheet
+                    .margin(region)
                     .and_then(|page| note.area(page).bounds());
                 let at = match page {
                     Some((_, _, edge, _)) => {
@@ -1487,6 +1524,7 @@ impl Desk {
             agent: self.agent(),
             recent: &self.recent,
             buffer: &self.buffer,
+            root: self.root(),
         }
     }
 
@@ -1542,16 +1580,22 @@ impl Desk {
         let view = self.sheet.note.view();
         let title = &self.sheet.entry.meta.title;
         let past = self.sheet.viewing.past();
-        let name = match self.sheet.paper.book() {
-            Some(reading) => {
+        let read = self
+            .sheet
+            .paper
+            .book()
+            .and_then(|reading| reading.read(&view));
+        let name = match (&read, self.sheet.paper.book()) {
+            (Some(span), _) => format!("{title}{}", self.sheet.placed(span)),
+            (None, Some(reading)) => {
                 format!("{title}, page {}", reading.current(&view) + 1)
             },
-            None => title.clone(),
+            (None, None) => title.clone(),
         };
         let to = Location {
             version: past.map(|past| past.head),
             doc: self.sheet.doc()?,
-            region: None,
+            part: read.map(Part::Passage),
         };
         Some(Trace {
             name,
@@ -1578,9 +1622,11 @@ impl Desk {
 
     /// Sees the note as `trace` saw it, on a screen now `wide` across: a
     /// note at the scale it is written at, and a book or a session as much
-    /// of it across. The screen is told, as the pen writes by it.
+    /// of it across; an EPUB is already at the passage it was at. The
+    /// screen is told, as the pen writes by it.
     pub(crate) fn retrace(&mut self, trace: &Trace, wide: i32, ports: &Ports) {
         let view = match self.sheet.beneath() {
+            _ if trace.to.part.is_some() => self.sheet.note.view(),
             Paper::Book(_) | Paper::Session(_) => {
                 trace.view.across(trace.wide, wide)
             },
@@ -1787,7 +1833,6 @@ pub(crate) mod test {
     use std::sync::mpsc::Receiver;
     use std::sync::mpsc::channel;
 
-    use std::sync::Arc;
     use std::thread;
 
     use stepanova_core::codec::open;
@@ -1795,6 +1840,7 @@ pub(crate) mod test {
     use stepanova_core::edit::Edit;
     use stepanova_core::geom::Sp;
     use stepanova_core::glyph::Arrange;
+    use stepanova_core::glyph::Body;
     use stepanova_core::glyph::Doc;
     use stepanova_core::glyph::Pdf;
     use stepanova_core::glyph::Tree;
@@ -2009,7 +2055,7 @@ pub(crate) mod test {
 
     /// The page `job` asks for, rendered.
     fn done(job: &Job) -> Done {
-        let book = Book::open(Arc::clone(&job.bytes), job.media).unwrap();
+        let book = job.source.open().unwrap();
         job.done(&book.press()).unwrap()
     }
 
@@ -2933,6 +2979,7 @@ pub(crate) mod test {
             max: geom::Point::new(at(200), at(600)),
         });
         desk.sheet.chosen = Some(Selection {
+            passage: None,
             owner: GlyphID::page(0),
             glyphs: Vec::new(),
             whole: None,
@@ -2975,7 +3022,7 @@ pub(crate) mod test {
             min: view.sp(Point::new(3000, 900)),
             max: view.sp(Point::new(3200, 1000)),
         };
-        desk.bring((GlyphID::ROOT, Some(region)), &ports, SIZE);
+        desk.bring(&Part::Region(GlyphID::ROOT, region), &ports, SIZE);
         let view = desk.sheet.note.view();
         let (from, to) = (view.px(region.min), view.px(region.max));
         assert!(
@@ -2991,7 +3038,7 @@ pub(crate) mod test {
             min: near,
             max: view.sp(Point::new(600, 400)),
         };
-        desk.bring((GlyphID::ROOT, Some(region)), &ports, SIZE);
+        desk.bring(&Part::Region(GlyphID::ROOT, region), &ports, SIZE);
         let at = desk.sheet.note.view().px(near);
         assert_eq!(
             at.x, 400,

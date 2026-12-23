@@ -4,14 +4,19 @@
 //! in a column, one under the other, centred on the widest, a small gap
 //! apart; or a session's turns, as the session arranges them. A frame keeps
 //! its own space; the layout is only how the view arranges frames, so it
-//! is never stored.
+//! is never stored. That of an EPUB, whose pages come and go as it is set,
+//! also tells where on them characters of its text are.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use stepanova_core::geom::Point;
 use stepanova_core::geom::Rect;
 use stepanova_core::geom::Sp;
 use stepanova_core::glyph::GlyphID;
+use stepanova_core::path::Span;
+
+use crate::reader::edition::Edition;
 
 /* CONSTANTS */
 
@@ -22,10 +27,11 @@ const GAP: i64 = 18 * 65_536;
 /// The frames' places in document space: each a glyph whose kids are in
 /// its own space, such as a PDF's pages; and whether they are all there is,
 /// as a book's are, or go on, as a session's do.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Layout {
     frames: Vec<(GlyphID, Point, (Sp, Sp))>,
     index: HashMap<GlyphID, usize>,
+    edition: Option<Arc<Edition>>,
     ends: bool,
 }
 
@@ -47,6 +53,7 @@ impl Layout {
             .map(|(n, (id, ..))| (*id, n))
             .collect();
         Self {
+            edition: None,
             ends: false,
             frames,
             index,
@@ -78,6 +85,27 @@ impl Layout {
     /// Whether the last frame is the end of it all.
     pub(crate) fn ends(&self) -> bool {
         self.ends
+    }
+
+    /// The layout of the pages of `edition`, telling where its text is.
+    pub(crate) fn telling(self, edition: Arc<Edition>) -> Self {
+        Self {
+            edition: Some(edition),
+            ..self
+        }
+    }
+
+    /// Where the characters of an EPUB's text that `span` is of are: the
+    /// room they take on each of their lines; none if they are not set.
+    pub(crate) fn lines(&self, span: &Span) -> Vec<Rect> {
+        let Some(edition) = &self.edition else {
+            return Vec::new();
+        };
+        edition
+            .spots(span)
+            .into_iter()
+            .map(|(page, rect)| rect.moved(self.corner(page)))
+            .collect()
     }
 
     /// How many frames there are.

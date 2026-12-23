@@ -126,6 +126,7 @@ fn text(body: &Body) -> Option<String> {
         | Body::Stroke(_)
         | Body::Turn(_)
         | Body::Canvas
+        | Body::Epub(_)
         | Body::Pdf(_)
         | Body::Page
         | Body::Opaque(_)

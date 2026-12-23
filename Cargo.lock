@@ -828,6 +828,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "hypher"
+version = "0.1.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "45f2b4f6b5da34d400d4c112eadcc14512cc5d04307a8eee182586d9bebd7ce6"
+
+[[package]]
 name = "icu_collections"
 version = "2.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1747,11 +1753,13 @@ dependencies = [
  "derive_more",
  "harfrust",
  "hayro",
+ "hypher",
  "libc",
  "memmap2",
  "rustls",
  "skrifa 0.50.0",
  "stepanova-core",
+ "stepanova-epub",
  "stepanova-server",
  "strsim",
  "svgtypes",
@@ -1761,6 +1769,16 @@ dependencies = [
  "tokio",
  "tz-rs",
  "ureq",
+ "zune-jpeg",
+]
+
+[[package]]
+name = "stepanova-epub"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "roxmltree",
+ "thiserror",
 ]
 
 [[package]]
@@ -1782,6 +1800,7 @@ dependencies = [
  "rustls",
  "serde_json",
  "stepanova-core",
+ "stepanova-epub",
  "tempfile",
  "thiserror",
  "tiny-skia",

@@ -109,6 +109,7 @@ const GROUPS: [(&str, &[Item]); 5] = [
             Item::Paging(Paging::Previous),
             Item::Paging(Paging::Next),
             Item::Paging(Paging::Last),
+            Item::Type,
         ],
     ),
     ("Documents", &[Item::Back, Item::Recent]),
@@ -622,6 +623,7 @@ fn shared(root: Root) -> &'static str {
     match root {
         Root::Session => "All AIS",
         Root::Canvas => "All notes",
+        Root::Epub => "All EPUBs",
         Root::Pdf => "All PDFs",
     }
 }

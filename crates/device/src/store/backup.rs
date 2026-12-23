@@ -35,6 +35,7 @@ use std::io::ErrorKind;
 use std::iter;
 use std::path::PathBuf;
 
+use crate::import::Facts;
 use crate::os::clock::stamp;
 use crate::store::docs::Store;
 
@@ -74,15 +75,15 @@ pub(crate) struct Acked {
 
 /// What the server holds of a document, as a pull brings it: its latest
 /// checkpoint, card and versions, each if it has one, the objects the
-/// device lacked for them, by name, and, for a book the device lacked, its
-/// page count, read from its file.
+/// device lacked for them, by name, and, for a book the device lacked, what
+/// its file says of it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Pulled {
     pub(crate) objects: Vec<(Hash, Kept)>,
     pub(crate) mints: Option<Vec<Mint>>,
-    pub(crate) pages: Option<u32>,
     pub(crate) card: Option<Card>,
     pub(crate) head: Option<Hash>,
+    pub(crate) facts: Facts,
 }
 
 /// An object pulled: its bytes, held, if it is small; or, if it is a
@@ -273,7 +274,7 @@ impl Store {
     fn restore(&mut self, doc: DocID, pulled: Pulled) -> Result<Option<Meta>> {
         let Pulled {
             mints,
-            pages,
+            facts,
             card,
             head,
             ..
@@ -294,7 +295,10 @@ impl Store {
             .and_then(Root::of)
             .unwrap_or(Root::Canvas);
         let meta = Meta {
-            count: pages.or_else(|| session::count(&content)),
+            count: facts
+                .count
+                .or_else(|| session::count(&content)),
+            author: facts.author,
             links: Link::all(&content),
             synced,
             mints,

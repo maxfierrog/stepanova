@@ -17,6 +17,9 @@ use stepanova_core::codec::open;
 use stepanova_core::codec::seal;
 use stepanova_core::digest::Print;
 use stepanova_core::edit::Edit;
+use stepanova_core::epub::BOOK;
+use stepanova_core::epub::Epub;
+use stepanova_core::epub::Setting;
 use stepanova_core::geom::Place;
 use stepanova_core::geom::Point;
 use stepanova_core::geom::Rect;
@@ -313,6 +316,43 @@ fn samples() -> Vec<Sample> {
         kids: vec![rastered],
         ..Tree::leaf(GlyphID::ROOT, Body::Canvas)
     };
+    let said = Span {
+        extractor: Extractor {
+            engine: BOOK,
+            version: 1,
+        },
+        quads: Vec::new(),
+        ..highlight().span
+    };
+    let epub = Tree {
+        kids: vec![Tree::leaf(
+            GlyphID(1),
+            Body::Highlight(Highlight {
+                span: said.clone(),
+                ..highlight()
+            }),
+        )],
+        ..Tree::leaf(
+            GlyphID::ROOT,
+            Body::Epub(Epub {
+                media: Hash::of(b"epub"),
+                setting: Setting {
+                    leading: 2,
+                    margin: 0,
+                    size: 5,
+                    face: 1,
+                },
+            }),
+        )
+    };
+    let mut passage = quoted.clone();
+    if let Body::Portal(portal) = &mut passage.kids[0].body {
+        portal.origin.path = Path {
+            sel: Selector::Passage(said),
+            chain: Vec::new(),
+            ..portal.origin.path.clone()
+        };
+    }
     let foreign = Opaque {
         named: vec![Named::File(Hash::of(b"named"))],
         bytes: vec![1, 2, 3],
@@ -446,8 +486,15 @@ fn samples() -> Vec<Sample> {
         links: Vec::new(),
         mints: Vec::new(),
         home: Home::Device,
+        author: None,
         root: Root::Pdf,
         synced: None,
+    };
+    let authored = Meta {
+        author: Some("Friedrich Nietzsche".into()),
+        count: Some(114_280),
+        root: Root::Epub,
+        ..meta.clone()
     };
     let away = Meta {
         home: Home::Server,
@@ -750,6 +797,9 @@ fn samples() -> Vec<Sample> {
         sample("slid profile", &slid),
         sample("quoted tree", &quoted),
         sample("paged link meta", &placed_link),
+        sample("epub tree", &epub),
+        sample("passage tree", &passage),
+        sample("authored meta", &authored),
     ]
 }
 
@@ -761,7 +811,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// The revision these vectors were written at.
-const PINNED: u32 = 27;
+const PINNED: u32 = 28;
 
 /// Each sample's name, encoding in hex, and BLAKE3 hash, one per line.
 const VECTORS: &str = include_str!("vectors.txt");

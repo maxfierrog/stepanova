@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 stepanova-core.workspace = true
+stepanova-epub.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
 rusqlite.workspace = true
@@ -32,6 +33,7 @@ hayro = "=0.10.0"
 rustix = { version = "1", features = ["fs", "process"] }
 
 [dev-dependencies]
+stepanova-epub = { workspace = true, features = ["pack"] }
 tempfile = "3"
 
 [lints]

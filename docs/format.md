@@ -145,6 +145,7 @@ Defined tags:
 | `Meta`    | 14  | `SYNCED` | `Card`, then `uint32`              |
 | `Meta`    | 16  | `ROOT`   | `uint`: the root body's tag        |
 | `Meta`    | 18  | `HOME`   | `uint`: where its content is       |
+| `Meta`    | 20  | `AUTHOR` | `str`                              |
 | `Profile` | 2   | `THUMBS` | one raw byte                       |
 | `Profile` | 4   | `OPEN`   | one raw byte                       |
 | `Profile` | 6   | `TIER`   | one raw byte                       |
@@ -197,7 +198,7 @@ as they are, unsealed.
 
 ## Revision
 
-`codec::REVISION` is 27. It is bumped by every change to any encoder, and
+`codec::REVISION` is 28. It is bumped by every change to any encoder, and
 by every new reference to stored objects that an older build would not
 keep. The store's `FORMAT` line carries it.
 
@@ -240,12 +241,15 @@ keep. The store's `FORMAT` line carries it.
 |          | a link is on (`Link` `OWNER`); how many turns a session has |
 |          | (`Meta` `COUNT`); documents whose content is on the server  |
 |          | alone (`Meta` `HOME`); lists numbered from other than 1     |
+|          | (`Block` 2)                                                 |
 | 27       | how large the text of answers is, and which panel items the |
 |          | person's arrangements were made with (`Profile` `ANSWERS`,  |
 |          | `KNOWS`)                                                    |
-|          | (`Block` 2)                                                 |
+| 28       | EPUBs (`Body` 11, kind 12) and passages of their text       |
+|          | (`Selector` 2, kind 3); who wrote a document (`Meta`        |
+|          | `AUTHOR`)                                                   |
 
-The device store opens revisions 1 to 26 unchanged (`READS` in
+The device store opens revisions 1 to 27 unchanged (`READS` in
 `crates/device/src/store/docs.rs`).
 
 ## Geometry
@@ -353,6 +357,18 @@ wherever it is (see Structure), draws it as nothing, keeps what it names
 through sweeps, and lets no edit put it anywhere, change it, remove it,
 or put anything in it. A `Named` is 0 then a checkpoint's `hash`, or 1
 then a file's `hash`; any other value is `Range`.
+
+| Kind | Body   | Names          | Fields, in its `bytes`                    |
+| ---- | ------ | -------------- | ----------------------------------------- |
+| 12   | `Epub` | the EPUB file  | size, margin, leading, face, each a       |
+|      |        |                | `uint8`, then an `ext` with no defined    |
+|      |        |                | tags, dropped                             |
+
+`Epub`: a book whose text is set for the screen it is read on, so it has no
+pages of its own. Size, margin, leading and face are how it is set, each a
+step from 0 on a scale of the reader's own (`device::reader::setting`); a
+step past the end of a scale is its last. A frame of kind 12 that does not
+name exactly one file is `Range`.
 
 `Pdf`: media is the PDF file's object name. Arrange is 0 for `Column`, 1
 for `Row`, 2 for `Spreads`; any other value is `Range`.
@@ -482,10 +498,17 @@ from the origin at pressure 0. Full pressure is 65535. Decoding refuses:
 | before  | `str`                    | text just before              |
 | exact   | `str`                    | the text                      |
 | after   | `str`                    | text just after               |
-| engine  | `uint8`                  | 1 hayro (PDFs), 2 reply text  |
+| engine  | `uint8`                  | 1 hayro (PDFs), 2 reply text, |
+|         |                          | 3 an EPUB's text              |
 | version | `uint32`                 | the extractor's version       |
 
 `from <= to`, else `Range`. A span has no map.
+
+A span of an EPUB's text counts its characters from the first of the book,
+as `stepanova-epub` numbers them at the span's version (`text::READER`):
+each paragraph's, white space run together, then one for its end, an image
+or a rule across being a paragraph of none. It has no quads. A reader that
+numbers them otherwise finds the span again by its words.
 
 ### Portal
 
@@ -535,6 +558,11 @@ Any other tag is `Range`. `Unknown` is the frame every kind of selector
 added after the freeze is written in, kept as it came; a build that does
 not know its kind takes it to mean the whole glyph.
 
+| Kind | Selector  | Fields, in its `bytes`                               |
+| ---- | --------- | ---------------------------------------------------- |
+| 3    | `Passage` | `Span`, without quads (else `Range`): what a link to |
+|      |           | text of an EPUB that is not highlighted leads to     |
+
 ### Structure
 
 Decoding does not check how glyphs nest. Loading a tree (`Doc::from`) and
@@ -550,6 +578,7 @@ anything in it, is held anywhere and taken nowhere.
 | `Page`    | `Stroke`, `Portal`, `Highlight`            |
 | `Snap`    | `Stroke`, `Portal`, `Raster`, `Highlight`  |
 | `Pdf`     | `Page`                                     |
+| `Epub`    | `Highlight`, without quads, of its text    |
 | `Portal`  | `Snap` as kid 0 only, `Stroke` after it    |
 | `Session` | `Turn`                                     |
 | `Turn`    | see below                                  |
@@ -575,6 +604,8 @@ other writing.
 
 - The root has id 0 and the identity place.
 - Every portal has a `Snap` as kid 0.
+- The root never changes, but for how an EPUB's is set: a `Set` of it may
+  only change its size, margin, leading and face.
 - A `Page` has a page id, the identity place, and at least one kid. The
   root's pages are in ascending id order. A page without kids has no node.
 - Every glyph other than the root and the pages has a counted id. Ids are
@@ -689,21 +720,24 @@ Other tags are dropped.
 | --- | -------- | ----------------------------- | -------------------------- |
 | 2   | `HIDDEN` | hidden                        | empty                      |
 | 4   | `LOCKED` | locked                        | empty                      |
-| 6   | `COUNT`  | a PDF, or a session           | pages, or turns, `uint32`  |
+| 6   | `COUNT`  | a PDF, a session or an EPUB   | pages, turns or words,     |
+|     |          |                               | `uint32`                   |
 | 8   | `LAST`   | left at a screen              | `Last`                     |
 | 10  | `MINTS`  | it has versions               | `[Mint]`, oldest first     |
 | 12  | `LINKS`  | it holds links                | `[Link]`                   |
 | 14  | `SYNCED` | the server acknowledged it    | `Card`, version count      |
 | 16  | `ROOT`   | its kind is not the inferred  | root body tag, `uint`      |
 | 18  | `HOME`   | its content is not here       | `uint`, as below           |
+| 20  | `AUTHOR` | its file says who wrote it    | `str`                      |
 
 The `SYNCED` version count is a `uint32`: how many of the versions, oldest
 first, the server holds.
 
-`ROOT` holds the tag of the document's root body: 0 for a note (`Canvas`),
-2 for a PDF, 8 for a session. It is written only when the kind is not
-the one inferred without it: a PDF if `COUNT` is present, or else a note.
-A value that does not read counts as absent and is kept as it was.
+`ROOT` holds the tag of the document's root body, or its kind if it is
+framed: 0 for a note (`Canvas`), 2 for a PDF, 8 for a session, 12 for an
+EPUB. It is written only when the kind is not the one inferred without it: a
+PDF if `COUNT` is present, or else a note. A value that does not read counts
+as absent and is kept as it was.
 
 `HOME` says that the document's content is on the server alone, all of it
 acknowledged: 2, or 1 if it is to be fetched once the server is in reach.
@@ -719,8 +753,8 @@ Reading:
   and `SYNCED` ignore bytes after their value.
 - A `COUNT` or `LAST` value that does not read counts as absent, and the
   tag is dropped on rewrite.
-- A `MINTS`, `LINKS`, `SYNCED` or `HOME` value that does not read counts as
-  absent, and the tag is kept on rewrite as an unknown tag.
+- A `MINTS`, `LINKS`, `SYNCED`, `HOME` or `AUTHOR` value that does not read
+  counts as absent, and the tag is kept on rewrite as an unknown tag.
 - A `MINTS` list of no versions does not read.
 - While a `MINTS` tag is kept unread, the device adds no version to the
   entry, pushes none of its versions, and its store sweep removes nothing.
@@ -734,7 +768,9 @@ Reading:
 | zoom   | `uint32` | percent                                     |
 | page   | `uint`   | 0: none; n + 1: in the space of page n      |
 
-Page n must fit a `uint32`, else `Range`.
+Page n must fit a `uint32`, else `Range`. For an EPUB, whose pages are only
+how it is set, n is instead the character the person was at, on the page the
+screen was at, and the origin is in the space of that page.
 
 ### Card
 
@@ -805,25 +841,25 @@ value reads as the right. Panels keep to the other side.
 
 `PRESETS` holds the arrangements of panels the person made and named: a
 `uint` count, then for each its id (`uint`, at most 65535), its name
-(`str`), and its panels. `LAYOUTS` holds how the person arranged the
-panels of all documents of a kind: a `uint` count, then for each its
-root body tag (`uint`: 0 note, 2 PDF, 8 session) and its panels. Panels
-are a `uint` count, then for each a `uint` of where it is and a `uint`
-count of items. The low two bits of where it is are its edge: 0 left, 1
-right, 2 top, as the design docks it for a right hand. The bits above
-them are 0 for a panel where the design puts it, or one more than how far
-along the edge it is, from the top or the left, in thousandths of the
-room it has to move (at most 65535). Each item is a `uint`: 1 pen, 2 highlighter, 3 eraser, 4 paste, 5 lasso, 6
-rectangle, 7 cutoff, 8 undo, 9 redo, 10 versions, 11 send, 12 outline, 13
-page, 14 separator, 15 first page, 16 previous, 17 next, 18 last, 19
-previous document, 20 recent documents. Codes
-and edges a device does not know are left out. `USES` holds the preset each document wears: a `uint`
-count, then for each its raw 16-byte identity and its preset's id. All
-three are written only when not empty. A document missing from `USES`, or
-naming no preset, wears its kind's layout, and one whose kind has none
-wears what the device has at first, which is never stored. A tag of
-these that does not read whole counts as absent but is kept as it is,
-until the person makes another. Unknown tags are kept.
+(`str`), and its panels. `LAYOUTS` holds how the person arranged the panels
+of all documents of a kind: a `uint` count, then for each its root's number,
+as in the `Meta` tag `ROOT` (`uint`), and its panels. Panels are a `uint`
+count, then for each a `uint` of where it is and a `uint` count of items.
+The low two bits of where it is are its edge: 0 left, 1 right, 2 top, as the
+design docks it for a right hand. The bits above them are 0 for a panel
+where the design puts it, or one more than how far along the edge it is,
+from the top or the left, in thousandths of the room it has to move (at most
+65535). Each item is a `uint`: 1 pen, 2 highlighter, 3 eraser, 4 paste, 5
+lasso, 6 rectangle, 7 cutoff, 8 undo, 9 redo, 10 versions, 11 send, 12
+outline, 13 page, 14 separator, 15 first page, 16 previous, 17 next, 18
+last, 19 previous document, 20 recent documents, 21 typography. Codes and
+edges a device does not know are left out. `USES` holds the preset each
+document wears: a `uint` count, then for each its raw 16-byte identity and
+its preset's id. All three are written only when not empty. A document
+missing from `USES`, or naming no preset, wears its kind's layout, and one
+whose kind has none wears what the device has at first, which is never
+stored. A tag of these that does not read whole counts as absent but is kept
+as it is, until the person makes another. Unknown tags are kept.
 
 `ANSWERS` holds how large the text of answers is, 0 small or 2 large; it is
 written only for those, and a missing tag or any other value reads as
@@ -972,16 +1008,16 @@ The store writes a sealed value only after the sealed bytes open again.
 ### FORMAT
 
 One line: `stepanova-store`, the layout generation (1), the codec
-revision, `blake3`, and a newline. At revision 27:
+revision, `blake3`, and a newline. At revision 28:
 
 ```
-stepanova-store 1 27 blake3
+stepanova-store 1 28 blake3
 ```
 
 | `FORMAT` when the store opens            | Result                       |
 | ---------------------------------------- | ---------------------------- |
 | the line for `REVISION`                  | opens                        |
-| the line for a revision in `READS`, 1-26 | rewritten for 26, then opens |
+| the line for a revision in `READS`, 1-27 | rewritten for 28, then opens |
 | missing                                  | written, then opens          |
 | anything else, or unreadable             | the store is refused         |
 
@@ -1045,16 +1081,16 @@ It keeps:
   outside any document since the buffer was last replaced or the store
   opened.
 
-From what it keeps it follows: a head keeps its tree; a tree keeps what
-its glyphs name: a `Pdf`'s media, a `Raster`'s PNG, a reply's figures, a
-linked portal's origin head, and a pending question's version, followed
-in turn. It does not follow a linked portal whose origin is a document with
-a `HOME`: the server holds that version. A push sends what the latest
-checkpoint names the same way, so a pending question's version reaches the
-server with any later checkpoint. A missing object keeps nothing. The sweep
-removes nothing if a `refs`, `meta`, head or tree it reads does not open, or
-if a `meta` holds an unread `MINTS` tag. It does not read journals set aside
-or `.old` files.
+From what it keeps it follows: a head keeps its tree; a tree keeps what its
+glyphs name: a `Pdf`'s or an `Epub`'s media, a `Raster`'s PNG, a reply's
+figures, a linked portal's origin head, and a pending question's version,
+followed in turn. It does not follow a linked portal whose origin is a
+document with a `HOME`: the server holds that version. A push sends what the
+latest checkpoint names the same way, so a pending question's version
+reaches the server with any later checkpoint. A missing object keeps
+nothing. The sweep removes nothing if a `refs`, `meta`, head or tree it
+reads does not open, or if a `meta` holds an unread `MINTS` tag. It does not
+read journals set aside or `.old` files.
 
 ## Server store
 

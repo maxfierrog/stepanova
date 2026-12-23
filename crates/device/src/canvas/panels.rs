@@ -97,7 +97,7 @@ const AGENT: [Item; 2] = [Item::Tool(Tool::Cutoff), Item::Prompt];
 /// which they knew.
 const UNSAID: u16 = 18;
 /// The code of the newest item there is.
-pub(crate) const NEWEST: u16 = 20;
+pub(crate) const NEWEST: u16 = 21;
 /// What stands between an instrument and its parameters.
 const RULE: Slot<'static> = Slot::Item(Item::Rule);
 const THIN: f32 = 12.0;
@@ -162,6 +162,8 @@ pub(crate) enum Id {
     Page,
     /// The previous document item.
     Back,
+    /// The typography item.
+    Type,
     /// While the panels are edited, the item at this place of the panel on
     /// this edge.
     Item(Edge, usize),
@@ -229,6 +231,8 @@ pub(crate) enum Item {
     Page,
     /// The way back to the document read before this one.
     Back,
+    /// The typography item: how an EPUB is set.
+    Type,
     /// A separator between groups of items.
     Rule,
 }
@@ -278,10 +282,10 @@ enum Slot<'a> {
     Grip,
 }
 
-/// What the panels show of the note on view: its page, or turn, and their
-/// count, if it has them, its agent if a session, the buffer, the documents
-/// opened before it, whether there is one to go back to, and whether it is
-/// past.
+/// What the panels show of the note on view: its kind, its page, or turn, and
+/// their count, if it has them, its agent if a session, the buffer, the
+/// documents opened before it, whether there is one to go back to, and
+/// whether it is past.
 #[derive(Clone, Copy)]
 pub(crate) struct State<'a> {
     pub(crate) pages: Option<(usize, usize)>,
@@ -290,6 +294,7 @@ pub(crate) struct State<'a> {
     pub(crate) recent: &'a [Visit],
     pub(crate) buffer: &'a Buffer,
     pub(crate) past: bool,
+    pub(crate) root: Root,
     pub(crate) back: bool,
 }
 
@@ -323,12 +328,14 @@ struct Laid<'a> {
 
 /* API STRUCTURES */
 
-/// The instruments, their settings, and what the panels show.
+/// The instruments, their settings, and what the panels show; and, while an
+/// EPUB is read, on which there is no writing, the one that was in hand.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Kit {
     pub(crate) panels: Panels,
     pub(crate) marker: Marker,
     pub(crate) rubber: Rubber,
+    pub(crate) rested: Option<Tool>,
     pub(crate) before: Tool,
     pub(crate) held: Tool,
     pub(crate) cut: Params,
@@ -422,6 +429,26 @@ impl Kit {
         }
     }
 
+    /// Puts the highlighter in hand for an instrument that is of no use on
+    /// a document of kind `root`, and that one back on the next it is of use
+    /// on, unless another was taken since.
+    pub(crate) fn rest(&mut self, root: Root) {
+        let useful = |tool: Tool| Item::Tool(tool).suits(root);
+        match self.rested {
+            None if !useful(self.held) => {
+                self.rested = Some(self.held);
+                self.held = Tool::Highlighter;
+            },
+            Some(tool) if useful(tool) => {
+                self.rested = None;
+                if self.held == Tool::Highlighter {
+                    self.held = tool;
+                }
+            },
+            _ => {},
+        }
+    }
+
     /// What the pen does with the held instrument.
     pub(crate) fn nib(&self) -> Nib {
         match self.held {
@@ -494,6 +521,7 @@ impl Kit {
                 None
             },
             Id::Panel(_) | Id::Undo | Id::Redo | Id::Version => None,
+            Id::Type => None,
             Id::Item(..) | Id::Place(..) => None,
             Id::Back | Id::Recent | Id::Visit(_) => None,
             Id::Prompt => None,
@@ -556,7 +584,9 @@ pub(crate) fn frame(
 /// otherwise: a note's markup and edit panels, and a book's reading panel
 /// or a session's agent panel beside them.
 pub(crate) fn arranged(root: Root) -> Vec<Panel> {
-    let markup = Panel::new(TOOLS.map(Item::Tool).to_vec(), Edge::Left);
+    let tools = TOOLS.map(Item::Tool).into_iter();
+    let markup = tools.filter(|item| item.suits(root));
+    let markup = Panel::new(markup.collect(), Edge::Left);
     let edit = vec![
         Item::Back,
         Item::Rule,
@@ -572,17 +602,18 @@ pub(crate) fn arranged(root: Root) -> Vec<Panel> {
 /// `panels`, arranged for documents of any kind, with what those of kind
 /// `root` need of their own added on the right, each group of it they have
 /// none of: a session is never without its cutoff and prompt, nor its
-/// paging, nor a book its paging and outline.
+/// paging, nor a book its paging and outline, nor an EPUB its typography.
 pub(crate) fn completed(panels: Vec<Panel>, root: Root) -> Vec<Panel> {
     let turns = PAGING.to_vec();
     let own = match root {
-        Root::Pdf => {
+        Root::Epub | Root::Pdf => {
             vec![[&PAGING[..], &[Item::Rule, Item::Contents]].concat()]
         },
         Root::Session => vec![AGENT.to_vec(), turns],
         Root::Canvas => Vec::new(),
     };
-    own.into_iter()
+    let mut panels = own
+        .into_iter()
         .fold(panels, |mut panels, group| {
             let has = |panel: &Panel| {
                 panel
@@ -594,7 +625,11 @@ pub(crate) fn completed(panels: Vec<Panel>, root: Root) -> Vec<Panel> {
                 join(&mut panels, Panel::new(group, Edge::Right));
             }
             panels
-        })
+        });
+    if root == Root::Epub {
+        typeset(&mut panels);
+    }
+    panels
 }
 
 /// `panels`, which the person arranged for documents of kind `root` when
@@ -635,6 +670,30 @@ pub(crate) fn caught(panels: Vec<Panel>, root: Root, knew: u16) -> Vec<Panel> {
         }
     });
     panels
+}
+
+/// Adds the typography item to `panels`, unless they have it: after the
+/// outline, or else at the end of the first with room for it.
+fn typeset(panels: &mut [Panel]) {
+    let has = panels
+        .iter()
+        .any(|panel| panel.items.contains(&Item::Type));
+    let place = |panel: &Panel| {
+        let after = panel
+            .items
+            .iter()
+            .position(|item| *item == Item::Contents);
+        after.map(|n| n + 1)
+    };
+    let roomy = |panel: &&mut Panel| panel.items.len() < LONGEST;
+    let panel = panels
+        .iter_mut()
+        .filter(roomy)
+        .min_by_key(|panel| place(panel).is_none());
+    if let (false, Some(panel)) = (has, panel) {
+        let at = place(panel).unwrap_or(panel.items.len());
+        panel.items.insert(at, Item::Type);
+    }
 }
 
 /// The edge a panel on `from` goes to when it is let go of at `to` on a
@@ -876,9 +935,10 @@ fn listed<'a>(panel: &Panel, state: &State<'_>) -> Vec<Slot<'a>> {
 
 /// The parameters of the instrument in hand, if `panel` holds it and they
 /// are open: the pen's widths and colours, the highlighter's widths, modes
-/// and colours, the eraser's widths and modes, the buffer to paste from,
-/// or, while the cutoff's are open, the tiers and efforts to ask with;
-/// after a rule. The recent documents, if they are open, come instead.
+/// (but on an EPUB, where it always keeps to text) and colours, the eraser's
+/// widths and modes, the buffer to paste from, or, while the cutoff's are
+/// open, the tiers and efforts to ask with; after a rule. The recent
+/// documents, if they are open, come instead.
 fn extension<'a>(panel: &Panel, kit: &Kit, state: &State<'a>) -> Vec<Slot<'a>> {
     if kit.panels.recent && panel.items.contains(&Item::Recent) {
         let visits = state.recent.iter().enumerate();
@@ -898,6 +958,10 @@ fn extension<'a>(panel: &Panel, kit: &Kit, state: &State<'a>) -> Vec<Slot<'a>> {
         .buffer
         .chosen()
         .map(|(n, _)| n);
+    let modes = match state.root {
+        Root::Epub => &[][..],
+        _ => &[Slot::Free(false), Slot::Free(true), RULE],
+    };
     let options: Vec<Slot> = match held {
         Some(Tool::Pen) if kit.panels.params => WIDTHS
             .map(Slot::Width)
@@ -909,8 +973,7 @@ fn extension<'a>(panel: &Panel, kit: &Kit, state: &State<'a>) -> Vec<Slot<'a>> {
             .map(Slot::Width)
             .into_iter()
             .chain([RULE])
-            .chain(MODES.map(Slot::Free))
-            .chain([RULE])
+            .chain(modes.iter().copied())
             .chain(TINTS.map(Slot::Tint))
             .collect(),
         Some(Tool::Eraser) if kit.panels.params => WIDTHS
@@ -1126,7 +1189,7 @@ impl Panel {
 
 impl Item {
     /// Every item.
-    const ALL: [Item; 20] = [
+    const ALL: [Item; 21] = [
         Item::Tool(Tool::Pen),
         Item::Tool(Tool::Highlighter),
         Item::Tool(Tool::Eraser),
@@ -1147,6 +1210,7 @@ impl Item {
         Item::Paging(Paging::Last),
         Item::Back,
         Item::Recent,
+        Item::Type,
     ];
 
     /// The item's code in a kept preset, which never changes, and is never
@@ -1171,6 +1235,7 @@ impl Item {
             Item::Undo => 8,
             Item::Redo => 9,
             Item::Page => 13,
+            Item::Type => 21,
             Item::Rule => 14,
             Item::Back => 19,
         }
@@ -1197,6 +1262,7 @@ impl Item {
             Item::Paging(Paging::Next) => "Next",
             Item::Paging(Paging::Last) => "Last",
             Item::Tool(Tool::Pen) => "Pen",
+            Item::Type => "Typography",
             Item::Contents => "Outline",
             Item::Recent => "Recent documents",
             Item::Back => "Previous document",
@@ -1222,21 +1288,29 @@ impl Item {
             Item::Back => Some(Icon::Back),
             Item::Undo => Some(Icon::Undo),
             Item::Redo => Some(Icon::Redo),
+            Item::Type => Some(Icon::Type),
             Item::Page | Item::Rule => None,
         }
     }
 
-    /// Whether the note on view can use the item: paging needs pages or
-    /// turns, the outline a book's pages, and the cutoff and the prompt a
-    /// session.
-    fn fits(self, state: &State<'_>) -> bool {
-        let (paged, asks) = (state.pages.is_some(), state.agent.is_some());
+    /// Whether a document of kind `root` can use the item: paging needs
+    /// pages or turns, the outline a book's pages, how it is set an EPUB's,
+    /// the cutoff and the prompt a session, and the pen and what is pasted go
+    /// on anything but an EPUB.
+    fn suits(self, root: Root) -> bool {
         match self {
-            Item::Tool(Tool::Cutoff) | Item::Prompt => asks,
-            Item::Paging(_) | Item::Page => paged,
-            Item::Contents => paged && !asks,
+            Item::Tool(Tool::Cutoff) | Item::Prompt => root == Root::Session,
+            Item::Tool(Tool::Paste | Tool::Pen) => root != Root::Epub,
+            Item::Contents => matches!(root, Root::Epub | Root::Pdf),
+            Item::Paging(_) | Item::Page => root != Root::Canvas,
+            Item::Type => root == Root::Epub,
             _ => true,
         }
+    }
+
+    /// Whether the note on view can use the item.
+    fn fits(self, state: &State<'_>) -> bool {
+        self.suits(state.root)
     }
 
     /// What a tap on the item is, on a panel on `edge`.
@@ -1253,6 +1327,7 @@ impl Item {
             Item::Redo => Id::Redo,
             Item::Page => Id::Page,
             Item::Back => Id::Back,
+            Item::Type => Id::Type,
         }
     }
 
@@ -1526,6 +1601,7 @@ mod test {
             back: false,
             buffer,
             agent,
+            root,
         };
         let mut scene = Scene::new();
         view(
@@ -1719,6 +1795,7 @@ mod test {
     }
 
     const SIZE: (i32, i32) = (1620, 2160);
+    const PEN: Item = Item::Tool(Tool::Pen);
 
     /// `panels` once the one on `from` is dragged from `start` to `to`.
     fn dragged(
@@ -1739,6 +1816,7 @@ mod test {
             back: true,
             editing: None,
             agent: None,
+            root: Root::Pdf,
             past: false,
             buffer,
         }
@@ -2014,6 +2092,59 @@ mod test {
     }
 
     #[test]
+    fn an_epub_has_its_typography_and_nothing_to_write_with() {
+        let own = arranged(Root::Epub);
+        let holds = |panels: &[Panel], item: Item| {
+            panels
+                .iter()
+                .any(|panel| panel.items.contains(&item))
+        };
+        assert!(holds(&own, Item::Type) && !holds(&own, PEN));
+        let book = arranged(Root::Pdf);
+        assert!(!holds(&book, Item::Type), "a PDF is set already");
+        assert_eq!(completed(own.clone(), Root::Epub), own);
+        let worn = completed(book, Root::Epub);
+        let reading = worn
+            .iter()
+            .find(|panel| panel.edge == Edge::Right)
+            .unwrap();
+        assert_eq!(
+            reading.items.last(),
+            Some(&Item::Type),
+            "after the outline"
+        );
+        let buffer = Buffer::default();
+        let scene = drawn(&Kit::default(), Root::Epub, None, &buffer);
+        assert!(
+            scene
+                .find(Id::Tool(Tool::Highlighter))
+                .is_some()
+        );
+        assert!(
+            scene
+                .find(Id::Tool(Tool::Pen))
+                .is_none()
+        );
+        assert!(scene.find(Id::Type).is_some());
+    }
+
+    #[test]
+    fn the_highlighter_stands_in_for_the_pen_while_an_epub_is_read() {
+        let mut kit = Kit::default();
+        kit.rest(Root::Epub);
+        assert_eq!(kit.held, Tool::Highlighter);
+        kit.rest(Root::Epub);
+        kit.rest(Root::Canvas);
+        assert_eq!(kit.held, Tool::Pen, "back in hand");
+        kit.rest(Root::Epub);
+        kit.tap(Id::Tool(Tool::Lasso));
+        kit.rest(Root::Pdf);
+        assert_eq!(kit.held, Tool::Lasso, "taken since");
+        kit.rest(Root::Epub);
+        assert_eq!(kit.held, Tool::Lasso, "of use there too");
+    }
+
+    #[test]
     fn every_item_of_a_panel_being_edited_can_be_taken() {
         let kit = Kit::default();
         let buffer = Buffer::default();
@@ -2028,6 +2159,7 @@ mod test {
             agent: None,
             back: false,
             past: true,
+            root: Root::Pdf,
         };
         let book = arranged(Root::Pdf);
         let mut scene = Scene::new();
@@ -2075,6 +2207,7 @@ mod test {
                             agent: None,
                             back: false,
                             past: false,
+                            root: Root::Canvas,
                             editing,
                         };
                         let frame = frame(size, (&kit, &panel), &state, edge);

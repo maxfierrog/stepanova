@@ -225,9 +225,15 @@ fn place(size: (i32, i32), thumb: Area, lines: usize) -> Area {
 }
 
 /// What the card says of a document: its kind and size, then its dates.
-pub(crate) fn facts(meta: &Meta) -> [String; 2] {
+pub(crate) fn facts(meta: &Meta) -> Vec<String> {
     let kind = format!("{} · {}", kind(meta), home(meta));
-    [kind, dates(meta)]
+    let by = meta
+        .author
+        .as_ref()
+        .map(|author| format!("By {author}"));
+    by.into_iter()
+        .chain([kind, dates(meta)])
+        .collect()
 }
 
 /// Where a document's content is.
@@ -268,7 +274,7 @@ pub(crate) fn summary(meta: &Meta) -> String {
 pub(crate) fn made(meta: &Meta) -> &'static str {
     match meta.root {
         Root::Session | Root::Canvas => "Created",
-        Root::Pdf => "Added",
+        Root::Epub | Root::Pdf => "Added",
     }
 }
 
@@ -277,19 +283,37 @@ pub(crate) fn idle(meta: &Meta) -> String {
     format!("{} · Opened {}", kind(meta), day(meta.opened))
 }
 
-/// A document's kind, and how many pages or turns it has.
+/// A document's kind, and how many pages, turns or words it has.
 fn kind(meta: &Meta) -> String {
     let name = meta.root.name();
     let part = match meta.root {
         Root::Session => "turn",
         Root::Canvas => return name.to_owned(),
+        Root::Epub => "word",
         Root::Pdf => "page",
     };
     match meta.count {
         Some(1) => format!("{name} · 1 {part}"),
-        Some(n) => format!("{name} · {n} {part}s"),
+        Some(n) => format!("{name} · {} {part}s", grouped(n)),
         None => name.to_owned(),
     }
+}
+
+/// `n` with its thousands apart, as "114,280".
+fn grouped(n: u32) -> String {
+    let digits = n.to_string();
+    digits
+        .chars()
+        .enumerate()
+        .flat_map(|(at, digit)| {
+            let left = digits.len() - at;
+            let comma = at > 0 && left.is_multiple_of(3);
+            comma
+                .then_some(',')
+                .into_iter()
+                .chain([digit])
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -320,6 +344,15 @@ mod test {
     }
 
     #[test]
+    fn a_book_names_its_author_first() {
+        let mut meta = Meta::new("It".into(), Stamp(0));
+        assert_eq!(facts(&meta).len(), 2);
+        meta.author = Some("Friedrich Nietzsche".into());
+        assert_eq!(facts(&meta)[0], "By Friedrich Nietzsche");
+        assert_eq!(facts(&meta).len(), 3);
+    }
+
+    #[test]
     fn a_session_counts_its_turns_as_a_pdf_its_pages() {
         let of = |root, count| {
             kind(&Meta {
@@ -333,6 +366,11 @@ mod test {
         assert_eq!(of(Root::Session, Some(1)), "AIS · 1 turn");
         assert_eq!(of(Root::Session, None), "AIS");
         assert_eq!(of(Root::Canvas, None), "Note");
+        assert_eq!(
+            of(Root::Epub, Some(114_280)),
+            "EPUB · 114,280 words"
+        );
+        assert_eq!(of(Root::Epub, Some(999)), "EPUB · 999 words");
     }
 
     #[test]

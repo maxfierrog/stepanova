@@ -3,6 +3,7 @@
 //! A document's thumbnail. A note's is its first screen, drawn small with
 //! smooth strokes on a transparent ground, so the thumbnail's own page
 //! shows under it; a PDF's is its first page, with what is written on it;
+//! an EPUB's its cover, or its title set in the middle if it has none;
 //! an AI session's is its first screen as painted, ground and all, shrunk.
 
 use stepanova_core::capture;
@@ -38,18 +39,28 @@ use crate::canvas::note::Note;
 use crate::canvas::session::Turns;
 use crate::ports::Ports;
 use crate::reader::pdf::Book;
+use crate::reader::tome::Tome;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
 use crate::ui::ink::Shape;
 use crate::ui::paint::Class;
 use crate::ui::paint::Strip;
 use crate::ui::scene::Picture;
+use crate::ui::text::Face;
+use crate::ui::text::Line;
 use crate::ui::viewport::Viewport;
 use crate::ui::widget::PREVIEW;
 
 /* CONSTANTS */
 
 const SPAN: i32 = 1380;
+/// The sizes of the title and the author on a cover made for a book, in
+/// pixels to the em, and how far apart their lines are, in ems.
+const TITLE: f32 = 27.0;
+const AUTHOR: f32 = 19.0;
+const LEADING: f32 = 1.25;
+/// The room beside them.
+const BESIDE: f32 = 28.0;
 /// How small a quotation may be drawn and its first words still be read.
 const LEGIBLE: f32 = 0.42;
 
@@ -157,6 +168,86 @@ pub(crate) fn cover(book: &Book, doc: &Doc, page: usize) -> Option<Picture> {
     );
     strokes(&mut pixmap, doc, page, width);
     Some(Picture::new(pixmap))
+}
+
+/// The preview of an EPUB, `tome`: its cover, all of it, as large as it
+/// can be on white, or, if it has none, its title and author. It never
+/// changes, so it is drawn once.
+pub(crate) fn jacket(tome: &Tome) -> Option<Picture> {
+    tome.jacket(bound)
+}
+
+/// Draws the preview of `tome`.
+fn bound(tome: &Tome) -> Option<Picture> {
+    let (w, h) = PREVIEW;
+    let mut pixmap = Pixmap::new(w as u32, h as u32)?;
+    pixmap.fill(Color::WHITE);
+    let Some(cover) = tome.cover() else {
+        titled(&mut pixmap, tome.named());
+        return Some(Picture::new(pixmap));
+    };
+    let (wide, tall) = (cover.width() as f32, cover.height() as f32);
+    let scale = (w as f32 / wide).min(h as f32 / tall);
+    let paint = PixmapPaint {
+        quality: FilterQuality::Bicubic,
+        ..PixmapPaint::default()
+    };
+    let at = Transform::from_row(
+        scale,
+        0.0,
+        0.0,
+        scale,
+        (w as f32 - wide * scale) / 2.0,
+        (h as f32 - tall * scale) / 2.0,
+    );
+    pixmap.draw_pixmap(0, 0, cover.as_ref(), &paint, at, None);
+    Some(Picture::new(pixmap))
+}
+
+/// Sets `title` on `pixmap`, in the middle, over `author`.
+fn titled(pixmap: &mut Pixmap, (title, author): (String, String)) {
+    let (wide, tall) = (pixmap.width() as f32, pixmap.height() as f32);
+    let lines: Vec<(String, f32)> = [(title, TITLE), (author, AUTHOR)]
+        .into_iter()
+        .flat_map(|(said, size)| {
+            wrapped(&said, size, wide - 2.0 * BESIDE)
+                .into_iter()
+                .map(move |line| (line, size))
+        })
+        .collect();
+    let black = Paint {
+        anti_alias: true,
+        ..Paint::default()
+    };
+    lines
+        .into_iter()
+        .fold(0.3 * tall, |y, (said, size)| {
+            let line = Line::set(Face::Serif, &said, size, 400.0);
+            let at = Transform::from_translate((wide - line.width) / 2.0, y);
+            if let Some(path) = line.path {
+                pixmap.fill_path(&path, &black, FillRule::Winding, at, None);
+            }
+            y + size * LEADING
+        });
+}
+
+/// `said` in lines no wider than `room`, at `size` pixels to the em, as
+/// long as its words let them be.
+fn wrapped(said: &str, size: f32, room: f32) -> Vec<String> {
+    let fits =
+        |line: &str| Line::measure(Face::Serif, line, size, 400.0) <= room;
+    said.split_whitespace()
+        .fold(Vec::new(), |mut lines, word| {
+            let longer = lines
+                .last()
+                .map(|line| format!("{line} {word}"))
+                .filter(|line| fits(line));
+            match (longer, lines.last_mut()) {
+                (Some(longer), Some(line)) => *line = longer,
+                _ => lines.push(word.to_owned()),
+            }
+            lines
+        })
 }
 
 /// The miniature of `entry`, a portal: what it holds, as a note would show
@@ -421,13 +512,18 @@ mod test {
     use crate::ui::ink::Mark;
     use crate::ui::ink::Width;
     use crate::ui::viewport::Viewport;
-    use stepanova_core::color::Color;
+    use stepanova_core::color::Color as Shade;
+
+    use crate::reader::pdf::Bytes;
+    use crate::reader::plate::test::png;
+    use stepanova_core::hash::Hash;
+    use stepanova_epub::pack;
 
     #[test]
     fn previews_show_ink_small_and_nothing_else() {
         let mut note = Note::default();
         let mut ink = Ink::new(
-            Mark::ink(Width::Medium, Color::Black),
+            Mark::ink(Width::Medium, Shade::Black),
             Viewport::default(),
         );
         ink.push(Point::new(0, 1000), 4096);
@@ -438,5 +534,40 @@ mod test {
         let at = |x: u32, y: u32| pixmap.pixel(x, y).unwrap().alpha();
         assert!(at(155, 194) > 0);
         assert_eq!(at(170, 100), 0);
+    }
+
+    #[test]
+    fn an_epub_shows_all_of_its_cover_or_else_its_title() {
+        let shown = |extra: &[(&str, &[u8])]| {
+            let bytes = pack::book(("A Book", "Ann"), &["<p>a</p>"], extra);
+            let media = Hash::of(&bytes);
+            let tome = Tome::open(Bytes::new(bytes), media).unwrap();
+            jacket(&tome).unwrap()
+        };
+        let red = png((200, 100), Color::from_rgba8(200, 0, 0, 255));
+        let wide = shown(&[("cover.png", &red)]);
+        let (w, h) = PREVIEW;
+        let at = |picture: &Picture, x: i32, y: i32| {
+            let image = picture.pixmap();
+            let pixel = image
+                .pixel(x as u32, y as u32)
+                .unwrap();
+            [pixel.red(), pixel.green()]
+        };
+        assert_eq!(
+            at(&wide, 2, h / 2),
+            [200, 0],
+            "as wide as there is"
+        );
+        assert_eq!(at(&wide, w / 2, 2), [255, 255], "white above it");
+        let titled = shown(&[]);
+        let dark = titled
+            .pixmap()
+            .pixels()
+            .iter()
+            .filter(|pixel| pixel.red() < 100)
+            .count();
+        assert!(dark > 100, "its title is written: {dark}");
+        assert_ne!(at(&titled, w / 2, h / 2), [200, 0]);
     }
 }

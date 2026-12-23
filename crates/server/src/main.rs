@@ -7,8 +7,8 @@
 //! installed and can be confined, and otherwise directly; or, for trying a
 //! device without spending API credit, answers each with the same canned
 //! Markdown. `pair`, run on the server's own computer, asks the running
-//! server for a code to pair a device with, and `import` files PDFs for the
-//! devices to pull.
+//! server for a code to pair a device with, and `import` files PDFs and
+//! EPUBs for the devices to pull.
 
 #![forbid(unsafe_code)]
 
@@ -158,7 +158,7 @@ enum Command {
         /// Where the library is kept.
         #[arg(long)]
         dir: PathBuf,
-        /// The PDFs.
+        /// The PDFs and EPUBs.
         #[arg(required = true)]
         files: Vec<PathBuf>,
     },
@@ -205,8 +205,9 @@ async fn main() -> Result<()> {
             Ok(())
         },
         Command::Import { dir, files } => files.iter().try_for_each(|file| {
-            let (doc, title) = import(&dir, file)?;
-            println!("{doc} {title}");
+            let (doc, title, author) = import(&dir, file)?;
+            let by = author.map_or(String::new(), |by| format!(", by {by}"));
+            println!("{doc} {title}{by}");
             Ok(())
         }),
         Command::Devices { dir } => {

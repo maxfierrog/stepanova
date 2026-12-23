@@ -111,7 +111,7 @@ says which when it starts:
 - **Claude Code**, if its program is installed for the server's user
   (`npm install -g @anthropic-ai/claude-code`) and the system can confine
   it. It reads the library, follows what a question links to, runs code,
-  searches and reads the web, and, once you say yes, adds PDFs to the
+  searches and reads the web, and, once you say yes, adds PDFs and EPUBs to the
   library. Only macOS can confine it so far.
 - **Claude directly**, everywhere else, as on the machine above, or with
   `--agent direct`. It answers from the session alone.

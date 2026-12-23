@@ -1,7 +1,7 @@
 //! # Paper Module
 //!
 //! What kind of document is on the desk, chosen once, from its root, when
-//! it opens: a note, an endless canvas; a book, a PDF read page by page,
+//! it opens: a note, an endless canvas; a book, read page by page,
 //! with its pages' layout; or an AI session, its turns arranged. A note is
 //! paired with its paper here alone, and each kind answers the questions
 //! whose answers differ between them, every answer one exhaustive match.
@@ -15,6 +15,7 @@ use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Highlight;
 use stepanova_core::glyph::Stroke;
 use stepanova_core::meta::Last;
+use stepanova_core::meta::Root;
 use stepanova_core::profile::Size;
 use stepanova_core::session::Turn;
 
@@ -25,11 +26,13 @@ use crate::canvas::note::Note;
 use crate::canvas::panels::Paging;
 use crate::canvas::preview;
 use crate::canvas::preview::cover;
+use crate::canvas::preview::jacket;
 use crate::canvas::preview::preview;
 use crate::canvas::reading::Reading;
 use crate::canvas::session::Heard;
 use crate::canvas::session::Turns;
 use crate::ports::Ports;
+use crate::reader::volume::Volume;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
 use crate::ui::paint::Strip;
@@ -41,7 +44,7 @@ use crate::ui::viewport::Viewport;
 /// The kind of document on the desk.
 #[derive(Default)]
 pub(crate) enum Paper {
-    /// A PDF, read page by page.
+    /// A PDF or an EPUB, read page by page.
     Book(Box<Reading>),
     /// An AI session.
     Session(Turns),
@@ -54,14 +57,18 @@ pub(crate) enum Paper {
 
 impl Paper {
     /// `doc` as the kind of paper its root says it is: a book, opened
-    /// through `ports`, if it is a PDF; a session, its turns arranged and
-    /// its answers' text of `size`; or a note. Nothing if its book cannot be
-    /// opened, or its root is not a document's.
+    /// through `ports`, if it is a PDF or an EPUB; a session, its turns
+    /// arranged and its answers' text of `size`; or a note. Nothing if its
+    /// book cannot be opened, or its root is not a document's.
     pub(crate) fn of(doc: &Doc, size: Size, ports: &Ports) -> Option<Paper> {
         match doc.body(GlyphID::ROOT)? {
             Body::Pdf(pdf) => {
                 let book = ports.book(pdf.media)?;
                 Some(Paper::Book(Box::new(Reading::new(book))))
+            },
+            Body::Epub(epub) => {
+                let tome = ports.tome(epub.media)?;
+                Some(Paper::Book(Box::new(Reading::bound(tome))))
             },
             Body::Session(_) => Some(Paper::Session(Turns::new(
                 doc,
@@ -148,12 +155,23 @@ impl Paper {
         doc: &Doc,
     ) -> Vec<(GlyphID, Highlight)> {
         match self {
-            Paper::Book(reading) => reading
-                .pages_mut()
-                .highlight(stroke)
-                .into_iter()
-                .map(|(page, mark)| (GlyphID::page(page as u32), mark))
-                .collect(),
+            Paper::Book(reading) => {
+                let root = reading.root();
+                let holder = |page: usize| match root {
+                    Root::Epub => GlyphID::ROOT,
+                    _ => GlyphID::page(page as u32),
+                };
+                let marks = reading
+                    .pages_mut()
+                    .highlight(stroke);
+                if let Some((_, mark)) = marks.first() {
+                    reading.touch(&mark.span);
+                }
+                marks
+                    .into_iter()
+                    .map(|(page, mark)| (holder(page), mark))
+                    .collect()
+            },
             Paper::Session(turns) => turns.highlight(stroke, doc),
             Paper::Note => Vec::new(),
         }
@@ -165,13 +183,15 @@ impl Paper {
     }
 
     /// Whether glyph `owner` of `doc` shows something of its own, there to
-    /// be taken whatever is written on it: a book's page, or an answer.
+    /// be taken whatever is written on it: a PDF's page, or an answer.
     pub(crate) fn shows(&self, doc: &Doc, owner: GlyphID) -> bool {
         match self {
             Paper::Session(_) => {
                 matches!(doc.turn(owner), Some(Turn::Reply { .. }))
             },
-            Paper::Book(_) => owner.number().is_some(),
+            Paper::Book(reading) => {
+                reading.root() == Root::Pdf && owner.number().is_some()
+            },
             Paper::Note => false,
         }
     }
@@ -190,9 +210,11 @@ impl Paper {
     pub(crate) fn cover(&self, note: &Note, wide: i32) -> Option<Picture> {
         let view = note.view();
         match self {
-            Paper::Book(reading) => {
-                let page = reading.current(&view);
-                cover(reading.pages().book(), note.doc(), page)
+            Paper::Book(reading) => match reading.pages().book() {
+                Volume::Epub(edition) => jacket(edition.tome()),
+                Volume::Pdf(book) => {
+                    cover(book, note.doc(), reading.current(&view))
+                },
             },
             Paper::Session(turns) => preview::session(turns, note, wide),
             Paper::Note => preview(note, view, wide),
@@ -266,6 +288,9 @@ impl Paper {
     /// The page or the turn in focus at `view`, from 1, and how many there
     /// are, unless it is a note.
     pub(crate) fn paging(&self, view: &Viewport) -> Option<(usize, usize)> {
+        if let Paper::Book(reading) = self {
+            return Some(reading.paging(view));
+        }
         let (focus, layout) = self.focus()?;
         Some((focus.current(layout, view) + 1, layout.len()))
     }
@@ -283,10 +308,12 @@ impl Paper {
     /// The screen `view` shows, to come back to: kept relative to the page
     /// or the turn in focus, or to a note's origin.
     pub(crate) fn last(&self, view: &Viewport) -> Last {
-        match self.focus() {
+        let last = match self.focus() {
             Some((focus, layout)) => focus.last(layout, view),
             None => view.last(None, geom::Point::default()),
-        }
+        };
+        self.book()
+            .map_or(last, |reading| reading.placed(last, view))
     }
 
     /// Where it opens on a `width` pixel screen: at `last`, a screen left

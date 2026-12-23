@@ -24,7 +24,7 @@ use crate::hash::Hash;
 /// older build would not keep, so stores can tell old bytes and older
 /// builds refuse what they would misread. `docs/format.md` lists what each
 /// adds.
-pub const REVISION: u32 = 27;
+pub const REVISION: u32 = 28;
 
 const CRITICAL: u16 = 1;
 
@@ -166,10 +166,14 @@ macro_rules! record {
 /// the variant's tag, then what it holds in the order given; then, if `ext`
 /// follows, a map with no defined tags. Any other tag is refused. The tags,
 /// and the order of what a variant holds, are the format: they never change.
+/// Variants added since it froze follow, as `(framed, known) { Variant }`:
+/// `framed` puts each in the variant that frames it, and `known` takes it
+/// out again.
 macro_rules! tagged {
     ($name:ident { $($tag:literal => $variant:ident
         $(($($value:ident),+))? $({ $($field:ident),+ })?),+ $(,)?
-    } $($ext:ident)?) => {
+    } $(($framed:ident, $known:ident) { $($late:ident),+ })?
+        $($ext:ident)?) => {
         impl $crate::codec::Encode for $name {
             fn encode(&self, w: &mut $crate::codec::Writer) {
                 match self {
@@ -179,6 +183,9 @@ macro_rules! tagged {
                         $($(w.put($value);)+)?
                         $($(w.put($field);)+)?
                     })+
+                    $($($name::$late(..) => {
+                        return w.put(&self.$framed());
+                    })+)?
                 }
                 $(w.$ext();)?
             }
@@ -198,6 +205,7 @@ macro_rules! tagged {
                     _ => return Err($crate::codec::Error::Range),
                 };
                 $(r.$ext()?;)?
+                $(let value = $name::$known(value)?;)?
                 Ok(value)
             }
         }

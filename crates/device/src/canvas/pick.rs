@@ -4,9 +4,9 @@
 //! under it, the smallest thing first. A tap again where the last one was
 //! picks what holds that, and so on, and after the largest, the smallest
 //! again: a stroke, the drawing it is part of, the note; something pasted,
-//! the page, the book; a highlight, the answer, the session. A tap where
-//! there is nothing but paper lets go of what is chosen, or, with nothing
-//! chosen, picks the paper.
+//! the page, the book; a highlight, the answer, the session; in an EPUB, a
+//! highlight, the paragraph, the book. A tap where there is nothing but paper
+//! lets go of what is chosen, or, with nothing chosen, picks the paper.
 
 use stepanova_core::geom::Rect;
 use stepanova_core::geom::Shape;
@@ -78,7 +78,8 @@ fn ladder(sheet: &Sheet, at: Point) -> Vec<Selection> {
     let page = note
         .layout()
         .and_then(|layout| layout.under(spot))
-        .map(|(id, _)| id);
+        .map(|(id, _)| id)
+        .filter(|_| !sheet.flows());
     let drawing = |id: GlyphID| {
         let cluster = match doc.body(id) {
             Some(Body::Stroke(_)) => note.cluster(id),
@@ -95,7 +96,7 @@ fn ladder(sheet: &Sheet, at: Point) -> Vec<Selection> {
         .map(|id| (Kind::Page, id))
         .chain(iter::once((Kind::Document, GlyphID::ROOT)))
         .map(|(kind, id)| (kind, id, taken(doc, id)));
-    small
+    let mut rungs: Vec<Selection> = small
         .chain(paper)
         .filter_map(|(kind, id, glyphs)| {
             let rect = match kind.paper() {
@@ -112,11 +113,16 @@ fn ladder(sheet: &Sheet, at: Point) -> Vec<Selection> {
             Some(Selection {
                 whole: Some(Whole { at: spot, kind, id }),
                 shape: Shape::Rect(rect),
+                passage: None,
                 glyphs,
                 owner,
             })
         })
-        .collect()
+        .collect();
+    if let Some(paragraph) = sheet.paragraph(spot) {
+        rungs.insert(rungs.len().saturating_sub(1), paragraph);
+    }
+    rungs
 }
 
 /// What glyph `id` of `doc` is, if a tap picks its like.

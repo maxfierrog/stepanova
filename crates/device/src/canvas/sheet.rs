@@ -17,6 +17,7 @@ use stepanova_core::digest::Print;
 use stepanova_core::digest::digest;
 use stepanova_core::edit::Edit;
 use stepanova_core::geom;
+use stepanova_core::geom::Rect;
 use stepanova_core::geom::Scale;
 use stepanova_core::geom::Sp;
 use stepanova_core::glyph::Body;
@@ -36,6 +37,7 @@ use stepanova_core::meta::Change;
 use stepanova_core::meta::Meta;
 use stepanova_core::meta::Root;
 use stepanova_core::path::Selector;
+use stepanova_core::path::Span;
 use stepanova_core::portal::Origin;
 use stepanova_core::portal::Stamped;
 use stepanova_core::profile::Size;
@@ -80,6 +82,7 @@ use crate::ports::Loaded;
 use crate::ports::Location;
 use crate::ports::Minting;
 use crate::ports::Outcome;
+use crate::ports::Part;
 use crate::ports::Ports;
 use crate::reader::worker::Done;
 use crate::ui::geom::Area;
@@ -113,6 +116,8 @@ pub(super) enum Card {
     Versions(Versions),
     /// The outline, from its first entry shown, once scrolled.
     Outline(Option<usize>),
+    /// How an EPUB is set.
+    Type,
 }
 
 /* API STRUCTURES */
@@ -196,6 +201,7 @@ impl Sheet {
             Some(past) => past.note.develop(ports),
             None => self.note.develop(ports),
         }
+        self.order(frame, ports);
         let view = self.note.view();
         self.paper
             .prepare(&view, frame, ports);
@@ -425,7 +431,7 @@ impl Sheet {
     }
 
     /// Moves to `view` at once, repainting the whole `size` screen.
-    fn go(
+    pub(super) fn go(
         &mut self,
         view: Viewport,
         ports: &Ports,
@@ -769,8 +775,18 @@ impl Sheet {
             .iter()
             .filter_map(move |region| {
                 let leaf = region.key.leaf;
-                let Selector::Shape(shape) = region.sel()? else {
-                    return Some((region, self.outline(leaf)?));
+                let shape = match region.sel()? {
+                    Selector::Whole | Selector::Unknown { .. } => {
+                        return Some((region, self.outline(leaf)?));
+                    },
+                    Selector::Passage(span) => {
+                        let lines = note
+                            .layout()?
+                            .first(span)
+                            .into_iter();
+                        return Some((region, lines.reduce(Rect::join)?));
+                    },
+                    Selector::Shape(shape) => shape,
                 };
                 let rect = shape
                     .bounds()
@@ -928,29 +944,33 @@ impl Sheet {
             .offset(owner)
     }
 
-    /// Scrolls the note so that `region`, in the space of the glyph it lies
-    /// in, or all of that glyph, or of what holds it if it has no place of
-    /// its own, sits in the middle of a `size` screen, or
+    /// Scrolls the note so that `part` of it, or for a glyph with no place
+    /// of its own, what holds it, sits in the middle of a `size` screen, or
     /// at its top if it is taller; sideways too, if it is not already across
     /// the screen.
     pub(super) fn bring(
         &mut self,
-        (owner, region): (GlyphID, Option<geom::Rect>),
+        part: &Part,
         ports: &Ports,
         size: (i32, i32),
     ) {
-        let region = match region {
-            Some(region) => self
-                .corner(owner)
+        if self.seek(part, ports, size) {
+            return;
+        }
+        let region = match part {
+            Part::Region(owner, region) => self
+                .corner(*owner)
                 .map(|corner| region.moved(corner)),
-            None => {
+            Part::Passage(_) => None,
+            Part::Glyph(owner) => {
                 let doc = self.shown().doc();
                 let up = |id: &GlyphID| {
                     (*id != GlyphID::ROOT)
                         .then(|| doc.up(*id))
                         .flatten()
                 };
-                iter::successors(Some(owner), up).find_map(|id| self.extent(id))
+                iter::successors(Some(*owner), up)
+                    .find_map(|id| self.extent(id))
             },
         };
         let Some(region) = region else {
@@ -1003,13 +1023,17 @@ impl Sheet {
             when: stamp(),
             doc,
         };
+        if let Some(span) = &chosen.passage {
+            let id = (GlyphID::ROOT, Some(span));
+            return self.quote(id, &source, linked, ports);
+        }
         let cited = whole.filter(|whole| match whole.kind {
             Kind::Document | Kind::Page => linked,
-            Kind::Highlight => true,
+            Kind::Highlight | Kind::Passage => true,
             Kind::Drawing | Kind::Pasted | Kind::Stroke => false,
         });
         if let Some(whole) = cited {
-            return self.quote(whole.id, &source, linked, ports);
+            return self.quote((whole.id, None), &source, linked, ports);
         }
         let ground = self.ground(chosen, ports)?;
         let content = self.shown().doc();
@@ -1056,31 +1080,35 @@ impl Sheet {
         }
     }
 
-    /// A portal citing glyph `id`, taken from `source`, linked if `linked`:
-    /// a highlight's words, or a page, a turn or the document by name, set
-    /// as an image, which is put in the store.
+    /// A portal citing glyph `id`, or the passage `span` of it, taken from
+    /// `source`, linked if `linked`: a highlight's words or the passage's,
+    /// or a page, a turn or the document by name, set as an image, which is
+    /// put in the store.
     fn quote(
         &self,
-        id: GlyphID,
+        (id, span): (GlyphID, Option<&Span>),
         source: &Source,
         linked: bool,
         ports: &Ports,
     ) -> Option<Tree> {
         let doc = self.shown().doc();
-        let words = match doc.body(id) {
-            Some(Body::Highlight(highlight)) => {
-                Some(highlight.span.quote.exact.as_str())
+        let said = match (span, doc.body(id)) {
+            (Some(span), _) => Some(span),
+            (None, Some(Body::Highlight(mark))) => Some(&mark.span),
+            (None, _) => None,
+        };
+        let page = match (span, said) {
+            (None, Some(_)) => doc.up(id)?,
+            _ => id,
+        };
+        let place = match (page.number(), said) {
+            (Some(n), _) => format!(", page {}", n + 1),
+            (None, Some(span)) if self.paper.book().is_some() => {
+                self.placed(span)
             },
-            _ => None,
+            (None, _) => turned(doc, page).unwrap_or_default(),
         };
-        let page = match words {
-            Some(_) => doc.up(id)?,
-            None => id,
-        };
-        let place = match page.number() {
-            Some(n) => format!(", page {}", n + 1),
-            None => turned(doc, page).unwrap_or_default(),
-        };
+        let words = said.map(|span| span.quote.exact.as_str());
         let (image, size) = quote::picture(words, (&source.cite, &place))?;
         let raster = Raster {
             px: (image.width(), image.height()),
@@ -1088,7 +1116,7 @@ impl Sheet {
             height: size.y,
             width: size.x,
         };
-        capture::quote(doc, id, raster, source, linked)
+        capture::quote(doc, (id, span), raster, source, linked)
     }
 
     /// What may be done to what is chosen.
@@ -1145,11 +1173,12 @@ impl Sheet {
             Kind::Document => match self.entry.meta.root {
                 Root::Session => "Whole session".into(),
                 Root::Canvas => "Whole note".into(),
-                Root::Pdf => "Whole book".into(),
+                Root::Epub | Root::Pdf => "Whole book".into(),
             },
             Kind::Pasted if linked => "Pasted link".into(),
             Kind::Pasted => "Pasted copy".into(),
             Kind::Highlight => "Highlight".into(),
+            Kind::Passage => "Paragraph".into(),
             Kind::Drawing => "Drawing".into(),
             Kind::Stroke => "Stroke".into(),
         }
@@ -1286,7 +1315,7 @@ impl Sheet {
         let view = self.note.view();
         let [drawn, exact] =
             [&wet, shape].map(|stroke| Shape::of(stroke, &view).bounds);
-        let marks = match marks && !rings(shape) {
+        let marks = match (marks || self.flows()) && !rings(shape) {
             true => self.marks(shape),
             false => Vec::new(),
         };
@@ -1324,14 +1353,18 @@ impl Sheet {
 
     /// Adds a finished stroke. One that `marks` text, across a PDF's,
     /// becomes a highlight of that text, repainted over where the wet
-    /// stroke was; elsewhere it stays a stroke.
+    /// stroke was; elsewhere it stays a stroke, but not on an EPUB, whose
+    /// pages take none.
     fn add(&mut self, stroke: Stroke, marks: bool) -> Option<Area> {
-        let marks = match marks {
+        let marks = match marks || self.flows() {
             true => self.marks(&stroke),
             false => Vec::new(),
         };
         if marks.is_empty() {
-            return self.note.add(stroke);
+            return match self.flows() {
+                false => self.note.add(stroke),
+                true => None,
+            };
         }
         let wet = Shape::of(&stroke, &self.note.view()).bounds;
         Some(self.note.mark(marks).join(wet))
@@ -1494,7 +1527,7 @@ impl Entry {
 
 impl Region {
     /// What of the note its links took.
-    fn sel(&self) -> Option<&Selector> {
+    pub(super) fn sel(&self) -> Option<&Selector> {
         let arrival = self.arrivals.first()?;
         Some(&arrival.link.path.sel)
     }
@@ -1502,19 +1535,23 @@ impl Region {
     /// Whether it is all of what is written on: a page, a turn, or the
     /// document, which `doc` is.
     pub(super) fn paper(&self, doc: &Doc) -> bool {
-        let shape = matches!(self.sel(), Some(Selector::Shape(_)));
+        let part = matches!(
+            self.sel(),
+            Some(Selector::Passage(_) | Selector::Shape(_))
+        );
         let body = doc.body(self.key.leaf);
         let some = matches!(
             body,
             Some(
                 Body::Session(_)
                     | Body::Turn(_)
+                    | Body::Epub(_)
                     | Body::Canvas
                     | Body::Pdf(_)
                     | Body::Page
             )
         );
-        !shape && (some || self.key.leaf.number().is_some())
+        !part && (some || self.key.leaf.number().is_some())
     }
 }
 
@@ -1523,7 +1560,7 @@ impl Region {
 pub(super) fn reach(arrival: &Arrival) -> Outcome {
     let link = &arrival.link;
     let to = Location {
-        region: Some((link.owner, Some(link.frame))),
+        part: Some(Part::Region(link.owner, link.frame)),
         version: None,
         doc: arrival.from,
     };

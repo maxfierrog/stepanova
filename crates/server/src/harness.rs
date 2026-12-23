@@ -226,7 +226,7 @@ impl Harness {
         [
             "reads your library, and follows its links",
             "searches and reads the web",
-            "adds PDFs to the library",
+            "adds PDFs and EPUBs to the library",
             runs,
         ]
         .map(str::to_owned)

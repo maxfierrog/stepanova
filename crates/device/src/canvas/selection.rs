@@ -19,6 +19,7 @@ use stepanova_core::geom::Scale;
 use stepanova_core::geom::Shape;
 use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Stroke;
+use stepanova_core::path::Span;
 
 use crate::canvas::panels::Tool;
 use crate::ui::geom::Area;
@@ -84,6 +85,8 @@ pub(crate) enum Kind {
     Drawing,
     /// A link or a copy.
     Pasted,
+    /// A paragraph of an EPUB.
+    Passage,
     /// One stroke.
     Stroke,
     /// A page of a book, or a turn of a session.
@@ -97,6 +100,8 @@ pub(crate) enum Kind {
 pub(crate) struct Selection {
     /// The glyphs chosen, in z-order.
     pub(crate) glyphs: Vec<GlyphID>,
+    /// What of an EPUB's text it is, if that is what was chosen.
+    pub(crate) passage: Option<Span>,
     /// What a tap picked, or nothing if a shape was drawn.
     pub(crate) whole: Option<Whole>,
     /// The shape drawn, or the outline of what was tapped, in document

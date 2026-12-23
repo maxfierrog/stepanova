@@ -80,6 +80,7 @@ use crate::overlay::lock::Upshot;
 use crate::overlay::outline;
 use crate::overlay::quick;
 use crate::overlay::quick::Facts;
+use crate::overlay::typography;
 use crate::overlay::versions;
 use crate::ports::Cmd;
 use crate::ports::Cue;
@@ -160,7 +161,7 @@ pub(crate) enum Id {
     #[from(select::Id)]
     Library(shelf::Id),
     #[from(desk::Id, panels::Id, outline::Id, versions::Id)]
-    #[from(destinations::Id, editor::Id, Act)]
+    #[from(destinations::Id, typography::Id, editor::Id, Act)]
     Canvas(desk::Id),
     #[from]
     Pane(panes::Id),
@@ -656,6 +657,12 @@ impl App {
                 let shown = if self.quick { shown.map(quiet) } else { shown };
                 shown.filter(|_| self.view == View::Note)
             },
+            Report::Set(edition) => {
+                let shown = self
+                    .desk
+                    .bind(edition, &self.ports, self.size);
+                shown.filter(|_| self.view == View::Note)
+            },
             Report::Filed(doc, meta) => {
                 self.desk.filed(doc, &meta);
                 if self.view == View::Note {
@@ -1073,7 +1080,7 @@ impl App {
                     .or_else(|| self.lost(&origin))
             },
             Outcome::Return(trace) => {
-                let damage = self.open(trace.to)?;
+                let damage = self.open(trace.to.clone())?;
                 self.desk
                     .retrace(&trace, self.size.0, &self.ports);
                 Some(damage)
@@ -1744,9 +1751,9 @@ impl App {
         };
         self.desk
             .recall(version, &self.ports, self.size);
-        if let Some(region) = to.region {
+        if let Some(part) = &to.part {
             self.desk
-                .bring(region, &self.ports, self.size);
+                .bring(part, &self.ports, self.size);
         }
         if late && let Some(meta) = self.shelf.filed(to.doc) {
             self.awaited = Some(Awaited::late(to, &meta.title));
@@ -1771,10 +1778,11 @@ impl App {
         let Some(meta) = self.shelf.filed(to.doc) else {
             return;
         };
+        let doc = to.doc;
         self.awaited = Some(Awaited::new(to, &meta.title));
         self.shelf
-            .house(&[to.doc], Home::Wanted);
-        self.ports.want(to.doc, true);
+            .house(&[doc], Home::Wanted);
+        self.ports.want(doc, true);
     }
 
     /// Stops waiting for a document, which stays on the server if it has
@@ -1843,9 +1851,9 @@ impl App {
         self.desk
             .ghost(origin, version, pages);
         let damage = self.go(View::Note);
-        if let Some(region) = Location::from(origin).region {
+        if let Some(part) = &Location::from(origin).part {
             self.desk
-                .bring(region, &self.ports, self.size);
+                .bring(part, &self.ports, self.size);
         }
         damage
     }
@@ -2121,7 +2129,6 @@ mod test {
     use crate::canvas::desk::test::commands;
 
     use std::fs;
-    use std::sync::Arc;
     use std::sync::mpsc::channel;
     use std::thread;
 
@@ -2145,6 +2152,14 @@ mod test {
 
     use std::fs::Permissions;
     use std::os::unix::fs::PermissionsExt;
+
+    use crate::canvas::panels::Paging;
+    use crate::reader::edition::test::counted;
+    use crate::reader::setting::Dial;
+    use stepanova_core::epub::Epub;
+    use stepanova_core::epub::Setting;
+    use stepanova_core::hash::DeviceID;
+    use stepanova_epub::pack;
 
     const THUMB: Point = Point { x: 200, y: 300 };
     const BLANK: Point = Point { x: 200, y: 500 };
@@ -3369,7 +3384,7 @@ mod test {
         act(&mut app, swiped(Side::Left));
         let to = Location {
             version: Some(Hash::of(b"gone")),
-            region: None,
+            part: None,
             doc,
         };
         app.follow(Outcome::Open(to, None));
@@ -3685,7 +3700,7 @@ mod test {
             .prepare(app.area(), &app.ports);
         let job: Job = queue.recv().unwrap();
         let rendered = || {
-            let book = Book::open(Arc::clone(&job.bytes), job.media).unwrap();
+            let book = job.source.open().unwrap();
             Report::Rendered(job.done(&book.press()).unwrap())
         };
         app.view = View::Picker;
@@ -3695,6 +3710,83 @@ mod test {
         );
         app.view = View::Note;
         assert!(app.report(rendered()).is_some());
+    }
+
+    #[test]
+    fn an_epub_is_read_quoted_and_come_back_to_from_a_link() {
+        let (_dir, mut app) = stored();
+        let (reports, heard) = channel();
+        let device = DeviceID::new([1; 16]);
+        app.ports = app
+            .ports
+            .reporting(reports, device);
+        let page = format!("<h1>One</h1><p>{}</p>", counted(3_000));
+        let bytes = pack::book(("A Book", "Ann"), &[&page], &[]);
+        let media = app.ports.put(bytes).unwrap();
+        let setting = Setting::default();
+        let content = Doc::new(Body::Epub(Epub { setting, media }));
+        let book = DocID::new([7; 16]);
+        let meta = Meta {
+            root: Root::Epub,
+            ..Meta::new("A Book".into(), Stamp(0))
+        };
+        app.ports
+            .fork(book, meta.clone(), content.tree(), content.next())
+            .unwrap();
+        let set = |app: &mut App| {
+            let set = heard
+                .iter()
+                .find(|report| matches!(report, Report::Set(_)))
+                .unwrap();
+            act(app, set);
+        };
+        app.follow(Outcome::Open(book.into(), Some(Box::new(meta))));
+        app.frame(Vec::new());
+        set(&mut app);
+        let pages = app.desk.paged().unwrap();
+        assert!(pages.0 == 1 && pages.1 > 5, "{pages:?}");
+        tap(&mut app, panels::Id::Paging(Paging::Next));
+        tap(&mut app, panels::Id::Paging(Paging::Next));
+        tap(&mut app, panels::Id::Type);
+        let last = typography::Id::Turn(Dial::Size, 7);
+        tap(&mut app, last);
+        set(&mut app);
+        let (at, of) = app.desk.paged().unwrap();
+        assert!(
+            at > 3 && of > 2 * pages.1,
+            "further on: {at} of {of}"
+        );
+        tap(&mut app, typography::Id::Outside);
+        tap(&mut app, panels::Id::Tool(Tool::Lasso));
+        let still = [(700, 1000), (701, 1000)];
+        act(
+            &mut app,
+            Report::Stroke(1, drawn(Width::Thin, &still)),
+        );
+        tap(&mut app, Act::Link);
+        act(&mut app, swiped(Side::Right));
+        act(&mut app, Event::Tap(BLANK).into());
+        paste(&mut app, 900);
+        let back = app
+            .scene
+            .nodes()
+            .iter()
+            .find(|node| matches!(node.id, Id::Canvas(desk::Id::Back(_))))
+            .map(|node| node.id)
+            .expect("the quotation's tab");
+        tap(&mut app, back);
+        set(&mut app);
+        assert_eq!(app.desk.doc(), Some(book));
+        assert_eq!(app.desk.paged().map(|(_, of)| of), Some(of));
+        forward(&app);
+        tap(&mut app, panels::Id::Type);
+        tap(&mut app, typography::Id::Turn(Dial::Size, 0));
+        set(&mut app);
+        let (_, fewer) = app.desk.paged().unwrap();
+        assert!(
+            fewer < pages.1,
+            "though the link's version is older"
+        );
     }
 
     #[test]

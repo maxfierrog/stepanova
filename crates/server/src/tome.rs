@@ -1,0 +1,304 @@
+//! # Tome Module
+//!
+//! A book of the library as the agent reads it, part by part: a PDF by its
+//! pages, and an EPUB, whose pages are only how a device sets it, by
+//! sections: each a chapter, or as much of a long one as is read at once,
+//! ending where a paragraph does. A panic while an EPUB is read is caught:
+//! the file reads as unreadable.
+
+use std::collections::BTreeMap;
+use std::ops::Range;
+use std::panic::catch_unwind;
+use std::sync::Arc;
+
+use stepanova_core::epub::BOOK;
+use stepanova_core::geom::Rect;
+use stepanova_core::hash::Hash;
+use stepanova_core::path::Span;
+use stepanova_epub::book::Epub;
+use stepanova_epub::text::Kind;
+use stepanova_epub::text::Para;
+use stepanova_epub::text::READER;
+use stepanova_epub::text::Text;
+use tiny_skia::Pixmap;
+
+use crate::book::Book;
+
+/* CONSTANTS */
+
+/// The most bytes of text a section holds, but for one of a single longer
+/// paragraph: fewer than are given at once.
+const LONG: usize = 30_000;
+
+/* ENUMERATIONS */
+
+/// A book, open.
+pub(crate) enum Tome {
+    /// An EPUB.
+    Epub(Prose),
+    /// A PDF.
+    Pdf(Box<Book>),
+}
+
+/* API STRUCTURES */
+
+/// The text of the EPUB stored as `media`, in sections.
+pub(crate) struct Prose {
+    sections: Vec<Section>,
+    media: Hash,
+}
+
+/* STRUCTURES */
+
+/// A part of an EPUB: its characters, its text, the heading it comes under,
+/// with whether that starts it, and its paragraphs: the characters before
+/// the end of each, and the byte of its text each starts at.
+#[derive(Default)]
+struct Section {
+    heading: Option<(String, bool)>,
+    paras: Vec<(u32, usize)>,
+    chars: Range<u32>,
+    text: String,
+}
+
+/* IMPLEMENTATIONS */
+
+impl Tome {
+    /// The PDF or the EPUB in `bytes`, stored as `media`, unless it is
+    /// neither, or cannot be read, or has nothing in it.
+    pub(crate) fn open(bytes: Vec<u8>, media: Hash) -> Option<Self> {
+        let bytes = match Prose::open(&bytes, media) {
+            Some(prose) => return Some(Tome::Epub(prose)),
+            None => bytes,
+        };
+        let book = Book::open(bytes, media)?;
+        Some(Tome::Pdf(Box::new(book)))
+    }
+
+    /// The hash its file is stored under.
+    pub(crate) fn media(&self) -> Hash {
+        match self {
+            Tome::Epub(prose) => prose.media,
+            Tome::Pdf(book) => book.media(),
+        }
+    }
+
+    /// What it is called, and what its parts are.
+    pub(crate) fn kind(&self) -> (&'static str, &'static str) {
+        match self {
+            Tome::Epub(_) => ("EPUB", "section"),
+            Tome::Pdf(_) => ("PDF", "page"),
+        }
+    }
+
+    /// How many parts it has.
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            Tome::Epub(prose) => prose.sections.len(),
+            Tome::Pdf(book) => book.len(),
+        }
+    }
+
+    /// The text of part `n`, from 0, blank if there is none.
+    pub(crate) fn text(&self, n: usize) -> Arc<str> {
+        match self {
+            Tome::Pdf(book) => book.text(n),
+            Tome::Epub(prose) => prose
+                .sections
+                .get(n)
+                .map(|section| section.text.as_str())
+                .unwrap_or_default()
+                .into(),
+        }
+    }
+
+    /// The picture of part `n`, from 0, and the area it fills in the part's
+    /// space: a PDF's page, as an EPUB has no pages to show.
+    pub(crate) fn picture(&self, n: usize) -> Option<(Pixmap, Rect)> {
+        match self {
+            Tome::Pdf(book) => book.picture(n),
+            Tome::Epub(_) => None,
+        }
+    }
+
+    /// Which part, from 0, `span` starts in, and the byte of its text the
+    /// paragraph does, if it counts the characters of an EPUB as this build
+    /// does.
+    pub(crate) fn holds(&self, span: &Span) -> Option<(usize, usize)> {
+        let by = &span.extractor;
+        match self {
+            Tome::Epub(prose) if (by.engine, by.version) == (BOOK, READER) => {
+                prose
+                    .sections
+                    .iter()
+                    .enumerate()
+                    .find_map(|(n, section)| {
+                        let mut paras = section.paras.iter();
+                        let (_, at) =
+                            paras.find(|(end, _)| span.from < *end)?;
+                        Some((n, *at))
+                    })
+            },
+            Tome::Epub(_) | Tome::Pdf(_) => None,
+        }
+    }
+
+    /// The headings of an EPUB, with the part, from 0, each starts.
+    pub(crate) fn contents(&self) -> Vec<(usize, &str)> {
+        let sections = match self {
+            Tome::Epub(prose) => prose.sections.as_slice(),
+            Tome::Pdf(_) => &[],
+        };
+        let headed = sections
+            .iter()
+            .enumerate()
+            .filter_map(|(n, section)| Some((n, section.heading.as_ref()?)));
+        headed
+            .filter(|(_, (_, starts))| *starts)
+            .map(|(n, (heading, _))| (n, heading.as_str()))
+            .collect()
+    }
+}
+
+/* Utilities for Prose */
+
+impl Prose {
+    /// The EPUB in `bytes`, stored as `media`, unless it cannot be read or
+    /// has no text.
+    fn open(bytes: &[u8], media: Hash) -> Option<Self> {
+        let read = || Some(Epub::open(bytes).ok()?.text());
+        let text = catch_unwind(read).ok()??;
+        let sections = sections(&text);
+        (!sections.is_empty()).then_some(Self { sections, media })
+    }
+}
+
+/// `text` in sections.
+fn sections(text: &Text) -> Vec<Section> {
+    let heads: BTreeMap<usize, &str> = text
+        .heads
+        .iter()
+        .rev()
+        .filter_map(|head| Some((text.para(head.at?), head.title.trim())))
+        .collect();
+    let mut sections: Vec<Section> = Vec::new();
+    text.paras
+        .iter()
+        .enumerate()
+        .for_each(|(n, para)| {
+            let head = heads.get(&n);
+            let said = said(text, para);
+            let full = sections
+                .last()
+                .is_none_or(|last| last.text.len() + said.len() > LONG);
+            if head.is_some() || full {
+                let under = sections
+                    .last()
+                    .and_then(|last| last.heading.clone())
+                    .map(|(heading, _)| (heading, false));
+                sections.push(Section {
+                    heading: head
+                        .map(|head| ((*head).to_owned(), true))
+                        .or(under),
+                    chars: para.chars.clone(),
+                    ..Section::default()
+                });
+            }
+            if let Some(last) = sections.last_mut() {
+                last.chars.end = para.chars.end + 1;
+                last.paras
+                    .push((last.chars.end, last.text.len()));
+                last.text.push_str(&said);
+            }
+        });
+    sections
+}
+
+/// What `para` of `text` says, on lines of its own.
+fn said(text: &Text, para: &Para) -> String {
+    let words: String = text
+        .slice(para.chars.clone())
+        .iter()
+        .collect();
+    match (&para.kind, &para.marker) {
+        (Kind::Image(_, alt), _) if alt.is_empty() => "(A picture.)\n".into(),
+        (Kind::Image(_, alt), _) => format!("(A picture: {alt}.)\n"),
+        (Kind::Text, Some(marker)) => format!("{marker} {words}\n"),
+        (Kind::Text, None) => format!("{words}\n"),
+        (Kind::Rule, _) => "---\n".into(),
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use stepanova_epub::pack;
+
+    use crate::book::test::printed;
+
+    fn tome(pages: &[&str]) -> Option<Tome> {
+        let bytes = pack::book(("On Rivers", "Ann"), pages, &[]);
+        let media = Hash::of(&bytes);
+        Tome::open(bytes, media)
+    }
+
+    #[test]
+    fn an_epub_is_read_by_chapter_and_a_long_one_in_parts() {
+        let line = "Every river ends in the sea. ".repeat(50);
+        let long = format!("<p>{line}</p>").repeat(40);
+        let tome = tome(&[
+            "<p>For Ann.</p>",
+            "<h1>Springs</h1><p>They rise.</p><ol><li>One</li></ol>",
+            &format!("<h1>Mouths</h1>{long}<p>The end.</p>"),
+        ])
+        .unwrap();
+        assert_eq!(tome.kind(), ("EPUB", "section"));
+        assert_eq!(&*tome.text(0), "For Ann.\n");
+        assert_eq!(&*tome.text(1), "Springs\nThey rise.\n1. One\n");
+        assert_eq!(tome.contents(), [(1, "Springs"), (2, "Mouths")]);
+        assert_eq!(tome.len(), 4, "the last chapter in two");
+        assert!((0..4).all(|n| tome.text(n).len() <= LONG));
+        assert!(
+            tome.text(3)
+                .ends_with("The end.\n")
+        );
+        assert_eq!(&*tome.text(4), "", "no such section");
+        assert!(tome.picture(1).is_none());
+    }
+
+    #[test]
+    fn a_passage_is_found_in_its_section() {
+        let tome = tome(&["<h1>One</h1><p>a</p>", "<h1>Two</h1>"]).unwrap();
+        let holds = |from, engine| {
+            let mut span = Span {
+                extractor: Default::default(),
+                quote: Default::default(),
+                quads: Vec::new(),
+                to: from + 1,
+                from,
+            };
+            span.extractor.version = READER;
+            span.extractor.engine = engine;
+            tome.holds(&span)
+        };
+        assert_eq!(
+            holds(4, BOOK),
+            Some((0, 4)),
+            "One, a line's end, a"
+        );
+        assert_eq!(holds(6, BOOK), Some((1, 0)));
+        assert_eq!(holds(600, BOOK), None);
+        assert_eq!(holds(4, 0), None, "counted otherwise");
+    }
+
+    #[test]
+    fn a_pdf_is_read_by_page_and_nothing_else_is() {
+        let bytes = printed(&["One.", "Two."]);
+        let tome = Tome::open(bytes, Hash::of(b"")).unwrap();
+        assert_eq!((tome.kind(), tome.len()), (("PDF", "page"), 2));
+        assert_eq!(&*tome.text(1), "Two.");
+        assert!(tome.contents().is_empty() && tome.picture(0).is_some());
+        assert!(Tome::open(b"a page".to_vec(), Hash::of(b"")).is_none());
+    }
+}

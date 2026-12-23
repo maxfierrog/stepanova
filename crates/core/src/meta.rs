@@ -33,6 +33,7 @@ const SYNCED: u16 = 14;
 const ROOT: u16 = 16;
 const LAST: u16 = 8;
 const HOME: u16 = 18;
+const AUTHOR: u16 = 20;
 
 /* ENUMERATIONS */
 
@@ -51,8 +52,10 @@ pub enum Change {
     Locked(bool),
     /// When it was last opened.
     Opened(Stamp),
-    /// How many pages or turns it has.
+    /// How many pages, turns or words it has.
     Count(Option<u32>),
+    /// Who wrote it.
+    Author(Option<String>),
     /// The screen it was last left at.
     Left(Last),
 }
@@ -64,6 +67,8 @@ pub enum Root {
     Session,
     /// A handwritten note.
     Canvas,
+    /// An EPUB.
+    Epub,
     /// A PDF.
     Pdf,
 }
@@ -102,8 +107,11 @@ pub struct Meta {
     pub hidden: bool,
     /// Its content cannot change.
     pub locked: bool,
-    /// How many pages a PDF has, or turns a session; a note has none.
+    /// How many pages a PDF has, turns a session, or words an EPUB, whose
+    /// pages are as many as its type makes them; a note has none.
     pub count: Option<u32>,
+    /// Who wrote it, if its file says.
+    pub author: Option<String>,
     /// The screen it was last left at, if it was left since this was kept.
     pub last: Option<Last>,
     /// Its versions, oldest first.
@@ -133,13 +141,15 @@ pub struct Synced {
 
 /// A screen of a document: the point at its top left, and the zoom. In a
 /// paginated document the point is in the space of a page, so it survives
-/// any change in how the pages are laid out.
+/// any change in how the pages are laid out; an EPUB's pages are not of the
+/// document, so there it names the character the person was at instead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Last {
     /// The point at the screen's top left pixel: in the document, or in
     /// page `page`.
     pub origin: Point,
-    /// The page whose space `origin` is in, from 0.
+    /// The page whose space `origin` is in, from 0; in an EPUB, the first
+    /// character on that page.
     pub page: Option<u32>,
     /// The zoom, in percent.
     pub zoom: u32,
@@ -211,6 +221,7 @@ impl Root {
         match body {
             Body::Session(_) => Some(Root::Session),
             Body::Canvas => Some(Root::Canvas),
+            Body::Epub(_) => Some(Root::Epub),
             Body::Pdf(_) => Some(Root::Pdf),
             _ => None,
         }
@@ -221,6 +232,7 @@ impl Root {
         match self {
             Root::Session => "AIS",
             Root::Canvas => "Note",
+            Root::Epub => "EPUB",
             Root::Pdf => "PDF",
         }
     }
@@ -248,6 +260,7 @@ impl Meta {
             synced: None,
             created: now,
             opened: now,
+            author: None,
             hidden: false,
             locked: false,
             count: None,
@@ -289,6 +302,7 @@ impl Meta {
     pub fn apply(&mut self, change: &Change) {
         match change {
             Change::Links(links) => self.links = links.clone(),
+            Change::Author(author) => self.author = author.clone(),
             Change::Title(title) => self.title = title.clone(),
             Change::Hidden(hidden) => self.hidden = *hidden,
             Change::Locked(locked) => self.locked = *locked,
@@ -299,10 +313,11 @@ impl Meta {
     }
 
     /// The entry of a copy of this document titled `title`, made at
-    /// `now`: it keeps what the document is (its kind and count), and
-    /// nothing of its history or flags.
+    /// `now`: it keeps what the document is (its kind, count and author),
+    /// and nothing of its history or flags.
     pub fn copy(&self, title: String, now: Stamp) -> Meta {
         Meta {
+            author: self.author.clone(),
             count: self.count,
             root: self.root,
             ..Meta::new(title, now)
@@ -331,6 +346,7 @@ impl Encode for Meta {
             (MINTS, mints.then(|| bytes(&self.mints))),
             (LINKS, links.then(|| bytes(&self.links))),
             (COUNT, self.count.as_ref().map(bytes)),
+            (AUTHOR, self.author.as_ref().map(bytes)),
             (HOME, away.then(|| bytes(&self.home))),
             (LAST, self.last.as_ref().map(bytes)),
             (ROOT, root.then(|| bytes(&self.root))),
@@ -356,10 +372,12 @@ impl Decode for Meta {
         let (synced, ext) = ext.take(SYNCED, start);
         let (root, ext) = ext.take(ROOT, start);
         let (home, ext) = ext.take(HOME, start);
+        let (author, ext) = ext.take(AUTHOR, |bytes| whole(bytes).ok());
         let count = ext
             .get(COUNT)
             .and_then(|bytes| whole(bytes).ok());
         Ok(Meta {
+            author,
             count,
             synced,
             root: root.unwrap_or(Root::inferred(count)),
@@ -381,7 +399,7 @@ impl Decode for Meta {
     }
 }
 
-tagged!(Root { 0 => Canvas, 2 => Pdf, 8 => Session });
+tagged!(Root { 0 => Canvas, 2 => Pdf, 8 => Session, 12 => Epub });
 
 tagged!(Home { 0 => Device, 1 => Wanted, 2 => Server });
 

@@ -137,6 +137,13 @@ const REDO: &[&str] = &[
      25.3679 12.4087 26 14 26H22",
     "M20 9L25 14L20 19",
 ];
+/// A capital and a small letter: how text is set.
+const TYPE: &[&str] = &[
+    "M4 24.5L10.75 7.5L17.5 24.5M6.4 18.5H15.1",
+    "M28 15V24.5M28 19.75C28 22.4 26.1 24.6 23.75 24.6C21.4 24.6 19.5 \
+     22.4 19.5 19.75C19.5 17.1 21.4 14.9 23.75 14.9C26.1 14.9 28 17.1 28 \
+     19.75Z",
+];
 const CLOSE: &[&str] = &["M20 20L36 36M36 20L20 36"];
 const REVERT: &[&str] = &[
     "M9 17C9 21.42 12.58 25 17 25C21.42 25 25 21.42 25 17C25 12.58 21.42 \
@@ -449,6 +456,8 @@ pub(crate) enum Icon {
     Round(u8),
     /// A letter over a line: a highlighter that keeps to text.
     Text,
+    /// A capital and a small letter: how text is set.
+    Type,
     /// A loop: a highlighter that keeps to where it is drawn.
     Free,
     /// A stroke crossed out: an eraser that takes strokes whole.
@@ -537,6 +546,7 @@ impl Icon {
             Icon::Previous | Icon::First | Icon::Contents => 32.0,
             Icon::Next | Icon::Last => 32.0,
             Icon::Parameters | Icon::Network | Icon::Sync => 32.0,
+            Icon::Type => 32.0,
             Icon::Offline => 32.0,
             Icon::Airplane | Icon::Refresh => 40.0,
             Icon::LampOff | Icon::BoostOn | Icon::LampOn => 40.0,
@@ -680,6 +690,7 @@ impl Icon {
             Icon::Wave(_) => WAVE,
             Icon::Whole => WHOLE,
             Icon::Text => TEXT,
+            Icon::Type => TYPE,
             Icon::Free => FREE,
             Icon::Part => PART,
             Icon::Eraser => ERASER,
@@ -791,6 +802,7 @@ mod test {
             Icon::Sync,
             Icon::Undo,
             Icon::Redo,
+            Icon::Type,
             Icon::Pen,
             Icon::Search,
             Icon::Recent,

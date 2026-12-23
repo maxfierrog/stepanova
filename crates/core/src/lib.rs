@@ -14,6 +14,7 @@ pub mod codec;
 pub mod color;
 pub mod digest;
 pub mod edit;
+pub mod epub;
 pub mod geom;
 pub mod glyph;
 pub mod hash;

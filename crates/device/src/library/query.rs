@@ -235,7 +235,11 @@ fn narrows(token: &Token, meta: &Meta) -> bool {
         Field::Location => has(about::home(meta)),
         Field::Date => has(&about::dates(meta)),
         Field::Title => has(&meta.title),
-        Field::Author | Field::Tag => false,
+        Field::Author => meta
+            .author
+            .as_deref()
+            .is_some_and(has),
+        Field::Tag => false,
     }
 }
 
@@ -406,7 +410,15 @@ mod test {
         let mut author = query("");
         author.start(Field::Author);
         author.line().push_str("halmos");
-        assert!(author.matches(&book).is_none(), "no authors yet");
+        assert!(
+            author.matches(&book).is_none(),
+            "nothing says who"
+        );
+        let book = Meta {
+            author: Some("Paul R. Halmos".into()),
+            ..book
+        };
+        assert!(author.matches(&book).is_some());
     }
 
     #[test]

@@ -1,0 +1,537 @@
+//! # Weave Module
+//!
+//! A book's text made of its files, one after another: what stands in each
+//! block of a page becomes a paragraph, its white space run together, with
+//! the margins of all the blocks around it and the looks its sheets give it.
+//! What nests deeper than any book needs is read as plain text.
+
+use std::collections::HashMap;
+use std::mem;
+
+use roxmltree::Node;
+
+use crate::archive::Archive;
+use crate::css::Display;
+use crate::css::Props;
+use crate::css::Sheet;
+use crate::css::Tag;
+use crate::markup;
+use crate::package::Entry;
+use crate::package::Package;
+use crate::package::Target;
+use crate::package::resolve;
+use crate::text::Align;
+use crate::text::Head;
+use crate::text::Kind;
+use crate::text::Length;
+use crate::text::Para;
+use crate::text::Run;
+use crate::text::Style;
+use crate::text::Text;
+
+/* CONSTANTS */
+
+/// The most characters a book has.
+const CHARS: usize = 16 << 20;
+/// The most paragraphs it has.
+const PARAS: usize = 500_000;
+/// How deep a page nests before what is deeper is read as plain text.
+const DEPTH: usize = 80;
+/// The most a block stands in from either side, in ems.
+const INSET: f32 = 12.0;
+/// The most room there is between two paragraphs, in ems.
+const APART: f32 = 6.0;
+/// What stands between the cells of a table's row.
+const CELL: char = '\t';
+/// The elements whose text is a heading, the more important first.
+const HEADS: [&str; 6] = ["h1", "h2", "h3", "h4", "h5", "h6"];
+/// What stands in for a file that cannot be read.
+const LOST: &str = "This part of the book could not be read.";
+
+/* STRUCTURES */
+
+/// A book's text being woven: what is done, the paragraph that is open, and
+/// what the next one starts with.
+struct Weaver {
+    places: HashMap<Target, u32>,
+    marker: Option<String>,
+    sheet: Sheet,
+    path: Vec<Tag>,
+    file: String,
+    text: Text,
+    above: f32,
+    fresh: bool,
+    open: bool,
+}
+
+/// The block around some text: its sides, and whether it is a heading.
+#[derive(Clone, Copy, Debug, Default)]
+struct Room {
+    right: Length,
+    left: Length,
+    head: bool,
+}
+
+/* IMPLEMENTATIONS */
+
+/// The text of the book `package` describes, in `archive`.
+pub(crate) fn weave(archive: &mut Archive, package: &Package) -> Text {
+    let mut weaver = Weaver::new();
+    let mut sheets = HashMap::new();
+    package
+        .spine
+        .iter()
+        .for_each(|file| weaver.file(archive, file, &mut sheets));
+    let listed = package.contents(archive);
+    let mut text = weaver.text;
+    let heads = contents(listed, &weaver.places);
+    if heads
+        .iter()
+        .filter(|head| head.at.is_some())
+        .count()
+        > 1
+    {
+        text.heads = heads;
+    }
+    text
+}
+
+/// The entries `listed`, each leading to where `places` says it does.
+fn contents(listed: Vec<Entry>, places: &HashMap<Target, u32>) -> Vec<Head> {
+    listed
+        .into_iter()
+        .map(|Entry { title, to, depth }| {
+            let whole = (to.0.clone(), None);
+            let at = places
+                .get(&to)
+                .or_else(|| places.get(&whole))
+                .copied();
+            Head { title, at, depth }
+        })
+        .collect()
+}
+
+impl Weaver {
+    /// A text with nothing in it yet.
+    fn new() -> Self {
+        Self {
+            places: HashMap::new(),
+            sheet: Sheet::default(),
+            text: Text::default(),
+            file: String::new(),
+            path: Vec::new(),
+            marker: None,
+            above: 0.0,
+            fresh: true,
+            open: false,
+        }
+    }
+
+    /// Adds what file `file` of `archive` holds, on a page of its own, with
+    /// the looks its sheets give it, which `sheets` keeps.
+    fn file(
+        &mut self,
+        archive: &mut Archive,
+        file: &str,
+        sheets: &mut HashMap<String, String>,
+    ) {
+        self.file = file.to_owned();
+        self.fresh = true;
+        self.place(None);
+        let text = archive
+            .read(file)
+            .map(|bytes| markup::text(&bytes))
+            .unwrap_or_default();
+        let doc = markup::parse(&text);
+        let body = doc.as_ref().and_then(|doc| {
+            markup::first(doc.root(), "body")
+                .or_else(|| markup::first(doc.root(), "svg"))
+        });
+        let (Some(doc), Some(body)) = (&doc, body) else {
+            return self.lost();
+        };
+        self.sheet = Sheet::default();
+        doc.descendants()
+            .filter_map(|node| sheet(node, file, archive, sheets))
+            .for_each(|rules| self.sheet.add(&rules));
+        self.node(body, &Props::default(), Room::default());
+        self.close();
+        self.above = 0.0;
+    }
+
+    /// Says that what stands here could not be read.
+    fn lost(&mut self) {
+        let props = Props {
+            italic: true,
+            ..Props::default()
+        };
+        self.say(LOST, &props, Room::default());
+        self.close();
+    }
+
+    /// Adds element `node`, which stands in `room`, `around` saying how what
+    /// holds it looks.
+    fn node(&mut self, node: Node, around: &Props, room: Room) {
+        let id = node.attribute("id");
+        self.place(id);
+        self.path.push(tag(node));
+        let style = node.attribute("style");
+        let look = self
+            .sheet
+            .look(&self.path, around, style);
+        match look.display {
+            Display::Block | Display::Item => self.block(node, &look, room),
+            Display::Inline => self.part(node, &look, room),
+            Display::None => {},
+        }
+        self.path.pop();
+    }
+
+    /// Adds `node`, a block that looks as `look` says, in `room`.
+    fn block(&mut self, node: Node, look: &Props, room: Room) {
+        let name = node.tag_name().name();
+        let page = name == "body";
+        let inset = |side: Length| match page {
+            false => side,
+            true => Length::default(),
+        };
+        let inner = Room {
+            right: room.right.and(inset(look.right)),
+            left: room.left.and(inset(look.left)),
+            head: room.head || HEADS.contains(&name),
+        };
+        self.close();
+        self.above = self
+            .above
+            .max(look.top.ems.clamp(0.0, APART));
+        self.fresh |= look.before;
+        if look.display == Display::Item && look.marked {
+            self.marker = Some(marker(node));
+        }
+        let from = self.text.plain.len();
+        match name {
+            "hr" => self.lone(Kind::Rule, inner, look),
+            _ => self.part(node, look, inner),
+        }
+        self.close();
+        if let Some(level) = HEADS
+            .iter()
+            .position(|head| *head == name)
+        {
+            self.head(from, level as u8);
+        }
+        self.marker = None;
+        self.above = self
+            .above
+            .max(look.bottom.ems.clamp(0.0, APART));
+        self.fresh |= look.after;
+    }
+
+    /// Adds what `node`, an element in a line, or what a block holds, says,
+    /// looking as `look` says, in `room`.
+    fn part(&mut self, node: Node, look: &Props, room: Room) {
+        match node.tag_name().name() {
+            "br" => return self.end(look, room),
+            "img" | "image" => return self.image(node, look, room),
+            "td" | "th" if self.open => self.push(CELL, look, room),
+            _ => {},
+        }
+        if self.path.len() > DEPTH {
+            return self.say(&markup::words(node), look, room);
+        }
+        node.children().for_each(|kid| {
+            if let Some(text) = kid
+                .text()
+                .filter(|_| kid.is_text())
+            {
+                self.say(text, look, room);
+            }
+            if kid.is_element() {
+                self.node(kid, look, room);
+            }
+        });
+    }
+
+    /// Adds `text`, looking as `look` says, in `room`: its white space run
+    /// together, with what stands before it, unless it is kept.
+    fn say(&mut self, text: &str, look: &Props, room: Room) {
+        text.chars().for_each(|c| {
+            let gap = c.is_whitespace() && c != '\u{a0}';
+            match (look.pre, gap) {
+                (true, _) if c == '\n' => self.end(look, room),
+                (true, true) => self.push(' ', look, room),
+                (false, true) if self.spaced() => {},
+                (false, true) => self.push(' ', look, room),
+                (_, false) if c.is_control() => {},
+                (_, false) => self.push(c, look, room),
+            }
+        });
+    }
+
+    /// Whether a space here would show nothing: at the start of a paragraph
+    /// or a line, or after another.
+    fn spaced(&self) -> bool {
+        let last = self.text.plain.last();
+        !self.open || last.is_none_or(|c| c.is_whitespace() && *c != '\u{a0}')
+    }
+
+    /// Ends the line, as a break does, but not where nothing is yet.
+    fn end(&mut self, look: &Props, room: Room) {
+        if !self.open {
+            return;
+        }
+        if !look.pre {
+            self.trim();
+        }
+        self.push('\n', look, room);
+    }
+
+    /// Adds `c`, looking as `look` says, opening a paragraph in `room` if
+    /// none is open. Nothing once the book is as long as it may be.
+    fn push(&mut self, c: char, look: &Props, room: Room) {
+        if self.text.plain.len() >= CHARS {
+            return;
+        }
+        if !self.open {
+            self.start(Kind::Text, look, room);
+        }
+        let style = Style {
+            italic: look.italic,
+            typed: look.typed,
+            case: look.case,
+            bold: look.bold,
+            caps: look.caps,
+            size: look.size,
+            rise: look.rise,
+        };
+        let at = self.text.plain.len() as u32;
+        self.text.plain.push(c);
+        let Some(para) = self.text.paras.last_mut() else {
+            return;
+        };
+        para.chars.end = at + 1;
+        match para.runs.last_mut() {
+            Some(run) if run.style == style => run.chars.end = at + 1,
+            _ => para.runs.push(Run {
+                chars: at..at + 1,
+                style,
+            }),
+        }
+    }
+
+    /// Opens a paragraph, a `kind`, in `room`, its lines as `look` says.
+    fn start(&mut self, kind: Kind, look: &Props, room: Room) {
+        if self.text.paras.len() >= PARAS {
+            return;
+        }
+        let at = self.text.plain.len() as u32;
+        let within = |side: Length| Length {
+            ems: side.ems.clamp(-INSET, INSET),
+            part: side.part.clamp(0.0, 0.3),
+        };
+        let left = within(room.left);
+        let least = -left.ems.max(0.0);
+        self.text.paras.push(Para {
+            fresh: mem::take(&mut self.fresh),
+            above: mem::take(&mut self.above),
+            marker: self.marker.take(),
+            right: within(room.right),
+            indent: Length {
+                ems: look.indent.ems.max(least),
+                ..look.indent
+            },
+            runs: Vec::new(),
+            align: look.align,
+            head: room.head,
+            chars: at..at,
+            left,
+            kind,
+        });
+        self.open = true;
+    }
+
+    /// Takes the space off the end of what is open.
+    fn trim(&mut self) {
+        let gap = |c: &char| c.is_whitespace() && *c != '\u{a0}';
+        let Some(para) = self.text.paras.last_mut() else {
+            return;
+        };
+        while para.chars.end > para.chars.start
+            && self
+                .text
+                .plain
+                .last()
+                .is_some_and(gap)
+        {
+            self.text.plain.pop();
+            para.chars.end -= 1;
+            if let Some(run) = para.runs.last_mut() {
+                run.chars.end = para.chars.end;
+            }
+            para.runs
+                .retain(|run| !run.chars.is_empty());
+        }
+    }
+
+    /// Closes the paragraph that is open, if one is: one with nothing in it
+    /// goes, and what it was to start with is left for the next.
+    fn close(&mut self) {
+        if !mem::take(&mut self.open) {
+            return;
+        }
+        self.trim();
+        let empty = self
+            .text
+            .paras
+            .pop_if(|para| para.kind == Kind::Text && para.runs.is_empty());
+        match empty {
+            Some(para) => {
+                self.above = self.above.max(para.above);
+                self.marker = para.marker;
+                self.fresh |= para.fresh;
+            },
+            None => self.text.plain.push('\n'),
+        }
+    }
+
+    /// Adds a paragraph that is no text, a `kind`, in `room`.
+    fn lone(&mut self, kind: Kind, room: Room, look: &Props) {
+        self.close();
+        self.start(kind, look, room);
+        self.close();
+    }
+
+    /// Adds the image `node` shows, as a paragraph of its own.
+    fn image(&mut self, node: Node, look: &Props, room: Room) {
+        let named = |name: &str| {
+            node.attributes()
+                .find(|at| at.name() == name)
+                .map(|at| at.value())
+        };
+        let Some(href) = named("src").or(named("href")) else {
+            return;
+        };
+        let (path, _) = resolve(&self.file, href);
+        let shows = named("alt")
+            .unwrap_or_default()
+            .to_owned();
+        let look = Props {
+            align: match look.align {
+                Align::Justify => Align::Center,
+                align => align,
+            },
+            ..*look
+        };
+        self.lone(Kind::Image(path, shows), room, &look);
+    }
+
+    /// Lists the heading whose text starts at character `from`, if it has
+    /// any, among the heads, `level` deep.
+    fn head(&mut self, from: usize, level: u8) {
+        let title: String = self.text.plain[from..]
+            .iter()
+            .collect();
+        let title = title
+            .split_whitespace()
+            .collect::<Vec<&str>>()
+            .join(" ");
+        if level < 3 && !title.is_empty() {
+            self.text.heads.push(Head {
+                at: Some(from as u32),
+                depth: level,
+                title,
+            });
+        }
+    }
+
+    /// Marks this place as that of `id`, in this file; or as its start.
+    fn place(&mut self, id: Option<&str>) {
+        let start = !self
+            .places
+            .contains_key(&(self.file.clone(), None));
+        let full = self.places.len() >= PARAS;
+        if full || (id.is_none() && !start) {
+            return;
+        }
+        let at = self.text.plain.len() as u32;
+        let to = (self.file.clone(), id.map(str::to_owned));
+        self.places.entry(to).or_insert(at);
+    }
+}
+
+/* Utilities for Weaver */
+
+/// The rules `node` brings, if it is a sheet or leads to one, from `file` of
+/// `archive`; `sheets` keeps those that files share.
+fn sheet(
+    node: Node,
+    file: &str,
+    archive: &mut Archive,
+    sheets: &mut HashMap<String, String>,
+) -> Option<String> {
+    match node.tag_name().name() {
+        "style" => Some(node.text()?.to_owned()),
+        "link" => {
+            let kind = node
+                .attribute("rel")
+                .unwrap_or_default();
+            let (path, _) = resolve(file, node.attribute("href")?);
+            if !kind.contains("stylesheet") || kind.contains("alternate") {
+                return None;
+            }
+            let rules = sheets
+                .entry(path)
+                .or_insert_with_key(|path| {
+                    let bytes = archive
+                        .read(path)
+                        .unwrap_or_default();
+                    String::from_utf8_lossy(&bytes).into_owned()
+                });
+            Some(rules.clone())
+        },
+        _ => None,
+    }
+}
+
+/// `node` as rules tell it from others.
+fn tag(node: Node) -> Tag {
+    let said = |name| {
+        node.attribute(name)
+            .unwrap_or_default()
+    };
+    Tag {
+        name: node
+            .tag_name()
+            .name()
+            .to_lowercase(),
+        id: said("id").to_owned(),
+        classes: said("class")
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect(),
+    }
+}
+
+/// What marks `node`, an item of a list: its number, or a dot.
+fn marker(node: Node) -> String {
+    let item = |node: &Node| node.tag_name().name() == "li";
+    let list = node.parent_element();
+    let numbered = list.is_some_and(|list| list.tag_name().name() == "ol");
+    if !numbered {
+        return "•".to_owned();
+    }
+    let first = list
+        .and_then(|list| list.attribute("start"))
+        .and_then(|start| start.parse::<u32>().ok())
+        .unwrap_or(1);
+    let before = node
+        .prev_siblings()
+        .skip(1)
+        .filter(item)
+        .count();
+    let own = node
+        .attribute("value")
+        .and_then(|value| value.parse::<u32>().ok());
+    let number = own.unwrap_or(first.saturating_add(before as u32));
+    format!("{number}.")
+}

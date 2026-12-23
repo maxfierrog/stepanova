@@ -7,7 +7,7 @@ td, th { display: table-cell }
 annotation, annotation-xml, audio, canvas, head, iframe, object, rp, rt,
 script, style, template, title, video { display: none }
 p, dl, ol, ul, pre { margin: 1em 0 }
-ol ol, ol ul, ul ol, ul ul { margin: 0 }
+ol ol, ol ul, ul ol, ul ul { margin-top: 0; margin-bottom: 0 }
 ol, ul { margin-left: 1.8em; text-indent: 0 }
 blockquote, dd, figure { margin: 1em 2em }
 h1, h2, h3, h4, h5, h6 { font-weight: bold; text-align: left; text-indent: 0; margin: 1.6em 0 0.8em }

@@ -162,8 +162,11 @@ const CROWD: &str = match LINUX {
 /// What a shell in a sandbox is told to try the sandbox with: it goes well
 /// if a file outside it cannot be read.
 const PROBE: &str = "! test -r \"$1\"";
-/// What changes the marks macOS gives files.
-const MARKER: &str = "/usr/bin/chflags";
+/// What takes the marks macOS gives files off a folder, what is in it, and
+/// what is in the folders in it, once those can be seen into.
+const FREED: &str = "find \"$0\" -maxdepth 1 -exec chflags -h 0 {} +; \
+    find \"$0\" -maxdepth 1 -type d -exec chmod 700 {} +; \
+    find \"$0\" -mindepth 2 -maxdepth 2 -exec chflags -h 0 {} +";
 /// How many letters mark who wrote what.
 const MARK: usize = 8;
 /// The most of what the program says of its failure that is kept.
@@ -1086,48 +1089,51 @@ fn removed(dir: &Path) -> io::Result<()> {
     let name = format!("{RUN}{}", Hash::new(random()?));
     let gone = dir.with_file_name(name);
     fs::rename(dir, &gone)?;
-    emptied(&gone).or_else(|_| {
-        freed(&gone);
-        emptied(&gone)
-    })
+    let mut eased = LINUX;
+    while folder(&gone) {
+        match raised(&gone) {
+            Err(e) if eased => return Err(e),
+            Err(_) => {
+                freed(&gone);
+                eased = true;
+            },
+            Ok(()) => eased = LINUX,
+        }
+    }
+    Ok(())
 }
 
-/// Removes `dir` and all it holds, however deep: what is in the folders in
-/// it is brought up into it, time after time, so that no path grows too
-/// long to be told, and nothing here calls itself.
-fn emptied(dir: &Path) -> io::Result<()> {
+/// Takes one level out of `dir`: what is in the folders in it is brought up
+/// into it, and once there are none, it is removed with all it holds. So no
+/// path grows too long to be told, however deep it went, and nothing here
+/// calls itself.
+fn raised(dir: &Path) -> io::Result<()> {
     let mark = Hash::new(random()?);
     let mut moved = 0;
     opened(dir)?;
-    loop {
-        let folders: Vec<PathBuf> = inside(dir)
-            .into_iter()
-            .filter(|path| folder(path))
-            .collect();
-        if folders.is_empty() {
-            break;
-        }
-        folders
+    let (folders, files): (Vec<PathBuf>, Vec<PathBuf>) = inside(dir)
+        .into_iter()
+        .partition(|path| folder(path));
+    if folders.is_empty() {
+        files
             .iter()
-            .try_for_each(|own| {
-                opened(own)?;
-                inside(own)
-                    .iter()
-                    .try_for_each(|path| {
-                        if !folder(path) {
-                            return fs::remove_file(path);
-                        }
-                        moved += 1;
-                        opened(path)?;
-                        fs::rename(path, dir.join(format!("{mark}-{moved}")))
-                    })?;
-                fs::remove_dir(own)
-            })?;
+            .try_for_each(fs::remove_file)?;
+        return fs::remove_dir(dir);
     }
-    inside(dir)
-        .iter()
-        .try_for_each(fs::remove_file)?;
-    fs::remove_dir(dir)
+    folders.iter().try_for_each(|own| {
+        opened(own)?;
+        inside(own)
+            .iter()
+            .try_for_each(|path| {
+                if !folder(path) {
+                    return fs::remove_file(path);
+                }
+                moved += 1;
+                opened(path)?;
+                fs::rename(path, dir.join(format!("{mark}-{moved}")))
+            })?;
+        fs::remove_dir(own)
+    })
 }
 
 /// Whether `path` is a folder, and no link to one.
@@ -1142,13 +1148,13 @@ fn opened(dir: &Path) -> io::Result<()> {
 }
 
 /// Takes the marks off what `dir` holds that keep macOS from removing it, as
-/// far as may be.
+/// far as may be, and as deep as [`raised`] goes.
 fn freed(dir: &Path) {
     if LINUX {
         return;
     }
-    let _ = Command::new(MARKER)
-        .args(["-R", "0"])
+    let _ = Command::new("/bin/sh")
+        .args(["-c", FREED])
         .arg(dir)
         .env_clear()
         .stderr(Stdio::null())
@@ -2010,9 +2016,9 @@ pub(crate) mod test {
             into.unwrap().into()
         });
         if !LINUX {
-            let marked = Command::new(MARKER)
+            let marked = Command::new("/usr/bin/chflags")
                 .arg("uchg")
-                .args([folder.join("a"), folder.join("x")])
+                .args(["a", "x", "deep"].map(|name| folder.join(name)))
                 .status();
             assert!(marked.unwrap().success());
         }
@@ -2026,8 +2032,10 @@ pub(crate) mod test {
             (2 * SHARE + 2..3 * SHARE).contains(&seen),
             "{seen}"
         );
+        let since = Instant::now();
         removed(&folder).unwrap();
         assert!(inside(dir.path()).is_empty(), "nothing is left");
+        assert!(since.elapsed() < Duration::from_secs(20));
         let none = removed(&folder).unwrap_err();
         assert_eq!(none.kind(), ErrorKind::NotFound);
     }

@@ -288,7 +288,7 @@ impl Row {
         lines(
             scene,
             id,
-            area,
+            (area, 0),
             (&when(self.time, clock), &self.names),
         );
         match n {
@@ -311,18 +311,10 @@ fn shown(
     area: Area,
     (change, now): (&Change<Piece>, &Profile),
 ) {
-    let (x, y, right, _) = area.bounds().unwrap_or_default();
-    let wide = widget::breadth("Restore");
-    let edge = right - wide;
-    let text = Area::sized(x, y, edge - x - 32, ROW);
-    lines(
-        scene,
-        Id::Page,
-        text,
-        (&change.name(), &change.told()),
-    );
-    let line = Area::sized(edge - 32, y + ROW - 1, wide + 32, 2);
-    widget::divider(scene, Id::Page, line);
+    let (_, y, right, _) = area.bounds().unwrap_or_default();
+    let words = (&*change.name(), &*change.told());
+    let room = widget::breadth("Restore") + 32;
+    lines(scene, Id::Page, (area, room), words);
     let label = match now.says(&change.after) {
         false => "Restore",
         true => "Undo",
@@ -334,20 +326,21 @@ fn shown(
     widget::button(scene, Id::Change(n), at, label);
 }
 
-/// Adds a row's two lines in `area`, `strong` over `small`, and a rule under
-/// them.
+/// Adds a row's two lines in `area`, `strong` over `small`, leaving `room` at
+/// its end, and a rule under all of it.
 fn lines(
     scene: &mut Scene<Id>,
     id: Id,
-    area: Area,
+    (area, room): (Area, i32),
     (strong, small): (&str, &str),
 ) {
-    let (x, y, right, _) = area.bounds().unwrap_or_default();
-    let at = Area::sized(x, y + 18, right - x, 36);
+    let (x, y, _, _) = area.bounds().unwrap_or_default();
+    let (wide, _) = area.size();
+    let at = Area::sized(x, y + 18, wide - room, 36);
     widget::text(scene, id, at, strong, BODY_STRONG, TEXT_PRIMARY);
-    let at = Area::sized(x, y + 58, right - x, 32);
+    let at = Area::sized(x, y + 58, wide - room, 32);
     widget::text(scene, id, at, small, SMALL, TEXT_SECONDARY);
-    let line = Area::sized(x, y + ROW - 1, right - x, 2);
+    let line = Area::sized(x, y + ROW - 1, wide, 2);
     widget::divider(scene, id, line);
 }
 

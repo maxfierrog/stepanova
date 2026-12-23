@@ -12,7 +12,8 @@
 //! of the states say was changed since by someone else: the control lets it
 //! be, and is of the rest. So a control of two states makes a change and
 //! takes it back, exactly, however often it is used, and never undoes what
-//! the person did meanwhile.
+//! the person did meanwhile. Of the library's pages it is only of those its
+//! states differ by, whatever others come and go.
 
 use crate::codec::Decode;
 use crate::codec::Encode;
@@ -29,14 +30,18 @@ use crate::config::Piece;
 use crate::entry::Fact;
 use crate::glyph::Named;
 use crate::glyph::Opaque;
+use crate::graft::Graft;
 use crate::hash::DocID;
 use crate::hash::Hash;
 use crate::meta::Card;
 use crate::profile::Clock;
 use crate::richtext::Block;
+use crate::shelves::Page;
 
 /* CONSTANTS */
 
+/// What a button that made its change reads, to take that back.
+pub const UNDO: &str = "Undo";
 /// The kind an applet is written as.
 pub(crate) const KIND: u64 = 13;
 /// How deep parts nest at most.
@@ -131,7 +136,9 @@ pub struct State {
 /// each of several, if they say the same of them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Told {
-    /// What each state says; only how it is, if that is as none of them say.
+    /// What each state says; if it was changed since, and is as none of them
+    /// say, only how it is, or nothing where that takes more than a few
+    /// words.
     pub says: Vec<String>,
     /// The documents it is of, if it is of any.
     pub docs: Vec<DocID>,
@@ -291,16 +298,11 @@ impl Control {
         if free.is_empty() {
             return None;
         }
-        self.states
+        let alike: Vec<Vec<bool>> = free
             .iter()
-            .position(|state| {
-                free.iter().all(|(at, is)| {
-                    state
-                        .says
-                        .get(*at)
-                        .is_some_and(|says| says.same(is))
-                })
-            })
+            .map(|(at, is)| self.alike(*at, is))
+            .collect();
+        (0..self.states.len()).find(|n| alike.iter().all(|alike| alike[*n]))
     }
 
     /// Whether there is anything left to choose: something it is of is
@@ -323,14 +325,11 @@ impl Control {
     /// The values that make state `to` hold: what it says of what it is
     /// still of, and is otherwise now.
     pub fn moves(&self, to: usize, now: Now) -> Vec<Value> {
-        let Some(state) = self.states.get(to) else {
-            return Vec::new();
-        };
         self.free(now)
             .into_iter()
-            .filter_map(|(at, is)| Some((state.says.get(at)?, is)))
-            .filter(|(says, is)| *says != is)
-            .map(|(says, _)| says.clone())
+            .filter_map(|(at, is)| Some((self.made(at, to, &is)?, is)))
+            .filter(|(made, is)| made != is)
+            .map(|(made, _)| made)
             .collect()
     }
 
@@ -373,29 +372,88 @@ impl Control {
             .iter()
             .filter_map(|state| state.says.get(at))
             .collect();
-        let now = says
+        let now = self
+            .alike(at, is)
+            .into_iter()
+            .position(|alike| alike);
+        let pieces = says
             .iter()
-            .position(|says| says.same(is));
-        let told = match now {
-            Some(_) => says
-                .iter()
-                .map(|says| says.told(clock))
-                .collect(),
-            None => vec![is.told(clock)],
+            .map(|says| match says {
+                Value::Config(piece) => Some(piece),
+                Value::Entry(..) | Value::Own(..) => None,
+            })
+            .collect::<Option<Vec<&Piece>>>();
+        let (name, told) = match pieces {
+            Some(pieces) => Piece::apart(&pieces, clock),
+            None => {
+                let told = says
+                    .iter()
+                    .map(|says| says.told(clock));
+                (says.first()?.name(), told.collect())
+            },
         };
-        let gone = |value: &Value| match value {
-            Value::Config(piece) => piece.gone(),
-            Value::Entry(..) | Value::Own(..) => false,
+        let says = match (now, is) {
+            (Some(_), _) => match &told[..] {
+                [one, two] if one == two => ["As it was", "Rearranged"]
+                    .map(str::to_owned)
+                    .into(),
+                _ => told,
+            },
+            (
+                None,
+                Value::Config(
+                    Piece::Pages(_) | Piece::Layout(..) | Piece::Preset(..),
+                ),
+            ) => Vec::new(),
+            (None, is) => vec![is.told(clock)],
         };
-        let named = says
-            .iter()
-            .find(|says| !gone(says));
         Some(Told {
             docs: is.doc().into_iter().collect(),
-            name: named.or(says.first())?.name(),
-            says: told,
+            name,
+            says,
             now,
         })
+    }
+
+    /// Whether each of its states says that the thing at `at` is so, that
+    /// being as `is` now.
+    fn alike(&self, at: usize, is: &Value) -> Vec<bool> {
+        match (self.graft(at), is) {
+            (Some(graft), Value::Config(Piece::Pages(now))) => {
+                graft.stands(now)
+            },
+            _ => self
+                .states
+                .iter()
+                .map(|state| state.says.get(at))
+                .map(|says| says.is_some_and(|says| says.same(is)))
+                .collect(),
+        }
+    }
+
+    /// The thing at `at`, which is as `is` now, made as state `to` says.
+    fn made(&self, at: usize, to: usize, is: &Value) -> Option<Value> {
+        let says = self.states.get(to)?.says.get(at)?;
+        Some(match (self.graft(at), is) {
+            (Some(graft), Value::Config(Piece::Pages(now))) => {
+                Value::Config(Piece::Pages(graft.moved(to, now)))
+            },
+            _ => says.clone(),
+        })
+    }
+
+    /// The library's pages as its states have them, if those are what is at
+    /// `at`, and they differ by some of them only.
+    fn graft(&self, at: usize) -> Option<Graft<'_, Page>> {
+        let lists = self
+            .states
+            .iter()
+            .map(|state| match state.says.get(at) {
+                Some(Value::Config(Piece::Pages(pages))) => Some(&pages[..]),
+                _ => None,
+            })
+            .collect::<Option<Vec<&[Page]>>>()?;
+        Graft::new(lists)
     }
 
     /// The things it is still of, each by its place in what the states say,
@@ -408,13 +466,10 @@ impl Control {
             .map_or(0, |state| state.says.len());
         (0..count)
             .filter_map(|at| {
-                let mut says = self
-                    .states
-                    .iter()
-                    .filter_map(|state| state.says.get(at));
-                let is = now(says.clone().next()?)?;
+                let is = now(self.states.first()?.says.get(at)?)?;
                 let own = matches!(is, Value::Own(..));
-                (own || says.any(|says| says.same(&is))).then_some((at, is))
+                let free = own || self.alike(at, &is).contains(&true);
+                free.then_some((at, is))
             })
             .collect()
     }
@@ -581,6 +636,9 @@ pub(crate) mod test {
     use crate::routine::DAILY;
     use crate::routine::Routine;
     use crate::session::Params;
+    use crate::shelves::Filter;
+    use crate::shelves::Section;
+    use crate::shelves::Shelves;
     use crate::version::Stamp;
 
     fn doc(n: u8) -> DocID {
@@ -797,6 +855,97 @@ pub(crate) mod test {
         assert_eq!(control.moves(1, &now), []);
     }
 
+    /// A page of the library that shows the documents tagged `tag`.
+    fn page(tag: &str) -> Page {
+        Page::Upright(Shelves::Section(Section {
+            filter: Filter::Tag(tag.into()),
+            title: tag.into(),
+            ..Section::default()
+        }))
+    }
+
+    /// A button that adds a page for `tag` to `pages`.
+    fn paging(pages: &[Page], tag: &str) -> Applet {
+        let with = [pages, &[page(tag)]].concat();
+        let states = [pages.to_vec(), with]
+            .map(|pages| vec![Value::Config(Piece::Pages(pages))]);
+        Applet {
+            parts: vec![Part::Control(control(
+                Look::Switch,
+                states.into(),
+            ))],
+            own: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn two_bubbles_each_add_a_page_and_take_back_only_that() {
+        let first = vec![Page::default()];
+        let older = paging(&first, "Rivers");
+        let newer = paging(&[&first[..], &[page("Rivers")]].concat(), "Lakes");
+        let mut world = World::of(0, older.clone());
+        let mut turn = |applet: &Applet, to: usize, tags: &[&str]| {
+            world.applet = applet.clone();
+            assert_eq!(world.chosen(0), Some(1 - to), "{tags:?}");
+            world.choose(0, to);
+            assert_eq!(world.chosen(0), Some(to), "{tags:?}");
+            let pages: Vec<Page> = tags
+                .iter()
+                .map(|tag| page(tag))
+                .collect();
+            let pages = [&first[..], &pages].concat();
+            assert_eq!(world.profile.pages, pages);
+        };
+        turn(&older, 1, &["Rivers"]);
+        turn(&newer, 1, &["Rivers", "Lakes"]);
+        turn(&older, 0, &["Lakes"]);
+        turn(&newer, 0, &[]);
+        turn(&newer, 1, &["Lakes"]);
+        turn(&older, 1, &["Rivers", "Lakes"]);
+        turn(&newer, 0, &["Rivers"]);
+        turn(&older, 0, &[]);
+    }
+
+    #[test]
+    fn a_page_the_person_changed_since_is_let_be() {
+        let mut world = World::of(0, paging(&[Page::default()], "Rivers"));
+        let told = |world: &World| {
+            let control = &world.applet.controls()[0];
+            control
+                .told(&|value| world.now(value))
+                .remove(0)
+        };
+        world.choose(0, 1);
+        let is = told(&world);
+        assert_eq!(is.name, "Library page “Rivers”");
+        assert_eq!(
+            (is.says, is.now),
+            (vec!["No".into(), "Yes".into()], Some(1))
+        );
+        world
+            .profile
+            .pages
+            .insert(0, page("Mine"));
+        world.profile.pages.reverse();
+        assert_eq!(world.chosen(0), Some(1), "others are not its");
+        world.choose(0, 0);
+        assert_eq!(
+            world.profile.pages,
+            [Page::default(), page("Mine")]
+        );
+        world.choose(0, 1);
+        world.profile.pages = vec![page("Mine")];
+        assert_eq!(world.chosen(0), Some(0), "gone, as if never made");
+        let swap = [page("Rivers"), page("Seas")]
+            .map(|page| vec![Value::Config(Piece::Pages(vec![page]))]);
+        world.applet.parts =
+            vec![Part::Control(control(Look::Switch, swap.into()))];
+        assert_eq!(world.chosen(0), None);
+        let is = told(&world);
+        assert_eq!((is.says, is.now), (Vec::new(), None));
+        assert!(!world.applet.controls()[0].open(&|value| world.now(value)));
+    }
+
     #[test]
     fn a_change_half_made_can_be_finished_or_taken_back() {
         let half = || {
@@ -906,7 +1055,9 @@ pub(crate) mod test {
             let is = &control.states[now].says[0];
             let told = control.told(&|_| Some(is.clone()));
             assert_eq!(told[0].name, "Preset “Reading”");
-            assert_eq!(told[0].says, ["None", "3 panels, 17 items"]);
+            let items =
+                "Highlighter, Eraser, Previous document, Undo and 11 more";
+            assert_eq!(told[0].says, ["None", items]);
             assert_eq!(told[0].now, Some(now));
         });
     }

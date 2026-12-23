@@ -13,8 +13,12 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 use crate::codec::tagged;
+use crate::graft::Graft;
 use crate::hash::DocID;
 use crate::meta::Root;
+use crate::panels::Listed;
+use crate::panels::RULE;
+use crate::panels::standard;
 use crate::profile::Clock;
 use crate::profile::Docked;
 use crate::profile::Hand;
@@ -53,6 +57,8 @@ const PARTS: [Part; 16] = [
 
 /// How many minutes left alone the tablet may sleep after; 0 for never.
 const SLEEPS: [u16; 4] = [5, 20, 60, 0];
+/// How many items of panels are named at most.
+const NAMED: usize = 4;
 
 /* ENUMERATIONS */
 
@@ -289,10 +295,7 @@ impl Change<Piece> {
 
     /// What changes, as Settings names it.
     pub fn name(&self) -> String {
-        match self.after.gone() {
-            true => self.before.name(),
-            false => self.after.name(),
-        }
+        Piece::apart(&[&self.after, &self.before], Clock::Full).0
     }
 
     /// From what it changes and to what, each in a few words, the hours as
@@ -307,9 +310,9 @@ impl Change<Piece> {
                 .map(|name| format!("\u{201c}{name}\u{201d}"))
                 .into();
         }
-        let (from, to) = (self.before.timed(clock), self.after.timed(clock));
+        let (_, says) = Piece::apart(&[&self.before, &self.after], clock);
         let became = match (&self.before, &self.after) {
-            _ if from != to => return vec![from, to],
+            _ if says[0] != says[1] => return says,
             (Piece::Uses(was), Piece::Uses(is)) => {
                 let moved = |(doc, id)| was.get(doc) != Some(id);
                 let gone = was
@@ -441,6 +444,106 @@ impl Piece {
         }
     }
 
+    /// What `pieces`, all of one part, say otherwise than one another: what
+    /// that is, and what each says of it, in a few words, the hours as
+    /// `clock` tells them.
+    pub fn apart(pieces: &[&Piece], clock: Clock) -> (String, Vec<String>) {
+        let named = pieces
+            .iter()
+            .find(|piece| !piece.gone())
+            .or(pieces.first());
+        let name = named.map_or(String::new(), |piece| piece.name());
+        let own = Piece::own(pieces);
+        let of = |own: &str| match named {
+            Some(Piece::Pages(_)) if own.contains(" \u{b7} ") => {
+                format!("{name} \u{201c}{own}\u{201d}")
+            },
+            Some(Piece::Pages(_)) => {
+                format!("Library page \u{201c}{own}\u{201d}")
+            },
+            _ => format!("{name} with {own}"),
+        };
+        match own.as_deref() {
+            Some([one, none]) if none.is_empty() => (
+                of(one),
+                ["Yes", "No"]
+                    .map(str::to_owned)
+                    .into(),
+            ),
+            Some([none, one]) if none.is_empty() => (
+                of(one),
+                ["No", "Yes"]
+                    .map(str::to_owned)
+                    .into(),
+            ),
+            Some(own) => {
+                let says = own.iter().map(|own| match &**own {
+                    "" => "None".to_owned(),
+                    own => own.to_owned(),
+                });
+                (name, says.collect())
+            },
+            None => {
+                let says = pieces
+                    .iter()
+                    .map(|piece| piece.timed(clock));
+                (name, says.collect())
+            },
+        }
+    }
+
+    /// What each of `pieces` has that not all of them do, by name: pages, or
+    /// the items of two arrangements of panels; nothing if there is no such
+    /// difference, or there are many.
+    fn own(pieces: &[&Piece]) -> Option<Vec<String>> {
+        let pages = pieces
+            .iter()
+            .map(|piece| match piece {
+                Piece::Pages(pages) => Some(&pages[..]),
+                _ => None,
+            })
+            .collect::<Option<Vec<&[Page]>>>();
+        if let Some(pages) = pages {
+            let count = pages.len();
+            let graft = Graft::new(pages)?;
+            let own = (0..count).map(|n| titled(graft.own(n)));
+            return Some(own.collect());
+        }
+        let items: Vec<Vec<&str>> = pieces
+            .iter()
+            .map(|piece| {
+                piece
+                    .panels()
+                    .map(|panels| items(&panels))
+            })
+            .collect::<Option<_>>()?;
+        let [one, two] = &items[..] else {
+            return None;
+        };
+        let but = |these: &[&'static str], those: &[&str]| {
+            let own = these
+                .iter()
+                .copied()
+                .filter(|item| !those.contains(item));
+            own.collect::<Vec<&str>>()
+        };
+        let own = [but(one, two), but(two, one)];
+        let most = own.iter().map(Vec::len).max()?;
+        (1..=NAMED + 1)
+            .contains(&most)
+            .then(|| own.map(|own| few(&own)).into())
+    }
+
+    /// The panels it arranges, if it does.
+    fn panels(&self) -> Option<Vec<Docked>> {
+        match self {
+            Piece::Preset(_, Some(Preset { panels, .. }))
+            | Piece::Layout(_, Some(panels)) => Some(panels.clone()),
+            Piece::Layout(root, None) => Some(standard(*root)),
+            _ => None,
+        }
+    }
+
     /// What it says, in a few words.
     pub fn told(&self) -> String {
         self.timed(Clock::Full)
@@ -450,7 +553,7 @@ impl Piece {
     pub fn timed(&self, clock: Clock) -> String {
         match self {
             Piece::Preset(_, Some(Preset { panels, .. }))
-            | Piece::Layout(_, Some(panels)) => arranged(panels),
+            | Piece::Layout(_, Some(panels)) => few(&items(panels)),
             Piece::Layout(_, None) => "Standard".into(),
             Piece::Preset(_, None) | Piece::Routine(_, None) => "None".into(),
             Piece::Routine(_, Some(routine)) => match routine.on {
@@ -464,7 +567,7 @@ impl Piece {
             Piece::Locked(None) => "Automatic".into(),
             Piece::Zone(None) => "Automatic".into(),
             Piece::Zone(Some(zone)) => zone.replace('_', " "),
-            Piece::Pages(pages) => titled(pages),
+            Piece::Pages(pages) => titled(pages.iter().collect()),
             Piece::Effort(effort) => capital(effort.name()),
             Piece::Tier(tier) => capital(tier.name()),
             Piece::Uses(uses) => uses.len().to_string(),
@@ -526,14 +629,23 @@ fn seat<T>(
     all.splice(place..place + usize::from(taken), thing);
 }
 
-/// `panels` by how many there are, and items in all.
-fn arranged(panels: &[Docked]) -> String {
-    let items: usize = panels
+/// What the items of `panels` are called, but for separators.
+fn items(panels: &[Docked]) -> Vec<&'static str> {
+    panels
         .iter()
-        .map(|panel| panel.items.len())
-        .sum();
-    let panels = some(panels.len(), "panel");
-    format!("{panels}, {}", some(items, "item"))
+        .flat_map(|panel| &panel.items)
+        .filter(|code| **code != RULE)
+        .filter_map(|code| Listed::of(*code))
+        .map(|item| item.name)
+        .collect()
+}
+
+/// `names` one after another, only the first few if there are many.
+fn few(names: &[&str]) -> String {
+    match names.len().saturating_sub(NAMED) {
+        0 | 1 => names.join(", "),
+        more => format!("{} and {more} more", names[..NAMED].join(", ")),
+    }
 }
 
 /// `name` with its first letter large.
@@ -551,9 +663,9 @@ fn some(n: usize, what: &str) -> String {
 }
 
 /// `pages` by the titles of their sections, a middle dot between pages.
-fn titled(pages: &[Page]) -> String {
+fn titled(pages: Vec<&Page>) -> String {
     let told: Vec<String> = pages
-        .iter()
+        .into_iter()
         .map(|page| {
             page.base(false)
                 .titles()
@@ -794,12 +906,12 @@ mod test {
         assert_eq!(
             told,
             [
-                "Library pages: All documents → All documents · Papers",
-                "Preset “Reading”: None → 1 panel, 3 items",
-                "Preset “Drawing”: None → 1 panel, 3 items",
+                "Library page “Papers”: No → Yes",
+                "Preset “Reading”: None → Pen, Highlighter, Eraser",
+                "Preset “Drawing”: None → Pen, Highlighter, Eraser",
                 "Job “News”: None → Every day, 7:00 AM",
                 "Job “Rivers”: None → Every day, 7:00 AM",
-                "PDF panels: Standard → 1 panel, 3 items",
+                "PDF panels: Standard → Pen, Highlighter, Eraser",
                 "Documents with a preset: 0 → 1",
                 "Thumbnails: First page → Last screen",
                 "Open at: Last screen → First page",

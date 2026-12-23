@@ -1,0 +1,341 @@
+//! # Graft Module
+//!
+//! Lists that say in several ways what one thing is to be, as the states of
+//! a control do of the library's pages. Each has things of its own, that not
+//! all of the lists have, among those they all share. What the thing is now
+//! may have changed since they were written: it is still as one of them if
+//! it has what is that one's own and nothing that is only the others'. To
+//! make it as another is to put that one's own in the place of those, and
+//! to leave alone all that none of them brought.
+
+/* API STRUCTURES */
+
+/// Lists that share all they do not have of their own, in the same order.
+#[derive(Debug)]
+pub struct Graft<'a, T> {
+    /// The things of each that not all have, each with how many of those
+    /// they share come before it.
+    own: Vec<Vec<(usize, &'a T)>>,
+    lists: Vec<&'a [T]>,
+}
+
+/* IMPLEMENTATIONS */
+
+impl<'a, T: Clone + PartialEq> Graft<'a, T> {
+    /// That of `lists`; nothing if they differ only as wholes: where one has
+    /// a thing twice, or what they share stands in another order, or they
+    /// have nothing of their own.
+    pub fn new(lists: Vec<&'a [T]>) -> Option<Self> {
+        let shares = |thing: &T| {
+            lists
+                .iter()
+                .all(|list| list.contains(thing))
+        };
+        let shared = |list: &'a [T]| -> Vec<&'a T> {
+            list.iter()
+                .filter(|thing| shares(thing))
+                .collect()
+        };
+        let twice = lists.iter().any(|list| {
+            list.iter()
+                .enumerate()
+                .any(|(n, thing)| list[..n].contains(thing))
+        });
+        let first = shared(lists.first()?);
+        let alike = lists
+            .iter()
+            .all(|list| shared(list) == first);
+        let own: Vec<Vec<(usize, &T)>> = lists
+            .iter()
+            .map(|list| {
+                list.iter()
+                    .scan(0, |before, thing| {
+                        let shared = shares(thing);
+                        *before += usize::from(shared);
+                        Some((!shared).then_some((*before, thing)))
+                    })
+                    .flatten()
+                    .collect()
+            })
+            .collect();
+        let differ = own
+            .iter()
+            .any(|own| !own.is_empty());
+        (alike && differ && !twice).then_some(Graft { own, lists })
+    }
+
+    /// What list `n` has of its own.
+    pub fn own(&self, n: usize) -> Vec<&'a T> {
+        self.own[n]
+            .iter()
+            .map(|(_, thing)| *thing)
+            .collect()
+    }
+
+    /// Whether `now` is as each of the lists: those it has all of, or, if
+    /// there is none, those it has some of.
+    pub fn stands(&self, now: &[T]) -> Vec<bool> {
+        let has = |thing: &&T| now.contains(thing);
+        let clear = |n: usize| {
+            !now.iter()
+                .any(|thing| self.only_others(n, thing))
+        };
+        let of = |all: bool| -> Vec<bool> {
+            (0..self.lists.len())
+                .map(|n| {
+                    let own = self.own(n);
+                    let held = match all || own.is_empty() {
+                        true => own.iter().all(has),
+                        false => own.iter().any(has),
+                    };
+                    held && clear(n)
+                })
+                .collect()
+        };
+        let whole = of(true);
+        match whole.contains(&true) {
+            true => whole,
+            false => of(false),
+        }
+    }
+
+    /// `now` made as list `to` is: its own things put where those of the
+    /// others stood, or else where they stand in it. Never empty, if the
+    /// list is not.
+    pub fn moved(&self, to: usize, now: &[T]) -> Vec<T> {
+        let made: Vec<T> = self.own[to]
+            .iter()
+            .fold(now.to_vec(), |mut all, (gap, thing)| {
+                if !all.contains(thing) {
+                    let at = self.place(to, (*gap, thing), &all);
+                    all.insert(at, (*thing).clone());
+                }
+                all
+            })
+            .into_iter()
+            .filter(|thing| !self.only_others(to, thing))
+            .collect();
+        match made.is_empty() {
+            true => self.lists[to].to_vec(),
+            false => made,
+        }
+    }
+
+    /// Whether some of the lists have `thing`, but not list `n`.
+    fn only_others(&self, n: usize, thing: &T) -> bool {
+        !self.lists[n].contains(thing)
+            && self
+                .lists
+                .iter()
+                .any(|list| list.contains(thing))
+    }
+
+    /// Where in `all` the `thing` of list `to`'s own goes, `gap` of what the
+    /// lists share being before it: after the one of its own before it;
+    /// where what it takes the place of stands; after the nearest before it
+    /// that is there, or before the nearest after it; or last.
+    fn place(&self, to: usize, (gap, thing): (usize, &T), all: &[T]) -> usize {
+        let find = |thing: &T| {
+            all.iter()
+                .position(|one| one == thing)
+        };
+        let list = self.lists[to];
+        let at = list
+            .iter()
+            .position(|one| one == thing)
+            .unwrap_or(0);
+        let mine = |one: &&T| {
+            self.own[to]
+                .iter()
+                .any(|(_, own)| own == one)
+        };
+        let after = list[..at]
+            .last()
+            .filter(mine)
+            .and_then(find)
+            .map(|at| at + 1);
+        let instead = || {
+            self.own
+                .iter()
+                .flatten()
+                .filter(|(other, one)| {
+                    *other == gap && self.only_others(to, one)
+                })
+                .filter_map(|(_, one)| find(one))
+                .min()
+        };
+        let before = || {
+            list[..at]
+                .iter()
+                .rev()
+                .find_map(find)
+                .map(|at| at + 1)
+        };
+        let next = || {
+            list[at + 1..]
+                .iter()
+                .find_map(find)
+        };
+        after
+            .or_else(instead)
+            .or_else(before)
+            .or_else(next)
+            .unwrap_or(all.len())
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use proptest::collection::vec;
+    use proptest::prelude::any;
+    use proptest::proptest;
+    use proptest::sample::subsequence;
+    use proptest::strategy::Strategy;
+
+    /// What the lists `lists`, a letter for each thing, make of `now`: which
+    /// it is as, and what it is made as each.
+    fn made(lists: &[&str], now: &str) -> (Vec<bool>, Vec<String>) {
+        let lists: Vec<Vec<char>> = lists
+            .iter()
+            .map(|list| list.chars().collect())
+            .collect();
+        let lists: Vec<&[char]> = lists
+            .iter()
+            .map(|list| &list[..])
+            .collect();
+        let now: Vec<char> = now.chars().collect();
+        let count = lists.len();
+        let graft = Graft::new(lists).unwrap();
+        let moved = (0..count)
+            .map(|to| {
+                graft
+                    .moved(to, &now)
+                    .iter()
+                    .collect()
+            })
+            .collect();
+        (graft.stands(&now), moved)
+    }
+
+    #[test]
+    fn what_came_since_is_let_be_and_the_rest_is_as_a_list_has_it() {
+        let cases = [
+            (
+                &["abc", "abcN"][..],
+                "abcN",
+                [false, true],
+                ["abc", "abcN"],
+            ),
+            (
+                &["abc", "abcN"],
+                "abcNx",
+                [false, true],
+                ["abcx", "abcNx"],
+            ),
+            (
+                &["abc", "abcN"],
+                "xacb",
+                [true, false],
+                ["xacb", "xacNb"],
+            ),
+            (
+                &["abc", "aNbc"],
+                "axbc",
+                [true, false],
+                ["axbc", "aNxbc"],
+            ),
+            (
+                &["abc", "aBc"],
+                "axbc",
+                [true, false],
+                ["axbc", "axBc"],
+            ),
+            (
+                &["abc", "aBc"],
+                "aQc",
+                [false, false],
+                ["abQc", "aBQc"],
+            ),
+            (
+                &["abc", "XY"],
+                "abxc",
+                [true, false],
+                ["abxc", "XYx"],
+            ),
+            (
+                &["abc", "XY"],
+                "Xx",
+                [false, true],
+                ["abcx", "XYx"],
+            ),
+            (&["a", "aN"], "N", [false, true], ["a", "N"]),
+            (&["abc", "c"], "c", [false, true], ["abc", "c"]),
+        ];
+        cases
+            .into_iter()
+            .for_each(|(lists, now, stands, moved)| {
+                assert_eq!(made(lists, now).0, stands, "{lists:?} {now}");
+                assert_eq!(made(lists, now).1, moved, "{lists:?} {now}");
+            });
+    }
+
+    #[test]
+    fn lists_that_differ_only_as_wholes_have_nothing_of_their_own() {
+        let of = |one: &str, two: &str| {
+            let [one, two] = [one, two].map(|list| list.chars().collect());
+            let (one, two): (Vec<char>, Vec<char>) = (one, two);
+            Graft::new(vec![&one[..], &two[..]]).is_some()
+        };
+        assert!(of("ab", "abc"));
+        assert!(!of("ab", "ba"), "in another order");
+        assert!(!of("ab", "bac"), "that and one more");
+        assert!(!of("aa", "ab"), "one twice");
+        assert!(!of("ab", "ab"));
+    }
+
+    /// Two lists, and what became of the first or the second since.
+    fn changed() -> impl Strategy<Value = (Vec<u8>, Vec<u8>, Vec<u8>)> {
+        let things: Vec<u8> = (0..8).collect();
+        let list = subsequence(things, 1..8);
+        let since = (vec(any::<u8>(), 0..4), any::<bool>());
+        (list.clone(), list, since).prop_map(|(one, two, (at, second))| {
+            let from = if second { &two } else { &one };
+            let now =
+                (100..)
+                    .zip(at)
+                    .fold(from.clone(), |mut now, (thing, at)| {
+                        now.insert(usize::from(at) % (now.len() + 1), thing);
+                        now
+                    });
+            (one, two, now)
+        })
+    }
+
+    proptest! {
+        /// However many things were put among a list's since, it stands as
+        /// that list, and made as the other it stands as that; and made as
+        /// the first again it has all that it had.
+        #[test]
+        fn a_change_is_made_and_taken_back_whatever_was_put_in(
+            (one, two, now) in changed(),
+        ) {
+            let Some(graft) = Graft::new(vec![&one, &two]) else {
+                return Ok(());
+            };
+            let sorted = |mut list: Vec<u8>| {
+                list.sort_unstable();
+                list
+            };
+            let stands = graft.stands(&now);
+            let from = usize::from(!stands[0]);
+            assert!(stands[from], "{stands:?}");
+            let made = graft.moved(1 - from, &now);
+            assert!(graft.stands(&made)[1 - from], "{made:?}");
+            assert!((100..104).all(|x| now.contains(&x) == made.contains(&x)));
+            let back = graft.moved(from, &made);
+            assert_eq!(sorted(back), sorted(now));
+        }
+    }
+}

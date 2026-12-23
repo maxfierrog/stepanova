@@ -21,6 +21,7 @@ pub mod entry;
 pub mod epub;
 pub mod geom;
 pub mod glyph;
+pub mod graft;
 pub mod hash;
 pub mod link;
 pub mod meta;

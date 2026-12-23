@@ -52,9 +52,11 @@ type Folder = (DocID, PathBuf);
 /* API STRUCTURES */
 
 /// What each checkpoint and each tree read before names, by its hash: they
-/// never change, so a sweep reads each one once.
+/// never change, so a sweep reads each one once. And of each of the `files`
+/// gone through since it was stored, whether it holds what it should.
 #[derive(Default)]
 pub(crate) struct Known {
+    pub(super) files: HashMap<Hash, bool>,
     trees: HashMap<Hash, Vec<Sourced>>,
     heads: HashMap<Hash, Hash>,
 }
@@ -190,7 +192,7 @@ impl Known {
     /// its links stamp may be missing, as where they come from has none.
     pub(crate) fn holds(&mut self, objects: &Objects, named: Named) -> bool {
         let head = match named {
-            Named::File(file) => return objects.has(&file),
+            Named::File(file) => return self.has(objects, file),
             Named::Head(head) => head,
         };
         let Ok(Some(tree)) = self.tree(objects, head) else {
@@ -201,11 +203,16 @@ impl Known {
             names
                 .iter()
                 .all(|(_, named)| match named {
-                    Named::File(file) => objects.has(file),
+                    Named::File(file) => self.has(objects, *file),
                     Named::Head(_) => true,
                 })
         });
         whole && objects.has(&head) && objects.has(&tree)
+    }
+
+    /// Whether `objects` holds `file`, not known to be damaged.
+    fn has(&self, objects: &Objects, file: Hash) -> bool {
+        objects.has(&file) && self.files.get(&file) != Some(&false)
     }
 
     /// What tree `tree` names, or nothing if it is not stored.
@@ -245,6 +252,9 @@ pub(crate) fn sweep(
         .collect();
     gone.iter()
         .try_for_each(|hash| objects.remove(hash))?;
+    known
+        .files
+        .retain(|file, _| keep.contains(file));
     known
         .trees
         .retain(|tree, _| keep.contains(tree));

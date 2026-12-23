@@ -716,15 +716,15 @@ impl Mirror {
     /// Fetches the content of the document `wanted`, and hands it to the
     /// store: its latest checkpoint, whole, and its versions as far as they
     /// can be had, noting in `left` why one cannot. Returns whether it is
-    /// still wanted by then. A worn one whose latest checkpoint the server
-    /// does not have either is left to open at an older one, and that noted.
+    /// still wanted by then. A worn one that the server does not have whole
+    /// either is left to open as far as it reads, and that noted.
     fn land(&self, wanted: Wanted, left: &mut Left) -> Result<bool> {
         let (doc, worn) = (wanted.doc, wanted.worn);
         let mut haul = self.haul()?;
         let fetched = self.regain(wanted, &mut haul);
         let objects = haul.fetched;
         if let Err(e) = fetched {
-            if !worn || again(&e) != Some(Again::Never) {
+            if !worn || fatal(&e) || passing(&e) {
                 return Err(e);
             }
             self.keep(move |store| store.lose(doc));
@@ -4404,6 +4404,60 @@ mod test {
         );
         let older = load(&tasks, doc).doc.tree();
         assert_ne!(media(&older.body), Some(new));
+    }
+
+    #[test]
+    fn a_damaged_book_is_fetched_again_as_it_is_opened() {
+        let dir = tempdir().unwrap();
+        let (_service, base) = served(&dir.path().join("server"));
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
+        let books = [1, 2].map(|n| {
+            let bytes = letter(n);
+            let file = Hash::of(&bytes);
+            (written(&tasks, "Worn", bytes).0, file)
+        });
+        let (mirror, heard) = hearing(&base, &tasks, device);
+        passed(&mirror, Command::Sync).unwrap();
+        let bond = Bond {
+            token: Some("token".into()),
+            address: base.clone(),
+            pin: None,
+        };
+        tasks
+            .send(Task::Pair(bond))
+            .unwrap();
+        let wear = |root, file| {
+            let path = object(&dir.path().join(root), file);
+            fs::remove_file(&path).unwrap();
+            fs::write(&path, b"worn").unwrap();
+        };
+        let opened = |doc, opens| {
+            let load = |reply| Task::Load { reply, opens, doc };
+            ask(&tasks, load)
+                .unwrap()
+                .is_some()
+        };
+        let whole = |file| {
+            let bytes = ask(&tasks, tell(move |store| store.media(file)));
+            Hash::of(&bytes.unwrap().unwrap()) == file
+        };
+        let [(doc, file), (lost, other)] = books;
+        wear("device", file);
+        wear("device", other);
+        wear("server", other);
+        assert!(opened(doc, false), "to draw its preview");
+        assert!(!opened(doc, true) && !opened(lost, true));
+        passed(&mirror, Command::Look).unwrap();
+        let landed: BTreeSet<DocID> = heard
+            .try_iter()
+            .filter_map(|report| match report {
+                Report::Landed(doc, Ok(())) => Some(doc),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(landed, BTreeSet::from([doc, lost]));
+        assert!(opened(doc, true) && whole(file));
+        assert!(opened(lost, true) && !whole(other), "as it is");
     }
 
     /// Wants `doc` back, and has a pass of `mirror` fetch it: what the app

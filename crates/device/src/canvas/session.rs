@@ -492,12 +492,18 @@ impl Turns {
 }
 
 impl Turns {
-    /// Where `view` shows the sheets under questions that failed.
+    /// Where `view` shows the text of the sheets under questions that failed,
+    /// as wide as that may be and as high as the sheet.
     pub(crate) fn failed(&self, view: &Viewport) -> Vec<Area> {
+        let inset = Sp(INSET * self.width.0 / DESIGN);
+        let text = |Rect { min, max }: Rect| Rect {
+            min: geom::Point::new(Sp(min.x.0 + inset.0), min.y),
+            max: geom::Point::new(Sp(max.x.0 - inset.0), max.y),
+        };
         self.bubbles
             .iter()
             .filter(|bubble| matches!(bubble.inside, Inside::Failed { .. }))
-            .map(|bubble| area(view, bubble.rect))
+            .map(|bubble| area(view, text(bubble.rect)))
             .collect()
     }
 

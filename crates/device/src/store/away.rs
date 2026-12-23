@@ -17,6 +17,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::io::ErrorKind;
 
+use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;
 use stepanova_core::glyph::Named;
@@ -48,8 +49,8 @@ const COVER: &str = "cover";
 
 /// A document to come back from the server: it, its latest checkpoint,
 /// if its refs read, those of its versions, and those that links to it
-/// stamp; and whether it is worn, only its latest checkpoint being fetched,
-/// as that alone does not read.
+/// stamp; and whether it is worn, only the latest checkpoint the server took
+/// being fetched, as that alone does not read, or a file it shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Wanted {
     pub(crate) stamps: BTreeSet<Hash>,
@@ -236,8 +237,11 @@ impl Store {
             .iter()
             .filter(|(_, lost)| !**lost)
             .map(|(doc, _)| Wanted {
+                latest: self
+                    .refs(*doc)
+                    .ok()
+                    .map(|refs| refs.base.unwrap_or(refs.head)),
                 stamps: BTreeSet::new(),
-                latest: self.latest(*doc),
                 mints: Vec::new(),
                 worn: true,
                 doc: *doc,
@@ -350,7 +354,19 @@ impl Store {
     /// all of it being stored.
     fn landed(&mut self, doc: DocID, meta: &Meta) -> Result<()> {
         let content = self.version(self.refs(doc)?.head)?;
-        if self.worn.remove(&doc).is_some() {
+        if self.worn.contains_key(&doc) {
+            let files = content.tree().files();
+            let whole = files
+                .into_iter()
+                .map(Named::File)
+                .all(|file| {
+                    self.known
+                        .holds(&self.objects, file)
+                });
+            match whole {
+                false => self.worn.insert(doc, true),
+                true => self.worn.remove(&doc),
+            };
             return Ok(());
         }
         let meta = Meta {
@@ -379,7 +395,8 @@ impl Store {
 
     /// The preview kept of `doc`.
     pub(crate) fn cover(&self, doc: DocID) -> Result<Vec<u8>> {
-        Ok(fs::read(self.dir(doc).join(COVER))?)
+        fs::read(self.dir(doc).join(COVER))
+            .with_context(|| format!("the preview of {doc}"))
     }
 
     /// The documents that may be unloaded, and the bytes each would free:

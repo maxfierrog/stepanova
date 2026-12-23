@@ -232,6 +232,22 @@ mod test {
     }
 
     #[test]
+    fn a_list_within_another_stands_further_in() {
+        let page = "<p>Rivers</p><ul><li>Long<ol><li>Nile</li></ol></li>
+            <li>Short</li></ul>";
+        let text = text(&[page], "");
+        let sides: Vec<(f32, f32)> = text
+            .paras
+            .iter()
+            .map(|para| (para.left.ems, para.above))
+            .collect();
+        assert_eq!(
+            sides,
+            [(0.0, 1.0), (1.8, 1.0), (3.6, 0.0), (1.8, 0.0)]
+        );
+    }
+
+    #[test]
     fn lists_tables_rules_and_images_are_read() {
         let page = "<ol start='3'><li>a</li><li><p>b</p><p>c</p></li></ol>\
             <ul><li>d</li></ul><ul style='list-style: none'><li>e</li></ul>\

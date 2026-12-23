@@ -76,37 +76,45 @@ impl Awaited {
     /// The document of `to`, titled `title`, with nothing left of it to go
     /// to.
     pub(crate) fn lost(to: Location, title: &str) -> Self {
-        let waits = Self::new(to, title);
-        let title = &waits.title;
-        let text = format!("“{title}” is gone, and so is this version of it");
-        Self {
-            text: Some(text),
-            ..waits
-        }
+        Self::said(to, title, |title| {
+            format!("“{title}” is gone, and so is this version of it")
+        })
     }
 
     /// The document of `to`, titled `title`, gone to as it is, since the
     /// version `to` names is gone.
     pub(crate) fn late(to: Location, title: &str) -> Self {
-        let waits = Self::new(to, title);
-        let title = &waits.title;
-        let text = format!("That version is gone: this is “{title}” as it is");
-        Self {
-            text: Some(text),
-            ..waits
-        }
+        Self::said(to, title, |title| {
+            format!("That version is gone: this is “{title}” as it is")
+        })
     }
 
     /// The document of `to`, titled `title`, which is here but does not
     /// read.
     pub(crate) fn unread(to: Location, title: &str) -> Self {
+        Self::said(to, title, |title| {
+            format!("The tablet cannot read “{title}”")
+        })
+    }
+
+    /// The document of `to`, no longer waited for: `says` makes what is
+    /// said of it from `title`, as much of it as shows.
+    fn said(
+        to: Location,
+        title: &str,
+        says: impl FnOnce(&str) -> String,
+    ) -> Self {
         let waits = Self::new(to, title);
-        let title = &waits.title;
-        let text = format!("The tablet cannot read “{title}”");
         Self {
-            text: Some(text),
+            text: Some(says(&waits.title)),
             ..waits
         }
+    }
+
+    /// Waits for it, whatever it said until now.
+    pub(crate) fn again(&mut self) {
+        self.text = None;
+        self.why = None;
     }
 
     /// Whether it is `doc` that is waited for.

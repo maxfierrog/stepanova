@@ -1,15 +1,15 @@
 //! # Sheet Module
 //!
-//! What the desk holds of the note on it, put down together when the note
-//! is left: the note and where it stands in the store, the kind of paper
-//! it is, the past version on view, the card over it, what is chosen on
-//! it, and the links that lead to it, gathered by region. Everything the
-//! note does that needs none of the desk's instruments is done here: how
-//! it is seen and moved through; its store bookkeeping, every edit
-//! journaled as it is made and the note checkpointed after a quiet minute
-//! and whenever it is left (a new note reaches the store only with its
-//! first edit), and its versions, minted, shown read-only and forked; its
-//! links and their regions; and choosing, capturing and editing ink.
+//! What the desk holds of the note on it, put down together when the note is
+//! left: the note and where it stands in the store, the kind of paper it is,
+//! the past version on view, the card over it, what is chosen on it, and the
+//! links that lead to it, gathered by region. Everything the note does that
+//! needs none of the desk's instruments is done here: how it is seen and moved
+//! through; its store bookkeeping, every edit journaled as it is made and the
+//! note checkpointed after a quiet minute, after ten of writing, and whenever
+//! it is left (a new note reaches the store only with its first edit), and its
+//! versions, minted, shown read-only and forked; its links and their regions;
+//! and choosing, capturing and editing ink.
 
 use stepanova_core::applet::Value;
 use stepanova_core::capture;
@@ -103,7 +103,11 @@ use crate::ui::viewport::middle;
 
 /* CONSTANTS */
 
+/// How long a note is left alone before it is checkpointed.
 const QUIET: Duration = Duration::from_secs(60);
+/// The longest it waits for that while it is written in without a rest, as
+/// only what is checkpointed is backed up.
+const LONG: Duration = Duration::from_secs(600);
 /// The same while its edits cannot be journaled, so that nothing else has
 /// what is written.
 const SOON: Duration = Duration::from_secs(5);
@@ -174,10 +178,11 @@ pub(super) struct Past {
 }
 
 /// Where the open note stands in the store; or, of one that is gone, what
-/// it was.
+/// it was. `edited` is when it was first and last edited since its latest
+/// checkpoint, if it was.
 pub(super) struct Entry {
     pub(super) print: Option<(u64, Print)>,
-    pub(super) edited: Option<Instant>,
+    pub(super) edited: Option<(Instant, Instant)>,
     pub(super) gone: Option<DocID>,
     pub(super) doc: Option<DocID>,
     pub(super) blank: Doc,
@@ -721,16 +726,16 @@ impl Sheet {
         }
     }
 
-    /// When the note will have been quiet long enough to checkpoint, sooner
-    /// if it is `unsaved`.
+    /// When the note is to be checkpointed: once it is quiet for long
+    /// enough, sooner if it is `unsaved`, or has waited for too long.
     pub(super) fn due(&self, unsaved: bool) -> Option<Instant> {
         let wait = if unsaved { SOON } else { QUIET };
         self.entry
             .edited
-            .map(|edited| edited + wait)
+            .map(|(first, last)| (last + wait).min(first + LONG))
     }
 
-    /// Checkpoints the note if it has been quiet that long.
+    /// Checkpoints the note if it is time to.
     pub(super) fn idle(&mut self, unsaved: bool, ports: &Ports) {
         let due = self.due(unsaved);
         if due.is_some_and(|due| due <= Instant::now()) {
@@ -1599,7 +1604,11 @@ impl Entry {
             self.seq += 1;
             ports.journal(doc, self.seq, edit);
         });
-        self.edited = Some(Instant::now());
+        let now = Instant::now();
+        let first = self
+            .edited
+            .map_or(now, |(first, _)| first);
+        self.edited = Some((first, now));
     }
 
     /// The note in the store, created now with this entry if it is not.
@@ -1876,6 +1885,20 @@ fn linked(tree: &Tree) -> bool {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn a_note_written_in_without_a_rest_is_backed_up_all_the_same() {
+        let now = Instant::now();
+        let due = |first: u64, last: u64| {
+            let mut sheet = Sheet::default();
+            let at = |secs| now + Duration::from_secs(secs);
+            sheet.entry.edited = Some((at(first), at(last)));
+            sheet.due(false).unwrap() - now
+        };
+        assert_eq!(due(0, 30), QUIET + Duration::from_secs(30));
+        assert_eq!(due(0, 599), LONG, "though it was just written in");
+        assert_eq!(Sheet::default().due(false), None);
+    }
 
     #[test]
     fn what_may_be_done_follows_what_is_on_view() {

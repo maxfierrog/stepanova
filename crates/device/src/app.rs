@@ -474,7 +474,7 @@ impl App {
 
     /// Does what is due: what moves the page once nothing touches it, fresh
     /// readings once they are stale, or once the shown clock has turned, how
-    /// long a question has waited, and a checkpoint after a quiet minute.
+    /// long a question has waited, and a checkpoint of the note.
     fn due(&mut self) {
         if self.waits() && self.still() {
             let late = mem::take(&mut self.late);
@@ -744,6 +744,12 @@ impl App {
             },
             Report::Filed(doc, meta) => {
                 self.desk.filed(doc, &meta);
+                if meta.home == Home::Wanted {
+                    self.awaited
+                        .iter_mut()
+                        .filter(|awaited| awaited.to.doc == doc)
+                        .for_each(Awaited::again);
+                }
                 self.shelf.file(doc, *meta, None);
                 let cited = |awaited: &Awaited| awaited.waits(doc);
                 let waits = self
@@ -1014,6 +1020,9 @@ impl App {
                 self.quick ^= true;
                 self.read();
                 self.air();
+                if self.quick {
+                    self.ports.sync();
+                }
                 None
             },
             Id::Pane(id) => self.adjust(id),
@@ -2039,13 +2048,17 @@ impl Readings {
 impl App {
     /// Fills the shown settings pane with what it shows from elsewhere:
     /// what answers on the server for Agent, the store's footprint for
-    /// Storage, the versions of the settings for History.
+    /// Storage, the versions of the settings for History. Server says how
+    /// that is reached, which only trying tells.
     fn pane(&mut self) {
         if self.settings.group == Group::Agent {
             self.ports.query(Query::Agent);
         }
         if self.settings.group == Group::Network {
             self.ports.wifi(Errand::Look);
+        }
+        if self.settings.group == Group::Server {
+            self.ports.sync();
         }
         if self.settings.group == Group::History {
             self.ports.snapshot();
@@ -3226,6 +3239,27 @@ mod test {
             !shows(&app, wifi::Id::Password),
             "nor left behind"
         );
+    }
+
+    #[test]
+    fn what_shows_how_the_server_is_reached_has_it_tried_first() {
+        let (mut app, _rx, _tasks) = app();
+        let (sync, commands) = channel();
+        app.ports = app.ports.syncing(sync);
+        let asked = || commands.try_iter().count();
+        app.go(View::Library);
+        app.frame(Vec::new());
+        asked();
+        tap(&mut app, Id::Status);
+        assert_eq!(asked(), 1, "quick settings");
+        tap(&mut app, quick::Id::Outside);
+        assert_eq!(asked(), 0, "nothing once they close");
+        app.go(View::Settings);
+        app.frame(Vec::new());
+        tap(&mut app, sidebar::Id::Group(Group::About));
+        assert_eq!(asked(), 0, "nor for what does not say");
+        tap(&mut app, sidebar::Id::Group(Group::Server));
+        assert_eq!(asked(), 1, "the server's own page");
     }
 
     #[test]

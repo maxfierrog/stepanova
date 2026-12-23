@@ -301,21 +301,20 @@ pub(crate) struct Minting {
     pub(crate) seq: u64,
 }
 
-/// The store. `guards` is what sweeps leave alone though nothing on the
-/// disk names it, or may not for long, by [`Why`]; `worn` lists the
-/// documents whose latest checkpoint does not read, though the server took
-/// it, each with whether the server turned out not to have it either;
-/// `loose` is how many checkpoints were replaced since the last sweep;
-/// `blocked`, the documents whose journal takes no more records, each with
-/// the last it refused; `answered`, what routines asked, each with the
-/// session its answer was put in, until that is saved; `unkept`, the root
-/// files yet to be written, each with what it is to hold, or nothing if it
-/// is to go; `retrying`, when those and what is `unsaved` are next tried,
-/// and after what wait; `settles`, when what the tablet is set to is next
-/// made a version of; `parting`, the documents unloaded whose content is
-/// still here, until the server is seen to hold all of it; `behind`, those
-/// whose journal had more than their latest checkpoint as the store opened;
-/// and `shown`, the documents the app has open.
+/// The store. `guards` is what sweeps leave alone though nothing on the disk
+/// names it, or may not for long, by [`Why`]; `worn` lists the documents whose
+/// latest checkpoint does not read, or a file it shows, though the server took
+/// it, each with whether the server turned out not to have it either; `loose`
+/// is how many checkpoints were replaced since the last sweep; `blocked`, the
+/// documents whose journal takes no more records, each with the last it
+/// refused; `answered`, what routines asked, each with the session its answer
+/// was put in, until that is saved; `unkept`, the root files yet to be written,
+/// each with what it is to hold, or nothing if it is to go; `retrying`, when
+/// those and what is `unsaved` are next tried, and after what wait; `settles`,
+/// when what the tablet is set to is next made a version of; `parting`, the
+/// documents unloaded whose content is still here, until the server is seen to
+/// hold all of it; `behind`, those whose journal had more than their latest
+/// checkpoint as the store opened; and `shown`, the documents the app has open.
 pub(crate) struct Store {
     pub(super) guards: HashMap<Why, HashSet<Sourced>>,
     pub(super) worn: HashMap<DocID, bool>,
@@ -668,7 +667,12 @@ impl Store {
             },
             Task::Journal { edit, doc, seq } => self.journal(doc, seq, &edit),
             Task::Load { reply, opens, doc } => {
-                let loaded = self.load(doc);
+                let loaded = self.load(doc).and_then(|loaded| {
+                    if opens {
+                        self.check(doc, &loaded.doc.tree().files())?;
+                    }
+                    Ok(loaded)
+                });
                 match opens && loaded.is_ok() {
                     true => drop(self.shown.insert(doc)),
                     false => self.unrecalled(doc),

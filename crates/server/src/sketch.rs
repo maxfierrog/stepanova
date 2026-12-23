@@ -49,8 +49,9 @@ const SHORTEST: f32 = 8.0;
 const LIMITS: Limits = (1 << 30, Duration::from_secs(10));
 /// How wide an answer is, in points, its text set at 12.
 const ANSWER: f32 = 600.0;
-/// The size of a diagram's text, in points.
+/// The size of a diagram's text, and of a pie's title, in points.
 const TEXT: f32 = 12.0;
+const TITLE: f32 = 15.0;
 /// The longest side of a picture of one, in pixels, and the most of them to
 /// a point.
 const PICTURE: f32 = 1_500.0;
@@ -233,9 +234,10 @@ pub(crate) fn mark(n: usize) -> String {
 }
 
 /// `markdown` with each line that stands for one of `sketches` made into
-/// that.
+/// that, and one that no line stands for after the paragraph that first
+/// speaks of it.
 pub(crate) fn placed(markdown: &str, sketches: &[Sketch]) -> String {
-    let place = |line: &str| {
+    let stands = |line: &str| {
         let line = line
             .trim_end()
             .trim_end_matches(['*', '_', '.', ':'])
@@ -245,13 +247,60 @@ pub(crate) fn placed(markdown: &str, sketches: &[Sketch]) -> String {
             let before = line
                 .strip_suffix(&mark(n + 1))?
                 .trim_end_matches(['*', '_']);
-            bare(before).then(|| sketch.fenced(before))
+            bare(before).then(|| (n, sketch.fenced(before)))
         })
     };
-    markdown
+    let lines: Vec<&str> = markdown
         .split_inclusive('\n')
-        .map(|line| place(line).unwrap_or_else(|| line.to_owned()))
-        .collect()
+        .collect();
+    let stood: Vec<Option<(usize, String)>> = lines
+        .iter()
+        .map(|line| stands(line))
+        .collect();
+    let left = (0..sketches.len()).filter(|n| {
+        let mut stood = stood.iter().flatten();
+        !stood.any(|(placed, _)| placed == n)
+    });
+    let left: Vec<(usize, usize)> = left
+        .filter_map(|n| Some((spoken(&lines, n)?, n)))
+        .collect();
+    let after = |end: usize| -> String {
+        left.iter()
+            .filter(|(at, _)| *at == end)
+            .map(|(_, n)| format!("\n\n{}", sketches[*n].fenced("")))
+            .collect()
+    };
+    let all = lines
+        .iter()
+        .zip(stood)
+        .enumerate()
+        .map(|(n, (line, stood))| {
+            let line = stood.map_or((*line).to_owned(), |(_, drawn)| drawn);
+            after(n) + &line
+        });
+    all.collect::<String>() + &after(lines.len())
+}
+
+/// Where the paragraph of `lines` ends that first speaks of drawing `n`, if
+/// one does: code speaks of none.
+fn spoken(lines: &[&str], n: usize) -> Option<usize> {
+    let mut coded = false;
+    let mut texts = lines.iter().map(|line| {
+        coded ^= line
+            .trim_start_matches([' ', '>'])
+            .starts_with(FENCE);
+        if coded { FENCE } else { line }
+    });
+    let mark = mark(n + 1);
+    let said = texts.position(|line| {
+        line.to_ascii_lowercase()
+            .contains(&mark)
+    })?;
+    let ends = texts.position(|line| {
+        line.trim_matches([' ', '>', '\n'])
+            .is_empty()
+    });
+    Some(ends.map_or(lines.len(), |more| said + 1 + more))
 }
 
 /// Whether `before`, the start of a line of Markdown, has no words: it only
@@ -326,6 +375,15 @@ fn sound(source: &str) -> Result<String> {
              A[Customer] -->|has 0 or more| B[Order]."
         );
     }
+    let part = |line: &&str| line.trim().starts_with('"');
+    let parts = source.lines().filter(part).count();
+    if is("pie") && parts > SLICES.len() {
+        bail!(
+            "The parts of a pie are told apart by their greys, which end at \
+             {}: join the smallest into one, or write a table.",
+            SLICES.len()
+        );
+    }
     if !is("sequencediagram") {
         return Ok(source.to_owned());
     }
@@ -380,6 +438,12 @@ fn theme() -> Theme {
         font_family: "Inter".into(),
         background: paper,
         pie_colors: array::from_fn(|n| SLICES[n % SLICES.len()].to_owned()),
+        pie_section_text_color: ink.clone(),
+        pie_legend_text_color: ink.clone(),
+        pie_title_text_color: ink.clone(),
+        pie_title_text_size: TITLE,
+        pie_section_text_size: TEXT,
+        pie_legend_text_size: TEXT,
         pie_opacity: 1.0,
         font_size: TEXT,
         text_color: ink,
@@ -492,6 +556,8 @@ mod test {
                 .all(|grey| shown(grey) > 1),
             "each, and its square beside its name"
         );
+        let more = format!("{source}  \"6\" : 10\n");
+        assert!(why(Script::Mermaid, &more).contains("end at 6"));
     }
 
     #[test]
@@ -570,12 +636,28 @@ mod test {
         .into_iter()
         .for_each(|alone| assert_eq!(set(alone), red, "{alone}"));
         [
-            "see [drawing 1]",
             "[drawing 3]",
-            "[drawing 1] shows",
-            "... [drawing 1]",
+            "```\n[drawing 9]\n\n[drawing 2]s\n```\n",
         ]
         .into_iter()
         .for_each(|kept| assert_eq!(set(kept), kept));
+    }
+
+    #[test]
+    fn a_drawing_only_spoken_of_comes_after_its_paragraph() {
+        let sketches = [Sketch::of(Script::Svg, RED).unwrap()];
+        let set = |markdown: &str| placed(markdown, &sketches);
+        let red = format!("```svg\n{RED}\n```\n");
+        let says = "As [Drawing 1] shows,\nit rains.";
+        assert_eq!(set(says), format!("{says}\n\n{red}"));
+        assert_eq!(
+            set(&format!("{says}\n\nAnd [drawing 1] again.\n")),
+            format!("{says}\n\n\n{red}\nAnd [drawing 1] again.\n"),
+            "once"
+        );
+        let stands = "See [drawing 1].\n\n[drawing 1]\n";
+        assert_eq!(set(stands), format!("See [drawing 1].\n\n{red}"));
+        let coded = "See [drawing 1]:\n```\na\n\nb\n```\nThere.\n";
+        assert_eq!(set(coded), format!("{coded}\n\n{red}"));
     }
 }

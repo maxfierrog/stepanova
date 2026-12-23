@@ -71,6 +71,7 @@ use crate::log;
 use crate::prices::name;
 use crate::reply::Tex;
 use crate::reply::convert;
+use crate::reply::shown;
 use crate::routines::Due;
 use crate::sketch::Script;
 use crate::sketch::Sketch;
@@ -544,7 +545,7 @@ impl Service {
         let shows = job.device().is_some();
         let reply = Reply {
             blocks: self.set(&source, shows.then_some(job))?,
-            source,
+            source: shown(&source),
         };
         let mut w = Writer::new();
         w.put(&reply);

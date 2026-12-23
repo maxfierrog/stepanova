@@ -14,6 +14,7 @@
 
 mod agenda;
 pub mod agent;
+mod allowance;
 pub mod apart;
 mod bubble;
 pub mod claude;

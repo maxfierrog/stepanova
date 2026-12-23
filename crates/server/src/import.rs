@@ -13,6 +13,7 @@ use std::time::UNIX_EPOCH;
 
 use anyhow::Context;
 use anyhow::Result;
+use anyhow::anyhow;
 use anyhow::bail;
 use stepanova_core::codec::seal;
 use stepanova_core::glyph::Body;
@@ -29,17 +30,17 @@ use stepanova_core::objects::identity;
 use stepanova_core::objects::random;
 use stepanova_core::version::Head;
 use stepanova_core::version::Stamp;
-use stepanova_epub::book::Epub;
-use stepanova_epub::book::Fault;
 
 use crate::db::Db;
 use crate::opener::Reader;
 
 /* CONSTANTS */
 
-/// What a PDF starts with, but for what little may come before it.
+/// What a PDF starts with, but for what little may come before it, and what
+/// an EPUB does.
 const MAGIC: &[u8] = b"%PDF-";
 const LEAD: usize = 1024;
+const PACKED: &[u8] = b"PK\x03\x04";
 
 /* TYPE ALIASES */
 
@@ -47,9 +48,9 @@ const LEAD: usize = 1024;
 /// says.
 pub type Filed = (DocID, String, Option<String>);
 
-/// What a file is: the root of the document it becomes, given the hash it is
-/// stored under, and its title and author, if it says.
-type Read = (fn(Hash) -> Body, Option<String>, Option<String>);
+/// Makes the root of the document a file becomes of the hash it is stored
+/// under.
+type Rooted = fn(Hash) -> Body;
 
 /* IMPLEMENTATIONS */
 
@@ -59,16 +60,12 @@ pub fn import(dir: &Path, path: &Path) -> Result<Filed> {
     let mut db = Db::held(dir)?;
     let bytes = fs::read(path)
         .with_context(|| format!("Cannot read {}", path.display()))?;
-    let (_, title, author) = match read(&bytes) {
-        Err(Fault::Foreign) => {
-            bail!("{} is neither a PDF nor an EPUB.", path.display())
-        },
-        Err(fault) => bail!("{} cannot be read: {fault}.", path.display()),
-        Ok(read) => read,
-    };
-    if let Err(why) = Reader::open(&bytes, Hash::of(&bytes)) {
-        bail!("{}: {why:#}", path.display());
+    if rooted(&bytes).is_none() {
+        bail!("{} is neither a PDF nor an EPUB.", path.display());
     }
+    let reader = Reader::open(&bytes, Hash::of(&bytes))
+        .map_err(|why| anyhow!("{}: {why:#}", path.display()))?;
+    let [title, author] = reader.says().clone();
     let title = title.unwrap_or_else(|| {
         path.file_stem()
             .map_or("Untitled".into(), |stem| {
@@ -77,25 +74,26 @@ pub fn import(dir: &Path, path: &Path) -> Result<Filed> {
     });
     let objects = Objects::beside(&dir.join("objects"));
     let device = identity(&dir.join("id"))?;
-    let known = (title.as_str(), Work::default());
+    let work = Work {
+        authors: author.iter().cloned().collect(),
+        ..Work::default()
+    };
+    let known = (title.as_str(), work);
     let (doc, _) = file(&mut db, (&objects, device), &bytes, known)?;
     Ok((doc, title, author))
 }
 
 /// Files the PDF or EPUB in `bytes` as a new document titled `title`, in
 /// `db` and `objects`, as written by `device`: the document, and its head.
-/// `work` is what is known of the work it holds, but for who wrote it, if
-/// that is for its file to say.
+/// `work` is what is known of the work it holds. It is not read here, as
+/// nobody vouches for it, but by a [`Reader`].
 pub(crate) fn file(
     db: &mut Db,
     (objects, device): (&Objects, DeviceID),
     bytes: &[u8],
-    (title, mut work): (&str, Work),
+    (title, work): (&str, Work),
 ) -> Result<(DocID, Hash)> {
-    let (root, _, author) = read(bytes)?;
-    if work.authors.is_empty() {
-        work.authors.extend(author);
-    }
+    let root = rooted(bytes).context("It is neither a PDF nor an EPUB.")?;
     let content = Doc::new(root(objects.put(bytes)?));
     let card = Meta::new(title.to_owned(), stamp()).card();
     let card = Card { work, ..card };
@@ -146,18 +144,14 @@ fn printed(bytes: &[u8]) -> bool {
 
 /* Utilities for import */
 
-/// What the file holding `bytes` is, or why it is nothing to read.
-pub(crate) fn read(bytes: &[u8]) -> Result<Read, Fault> {
-    if printed(bytes) {
-        return Ok((Body::pdf, None, None));
+/// What the file holding `bytes` becomes the root of, by how it starts, if
+/// that is as a PDF or an EPUB does.
+pub(crate) fn rooted(bytes: &[u8]) -> Option<Rooted> {
+    match bytes {
+        _ if printed(bytes) => Some(Body::pdf),
+        _ if bytes.starts_with(PACKED) => Some(Body::epub),
+        _ => None,
     }
-    let book = Epub::open(bytes)?;
-    let owned = |said: Option<&str>| said.map(str::to_owned);
-    Ok((
-        Body::epub,
-        owned(book.title()),
-        owned(book.author()),
-    ))
 }
 
 /// The time now, as documents record it: milliseconds since the epoch.

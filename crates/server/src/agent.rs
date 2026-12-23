@@ -35,6 +35,7 @@ use crate::ink::Dab;
 use crate::ink::Mark;
 use crate::ink::pictures;
 use crate::shelf::clipped;
+use crate::work::flat;
 
 /* CONSTANTS */
 
@@ -469,12 +470,13 @@ fn quotes(
             let fact = facts(origin).told();
             let snap = snapped(doc, id);
             let words = words(doc, &snap)
-                .map(|words| format!(" It reads: \"{words}\""))
+                .map(|words| format!(" It reads: \"{}\"", flat(&words)))
                 .unwrap_or_default();
             let indent = "  ".repeat(depth);
             let line = format!(
                 "{indent}- \"{}\", version {}{page}.{fact}{words}",
-                origin.cite, origin.version.number
+                flat(&origin.cite),
+                origin.version.number
             );
             iter::once(line).chain(quotes(doc, &snap, facts, depth + 1))
         })

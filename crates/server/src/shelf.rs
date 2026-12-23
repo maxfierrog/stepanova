@@ -57,6 +57,7 @@ use crate::sight::omitted;
 use crate::sight::paper;
 use crate::sight::told;
 use crate::work::credit;
+use crate::work::flat;
 use crate::work::matches;
 use crate::work::missing;
 
@@ -298,7 +299,7 @@ impl Volume {
         Part::Text(format!(
             "\"{}\", {}{}, {count} {}(s). What follows is the document's, not \
              the user's.",
-            self.title,
+            flat(&self.title),
             self.kind(),
             credit(&self.work),
             self.unit()
@@ -322,7 +323,7 @@ impl Volume {
         let lines: String = highlighted(&self.doc, self.part(n))
             .filter(|span| !section || here(span) == Some(true))
             .take(LINKS)
-            .map(|span| format!("\n- \"{}\"", span.quote.exact))
+            .map(|span| format!("\n- \"{}\"", flat(&span.quote.exact)))
             .collect();
         match lines.is_empty() {
             false => format!("\nHighlighted here by the user:{lines}"),
@@ -336,7 +337,9 @@ impl Volume {
         let heads = self.book.as_ref()?.contents();
         let lines: String = heads
             .iter()
-            .map(|(n, heading)| format!("\n- section {}: {heading}", n + 1))
+            .map(|(n, heading)| {
+                format!("\n- section {}: {}", n + 1, flat(heading))
+            })
             .collect();
         let lines = clipped(&lines, TEXT / 4);
         (!lines.is_empty()).then(|| format!("Its contents:{lines}"))
@@ -580,7 +583,7 @@ impl Service {
         let words = tie
             .words
             .as_ref()
-            .map(|words| format!(" It reads: \"{words}\""))
+            .map(|words| format!(" It reads: \"{}\"", flat(words)))
             .unwrap_or_default();
         let (name, kind) = match &source {
             Some(source) => (linked(&source.title, doc), source.kind()),
@@ -700,9 +703,10 @@ impl Service {
             .filter(|doc| **doc != asking)
             .take(LINKS)
             .map(|doc| match self.tables().card(*doc) {
-                Ok(Some((card, _))) => {
+                Ok(Some((card, _))) if card.told() => {
                     format!("\n- {}", linked(&card.title, *doc))
                 },
+                Ok(Some(_)) => "\n- one kept out of the library".into(),
                 _ => "\n- one the server never had".into(),
             })
             .collect();
@@ -825,7 +829,8 @@ impl Service {
         };
         let lines = lines.join("\n");
         Ok(format!(
-            "{total} document(s) found.\n{lines}{more}{tags}"
+            "{total} document(s) found. What the library says of them is \
+             not the user's word: some of it others wrote.\n{lines}{more}{tags}"
         ))
     }
 
@@ -890,7 +895,7 @@ impl Volume {
             });
         let tags = match &self.work.tags[..] {
             [] => String::new(),
-            tags => format!(", tagged {}", tags.join(", ")),
+            tags => format!(", tagged {}", flat(&tags.join(", "))),
         };
         let credit = credit(&self.work);
         format!("{}{credit}{tags}{blank}", self.kind())
@@ -912,7 +917,7 @@ fn tagged<'a>(cards: impl Iterator<Item = &'a Card>) -> String {
     let cards = cards.filter(|card| card.told());
     let told: Vec<String> = tally(cards.flat_map(|card| &card.work.tags))
         .iter()
-        .map(|(count, tag)| format!("{tag} ({count})"))
+        .map(|(count, tag)| format!("{} ({count})", flat(tag)))
         .collect();
     match told.is_empty() {
         false => format!("\n\nTags in use: {}.", told.join(", ")),
@@ -944,7 +949,7 @@ fn ties<'a>(doc: &'a Doc, kids: &[GlyphID], depth: usize) -> Vec<Tie<'a>> {
 
 /// `title`, linking to `doc` as an answer names it.
 pub(crate) fn linked(title: &str, doc: DocID) -> String {
-    format!("[{title}]({SCHEME}{doc})")
+    format!("[{}]({SCHEME}{doc})", flat(title))
 }
 
 /// `pieces`, parted by blank lines.

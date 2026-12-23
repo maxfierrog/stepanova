@@ -864,7 +864,6 @@ mod test {
     use std::io::Read;
     use std::io::Write;
     use std::net::TcpStream;
-    use std::sync::atomic::AtomicUsize;
     use std::thread;
 
     use stepanova_core::glyph::GlyphID;
@@ -875,6 +874,7 @@ mod test {
     use ureq::post;
 
     use crate::Service;
+    use crate::allowance::Allowance;
     use crate::claude::Models;
     use crate::fetch::Web;
     use crate::jobs::Job;
@@ -892,7 +892,7 @@ mod test {
         let told = dir.path().join("tools.json");
         fs::write(&told, "").unwrap();
         let tools = Tools {
-            filed: AtomicUsize::new(0),
+            allowance: Allowance::default(),
             work: dir.path().to_owned(),
             ask: Asked {
                 ticket: Hash::of(b"asked"),

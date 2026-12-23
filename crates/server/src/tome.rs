@@ -55,8 +55,10 @@ pub(crate) enum Tome {
 
 /* API STRUCTURES */
 
-/// The EPUB in `bytes`: its text, in sections, and every character of it.
+/// The EPUB in `bytes`: its text, in sections, and every character of it;
+/// its title, and who wrote it, if it says.
 pub(crate) struct Prose {
+    says: [Option<String>; 2],
     sections: Vec<Section>,
     plain: Vec<char>,
     bytes: Vec<u8>,
@@ -97,6 +99,17 @@ impl Tome {
         match self {
             Tome::Epub(_) => ("EPUB", "section"),
             Tome::Pdf(..) => ("PDF", "page"),
+        }
+    }
+
+    /// The title of an EPUB, and who wrote it, if it says.
+    pub(crate) fn says(&self) -> [Option<&str>; 2] {
+        match self {
+            Tome::Epub(prose) => prose
+                .says
+                .each_ref()
+                .map(Option::as_deref),
+            Tome::Pdf(..) => [None, None],
         }
     }
 
@@ -228,9 +241,16 @@ impl Prose {
     /// The EPUB in `bytes`, or the bytes back, if it cannot be read or has no
     /// text.
     fn open(bytes: Vec<u8>) -> Result<Self, Vec<u8>> {
-        let read = || Some(Epub::open(&bytes).ok()?.text());
-        let text = catch_unwind(read).ok().flatten();
-        let text = text.unwrap_or_default();
+        let read = || {
+            let mut book = Epub::open(&bytes).ok()?;
+            let says = [book.title(), book.author()];
+            Some((
+                says.map(|said| said.map(str::to_owned)),
+                book.text(),
+            ))
+        };
+        let read = catch_unwind(read).ok().flatten();
+        let (says, text) = read.unwrap_or_default();
         let sections = sections(&text);
         let plain = text.plain;
         match sections.is_empty() {
@@ -239,6 +259,7 @@ impl Prose {
                 sections,
                 plain,
                 bytes,
+                says,
             }),
         }
     }

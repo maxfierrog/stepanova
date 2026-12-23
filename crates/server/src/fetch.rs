@@ -19,6 +19,7 @@ use std::net::SocketAddr;
 use std::net::ToSocketAddrs;
 use std::net::UdpSocket;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -29,10 +30,19 @@ use stepanova_epub::letters::letter;
 use ureq::Agent;
 use ureq::AgentBuilder;
 
+use crate::locked;
+
 /* CONSTANTS */
 
 /// The most a file may hold, in bytes.
 const LARGEST: u64 = 100 << 20;
+/// The most of a page that is read as text, in bytes: it takes many times as
+/// much while it is.
+const PAGE: usize = 8 << 20;
+/// The longest kind a site may say a file is of, and what one is of that
+/// says none.
+const KIND: usize = 60;
+const PLAIN: &str = "application/octet-stream";
 const CONNECT: Duration = Duration::from_secs(15);
 /// What machines at Azure ask of themselves, at an address like any other.
 const KEEPER: Ipv4Addr = Ipv4Addr::new(168, 63, 129, 16);
@@ -71,6 +81,9 @@ pub(crate) const LINES: [&str; 22] = [
     "p",
 ];
 
+/// Held while a file is taken in, so that no more are at once than these.
+static TURNS: [Mutex<()>; 3] = [const { Mutex::new(()) }; 3];
+
 /* API STRUCTURES */
 
 /// What an address holds.
@@ -100,6 +113,7 @@ impl Web {
         let agent = AgentBuilder::new()
             .tls_connector(Arc::new(TlsConnector::new()?))
             .resolver(move |name: &str| resolved(name, may))
+            .try_proxy_from_env(false)
             .timeout_connect(CONNECT)
             .redirects(REDIRECTS)
             .user_agent(NAME)
@@ -113,6 +127,10 @@ impl Web {
         if !url.starts_with("https://") && !url.starts_with("http://") {
             bail!("Only http and https addresses can be read.");
         }
+        let free = TURNS
+            .iter()
+            .find_map(|turn| turn.try_lock().ok());
+        let _turn = free.unwrap_or_else(|| locked(&TURNS[0]));
         let reply = match self.agent.get(url).call() {
             Err(ureq::Error::Status(code, _)) => {
                 bail!("The site answered {code}.")
@@ -120,7 +138,10 @@ impl Web {
             Err(e) => bail!("The site cannot be reached: {e}"),
             Ok(reply) => reply,
         };
-        let kind = reply.content_type().to_owned();
+        let kind = Some(reply.content_type())
+            .filter(|kind| named(kind))
+            .unwrap_or(PLAIN)
+            .to_owned();
         let url = reply.get_url().to_owned();
         let bytes = all(reply.into_reader())?;
         Ok(Fetched { kind, bytes, url })
@@ -139,7 +160,12 @@ pub(crate) fn all(from: impl Read) -> Result<Vec<u8>> {
 }
 
 impl Fetched {
-    /// Its text, if it is a web page or plain text.
+    /// Whether it is longer than its text is read.
+    pub(crate) fn cut(&self) -> bool {
+        self.bytes.len() > PAGE
+    }
+
+    /// Its text, as far as it is read, if it is a web page or plain text.
     pub(crate) fn text(&self) -> Option<String> {
         let kind = self.kind.to_ascii_lowercase();
         let ends = |with: &str| kind.ends_with(with);
@@ -147,16 +173,24 @@ impl Fetched {
             || ["/json", "/xml", "+json", "+xml"]
                 .into_iter()
                 .any(ends);
+        let read = &self.bytes[..self.bytes.len().min(PAGE)];
         match kind.as_str() {
             "text/html" | "application/xhtml+xml" => {
-                Some(plain(&decoded(&self.bytes)))
+                Some(plain(&decoded(read)))
             },
-            _ => plainly.then(|| decoded(&self.bytes)),
+            _ => plainly.then(|| decoded(read)),
         }
     }
 }
 
 /* Utilities for Web */
+
+/// Whether `kind`, which a site says a file is of, looks like one: it is told
+/// to the agent, and a site says what it will.
+fn named(kind: &str) -> bool {
+    let known = |c: char| c.is_ascii_alphanumeric() || "/+-._".contains(c);
+    (1..=KIND).contains(&kind.len()) && kind.chars().all(known)
+}
 
 /// The addresses of `name`, a host and a port, that `may` be reached; an
 /// error if there is none.
@@ -178,18 +212,41 @@ fn resolved(
 }
 
 /// Whether `ip` is on the open internet: not this computer, not the
-/// network it is on, and nothing kept for special use. Only an address of
-/// this computer's can be bound here.
+/// network it is on, which by IPv6 has addresses like any other, and nothing
+/// kept for special use. Only an address of this computer's can be bound here.
 fn open(ip: IpAddr) -> bool {
     let own = || UdpSocket::bind((ip, 0)).is_ok();
     let apart = match ip {
         IpAddr::V4(ip) => public(ip),
         IpAddr::V6(ip) => match embedded(ip) {
             Some(within) => public(within),
-            None => ip.segments()[0] & 0xe000 == 0x2000,
+            None => global(ip) && !near(ip),
         },
     };
     apart && !own()
+}
+
+/// Whether `ip` is of those given out for use on the open internet, and not
+/// of those among them kept for something else.
+fn global(ip: Ipv6Addr) -> bool {
+    let special = matches!(
+        ip.segments(),
+        [0x2001, ..0x200, ..] | [0x2001, 0xdb8, ..] | [0x3fff, ..0x1000, ..]
+    );
+    ip.segments()[0] & 0xe000 == 0x2000 && !special
+}
+
+/// Whether `ip` is on the network this computer would reach it from, which
+/// has 56 bits of its address for itself. Nothing is sent to find out.
+fn near(ip: Ipv6Addr) -> bool {
+    let from = UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)).and_then(|from| {
+        from.connect((ip, 9))?;
+        from.local_addr()
+    });
+    match from.map(|from| from.ip()) {
+        Ok(IpAddr::V6(own)) => own.octets()[..7] == ip.octets()[..7],
+        _ => false,
+    }
 }
 
 /// The IPv4 address `ip` stands for, if it is one written as IPv6: mapped,
@@ -201,7 +258,7 @@ fn embedded(ip: Ipv6Addr) -> Option<Ipv4Addr> {
     };
     match ip.segments() {
         [0, 0, 0, 0, 0, 0xffff | 0, high, low] => Some(from(high, low)),
-        [0x64, 0xff9b, .., high, low] => Some(from(high, low)),
+        [0x64, 0xff9b, 0, 0, 0, 0, high, low] => Some(from(high, low)),
         [0x2002, high, low, ..] => Some(from(high, low)),
         _ => None,
     }
@@ -219,6 +276,7 @@ fn public(ip: Ipv4Addr) -> bool {
             | (172, 16..=31, _)
             | (192, 168, _)
             | (192, 0, 0 | 2)
+            | (192, 88, 99)
             | (198, 18 | 19, _)
             | (198, 51, 100)
             | (203, 0, 113)
@@ -410,6 +468,11 @@ mod test {
             "::ffff:127.0.0.1",
             "64:ff9b::7f00:1",
             "2002:7f00:1::",
+            "2001:0:4136:e378:8000:63bf:3fff:fdd2",
+            "2001:db8::1",
+            "3fff::1",
+            "64:ff9b:1::808:808",
+            "192.88.99.1",
         ];
         refused.into_iter().for_each(|ip| {
             assert!(!open(ip.parse().unwrap()), "{ip}");

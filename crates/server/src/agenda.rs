@@ -28,6 +28,8 @@ use crate::Service;
 use crate::tools::Kind;
 use crate::tools::fits;
 use crate::tools::said;
+use crate::work::flat;
+use crate::work::unseen;
 
 /* CONSTANTS */
 
@@ -35,7 +37,7 @@ use crate::tools::said;
 /// the words of one.
 const JOBS: usize = 20;
 const TITLE: usize = 60;
-const WORDS: usize = 4_000;
+const WORDS: usize = 2_000;
 /// What is said of a job.
 const SAYS: [Kind; 1] = [(
     "job",
@@ -158,7 +160,7 @@ fn fresh(
         id: profile
             .vacant()
             .context("There are as many jobs as there may be.")?,
-        title: title.trim().to_owned(),
+        title: flat(title),
         params: profile.settings.asks,
         words: String::new(),
         times: Vec::new(),
@@ -195,8 +197,8 @@ fn altered(
     params.tier = tier.unwrap_or(params.tier);
     params.effort = effort.unwrap_or(params.effort);
     let routine = Routine {
-        title: named("title").map_or(routine.title, str::to_owned),
-        words: named("words").map_or(routine.words, str::to_owned),
+        title: named("title").map_or(routine.title, flat),
+        words: named("words").map_or(routine.words, shown),
         days: match args.get("days") {
             Some(given) => days(given)?,
             None => routine.days,
@@ -220,6 +222,7 @@ fn altered(
         ("words", &routine.words, WORDS),
     ]
     .into_iter()
+    .filter(|(name, ..)| *name == "title" || named(name).is_some())
     .map(|(name, text, most)| (name, text.chars().count(), most))
     .find(|(_, long, most)| long > most)
     .map_or(Ok(()), |(name, long, most)| {
@@ -229,6 +232,12 @@ fn altered(
         bail!("needs times, such as [\"07:00\"].");
     }
     Ok(routine)
+}
+
+/// `words` with nothing in them that the user, who is to agree to them, does
+/// not see.
+fn shown(words: &str) -> String {
+    words.replace(|c| c != '\n' && unseen(c), "")
 }
 
 /// The days of the week `given` names, by their bits.
@@ -337,7 +346,7 @@ mod test {
             "{other}"
         );
         let long = why(json!({ "words": "я".repeat(WORDS + 1) }));
-        assert!(long.contains("4001 characters"), "{long}");
+        assert!(long.contains("2001 characters"), "{long}");
         assert!(made(json!({ "words": "я".repeat(WORDS) })).is_ok());
     }
 

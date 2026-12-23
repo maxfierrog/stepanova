@@ -135,7 +135,8 @@ pub(crate) enum Id {
 /// server, once it has told.
 pub(crate) struct Settings {
     pub(crate) footprint: Option<Footprint>,
-    pub(crate) idle: Vec<Idle>,
+    /// What Storage suggests to unload, with the bytes that would free.
+    pub(crate) spare: Vec<(DocID, u64)>,
     pub(crate) server: Server,
     pub(crate) agent: Option<AgentState>,
     pub(crate) profile: Profile,
@@ -175,21 +176,6 @@ struct System {
 /* IMPLEMENTATIONS */
 
 impl Settings {
-    /// Takes the content of `doc`, if it is among those suggested to be
-    /// unloaded, as being at `home`.
-    pub(crate) fn house(&mut self, doc: DocID, home: Home) {
-        self.idle
-            .iter_mut()
-            .filter(|idle| idle.doc == doc)
-            .for_each(|idle| idle.home = home);
-    }
-
-    /// Suggests `doc`, which is gone, no more to be unloaded.
-    pub(crate) fn lose(&mut self, doc: DocID) {
-        self.idle
-            .retain(|idle| idle.doc != doc);
-    }
-
     /// Settings on Display, as `profile` has them, its arrangements brought
     /// up to the panel items this build has.
     pub(crate) fn new(mut profile: Profile) -> Self {
@@ -215,7 +201,7 @@ impl Settings {
             system: System::default(),
             period: Period::default(),
             footprint: None,
-            idle: Vec::new(),
+            spare: Vec::new(),
             page: 0,
             group: Group::Display,
             agent: None,
@@ -437,12 +423,13 @@ impl Settings {
             .for_each(|routine| routine.on = on);
     }
 
-    /// Adds Settings on a `size` screen, listing the scheduled `jobs`.
+    /// Adds Settings on a `size` screen, listing the scheduled `jobs`, and
+    /// what may be unloaded as `idle`.
     pub(crate) fn view(
         &self,
         scene: &mut Scene<Id>,
         size: (i32, i32),
-        (facts, jobs): (&Facts, &[Job]),
+        (facts, jobs, idle): (&Facts, &[Job], &[Idle]),
     ) {
         scene.nest(|scene| sidebar::view(scene, size, self.group));
         let right = size.0 - MARGIN;
@@ -481,7 +468,7 @@ impl Settings {
             Group::Security => security(scene, (y, right), facts.guarded),
             Group::Storage => {
                 storage(scene, y, right, self.footprint);
-                idle(scene, (y + 205, size.1), right, &self.idle);
+                unloads(scene, (y + 205, size.1), right, idle);
             },
             Group::Network => {
                 let link = (facts.link, facts.seeks);
@@ -636,7 +623,7 @@ fn storage(
 /// The documents Storage suggests to unload, `idle`, best first, as many as
 /// fit from `y.0` down to `y.1`: each with the bytes that would free, and a
 /// button to do it, or to have it come back once done.
-fn idle(scene: &mut Scene<Id>, y: (i32, i32), right: i32, idle: &[Idle]) {
+fn unloads(scene: &mut Scene<Id>, y: (i32, i32), right: i32, idle: &[Idle]) {
     if idle.is_empty() {
         return;
     }
@@ -996,7 +983,7 @@ mod test {
             .server
             .tap(server::Id::Address(1));
         let mut scene: Scene<Id> = Scene::new();
-        settings.view(&mut scene, (1620, 2160), (&facts(), &[]));
+        settings.view(&mut scene, (1620, 2160), (&facts(), &[], &[]));
         let exit = Some(Id::Sidebar(sidebar::Id::Exit));
         let hit = |x, y| scene.hit(Point::new(x, y));
         assert_ne!(hit(100, 2018), exit, "between the period and 123");
@@ -1007,7 +994,7 @@ mod test {
     fn display_holds_the_light_row_and_the_clock() {
         let settings = Settings::new(Profile::default());
         let mut scene: Scene<Id> = Scene::new();
-        settings.view(&mut scene, (1620, 2160), (&facts(), &[]));
+        settings.view(&mut scene, (1620, 2160), (&facts(), &[], &[]));
         let hit = |x, y| scene.hit(Point::new(x, y));
         let part = |id| Some(Id::Light(id));
         assert_eq!(hit(1038, 199), part(quick::Id::Lamp));
@@ -1026,7 +1013,7 @@ mod test {
         let shown = |settings: &Settings, link| {
             let mut scene: Scene<Id> = Scene::new();
             let facts = Facts { link, ..facts() };
-            settings.view(&mut scene, (1620, 2160), (&facts, &[]));
+            settings.view(&mut scene, (1620, 2160), (&facts, &[], &[]));
             scene.nodes().iter().any(|node| {
                 let Look::Label { text, .. } = &node.look else {
                     return false;
@@ -1049,7 +1036,7 @@ mod test {
         let mut settings = Settings::new(Profile::default());
         settings.choose(Group::Power);
         let mut scene: Scene<Id> = Scene::new();
-        settings.view(&mut scene, (1620, 2160), (&facts(), &[]));
+        settings.view(&mut scene, (1620, 2160), (&facts(), &[], &[]));
         let find = |id| scene.find(id).is_some();
         assert!(find(Id::Restart) && find(Id::Shutdown));
         assert!(find(Id::Set(Part::Idle, 1)) && find(Id::Set(Part::Idle, 3)));
@@ -1068,7 +1055,7 @@ mod test {
         settings.choose(Group::Storage);
         let drawn = |settings: &Settings| {
             let mut scene: Scene<Id> = Scene::new();
-            settings.view(&mut scene, (1620, 2160), (&facts(), &[]));
+            settings.view(&mut scene, (1620, 2160), (&facts(), &[], &[]));
             scene.nodes().len()
         };
         let bare = drawn(&settings);
@@ -1096,25 +1083,25 @@ mod test {
             home: Home::Device,
             freed: 14_000_000,
         };
-        settings.idle = (0..40).map(idle).collect();
-        let shown = |settings: &Settings, id: Id| {
+        let mut idle: Vec<Idle> = (0..40).map(idle).collect();
+        let shown = |idle: &[Idle], id: Id| {
             let mut scene: Scene<Id> = Scene::new();
-            settings.view(&mut scene, size, (&facts(), &[]));
+            settings.view(&mut scene, size, (&facts(), &[], idle));
             scene.find(id)
         };
         let doc = DocID::new([0; 16]);
-        assert!(shown(&settings, Id::Unload(doc)).is_some());
+        assert!(shown(&idle, Id::Unload(doc)).is_some());
         let fit = (0..40)
             .filter_map(|n| {
                 let doc = DocID::new([n; 16]);
-                shown(&settings, Id::Unload(doc))
+                shown(&idle, Id::Unload(doc))
             })
             .inspect(|at| assert!(at.y < size.1 - 80, "{at:?}"))
             .count();
         assert!((8..40).contains(&fit), "{fit}");
-        settings.house(doc, Home::Server);
-        assert!(shown(&settings, Id::Unload(doc)).is_none());
-        assert!(shown(&settings, Id::Recall(doc)).is_some());
+        idle[0].home = Home::Server;
+        assert!(shown(&idle, Id::Unload(doc)).is_none());
+        assert!(shown(&idle, Id::Recall(doc)).is_some());
     }
 
     #[test]
@@ -1123,7 +1110,7 @@ mod test {
         settings.choose(Group::Agent);
         let drawn = |settings: &Settings, size: (i32, i32)| {
             let mut scene: Scene<Id> = Scene::new();
-            settings.view(&mut scene, size, (&facts(), &[]));
+            settings.view(&mut scene, size, (&facts(), &[], &[]));
             let nodes = scene.nodes();
             let foot = nodes
                 .iter()
@@ -1202,7 +1189,7 @@ mod test {
                 let mut pages = 0;
                 loop {
                     let mut scene: Scene<Id> = Scene::new();
-                    settings.view(&mut scene, size, (&facts(), &jobs));
+                    settings.view(&mut scene, size, (&facts(), &jobs, &[]));
                     let foot = scene
                         .nodes()
                         .iter()
@@ -1235,7 +1222,7 @@ mod test {
         settings.choose(Group::Agent);
         let shows = |settings: &Settings, id: Id| {
             let mut scene: Scene<Id> = Scene::new();
-            settings.view(&mut scene, (1620, 2160), (&facts(), &[]));
+            settings.view(&mut scene, (1620, 2160), (&facts(), &[], &[]));
             scene
                 .nodes()
                 .iter()

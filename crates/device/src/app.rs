@@ -1584,29 +1584,24 @@ impl App {
                 let chosen = *self.chosen();
                 self.shelf
                     .develop(doc, &self.ports, self.size.0, &chosen);
-                let home = match self.shelf.away(doc) {
+                match self.shelf.away(doc) {
                     true => {
                         self.ports.want(doc, false);
                         self.shelf
                             .house(&[doc], Home::Server);
-                        Home::Server
                     },
                     false if self.shelf.unload(doc, &self.ports) => {
                         self.desk
                             .forget(&[doc], &self.ports);
-                        Home::Server
                     },
-                    false => Home::Device,
-                };
-                self.settings.house(doc, home);
+                    false => {},
+                }
                 self.measure();
             },
             panes::Id::Recall(doc) => {
                 self.ports.want(doc, true);
                 self.shelf
                     .house(&[doc], Home::Wanted);
-                self.settings
-                    .house(doc, Home::Wanted);
             },
             panes::Id::Sidebar(sidebar::Id::Title) | panes::Id::Pane => {},
         }
@@ -2070,7 +2065,7 @@ impl App {
         if self.settings.group == Group::Storage {
             let (spare, now) = (self.ports.spare(), stamp());
             let open = self.desk.doc();
-            self.settings.idle = self.shelf.idle(&spare, open, now);
+            self.settings.spare = self.shelf.idle(&spare, open, now);
         }
         self.measure();
         self.count();
@@ -2280,7 +2275,6 @@ impl App {
             Ok(()) => Home::Device,
         };
         self.shelf.house(&[doc], home);
-        self.settings.house(doc, home);
         if self.view == View::Settings {
             self.measure();
         }
@@ -2400,7 +2394,6 @@ impl App {
             .take_if(|awaited| awaited.waits(doc));
         self.shelf.lose(doc);
         self.lose(&[doc]);
-        self.settings.lose(doc);
         let here = self.desk.doc();
         self.desk
             .met(self.shelf.recent(here, RECENT));
@@ -2551,10 +2544,13 @@ impl App {
                     .jobs(self.ports.device(), |doc| {
                         Some(self.entry(doc)?.title)
                     });
+                let idle = self
+                    .shelf
+                    .freeing(&self.settings.spare);
                 let facts = self.facts();
                 scene.nest(|scene| {
                     self.settings
-                        .view(scene, size, (&facts, &jobs));
+                        .view(scene, size, (&facts, &jobs, &idle));
                 });
             },
             View::Library => scene.nest(|scene| self.shelf.view(scene, size)),

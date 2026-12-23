@@ -49,6 +49,12 @@ pub const RULE: u16 = 14;
 pub const LONGEST: usize = 11;
 /// How finely a panel's place along its edge is kept.
 pub const PARTS: u16 = 1000;
+/// The code of the left edge.
+const LEFT: u8 = 0;
+/// The code of the right edge.
+const RIGHT: u8 = 1;
+/// The code of the top edge.
+const TOP: u8 = 2;
 
 const ALL: [Root; 4] = [Root::Session, Root::Canvas, Root::Epub, Root::Pdf];
 /// The kinds with pages, or turns, to go through.
@@ -114,6 +120,35 @@ impl Listed {
 }
 
 /* Utilities for arrangements */
+
+/// The panels documents of kind `root` have until the person arranges them
+/// otherwise: the tools on the left, what changes a document at the top,
+/// and what goes through it on the right.
+pub fn standard(root: Root) -> Vec<Docked> {
+    let tools: &[u16] = match root {
+        Root::Session | Root::Canvas | Root::Pdf => &[1, 2, 3, 4],
+        Root::Epub => &[2, 3],
+    };
+    let own: &[u16] = match root {
+        Root::Epub => &[15, 16, 13, 17, 18, RULE, 12, 21],
+        Root::Session => &[7, 11, RULE, 15, 16, 13, 17, 18],
+        Root::Pdf => &[15, 16, 13, 17, 18, RULE, 12],
+        Root::Canvas => &[],
+    };
+    [
+        (LEFT, tools),
+        (TOP, &[19, RULE, 8, 9, 5, 6, 10]),
+        (RIGHT, own),
+    ]
+    .into_iter()
+    .filter(|(_, items)| !items.is_empty())
+    .map(|(edge, items)| Docked {
+        items: items.to_vec(),
+        place: None,
+        edge,
+    })
+    .collect()
+}
 
 /// Checks `panels`, arranged for documents of kind `root`, or, if none, of
 /// any: the first thing that is wrong with them, if anything is.
@@ -211,6 +246,13 @@ mod test {
             .for_each(|(panels, flaw)| {
                 assert_eq!(check(&panels, None), Err(flaw));
             });
+    }
+
+    #[test]
+    fn the_standard_panels_are_sound() {
+        ALL.into_iter().for_each(|root| {
+            assert_eq!(check(&standard(root), Some(root)), Ok(()));
+        });
     }
 
     #[test]

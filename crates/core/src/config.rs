@@ -140,7 +140,10 @@ impl Profile {
             Part::Answers => Piece::Answers(settings.answers),
             Part::Locked => Piece::Locked(settings.locked),
             Part::Thumbs => Piece::Thumbs(settings.thumbs),
-            Part::Pages => Piece::Pages(self.pages.clone()),
+            Part::Pages => Piece::Pages(match self.pages.is_empty() {
+                true => vec![Page::default()],
+                false => self.pages.clone(),
+            }),
             Part::Clock => Piece::Clock(settings.clock),
             Part::Uses => Piece::Uses(self.uses.clone()),
             Part::Asks => Piece::Asks(settings.asks),
@@ -216,6 +219,18 @@ impl Profile {
             })
             .filter(|change| change.before != change.after)
             .collect()
+    }
+
+    /// An id for a new preset: the first none has and no document still
+    /// means one gone by, if there is one left.
+    pub fn vacant(&self) -> Option<u16> {
+        (1..=u16::MAX).find(|id| {
+            self.presets
+                .iter()
+                .map(|preset| preset.id)
+                .chain(self.uses.values().copied())
+                .all(|taken| taken != *id)
+        })
     }
 
     /// Puts `preset` in place of the one with `id`, or else where that
@@ -309,9 +324,6 @@ impl Piece {
             Piece::Locked(None) => "Automatic".into(),
             Piece::Zone(None) => "Automatic".into(),
             Piece::Zone(Some(zone)) => zone.replace('_', " "),
-            Piece::Pages(pages) if pages.is_empty() => {
-                titled(&[Page::default()])
-            },
             Piece::Pages(pages) => titled(pages),
             Piece::Asks(params) => params.label(),
             Piece::Uses(uses) => uses.len().to_string(),

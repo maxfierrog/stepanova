@@ -28,6 +28,7 @@ use stepanova_core::panels;
 use stepanova_core::panels::ITEMS;
 use stepanova_core::panels::LONGEST;
 use stepanova_core::panels::Listed;
+use stepanova_core::panels::standard;
 use stepanova_core::profile::Docked;
 use stepanova_core::profile::Hand;
 use stepanova_core::session::Effort;
@@ -81,12 +82,6 @@ const TINTS: [Color; 4] = [
 ];
 /// Whether an instrument is free, or not: see [`Id::Free`].
 const MODES: [bool; 2] = [false, true];
-const TOOLS: [Tool; 4] = [
-    Tool::Pen,
-    Tool::Highlighter,
-    Tool::Eraser,
-    Tool::Paste,
-];
 /// The items that go through the pages of a book, or the turns of a session.
 const PAGING: [Item; 5] = [
     Item::Paging(Paging::First),
@@ -581,22 +576,12 @@ pub(crate) fn frame(
 }
 
 /// The panels documents of kind `root` have until the person arranges them
-/// otherwise: a note's markup and edit panels, and a book's reading panel
-/// or a session's agent panel beside them.
+/// otherwise.
 pub(crate) fn arranged(root: Root) -> Vec<Panel> {
-    let tools = TOOLS.map(Item::Tool).into_iter();
-    let markup = tools.filter(|item| item.suits(root));
-    let markup = Panel::new(markup.collect(), Edge::Left);
-    let edit = vec![
-        Item::Back,
-        Item::Rule,
-        Item::Undo,
-        Item::Redo,
-        Item::Tool(Tool::Lasso),
-        Item::Tool(Tool::Rect),
-        Item::Version,
-    ];
-    completed(vec![markup, Panel::new(edit, Edge::Top)], root)
+    standard(root)
+        .iter()
+        .filter_map(Panel::kept)
+        .collect()
 }
 
 /// `panels`, arranged for documents of any kind, with what those of kind
@@ -1599,6 +1584,20 @@ mod test {
             Some(agent),
             &Buffer::default(),
         )
+    }
+
+    #[test]
+    fn the_standard_panels_are_the_same_here_as_everywhere() {
+        let kinds = [Root::Session, Root::Canvas, Root::Epub, Root::Pdf];
+        kinds.into_iter().for_each(|root| {
+            let panels = arranged(root);
+            let docked: Vec<Docked> = panels
+                .iter()
+                .map(Panel::docked)
+                .collect();
+            assert_eq!(docked, standard(root), "{root:?}");
+            assert_eq!(completed(panels.clone(), root), panels, "whole");
+        });
     }
 
     #[test]

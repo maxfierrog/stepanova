@@ -88,6 +88,7 @@ use crate::session::Session;
 use crate::session::Stage;
 use crate::session::Tier;
 use crate::session::Turn;
+use crate::shelves::Filter;
 use crate::shelves::Page;
 use crate::shelves::Shelves;
 use crate::version::Head;
@@ -648,6 +649,9 @@ fn shelves(cuts: &[(u32, bool, u16)]) -> Shelves {
         .for_each(|(spot, below, share)| {
             shelves.divide(*spot, *below);
             shelves.share(*spot, *share);
+            if let Some(section) = shelves.section(2 * spot + 1) {
+                section.filter = Filter::Tag(format!("Tag {share}"));
+            }
         });
     shelves
 }

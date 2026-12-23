@@ -2,7 +2,7 @@
   "tools": [
     {
       "name": "list",
-      "description": "Lists the documents of the user's library, latest changed first, with who wrote each, and what is not known of it.",
+      "description": "Lists the documents of the user's library, latest changed first, with who wrote each, its tags, and what is not known of it, and then every tag with how many documents have it.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -239,7 +239,7 @@
     },
     {
       "name": "bubble",
-      "description": "Leaves an interactive bubble under your answer: words, and controls the user taps to make a change and taps again to take back exactly. Everything that takes the place of something is offered this way, and not done: another setting of the tablet, another title or author, a tag taken off. Give only what is to be: the server knows what is now, and fills in the way back. The tablet names under each control what it changes, from what, to what, and in which documents. Gives back what it would do.",
+      "description": "Leaves an interactive bubble under your answer: words, and controls the user taps to make a change and taps again to take back exactly. Everything that takes the place of something is offered this way, and not done: another setting of the tablet, the library divided or panels arranged otherwise, another title or author, a tag taken off. Give only what is to be: the server knows what is now, and fills in the way back. The tablet names under each control what it changes, from what, to what, and in which documents. Gives back what it would do.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -248,7 +248,7 @@
             "items": {
               "type": "object"
             },
-            "description": "What it holds, from top to bottom, each an object of one of these kinds.\nWords, in Markdown: {\"text\": \"...\"}.\nOne change, made and taken back: {\"button\": \"Use large text\", \"set\": [...]}, or as something on or off: {\"switch\": \"Large text\", \"set\": [...]}, {\"check\": \"Tag On Rivers\", \"set\": [...]}.\nOne of several, the way it is now among them: {\"choice\": \"Text of answers\", \"options\": [{\"label\": \"Small\", \"set\": [...]}, ...]}, or for steps in an order, {\"slider\": ...}, the same way.\nSome side by side: {\"row\": [parts]}.\nA set lists what is to be. A setting: {\"setting\": \"answers\", \"to\": \"large\"}, as the settings tool names them. A document: {\"doc\": \"<id>\", \"tag\": \"Hydrology\"}, with \"to\": false to take the tag off; or \"title\", \"authors\" (a list), \"date\", \"publisher\", \"edition\", \"language\", \"id\", \"source\", \"about\", \"hidden\" or \"locked\" (true or false). For many documents the same: \"docs\": [\"<id>\", ...].\nA control without a set changes only what the bubble shows. Give it a \"name\", and put after it {\"when\": {\"<name>\": \"<option's label>\"}, \"parts\": [...]}, with true or false for a button, switch or check: those parts show while it stands so."
+            "description": "What it holds, from top to bottom, each an object of one of these kinds.\nWords, in Markdown: {\"text\": \"...\"}.\nOne change, made and taken back: {\"button\": \"Use large text\", \"set\": [...]}, or as something on or off: {\"switch\": \"Large text\", \"set\": [...]}, {\"check\": \"Tag On Rivers\", \"set\": [...]}.\nOne of several, the way it is now among them: {\"choice\": \"Text of answers\", \"options\": [{\"label\": \"Small\", \"set\": [...]}, ...]}, or for steps in an order, {\"slider\": ...}, the same way.\nSome side by side: {\"row\": [parts]}.\nA set lists what is to be. A setting: {\"setting\": \"answers\", \"to\": \"large\"}, as the settings tool names them. A document: {\"doc\": \"<id>\", \"tag\": \"Hydrology\"}, with \"to\": false to take the tag off; or \"title\", \"authors\" (a list), \"date\", \"publisher\", \"edition\", \"language\", \"id\", \"source\", \"about\", \"hidden\" or \"locked\" (true or false). For many documents the same: \"docs\": [\"<id>\", ...].\nThe pages of the library, all of them, in the words the settings tool tells them in: {\"pages\": [page, ...]}. A page is a section or is divided: {\"columns\": [part, part]} side by side, {\"rows\": [part, part]} one below the other, with \"share\", what the first takes in percent, each part a section or divided again; or {\"upright\": ..., \"sideways\": ...} for a page divided another way while the screen is held sideways. A section: {\"tag\": \"Hydrology\"} or {\"show\": \"all\"}, notes, ais, epubs, pdfs or hidden, with \"title\", \"sort\": opened, created or title, and \"list\": true for rows of titles rather than thumbnails.\nThe panels of a kind of document: {\"panels_of\": \"pdfs\", \"panels\": [{\"edge\": \"left\", \"items\": [\"Pen\", \"Separator\", \"Undo\"]}, ...]}, or \"standard\" for the panels. A preset, panels under a name: {\"preset\": \"Reading\", \"panels\": [...]}, or \"none\" to remove it.\nA control without a set changes only what the bubble shows. Give it a \"name\", and put after it {\"when\": {\"<name>\": \"<option's label>\"}, \"parts\": [...]}, with true or false for a button, switch or check: those parts show while it stands so."
           }
         },
         "required": [
@@ -258,7 +258,7 @@
     },
     {
       "name": "settings",
-      "description": "Tells how the user's tablet is set now, and what else each setting may be: for the bubble tool.",
+      "description": "Tells how the user's tablet is set now, and what else each setting may be, how the library is divided into pages and sections, and how the panels of each kind of document are arranged: in the words the bubble tool takes.",
       "inputSchema": {
         "type": "object",
         "properties": {},

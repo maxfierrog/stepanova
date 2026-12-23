@@ -26,6 +26,7 @@ pub mod http;
 pub mod import;
 mod ink;
 pub mod jobs;
+mod layout;
 pub mod math;
 pub mod pair;
 pub mod prices;

@@ -49,6 +49,7 @@ mod library {
     pub(crate) mod search;
     pub(crate) mod select;
     pub(crate) mod shelf;
+    pub(crate) mod tags;
 }
 #[allow(unsafe_code)]
 mod os {

@@ -1,10 +1,11 @@
 //! # Select Module
 //!
 //! Multiselect in the library: the selection, and the bar of staged toggles
-//! floating at the bottom ("N selected | Hide Lock Unload Delete | Done"). A toggle
+//! floating at the bottom ("N selected | Hide Lock Tag Unload Delete | Done"). A toggle
 //! shows the desired end state: it starts on only if every selected document
 //! already has that state, selecting more resets the starting state of the
-//! toggles left untouched, and an untouched toggle changes nothing. Unload
+//! toggles left untouched, and an untouched toggle changes nothing. Tag
+//! opens the card of tags, where each is such a toggle, too. Unload
 //! frees the room a document takes on the tablet, and leaves it in the
 //! library and on the server; turned off, it has the document come back.
 //! Delete removes it from both, and greys out the other toggles while on. Done applies them all at once, and
@@ -14,6 +15,7 @@ use stepanova_core::hash::DocID;
 use stepanova_core::meta::Home;
 use stepanova_core::meta::Meta;
 
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::hash::Hash;
 
@@ -51,6 +53,8 @@ pub(crate) enum Action {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Id {
     Toggle(Action),
+    /// Opens the card of tags.
+    Tags,
     /// Opens the About card, in place of the count for one document.
     About,
     Count,
@@ -61,16 +65,20 @@ pub(crate) enum Id {
 
 /* API STRUCTURES */
 
-/// The documents selected, and the toggles staged for them.
+/// The documents selected, the tags staged to be put on them all or taken
+/// off, and the toggles staged for them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Selection {
+    tags: BTreeMap<String, bool>,
     docs: BTreeSet<DocID>,
     toggles: [Toggle; 4],
 }
 
-/// What Done changes: a flag set or cleared everywhere, or left alone.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// What Done changes: a flag set or cleared everywhere, or left alone, and
+/// the tags all are to have or lack.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Batch {
+    pub(crate) tags: Vec<(String, bool)>,
     pub(crate) unload: Option<bool>,
     pub(crate) hide: Option<bool>,
     pub(crate) lock: Option<bool>,
@@ -93,6 +101,7 @@ impl Selection {
         let mut selection = Self {
             toggles: [Toggle::default(); 4],
             docs: BTreeSet::from([doc]),
+            tags: BTreeMap::new(),
         };
         selection.refresh(catalog);
         selection
@@ -144,6 +153,37 @@ impl Selection {
         toggle.touched = true;
     }
 
+    /// Stages tag `tag` to be on every document selected, or on none.
+    pub(crate) fn tag(&mut self, tag: String, on: bool) {
+        self.tags.insert(tag, on);
+    }
+
+    /// The tags of `catalog`, each with whether all the documents selected
+    /// have it, or would once Done is tapped.
+    pub(crate) fn tags(&self, catalog: &Catalog) -> Vec<(String, bool)> {
+        let known = catalog.tags();
+        let new = self
+            .tags
+            .keys()
+            .filter(|tag| !known.contains(tag))
+            .cloned()
+            .collect::<Vec<String>>();
+        let all = |tag: &String| {
+            self.docs
+                .iter()
+                .filter_map(|doc| catalog.get(*doc))
+                .all(|meta| meta.work.tagged(tag).is_some())
+        };
+        new.into_iter()
+            .chain(known)
+            .map(|tag| {
+                let on = self.tags.get(&tag).copied();
+                let on = on.unwrap_or_else(|| all(&tag));
+                (tag, on)
+            })
+            .collect()
+    }
+
     /// What Done would change.
     pub(crate) fn batch(&self) -> Batch {
         let change = |action| {
@@ -155,6 +195,11 @@ impl Selection {
             unload: change(Action::Unload),
             hide: change(Action::Hide),
             lock: change(Action::Lock),
+            tags: self
+                .tags
+                .iter()
+                .map(|(tag, on)| (tag.clone(), *on))
+                .collect(),
         }
     }
 }
@@ -163,13 +208,17 @@ impl Batch {
     /// What the batch did to `count` documents, in words, but for unloading
     /// them; nothing if that is all it did.
     pub(crate) fn summary(&self, count: usize) -> Option<String> {
-        let deeds: Vec<&str> = match self.delete {
-            true => vec!["deleted everywhere"],
+        let deeds: Vec<String> = match self.delete {
+            true => vec!["deleted everywhere".into()],
             false => [
                 self.hide
-                    .map(|on| if on { "hidden" } else { "unhidden" }),
+                    .map(|on| if on { "hidden" } else { "unhidden" })
+                    .map(str::to_owned),
                 self.lock
-                    .map(|on| if on { "locked" } else { "unlocked" }),
+                    .map(|on| if on { "locked" } else { "unlocked" })
+                    .map(str::to_owned),
+                self.labelled("tagged", true),
+                self.labelled("untagged", false),
             ]
             .into_iter()
             .flatten()
@@ -177,6 +226,26 @@ impl Batch {
         };
         let noun = counted(count);
         (!deeds.is_empty()).then(|| format!("{noun} {}", deeds.join(", ")))
+    }
+}
+
+/* Utilities for Batch */
+
+impl Batch {
+    /// That documents were `done`, as "tagged", with the tags put on them,
+    /// if `on`, or taken off: by their names if they are few.
+    fn labelled(&self, done: &str, on: bool) -> Option<String> {
+        let tags: Vec<&str> = self
+            .tags
+            .iter()
+            .filter(|(_, is)| *is == on)
+            .map(|(tag, _)| &**tag)
+            .collect();
+        match tags[..] {
+            [] => None,
+            [tag] => Some(format!("{done} {tag}")),
+            _ => Some(format!("{done} with {} tags", tags.len())),
+        }
     }
 }
 
@@ -210,7 +279,7 @@ pub(crate) fn bar<I>(
             mode: Mode::Label,
         },
     };
-    let toggles = ACTIONS.iter().map(|action| {
+    let mut toggles = ACTIONS.iter().map(|action| {
         let toggle = selection.toggles[slot(*action)];
         let mode = match selection.live(*action) {
             true => Mode::Toggle(toggle.on),
@@ -223,14 +292,26 @@ pub(crate) fn bar<I>(
             mode,
         }
     });
+    let tag = Slot::Word {
+        text: "Tag".into(),
+        id: Id::Tags.into(),
+        kind: BODY,
+        mode: match selection.live(Action::Hide) {
+            true => Mode::Toggle(!selection.tags.is_empty()),
+            false => Mode::Greyed,
+        },
+    };
     let done = Slot::Word {
         text: "Done".into(),
         id: Id::Done.into(),
         mode: Mode::Button,
         kind: BODY_STRONG,
     };
+    let flags: Vec<Slot<I>> = toggles.by_ref().take(2).collect();
     let slots: Vec<Slot<I>> = [count, Slot::Rule]
         .into_iter()
+        .chain(flags)
+        .chain([tag])
         .chain(toggles)
         .chain([Slot::Rule, done])
         .collect();
@@ -333,6 +414,7 @@ mod test {
         assert_eq!(
             sel.batch(),
             Batch {
+                tags: Vec::new(),
                 hide: None,
                 lock: None,
                 unload: None,
@@ -372,6 +454,41 @@ mod test {
         let summary = batch.summary(3);
         let says = "3 documents hidden, unlocked";
         assert_eq!(summary.as_deref(), Some(says));
+    }
+
+    #[test]
+    fn a_tag_is_on_only_if_every_document_selected_has_it() {
+        let mut entries = [entry(1, false, false), entry(2, false, false)];
+        entries[0].1.work.tags = vec!["Rivers".into(), "Seas".into()];
+        entries[1].1.work.tags = vec!["seas".into()];
+        let catalog = Catalog::new(entries.to_vec());
+        let mut sel = Selection::new(entries[0].0, &catalog);
+        sel.flip(entries[1].0, &catalog);
+        let tags = |sel: &Selection| {
+            let mut tags = sel.tags(&catalog);
+            tags.sort();
+            tags
+        };
+        let is = |tag: &str, on| (tag.to_owned(), on);
+        assert_eq!(
+            tags(&sel),
+            [is("Rivers", false), is("Seas", true)]
+        );
+        sel.tag("Seas".into(), false);
+        sel.tag("Lakes".into(), true);
+        sel.tag("Rivers".into(), true);
+        assert_eq!(
+            tags(&sel),
+            [
+                is("Lakes", true),
+                is("Rivers", true),
+                is("Seas", false)
+            ]
+        );
+        assert_eq!(
+            sel.batch().summary(2).as_deref(),
+            Some("2 documents tagged with 2 tags, untagged Seas")
+        );
     }
 
     #[test]

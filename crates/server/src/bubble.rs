@@ -484,19 +484,16 @@ impl World {
 
     /// Has it be as `item` says: what that is of.
     fn make(&mut self, item: &Json) -> Result<Vec<Value>> {
-        if item.get("setting").is_some() {
-            let profile = self
-                .profile
-                .as_mut()
-                .context("cannot be: the tablet has not told how it is set.")?;
-            let part = settings::set(profile, item)?;
-            return Ok(vec![Value::Config(profile.piece(part))]);
+        let docs = documents(item)?;
+        if docs.is_empty()
+            && let Some(value) = self.arrange(item)?
+        {
+            return Ok(vec![value]);
         }
         let facts = facts(item)?;
-        let docs = documents(item)?;
         if docs.is_empty() || facts.is_empty() {
             bail!(
-                "sets neither a setting nor something of a document: {}",
+                "sets nothing of a document, nor how the tablet is set: {}",
                 clipped(&item.to_string(), LABEL)
             );
         }
@@ -515,6 +512,20 @@ impl World {
                 Ok(Value::Entry(doc, fact.clone()))
             })
             .collect()
+    }
+}
+
+/* Utilities for World */
+
+impl World {
+    /// Has the tablet be set as `item` says, if it says anything of that:
+    /// the piece of it that is of.
+    fn arrange(&mut self, item: &Json) -> Result<Option<Value>> {
+        let Some(profile) = &mut self.profile else {
+            bail!("cannot be: the tablet has not told how it is set.");
+        };
+        let part = settings::set(profile, item)?;
+        Ok(part.map(|part| Value::Config(profile.piece(part))))
     }
 }
 
@@ -912,7 +923,7 @@ pub(crate) mod test {
             ),
             (
                 set(json!([{ "doc": id, "owner": "me" }])),
-                "neither",
+                "nothing of a document",
             ),
             (
                 set(json!([{ "doc": none, "tag": "New" }])),

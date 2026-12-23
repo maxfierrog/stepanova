@@ -9,6 +9,7 @@
 //! until the person divides it that way too.
 
 use stepanova_core::shelves::Filter;
+use stepanova_core::shelves::PAGES;
 use stepanova_core::shelves::Page;
 use stepanova_core::shelves::Shelves;
 
@@ -17,13 +18,10 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 
 use crate::library::grid::Grid;
-use crate::library::plots::fit;
 use crate::library::plots::plots;
 
 /* CONSTANTS */
 
-/// The most pages the library may have, for the indicator to show them all.
-const MOST: usize = 9;
 /// How many documents are enough for a section to show, when what matters
 /// is that none shows too few.
 const ENOUGH: usize = 4;
@@ -85,7 +83,7 @@ impl Pages {
 
     /// Whether there may be another.
     pub(crate) fn grows(&self) -> bool {
-        self.leaves.len() < MOST
+        self.leaves.len() < PAGES
     }
 
     /// Whether a section of any shows the hidden documents.
@@ -231,7 +229,7 @@ fn turned(shelves: &Shelves, size: (i32, i32)) -> Shelves {
             .enumerate()
             .filter(|(n, _)| flips >> n & 1 == 1)
             .for_each(|(_, spot)| page.flip(*spot));
-        let roomy = fit(&mut page, size);
+        let roomy = page.fit(size);
         (page, roomy)
     };
     let (kept, roomy) = flipped(0);
@@ -390,7 +388,7 @@ mod test {
         pages.remove(1);
         pages.remove(1);
         assert_eq!(pages.kept(), [Page::default()]);
-        (1..MOST).for_each(|_| pages.add());
+        (1..PAGES).for_each(|_| pages.add());
         assert!(!pages.grows());
     }
 }

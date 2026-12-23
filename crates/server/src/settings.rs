@@ -1,7 +1,8 @@
 //! # Settings Module
 //!
 //! How a tablet is set, in the words the agent reads and writes it in: a
-//! name for each setting, what it may be, and what it is. The agent only
+//! name for each setting, what it may be, and what it is, besides how its
+//! library and panels are arranged, which [`layout`] has. The agent only
 //! ever offers a change of these, for the person to make. What is not here
 //! it cannot change: the passcode, pairing, the network, the front light, and
 //! what may be spent.
@@ -22,6 +23,8 @@ use stepanova_core::profile::Size;
 use stepanova_core::session::Effort;
 use stepanova_core::session::Params;
 use stepanova_core::session::Tier;
+
+use crate::layout;
 
 /* CONSTANTS */
 
@@ -71,11 +74,12 @@ enum Setting {
 
 /* IMPLEMENTATIONS */
 
-/// Has `profile` say what `args` ask of a setting: the part that is of.
-pub(crate) fn set(profile: &mut Profile, args: &Value) -> Result<Part> {
-    let name = args["setting"]
-        .as_str()
-        .unwrap_or_default();
+/// Has `profile` say what `args` ask of how the tablet is set: the part
+/// that is of, or none if they ask nothing of it.
+pub(crate) fn set(profile: &mut Profile, args: &Value) -> Result<Option<Part>> {
+    let Some(name) = args["setting"].as_str() else {
+        return layout::set(profile, args);
+    };
     let setting = ALL
         .into_iter()
         .find(|setting| setting.name() == name)
@@ -96,21 +100,23 @@ pub(crate) fn set(profile: &mut Profile, args: &Value) -> Result<Part> {
         })?;
     let part = piece.part();
     profile.put(piece);
-    Ok(part)
+    Ok(Some(part))
 }
 
-/// How `profile` has the tablet set, a setting on each line, with what else
-/// it may be.
+/// How `profile` has the tablet set: a setting on each line, with what else
+/// it may be, and then how the library and panels are arranged.
 pub(crate) fn told(profile: &Profile) -> String {
-    ALL.iter()
+    let settings: Vec<String> = ALL
+        .iter()
         .map(|setting| {
             let is = setting.is(profile);
             let may = setting.may().join("\", \"");
             let (name, about) = (setting.name(), setting.about());
             format!("- {name}, {about}: \"{is}\" (may be \"{may}\")")
         })
-        .collect::<Vec<String>>()
-        .join("\n")
+        .collect();
+    let settings = settings.join("\n");
+    format!("{settings}\n\n{}", layout::told(profile))
 }
 
 impl Setting {
@@ -281,7 +287,9 @@ mod test {
                         let mut profile = Profile::default();
                         let args =
                             json!({ "setting": setting.name(), "to": to });
-                        let part = set(&mut profile, &args).unwrap();
+                        let part = set(&mut profile, &args)
+                            .unwrap()
+                            .unwrap();
                         assert_eq!(setting.is(&profile), to, "{setting:?}");
                         let piece = profile.piece(part);
                         assert_eq!(setting.is(&profile), to);
@@ -291,7 +299,6 @@ mod test {
                     });
             });
         let told = told(&Profile::default());
-        assert_eq!(told.lines().count(), ALL.len());
         assert!(told.contains("- clock, how"), "{told}");
     }
 

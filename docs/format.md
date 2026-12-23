@@ -257,7 +257,8 @@ keep. The store's `FORMAT` line carries it.
 |          | `WORK`, `Card` `KNOWN`)                                     |
 | 30       | the versions of how the device is set: heads whose tree is  |
 |          | a `Profile`, named by the store's `config`; interactive     |
-|          | bubbles (`Body` 11, kind 13)                                |
+|          | bubbles (`Body` 11, kind 13); a section of documents with a |
+|          | tag (`Profile` `PAGES`)                                     |
 
 The device store opens revisions 1 to 29 unchanged (`READS` in
 `crates/device/src/store/docs.rs`).
@@ -974,8 +975,9 @@ the one that is. `SHELVES`, last written at revision 23, held one page's
 division and is read as an upright page if there is no `PAGES`. A page's
 division is a part, and a part is a `bool`: false, then a section,
 its title `str`, which documents it shows `uint` (0 all but the hidden, 1 one
-kind, whose root body tag `uint` follows, 2 the hidden), its order `uint` (0
-last opened, 1 last created, 2 title) and whether it shows rows `bool`; or
+kind, whose root body tag `uint` follows, 2 the hidden, 3 those with a tag,
+which follows as `str`, whatever its capitals), its order `uint` (0 last
+opened, 1 last created, 2 title) and whether it shows rows `bool`; or
 true, then a split, whether the second part is below the first `bool`, how
 much the first takes `uint` (of 1,000, held within 100 and 900), and its two
 parts. A part more than 8 deep is refused.

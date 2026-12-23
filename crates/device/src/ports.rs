@@ -53,6 +53,8 @@ use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::sync::mpsc::Receiver;
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::mpsc::Sender;
 use std::sync::mpsc::channel;
 use std::thread;
@@ -65,6 +67,7 @@ use crate::os::input::Sample;
 use crate::os::log::say;
 use crate::os::net::Remote;
 use crate::os::sleep;
+use crate::os::takeover;
 use crate::os::wifi;
 use crate::os::wifi::Air;
 use crate::os::wifi::Errand;
@@ -80,6 +83,7 @@ use crate::store::backup::Bond;
 use crate::store::docs;
 use crate::store::docs::Footprint;
 use crate::store::docs::Reply;
+use crate::store::docs::SUSPECT;
 use crate::store::docs::Task;
 use crate::store::docs::tell;
 #[cfg(test)]
@@ -104,6 +108,9 @@ pub(crate) use crate::store::docs::Minting;
 /* CONSTANTS */
 
 const PATIENCE: Duration = Duration::from_secs(10);
+/// How long the preview of a document may take to draw: far longer than any
+/// takes that was not made to take for ever.
+const DRAWN: Duration = Duration::from_secs(60);
 /// What a question asked aside says when its thread failed.
 const FAILED: &str = "The device failed to ask.";
 
@@ -382,7 +389,7 @@ pub(crate) struct Leaf {
 pub(crate) struct Ports {
     reports: Option<(Sender<Report>, DeviceID)>,
     backup: Option<Backup>,
-    mark: Option<PathBuf>,
+    mark: Option<(PathBuf, Sender<bool>)>,
     screen: Sender<Input>,
     broken: Cell<bool>,
     store: Sender<Task>,
@@ -967,18 +974,30 @@ impl Ports {
     /// itself, before drawing, so it is down whatever the drawing does to
     /// the process; it is a few bytes, and needs no sync to outlive one.
     pub(crate) fn covering(&self, doc: Option<DocID>) {
-        let Some(mark) = &self.mark else {
+        let Some((mark, watch)) = &self.mark else {
             return;
         };
         let _ = match doc {
             Some(doc) => fs::write(mark, doc.to_string()),
             None => fs::remove_file(mark),
         };
+        let _ = watch.send(doc.is_some());
     }
 
-    /// The ports, marking previews being drawn in the file at `mark`.
+    /// The ports, marking previews being drawn in the file at `mark`. One
+    /// that has no end would hold the app for ever: it ends the process
+    /// instead, and is not drawn again.
     pub(crate) fn marking(mut self, mark: PathBuf) -> Self {
-        self.mark = Some(mark);
+        let (watch, marks) = channel();
+        let suspect = mark.with_file_name(SUSPECT);
+        let at = mark.clone();
+        thread::spawn(move || {
+            if stuck(&marks, DRAWN) {
+                let _ = fs::copy(at, suspect);
+                takeover::end("a preview has no end");
+            }
+        });
+        self.mark = Some((mark, watch));
         self
     }
 
@@ -1012,5 +1031,33 @@ impl Ports {
         if !self.broken.replace(true) {
             say!("the store stopped; quitting");
         }
+    }
+}
+
+/// Whether something that `marks` says was begun was not ended in `time`;
+/// not if there is nothing more to begin.
+fn stuck(marks: &Receiver<bool>, time: Duration) -> bool {
+    marks.iter().any(|begun| {
+        let ended = marks.recv_timeout(time);
+        begun && ended == Err(RecvTimeoutError::Timeout)
+    })
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn only_a_preview_that_does_not_end_is_stuck() {
+        let (watch, marks) = channel();
+        [true, false, true, false]
+            .into_iter()
+            .for_each(|begun| watch.send(begun).unwrap());
+        let ends = thread::spawn(move || stuck(&marks, Duration::MAX));
+        drop(watch);
+        assert!(!ends.join().unwrap());
+        let (watch, marks) = channel();
+        watch.send(true).unwrap();
+        assert!(stuck(&marks, Duration::ZERO));
     }
 }

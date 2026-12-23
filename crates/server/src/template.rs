@@ -38,8 +38,10 @@ use crate::sketch::Script;
 
 /* CONSTANTS */
 
-/// The most shapes on a screen of paper.
+/// The most shapes on a screen of paper, and the most points their paths go
+/// through in all.
 const SHAPES: usize = 100_000;
+const POINTS: usize = 2_000_000;
 
 /* API STRUCTURES */
 
@@ -73,6 +75,18 @@ impl Paper {
                 "It would take too long to draw: its {shapes} shapes are \
                  there {times} times on a screen. Make it larger, or of \
                  fewer shapes, or join shapes of one colour in one path."
+            );
+        }
+        let points: usize = drawing
+            .shapes
+            .iter()
+            .map(|shape| shape.path.len())
+            .sum();
+        if points.saturating_mul(times) > POINTS {
+            bail!(
+                "It would take too long to draw: the {points} points of its \
+                 paths are there {times} times on a screen. Make it larger, \
+                 or simpler."
             );
         }
         Ok(Self {
@@ -237,5 +251,8 @@ mod test {
             "{why}"
         );
         assert!(Paper::drawn(&dense, Again::Below).is_ok());
+        let long = format!("<path d=\"M1 1{}Z\"/>", "L7 7L1 2".repeat(500));
+        let why = refused(&sized("8 8", &long));
+        assert!(why.contains("points of its paths"), "{why}");
     }
 }

@@ -476,7 +476,7 @@ impl Tools {
         if rooted(&bytes).is_none() {
             bail!("Only PDFs and EPUBs can be added, and it is neither.");
         }
-        let reader = Reader::open(&bytes, media)?;
+        let reader = Reader::kept(&bytes, media)?;
         let opening = reader.opening(1)?;
         self.allowance.files(bytes.len())?;
         let mut card = Meta::new(title.to_owned(), Stamp::default()).card();
@@ -534,6 +534,7 @@ impl Tools {
         };
         self.job.does("Drawing a template");
         let paper = Paper::drawn(svg, again)?;
+        let pictures = paper.pictures();
         let told = match titled(args) {
             None => "It would look so. Give it a title to make it.".into(),
             Some(title) => {
@@ -550,7 +551,7 @@ impl Tools {
             },
         };
         let mut parts = vec![Part::Text(told)];
-        parts.extend(paper.pictures());
+        parts.extend(pictures);
         Ok(parts)
     }
 

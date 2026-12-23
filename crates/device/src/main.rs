@@ -56,6 +56,7 @@ mod os {
     pub(crate) mod back;
     pub(crate) mod battery;
     pub(crate) mod clock;
+    pub(crate) mod deep;
     pub(crate) mod device;
     pub(crate) mod display;
     pub(crate) mod input;
@@ -152,6 +153,7 @@ use app::App;
 use os::back;
 use os::back::WAIT;
 use os::clock;
+use os::deep::deep;
 use os::display::Display;
 use os::input::listen;
 use os::log::say;
@@ -231,13 +233,13 @@ fn main() -> Result<()> {
     if let Some(bond) = &bond {
         ports.connect(bond);
     }
-    let app = thread::spawn(move || {
+    let app = deep(move || {
         let _farewell = farewell;
         App::new(ports, size, catalog, profile)
             .guarded(passcode)
             .resuming(Server::new(bond), coverless, buffer)
             .run(inbox)
-    });
+    })?;
     let screen = Screen::new(display, reports.clone());
     say!("ready");
     screen.run(&takeover, arrivals);

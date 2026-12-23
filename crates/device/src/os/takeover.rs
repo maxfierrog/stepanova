@@ -138,16 +138,19 @@ pub(crate) fn seal(locked: bool) {
 pub(crate) fn bound(after: Duration) {
     thread::spawn(move || {
         thread::sleep(after);
-        let line = format!(
-            "stepanova: still running {after:?} after exit; ending now\n"
-        );
-        unsafe {
-            let flags = fcntl(STDERR_FILENO, F_GETFL);
-            fcntl(STDERR_FILENO, F_SETFL, flags | O_NONBLOCK);
-            write(STDERR_FILENO, line.as_ptr().cast(), line.len());
-            _exit(3)
-        };
+        end(&format!("still running {after:?} after exit"))
     });
+}
+
+/// Ends the process at once, as [`bound`] does, saying `why`.
+pub(crate) fn end(why: &str) -> ! {
+    let line = format!("stepanova: {why}; ending now\n");
+    unsafe {
+        let flags = fcntl(STDERR_FILENO, F_GETFL);
+        fcntl(STDERR_FILENO, F_SETFL, flags | O_NONBLOCK);
+        write(STDERR_FILENO, line.as_ptr().cast(), line.len());
+        _exit(3)
+    }
 }
 
 /* Utilities for Takeover */

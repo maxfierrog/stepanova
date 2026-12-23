@@ -83,6 +83,7 @@ use thiserror::Error;
 
 use crate::import::Facts;
 use crate::os::clock::stamp;
+use crate::os::deep::deep;
 use crate::os::log::say;
 use crate::os::map::map;
 use crate::os::net::FULL;
@@ -301,7 +302,9 @@ impl Mirror {
     pub(crate) fn spawn(mut self) -> Sender<Command> {
         let (commands, inbox) = channel();
         self.inbox = Some(inbox);
-        thread::spawn(move || self.survive());
+        if let Err(e) = deep(move || self.survive()) {
+            say!("sync: not started: {e}");
+        }
         commands
     }
 }
@@ -1911,13 +1914,18 @@ impl Mirror {
 
     /// What the file of the book whose root is `root` says of it, read from
     /// where `fetched` staged it, or else from the store, mapped rather than
-    /// read; none if the root is no book's.
+    /// read; none if the root is no book's, or reading it ended the process
+    /// before.
     fn facts(&self, root: &Body, fetched: &Fetched) -> Option<Facts> {
         let media = match root {
             Body::Epub(epub) => epub.media,
             Body::Pdf(pdf) => pdf.media,
             _ => return None,
         };
+        let may = self.ask(move |store| store.begun(media));
+        if may.is_ok_and(|may| may == Some(false)) {
+            return None;
+        }
         let staged = fetched
             .iter()
             .find(|(hash, _)| *hash == media);
@@ -1931,7 +1939,9 @@ impl Mirror {
                     .ok()??,
             ),
         };
-        Some(Facts::of(root, bytes))
+        let facts = Facts::of(root, bytes);
+        let _ = self.ask(move |store| store.ended(media));
+        Some(facts)
     }
 
     /// Those of `named` the device lacks, or holds only in part.

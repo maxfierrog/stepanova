@@ -192,15 +192,18 @@ impl Sheet {
         if depth > NESTS || self.rules.len() >= RULES {
             return;
         }
-        let mut rest = bare(text);
-        while let Some((head, body, after)) = block(&rest) {
+        let text = bare(text);
+        let mut rest = &text[..];
+        while let Some((head, body, after)) = block(rest)
+            && self.rules.len() < RULES
+        {
             let head = head.trim();
             match head.strip_prefix('@') {
                 Some(at) if screens(at) => self.within(body, depth + 1),
                 Some(_) => {},
                 None => self.rule(head, body),
             }
-            rest = after.to_owned();
+            rest = after;
         }
     }
 

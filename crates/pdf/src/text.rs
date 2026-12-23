@@ -25,6 +25,8 @@ use hayro::hayro_interpret::font::GlyphRun;
 use hayro::hayro_interpret::hayro_cmap::BfString;
 use hayro::hayro_interpret::interpret_page;
 use hayro::hayro_interpret::pattern::Pattern;
+use hayro::hayro_interpret::shading::Shading;
+use hayro::hayro_interpret::shading::ShadingType;
 use hayro::hayro_interpret::util::TransformExt;
 use hayro::hayro_syntax::page::Page;
 use hayro::kurbo::Affine;
@@ -42,6 +44,9 @@ use std::mem;
 use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
 use std::panic::resume_unwind;
+
+use crate::bulk::MOST;
+use crate::bulk::bulk;
 
 /* CONSTANTS */
 
@@ -67,9 +72,14 @@ const DEEP: usize = 8;
 /// What an image, or the tile of a pattern, takes to draw, in glyphs and
 /// paths, besides its pixels.
 const IMAGE: usize = 20;
+/// What a triangle of a mesh takes, and how many of them a patch is.
+const TRIANGLE: usize = 50;
+const PATCH: usize = 200;
 /// How many pixels of an image take as much as a glyph or a path. All of
 /// them are held at once as it is drawn.
 const PIXELS: u64 = 100;
+/// And how many bytes that its own data makes, whatever the page says of it.
+const BYTES: u64 = 1000;
 /// How many pixels an image may have: more than a poster scanned finely.
 const LARGEST: u64 = 100_000_000;
 /// What a form, or a cut to a shape, takes: each mark of a plot of half a
@@ -101,6 +111,9 @@ struct Reading {
     asked: usize,
     /// How many drawings it is itself within.
     deep: usize,
+    /// Whether what it draws is to be drawn, and not only read, so that what
+    /// its images hold counts too.
+    drawn: bool,
 }
 
 /// A layer being laid out, with the box of the character last added.
@@ -115,7 +128,7 @@ struct Lines {
 pub fn read(page: &Page<'_>) -> Option<Layer> {
     let (w, h) = page.render_dimensions();
     let frame = Frame::new(0.0, 0.0, f64::from(w), f64::from(h));
-    let reading = Reading::of(page, frame)?;
+    let reading = Reading::default().of(page, frame)?;
     let mut lines = Lines {
         layer: Layer::default(),
         last: None,
@@ -136,7 +149,13 @@ pub fn read(page: &Page<'_>) -> Option<Layer> {
 
 /// Whether `page` asks for no more than a page may, so can be drawn.
 pub(crate) fn ends(page: &Page<'_>) -> bool {
-    Reading::of(page, Frame::ZERO).is_some()
+    let reading = Reading {
+        drawn: true,
+        ..Reading::default()
+    };
+    reading
+        .of(page, Frame::ZERO)
+        .is_some()
 }
 
 impl Layer {
@@ -318,6 +337,11 @@ impl<'a> Device<'a> for Reading {
         let pixels = u64::from(image.width()) * u64::from(image.height());
         let work = usize::try_from(pixels / PIXELS).unwrap_or(WORK);
         self.ask(IMAGE + if pixels > LARGEST { WORK } else { work });
+        if self.drawn {
+            let held = bulk(&image);
+            let work = usize::try_from(held / BYTES).unwrap_or(WORK);
+            self.ask(if held > MOST { WORK } else { work });
+        }
         self.mask(props.soft_mask.as_ref());
     }
 
@@ -329,9 +353,9 @@ impl<'a> Device<'a> for Reading {
 /* Utilities for Reading */
 
 impl Reading {
-    /// What `page` draws, shown in `frame`, unless it asks for more than a
-    /// page may.
-    fn of(page: &Page<'_>, frame: Frame) -> Option<Self> {
+    /// With what `page` draws, shown in `frame`, unless it asks for more
+    /// than a page may.
+    fn of(mut self, page: &Page<'_>, frame: Frame) -> Option<Self> {
         let cache = InterpreterCache::new();
         let transform = page
             .initial_transform(true)
@@ -340,10 +364,9 @@ impl Reading {
         let xref = page.xref();
         let mut context =
             Context::new(transform, frame, &cache, xref, settings);
-        let mut reading = Self::default();
-        let read = || interpret_page(page, &mut context, &mut reading);
+        let read = || interpret_page(page, &mut context, &mut self);
         catch_unwind(AssertUnwindSafe(read)).ok()?;
-        Some(reading)
+        Some(self)
     }
 
     /// Asks for `work` more to be drawn. What reads the page cannot be told
@@ -361,8 +384,11 @@ impl Reading {
         let Paint::Pattern(pattern) = paint else {
             return;
         };
-        let Pattern::Tiling(tile) = &**pattern else {
-            return;
+        let tile = match &**pattern {
+            Pattern::Shading(shown) => {
+                return self.ask(meshed(&shown.shading));
+            },
+            Pattern::Tiling(tile) => tile,
         };
         self.ask(IMAGE);
         self.within((pattern.cache_key(), 0), |inner| {
@@ -392,6 +418,7 @@ impl Reading {
         }
         let mut inner = Self {
             costs: mem::take(&mut self.costs),
+            drawn: self.drawn,
             deep: self.deep + 1,
             glyphs: Vec::new(),
             asked: self.asked,
@@ -419,6 +446,18 @@ impl Reading {
             });
         self.glyphs.extend(glyphs);
     }
+}
+
+/// What the mesh of `shading` takes to draw, if it is one.
+fn meshed(shading: &Shading) -> usize {
+    let triangles = match &*shading.shading_type {
+        ShadingType::PatchMesh { patches, .. } => {
+            patches.len().saturating_mul(PATCH)
+        },
+        ShadingType::TriangleMesh { triangles, .. } => triangles.len(),
+        _ => 1,
+    };
+    triangles.saturating_mul(TRIANGLE)
 }
 
 /// What tells the pattern of `paint` from others; 0 if it is a color.

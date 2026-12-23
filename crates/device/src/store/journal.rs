@@ -112,6 +112,15 @@ impl Journal {
             .try_for_each(fs::remove_file)
     }
 
+    /// Whether anything is journaled in `dir`, as after the tablet stopped
+    /// before a checkpoint of it.
+    pub(crate) fn left(dir: &Path) -> bool {
+        let kept = |path: &PathBuf| {
+            fs::metadata(path).is_ok_and(|file| file.len() > 0)
+        };
+        segments(dir).is_ok_and(|paths| paths.iter().any(kept))
+    }
+
     /// The records in `dir` numbered after `after`, in order, cutting off a
     /// torn tail.
     pub(crate) fn replay(

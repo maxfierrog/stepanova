@@ -150,8 +150,10 @@ impl Store {
     /// The documents unloaded that are still here, whole, as after the store
     /// closed before the server was seen to hold them.
     pub(super) fn leaving(&self) -> HashSet<DocID> {
-        self.away()
+        self.catalog()
             .into_iter()
+            .filter(|(_, meta)| meta.home != Home::Device)
+            .map(|(doc, _)| doc)
             .filter(|doc| {
                 self.content(*doc)
                     .is_ok_and(|all| {
@@ -277,13 +279,41 @@ impl Store {
             .map(|refs| refs.head)
     }
 
-    /// The documents whose content is on the server alone.
-    pub(super) fn away(&self) -> BTreeSet<DocID> {
-        self.catalog()
-            .into_iter()
-            .filter(|(_, meta)| meta.home != Home::Device)
-            .map(|(doc, _)| doc)
+    /// Those of `docs` whose content is on the server alone.
+    pub(super) fn away(&self, docs: BTreeSet<DocID>) -> BTreeSet<DocID> {
+        docs.into_iter()
+            .filter(|doc| self.here(*doc).is_err())
             .collect()
+    }
+
+    /// The versions the tablet lacks that links stamp, of documents it no
+    /// longer has: as of one deleted once its content was on the server
+    /// alone. What stamps them is told as far as it can be read.
+    pub(super) fn strays(&mut self) -> Result<BTreeSet<Hash>> {
+        let docs = self.catalog();
+        let known: BTreeSet<DocID> = docs
+            .iter()
+            .map(|(doc, _)| *doc)
+            .collect();
+        let gone = docs
+            .iter()
+            .flat_map(|(_, meta)| &meta.links)
+            .any(|link| !known.contains(&link.path.doc));
+        if !gone {
+            return Ok(BTreeSet::new());
+        }
+        let found = gc::gleaned(&self.root, (&self.objects, &mut self.known))?;
+        Ok(found
+            .into_iter()
+            .filter(|(source, _)| !known.contains(source))
+            .map(|(_, head)| head)
+            .filter(|head| {
+                let head = Named::Head(*head);
+                !self
+                    .known
+                    .holds(&self.objects, head)
+            })
+            .collect())
     }
 
     /// Stores `objects`, fetched for `doc`, whose content is then on the
@@ -304,22 +334,28 @@ impl Store {
             return Ok(false);
         };
         self.adopt(objects)?;
+        self.roomy(|store| store.landed(doc, &meta))?;
+        Ok(true)
+    }
+
+    /// Has the content of `doc`, whose entry is `meta`, count as here again,
+    /// all of it being stored.
+    fn landed(&mut self, doc: DocID, meta: &Meta) -> Result<()> {
         let content = self.version(self.refs(doc)?.head)?;
-        if worn {
-            self.worn.remove(&doc);
-            return Ok(true);
+        if self.worn.remove(&doc).is_some() {
+            return Ok(());
         }
         let meta = Meta {
             count: session::count(&content).or(meta.count),
             root: rooted(&content).unwrap_or(meta.root),
             links: Link::all(&content),
             home: Home::Device,
-            ..meta
+            ..meta.clone()
         };
         self.file(doc, &meta)?;
         self.parting.remove(&doc);
         self.reconciled(doc, &content);
-        Ok(true)
+        Ok(())
     }
 
     /// Fails if the content of `doc` is on the server alone.

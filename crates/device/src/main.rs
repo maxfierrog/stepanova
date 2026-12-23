@@ -118,6 +118,7 @@ mod store {
     mod gc;
     pub(crate) mod history;
     pub(crate) mod journal;
+    pub(crate) mod mend;
     mod room;
     mod worn;
 }

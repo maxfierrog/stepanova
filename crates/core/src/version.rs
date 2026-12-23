@@ -263,6 +263,22 @@ pub fn ancestry(
     })
 }
 
+/// Checkpoint `head` and those before it, newest first, as far as `objects`
+/// holds them and they read, up to `base`, which is not among them; and
+/// whether that is all of them: with no `base`, it always is.
+pub fn since(
+    objects: &Objects,
+    head: Hash,
+    base: Option<Hash>,
+) -> (Vec<(Hash, Head)>, bool) {
+    let mut steps = ancestry(objects, head)
+        .map_while(Read::ok)
+        .peekable();
+    let based = |(hash, _): &(Hash, Head)| Some(*hash) == base;
+    let after = iter::from_fn(|| steps.next_if(|step| !based(step))).collect();
+    (after, base.is_none() || steps.peek().is_some())
+}
+
 /// Whether a document whose content has digest `print` is what the
 /// latest of `mints` holds: nothing to mint.
 pub fn fresh(print: &Print, mints: &[Mint]) -> bool {

@@ -11,6 +11,7 @@ use anyhow::bail;
 use stepanova_core::codec::open;
 use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
+use stepanova_core::glyph::Named;
 use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
@@ -33,6 +34,7 @@ use std::fs;
 use std::io;
 use std::io::ErrorKind;
 use std::iter;
+use std::mem;
 use std::path::PathBuf;
 
 use crate::import::Facts;
@@ -47,7 +49,7 @@ use crate::store::entries::unsent;
 
 /* CONSTANTS */
 
-const UNTITLED: &str = "Untitled";
+pub(super) const UNTITLED: &str = "Untitled";
 const DELETING: &str = "deleting";
 const CURSOR: &str = "cursor";
 /// The file naming the server backed up to, and the token it gave.
@@ -276,12 +278,18 @@ impl Store {
 
     /// The documents that have something the server has yet to take, those
     /// whose refs do not read among them, as nothing says it has them, and
-    /// those that are yet to be saved.
+    /// those with something yet to be saved, or journaled as the tablet
+    /// stopped.
     pub(super) fn owed(&self) -> Vec<DocID> {
-        let unsaved = self.unsaved.keys().copied();
+        let unsaved: HashSet<DocID> = self
+            .unsaved
+            .keys()
+            .chain(self.behind.difference(&self.shown))
+            .copied()
+            .collect();
         self.catalog()
             .into_iter()
-            .filter(|(doc, _)| !self.unsaved.contains_key(doc))
+            .filter(|(doc, _)| !unsaved.contains(doc))
             .filter(|(doc, meta)| {
                 let here = meta.home == Home::Device;
                 self.refs(*doc)
@@ -291,7 +299,7 @@ impl Store {
                     })
             })
             .map(|(doc, _)| doc)
-            .chain(unsaved)
+            .chain(unsaved.iter().copied())
             .collect()
     }
 
@@ -322,55 +330,75 @@ impl Store {
     pub(super) fn pull(
         &mut self,
         doc: DocID,
-        pulled: Pulled,
+        mut pulled: Pulled,
     ) -> Result<Option<Meta>> {
+        let objects = mem::take(&mut pulled.objects);
         if self.deletion(doc)?.is_some() {
-            discard(pulled.objects);
+            discard(objects);
             return Ok(None);
         }
-        let adopted = self.adopt(pulled.objects.clone());
-        if !self.exists(doc) {
-            if let Err(e) = adopted {
-                say!("store: {doc}: {e:#}");
-            }
-            return self.restore(doc, pulled);
+        let adopted = self.adopt(objects);
+        if self.exists(doc) {
+            adopted?;
+            return self.roomy(|store| store.accept(doc, pulled.clone()));
         }
-        adopted?;
+        if let Err(e) = adopted {
+            say!("store: {doc}: {e:#}");
+        }
+        self.roomy(|store| store.restore(doc, pulled.clone()))
+    }
+
+    /// Takes what the server holds of `doc`, which the device has, as
+    /// `pulled` says, its objects stored. Returns the entry if it changed.
+    fn accept(&mut self, doc: DocID, pulled: Pulled) -> Result<Option<Meta>> {
         let meta = self.entry(doc)?;
         let newer = match pulled.head {
-            Some(head) if meta.home == Home::Device => {
-                self.advance(doc, (pulled.over, head), pulled.facts)?
-            },
+            Some(head) if meta.home == Home::Device => self
+                .newer(doc, (pulled.over, head))?
+                .map(|content| (head, content)),
             Some(head) => {
                 self.follow(doc, head)?;
                 None
             },
             None => None,
         };
-        let advanced = newer.is_some();
-        let now = newer.unwrap_or_else(|| meta.clone());
+        let now = match &newer {
+            Some((_, content)) => {
+                described(meta.clone(), content, pulled.facts)
+            },
+            None => meta.clone(),
+        };
         let merged = merged(now, pulled.entry, pulled.mints);
-        if merged == meta && !advanced {
-            return Ok(None);
+        if merged != meta {
+            self.file(doc, &merged)?;
         }
-        self.file(doc, &merged)?;
-        Ok(Some(merged))
+        if let Some((head, content)) = &newer {
+            self.advance(doc, *head, content)?;
+        }
+        Ok((merged != meta || newer.is_some()).then_some(merged))
     }
 
     /// Stores `objects`, pulled, in their order, which has a checkpoint
     /// after all it names: one cut short leaves none that lacks something.
     /// Those still staged are removed if any cannot be stored.
-    pub(super) fn adopt(&self, objects: Vec<(Hash, Kept)>) -> Result<()> {
+    pub(super) fn adopt(&mut self, objects: Vec<(Hash, Kept)>) -> Result<()> {
         let kept = objects
             .iter()
-            .try_for_each(|(hash, kept)| match kept {
-                Kept::Staged(path) => self.objects.adopt(hash, path),
-                Kept::Held(bytes) => self.objects.put(bytes).map(drop),
+            .try_for_each(|(hash, kept)| {
+                self.roomy(|store| match kept {
+                    Kept::Staged(path) => {
+                        Ok(store.objects.adopt(hash, path)?)
+                    },
+                    Kept::Held(bytes) => Ok(store
+                        .objects
+                        .put(bytes)
+                        .map(drop)?),
+                })
             });
         if kept.is_err() {
             discard(objects);
         }
-        Ok(kept?)
+        kept
     }
 
     /// Writes document `doc`, which the device lacks, as the server holds
@@ -445,11 +473,16 @@ impl Store {
     /// not what was deleted: something was written elsewhere since. The news
     /// is read from the start for it.
     pub(super) fn regret(&self, doc: DocID) -> Result<()> {
+        self.reread()?;
+        self.deleting(doc, None)
+    }
+
+    /// Has the server's news be read from the start.
+    pub(super) fn reread(&self) -> Result<()> {
         self.trace(Trail {
             read: None,
             ..self.trail()
-        })?;
-        self.deleting(doc, None)
+        })
     }
 
     /// Lists `doc` as deleting, naming what of it is deleted, durably.
@@ -461,15 +494,20 @@ impl Store {
     }
 
     /// The versions of what a document at `refs` holds from the last the
-    /// server acknowledged on, as far as they are kept, that one first.
+    /// server acknowledged on, as far as they are kept, that one first; and
+    /// then those it had before, one of which it may be put back to.
     fn since(&self, refs: &Refs) -> Vec<Hash> {
-        let chain = self
-            .chain(refs)
-            .unwrap_or_else(|_| vec![refs.head]);
-        refs.base
+        let head = iter::once(refs.head);
+        let mut held: Vec<Hash> = refs
+            .base
             .into_iter()
-            .chain(chain)
-            .collect()
+            .chain(head)
+            .chain(self.chain(refs))
+            .chain(refs.past.iter().rev().copied())
+            .collect();
+        let mut seen = HashSet::new();
+        held.retain(|version| seen.insert(*version));
+        held
     }
 
     /// Lists `doc` as deleting with the versions `held`, or not, durably.
@@ -480,36 +518,34 @@ impl Store {
         self.list(DELETING, &deletions)
     }
 
-    /// Believes nothing of what the server holds any more: nothing counts as
-    /// acknowledged, what was parting stays on the tablet, and the news is
-    /// to be read from the start. A document whose refs hold nothing that
-    /// reads is passed over, as nothing in them counts as acknowledged
-    /// either.
+    /// Starts over with the server, each document being settled already:
+    /// what was parting stays on the tablet, no version of how that is set
+    /// counts as acknowledged, and the news is to be read from the start.
     pub(super) fn doubt(&mut self) -> Result<()> {
         self.stay();
-        self.catalog()
-            .into_iter()
-            .map(|(doc, _)| doc)
-            .filter(|doc| {
-                self.refs(*doc)
-                    .map_or_else(|e| e.is::<io::Error>(), |_| true)
-            })
-            .try_for_each(|doc| self.unsynced(doc))?;
         self.unshifted()?;
         self.trace(Trail::default())
     }
 
-    /// Makes nothing of `doc` count as acknowledged by the server.
-    pub(super) fn unsynced(&self, doc: DocID) -> Result<()> {
-        let (refs, meta) = (self.refs(doc)?, self.entry(doc)?);
+    /// Makes nothing of `doc` count as acknowledged by the server, but for
+    /// the version of its entry both last had, if that is `still` one the
+    /// server has. A document whose refs hold nothing that reads is passed
+    /// over, as nothing in them counts as acknowledged either.
+    pub(super) fn unsynced(&self, doc: DocID, still: bool) -> Result<()> {
+        let refs = match self.refs(doc) {
+            Err(e) if !e.is::<io::Error>() => return Ok(()),
+            refs => refs?,
+        };
+        let meta = self.entry(doc)?;
         let unnamed = meta.synced.is_none() && meta.sent.is_none();
         if refs.base.is_none() && unnamed {
             return Ok(());
         }
         self.point(doc, &refs.based(None))?;
+        let synced = meta.synced.filter(|_| still);
         let meta = Meta {
-            synced: None,
-            sent: None,
+            synced: synced.map(|synced| Synced { mints: 0, ..synced }),
+            sent: meta.sent.filter(|_| still),
             ..meta
         };
         self.file(doc, &meta)
@@ -523,12 +559,14 @@ impl Store {
     /// that tree names. Of a document whose content is on the server
     /// alone, only the entry. Nothing if the server has everything, or if
     /// it is not known to hold that content, as after it changed; nor if
-    /// there is no such document, as once it is deleted.
-    pub(super) fn outbox(&self, doc: DocID) -> Result<Option<Outbox>> {
+    /// there is no such document, as once it is deleted. Sweeps leave all of
+    /// it alone until that is recorded, or another document seen to.
+    pub(super) fn outbox(&mut self, doc: DocID) -> Result<Option<Outbox>> {
         if !self.exists(doc) {
             return Ok(None);
         }
-        let refs = self.refs(doc)?;
+        self.absorb(doc)?;
+        let refs = self.connected(doc)?;
         let meta = self.entry(doc)?;
         let away = meta.home != Home::Device;
         let lost = away && refs.base != Some(refs.head);
@@ -545,7 +583,7 @@ impl Store {
             true => Vec::new(),
         };
         let mut hashes = match away {
-            false => self.chain(&refs)?,
+            false => self.chain(&refs),
             true => Vec::new(),
         };
         iter::once(refs.head)
@@ -557,6 +595,10 @@ impl Store {
             })?;
         hashes.sort();
         hashes.dedup();
+        self.promised = hashes
+            .iter()
+            .map(|hash| (None, Named::File(*hash)))
+            .collect();
         Ok(Some(Outbox {
             base: refs.base,
             sent: sent as u32,
@@ -568,13 +610,24 @@ impl Store {
 
     /// The checkpoints from the latest back to the base, as far as they
     /// are kept.
-    fn chain(&self, refs: &Refs) -> Result<Vec<Hash>> {
-        Ok(version::ancestry(&self.objects, refs.head)
-            .map(|step| step.map(|(hash, _)| hash))
-            .take_while(
-                |step| !matches!(step, Ok(hash) if Some(*hash) == refs.base),
-            )
-            .collect::<Result<_, _>>()?)
+    fn chain(&self, refs: &Refs) -> Vec<Hash> {
+        let (steps, _) = version::since(&self.objects, refs.head, refs.base);
+        steps
+            .into_iter()
+            .map(|(hash, _)| hash)
+            .collect()
+    }
+
+    /// Where `doc` stands, its latest checkpoint descending from its base:
+    /// where one between them does not read, it is made to follow that.
+    fn connected(&mut self, doc: DocID) -> Result<Refs> {
+        let refs = self.refs(doc)?;
+        let (_, whole) = version::since(&self.objects, refs.head, refs.base);
+        match refs.base.filter(|_| !whole) {
+            Some(base) if self.here(doc).is_ok() => self.join(doc, base)?,
+            _ => return Ok(refs),
+        }
+        self.refs(doc)
     }
 
     /// Checkpoint `head`, its tree, the files the tree names, and the same
@@ -622,7 +675,8 @@ impl Store {
     /// the versions it now holds, once it has its entry; or nothing, for all
     /// of it to be pushed again, if it named no item of its news to know it
     /// by.
-    pub(super) fn pushed(&self, doc: DocID, acked: Acked) -> Result<()> {
+    pub(super) fn pushed(&mut self, doc: DocID, acked: Acked) -> Result<()> {
+        self.promised.clear();
         let Some(heard) = acked.heard else {
             return Ok(());
         };

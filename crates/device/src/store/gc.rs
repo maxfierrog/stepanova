@@ -396,12 +396,11 @@ fn unpushed(dir: &Path, objects: &Objects) -> Result<Vec<Hash>> {
     if refs.base.is_none() {
         return Ok(Vec::new());
     }
-    Ok(version::ancestry(objects, refs.head)
-        .map(|step| step.map(|(hash, _)| hash))
-        .take_while(
-            |step| !matches!(step, Ok(hash) if Some(*hash) == refs.base),
-        )
-        .collect::<Result<_, _>>()?)
+    let (ahead, _) = version::since(objects, refs.head, refs.base);
+    Ok(ahead
+        .into_iter()
+        .map(|(hash, _)| hash)
+        .collect())
 }
 
 /// The object `hash` names, if it is stored.

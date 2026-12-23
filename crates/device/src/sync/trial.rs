@@ -35,19 +35,26 @@ use std::thread;
 use stepanova_core::codec::open;
 use stepanova_core::codec::seal;
 use stepanova_core::digest::Print;
+use stepanova_core::edit::Edit;
 use stepanova_core::entry::Fact;
+use stepanova_core::glyph::Body;
+use stepanova_core::glyph::Doc;
+use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
+use stepanova_core::link::Link;
 use stepanova_core::meta::Card;
 use stepanova_core::meta::Change;
 use stepanova_core::meta::Meta;
+use stepanova_core::profile::Profile;
 use stepanova_core::profile::Settings;
 use stepanova_core::shelves::SCREEN;
 use stepanova_core::version::Bump;
 use stepanova_core::version::Head;
 use stepanova_core::version::Line;
 use stepanova_core::version::Mint;
+use stepanova_core::version::Stamp;
 use stepanova_core::wire::Address;
 use stepanova_core::wire::MESSAGES;
 use stepanova_core::wire::Message;
@@ -58,12 +65,16 @@ use stepanova_server::Service;
 use tempfile::TempDir;
 use tempfile::tempdir;
 
+use crate::canvas::session::test::stroke;
 use crate::library::shelf::Shelf;
+use crate::os::random::fresh;
 use crate::ports::Loaded;
 use crate::ports::Ports;
 use crate::ports::Report;
+use crate::reader::pdf::test::letter;
 use crate::store::docs::Minting;
 use crate::store::docs::Task;
+use crate::store::docs::test::taken;
 use crate::store::entries::Names;
 use crate::sync::Latest;
 use crate::sync::Mirror;
@@ -76,7 +87,9 @@ use crate::sync::test::hearing;
 use crate::sync::test::kept;
 use crate::sync::test::load;
 use crate::sync::test::media;
+use crate::sync::test::object;
 use crate::sync::test::redrawn;
+use crate::sync::test::unloaded;
 use crate::sync::test::written;
 
 /* TYPE ALIASES */
@@ -132,10 +145,14 @@ struct Pair {
 
 /// Two tablets and a server that live through whatever `dice` bring, and
 /// what is known of them: what each file written took the place of, on the
-/// tablet it was written; the files that need not be kept, deleted by
+/// tablet it was written, and each title given, over which, but for those
+/// given while a tablet was adrift, not having synced since the server was
+/// put back, as then nothing says which is newer; the files that need not be kept, deleted by
 /// someone who had seen them or lost with an earlier state put back; and
 /// what was done, to tell by if anything fails.
 struct World {
+    titles: HashMap<String, String>,
+    adrift: BTreeSet<usize>,
     over: HashMap<Hash, Hash>,
     written: HashSet<Hash>,
     spent: HashSet<Hash>,
@@ -297,6 +314,39 @@ impl Tablet {
             .last()
     }
 
+    /// Loses its place in the server's news, as where a build before this
+    /// one kept that in its own way.
+    fn lose(&self) {
+        fs::write(self.root.join("cursor"), "12\n\n6\n").unwrap();
+    }
+
+    /// Has the content of `doc` be on the server alone.
+    fn unload(&self, doc: DocID) {
+        unloaded(&self.tasks, doc);
+    }
+
+    /// Has the settings lock the tablet after `idle` minutes, and makes a
+    /// version of them: the version before that.
+    fn set(&self, idle: u16) -> Option<Hash> {
+        let mut profile = Profile::default();
+        profile.settings.idle = idle;
+        self.tasks
+            .send(Task::Profile(profile))
+            .unwrap();
+        self.tasks
+            .send(Task::Snapshot)
+            .unwrap();
+        let past = ask(&self.tasks, Task::Past).unwrap();
+        past.unwrap()[0].head.parent
+    }
+
+    /// Damages object `hash`.
+    fn damage(&self, hash: Hash) {
+        let path = object(&self.root, hash);
+        fs::remove_file(&path).unwrap();
+        fs::write(path, b"damaged").unwrap();
+    }
+
     /// Draws the library, and with it the preview of every document.
     fn browse(&self) {
         let (screen, jobs) = (channel().0, channel().0);
@@ -445,7 +495,9 @@ fn exchange(mut stream: &TcpStream, running: &Running, cut: Option<Cut>) {
         return;
     };
     let (code, answer) = match path.strip_prefix(OBJECTS) {
-        Some(name) => object(&service, Hash::parse(name).unwrap(), put, &body),
+        Some(name) => {
+            answered(&service, Hash::parse(name).unwrap(), put, &body)
+        },
         None => {
             assert_eq!(path, MESSAGES);
             let Ok(Message::Request(request)) = open(&body) else {
@@ -469,7 +521,7 @@ fn exchange(mut stream: &TcpStream, running: &Running, cut: Option<Cut>) {
 
 /// The answer to a request to `put` object `hash`, which is `body`, or to
 /// get it.
-fn object(
+fn answered(
     service: &Service,
     hash: Hash,
     put: bool,
@@ -721,6 +773,8 @@ impl World {
         Self {
             dice: Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1),
             written: HashSet::new(),
+            titles: HashMap::new(),
+            adrift: BTreeSet::new(),
             over: HashMap::new(),
             spent: HashSet::new(),
             done: vec![format!("world {seed}")],
@@ -738,12 +792,13 @@ impl World {
             .into_keys()
             .collect();
         let doc = self.dice.pick(&docs);
-        match (self.dice.roll(26), doc) {
+        match (self.dice.roll(27), doc) {
             (0..=5, Some(doc)) => self.write(n, doc),
             (6..=8, Some(doc)) => self.retitle(n, doc),
             (9, Some(doc)) => self.delete(n, doc),
             (22..=23, Some(doc)) => self.mint(n, doc),
             (24..=25, _) => self.browse(n),
+            (26, _) => self.stray(n),
             (10, _) => self.keep(n),
             (11, _) => self.restore(n),
             (12, _) => self.preserve(),
@@ -786,6 +841,15 @@ impl World {
 
     fn retitle(&mut self, n: usize, doc: DocID) {
         let title = format!("Title {}", self.done.len());
+        let before = self.tablets[n]
+            .docs()
+            .remove(&doc)
+            .map(|meta| meta.title);
+        self.titles.extend(
+            before
+                .filter(|_| self.adrift.is_empty())
+                .map(|before| (title.clone(), before)),
+        );
         self.tablets[n].title(doc, &title);
         self.note(n, format!("titles {doc} {title}"));
     }
@@ -810,6 +874,12 @@ impl World {
         self.note(n, "shows its library".into());
     }
 
+    /// Has tablet `n` lose its place in the server's news.
+    fn stray(&mut self, n: usize) {
+        self.tablets[n].lose();
+        self.note(n, "loses its place".into());
+    }
+
     /// Syncs tablet `n` over a link that may lose anything.
     fn sync(&mut self, n: usize) {
         let mut dice = Dice(self.dice.roll(1 << 30) as u64 | 1);
@@ -829,6 +899,7 @@ impl World {
         };
         self.note(n, format!("syncs, losing 1 in {odds}: {said}"));
         if let Some(Report::Synced(..)) = told {
+            self.adrift.remove(&n);
             self.agrees(n);
         }
     }
@@ -911,11 +982,13 @@ impl World {
         self.spent.extend(gone);
         self.done
             .push("the server is put back".into());
+        self.adrift = (0..self.tablets.len()).collect();
         self.forgive();
     }
 
     /// Takes what is nowhere, an earlier state having been put back, as lost
-    /// with what was there.
+    /// with what was there, and any title given before as one that may
+    /// stand.
     fn forgive(&mut self) {
         let held = self.held();
         let lost = self
@@ -923,6 +996,7 @@ impl World {
             .iter()
             .filter(|file| !held.contains(file));
         self.spent.extend(lost);
+        self.titles.clear();
     }
 
     /// `file` and all it took the place of, one after the other.
@@ -977,6 +1051,21 @@ impl World {
     }
 }
 
+impl World {
+    /// Checks that no document has a title another was given over.
+    fn named(&self) {
+        let old: HashSet<&String> = self.titles.values().collect();
+        let stale: Vec<String> = self
+            .tablets
+            .iter()
+            .flat_map(|tablet| tablet.docs().into_values())
+            .map(|meta| meta.title)
+            .filter(|title| old.contains(title))
+            .collect();
+        assert!(stale.is_empty(), "given over: {stale:?}");
+    }
+}
+
 impl Drop for World {
     /// Says what was done, if it is what failed.
     fn drop(&mut self) {
@@ -1009,6 +1098,7 @@ fn lived(seed: u64) {
         assert!(world.tablets[n].synced(), "tablet {n} is stuck");
         world.agrees(n);
     });
+    world.named();
 }
 
 #[test]
@@ -1223,4 +1313,315 @@ fn a_document_looked_at_in_the_library_goes_on_following_the_other_tablet() {
     two.delete(pair.doc);
     assert!(two.synced() && one.synced());
     assert_eq!(pair.shown(), None);
+}
+
+#[test]
+fn a_tablet_that_starts_over_undoes_nothing_done_elsewhere() {
+    let pair = Pair::new();
+    let [one, two] = &pair.tablets;
+    let other = one.note("Other", b"other");
+    assert!(one.synced() && two.synced());
+    two.title(pair.doc, "The Antichrist");
+    two.delete(other);
+    assert!(two.synced());
+    one.lose();
+    one.change(pair.doc, Change::Fact(Fact::Hidden(true)));
+    pair.agree();
+    assert_eq!(pair.titled().as_deref(), Some("The Antichrist"));
+    assert!(
+        two.docs()[&pair.doc].hidden,
+        "what it changed stands too"
+    );
+    assert_eq!(two.docs().len(), 1, "what was deleted stays so");
+}
+
+#[test]
+fn a_document_deleted_elsewhere_goes_though_its_content_is_not_here() {
+    let pair = Pair::new();
+    let [one, two] = &pair.tablets;
+    one.unload(pair.doc);
+    two.delete(pair.doc);
+    assert!(two.synced());
+    one.lose();
+    pair.agree();
+    assert_eq!(pair.shown(), None);
+}
+
+#[test]
+fn a_title_stands_though_the_server_went_back_before_it() {
+    let pair = Pair::new();
+    let [one, two] = &pair.tablets;
+    let kept = pair
+        .far
+        .root
+        .with_extension("kept");
+    pair.far
+        .stopped(|root| copied(root, &kept));
+    one.title(pair.doc, "Changed");
+    assert!(one.synced() && two.synced());
+    pair.far.stopped(returned);
+    pair.agree();
+    assert_eq!(pair.titled().as_deref(), Some("Changed"));
+}
+
+#[test]
+fn a_note_deleted_after_the_server_went_back_stays_deleted() {
+    let pair = Pair::new();
+    let one = &pair.tablets[0];
+    let kept = pair
+        .far
+        .root
+        .with_extension("kept");
+    pair.far
+        .stopped(|root| copied(root, &kept));
+    one.write(pair.doc, b"since");
+    assert!(one.synced());
+    pair.far.stopped(returned);
+    one.delete(pair.doc);
+    pair.agree();
+    assert_eq!(pair.shown(), None);
+}
+
+#[test]
+fn naming_what_both_tablets_hold_makes_no_second_document() {
+    let pair = Pair::new();
+    let [one, two] = &pair.tablets;
+    one.mint(pair.doc, "Mine");
+    two.mint(pair.doc, "Yours");
+    pair.agree();
+    assert_eq!(one.docs().len(), 1);
+    let names: Vec<String> = pair
+        .far
+        .mints(pair.doc)
+        .into_iter()
+        .map(|mint| mint.message)
+        .collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+}
+
+#[test]
+fn a_tablet_put_back_offers_no_version_the_server_has() {
+    let Pair {
+        tablets,
+        far,
+        doc,
+        _dir,
+    } = Pair::new();
+    let [one, two] = tablets;
+    two.write(doc, b"elsewhere");
+    two.mint(doc, "Theirs");
+    assert!(two.synced());
+    one.mint(doc, "Ours");
+    let one = one.stopped(|root| copied(root, &root.with_extension("kept")));
+    one.sync();
+    assert!(one.synced());
+    let one = one.stopped(returned);
+    one.sync();
+    assert!(one.synced(), "nothing is offered twice");
+    assert_eq!(far.mints(doc).len(), 2);
+}
+
+#[test]
+fn what_was_only_journaled_as_the_tablet_stopped_is_sent() {
+    let Pair { tablets, _dir, .. } = Pair::new();
+    let [one, two] = tablets;
+    let doc = fresh();
+    let tree = Tree::leaf(GlyphID::ROOT, Body::Canvas);
+    let meta = Meta::new("Diary".into(), Stamp(1));
+    let next = 1;
+    let make = Task::Create {
+        tree,
+        meta,
+        next,
+        doc,
+    };
+    one.tasks.send(make).unwrap();
+    assert!(one.synced() && two.synced());
+    let edit = Edit::Insert {
+        tree: Tree::leaf(GlyphID(1), Body::Stroke(stroke(100))),
+        parent: GlyphID::ROOT,
+        at: 0,
+    };
+    let seq = 1;
+    one.tasks
+        .send(Task::Journal { edit, doc, seq })
+        .unwrap();
+    let one = one.stopped(|_| ());
+    assert_eq!(one.owes(), [doc]);
+    assert!(one.synced() && two.synced());
+    let strokes = [&one, &two].map(|tablet| {
+        let held = load(&tablet.tasks, doc).doc;
+        held.kids(GlyphID::ROOT).len()
+    });
+    assert_eq!(strokes, [1, 1]);
+}
+
+#[test]
+fn a_link_opens_though_its_source_was_unloaded_and_then_deleted() {
+    let pair = Pair::new();
+    let one = &pair.tablets[0];
+    one.mint(pair.doc, "Read");
+    let head = one.docs()[&pair.doc].mints[0].head;
+    let holder = one.note("Holder", b"holder");
+    let body = taken((pair.doc, head), true);
+    let mut held = Doc::new(Body::Canvas);
+    held.apply(&Edit::Insert {
+        tree: Tree {
+            kids: vec![Tree::leaf(GlyphID(2), Body::Snap)],
+            ..Tree::leaf(GlyphID(1), body)
+        },
+        parent: GlyphID::ROOT,
+        at: 0,
+    })
+    .unwrap();
+    let seq = load(&one.tasks, holder).seq + 1;
+    one.tasks
+        .send(Task::Checkpoint {
+            tree: held.tree(),
+            next: held.next(),
+            doc: holder,
+            seq,
+        })
+        .unwrap();
+    one.shut(holder);
+    one.change(holder, Change::Links(Link::all(&held)));
+    assert!(one.synced());
+    one.unload(pair.doc);
+    one.delete(pair.doc);
+    assert!(one.synced());
+    let there = ask(&one.tasks, |reply| Task::Version { reply, head });
+    assert!(there.unwrap().is_some());
+}
+
+#[test]
+fn a_document_whose_entry_is_damaged_gets_it_back_from_the_server() {
+    let Pair {
+        tablets, doc, _dir, ..
+    } = Pair::new();
+    let [one, two] = tablets;
+    one.mint(doc, "Read");
+    assert!(one.synced() && two.synced());
+    let one = one.stopped(|root| {
+        let entry = root
+            .join("docs")
+            .join(doc.to_string())
+            .join("meta");
+        fs::write(entry, b"").unwrap();
+    });
+    assert_eq!(
+        one.docs()[&doc].title,
+        "Untitled",
+        "it is there at once"
+    );
+    assert!(one.synced());
+    let [ours, theirs] = [&one, &two].map(|tablet| tablet.docs()[&doc].clone());
+    assert_eq!(
+        (ours.title, ours.mints),
+        (theirs.title, theirs.mints)
+    );
+}
+
+#[test]
+fn a_deletion_taken_as_the_power_goes_leaves_nothing() {
+    let Pair {
+        tablets, doc, _dir, ..
+    } = Pair::new();
+    let [one, two] = tablets;
+    let file = one.shows(doc).unwrap();
+    let dir = one
+        .root
+        .join("docs")
+        .join(doc.to_string());
+    two.delete(doc);
+    assert!(two.synced());
+    let one = one.stopped(|_| fs::remove_file(dir.join("meta")).unwrap());
+    assert!(one.synced());
+    ask(&one.tasks, Task::Footprint).unwrap();
+    assert!(!dir.exists() && !object(&one.root, file).exists());
+}
+
+#[test]
+fn damage_to_what_was_does_not_stop_backing_up_what_is() {
+    let pair = Pair::new();
+    let [one, two] = &pair.tablets;
+    one.write(pair.doc, b"second");
+    let second = one.names(pair.doc).head.unwrap();
+    one.write(pair.doc, b"third");
+    one.damage(second);
+    one.set(7);
+    one.set(8);
+    let before = one.set(9).unwrap();
+    one.damage(before);
+    assert!(one.synced(), "though neither history reads");
+    one.set(10);
+    one.write(pair.doc, b"fourth");
+    assert!(one.synced() && two.synced());
+    assert_eq!(pair.shown(), holds(b"fourth", "Shared"));
+}
+
+#[test]
+fn a_sweep_during_a_push_takes_nothing_it_sends() {
+    (0..16).for_each(|at| {
+        let pair = Pair::new();
+        let one = &pair.tablets[0];
+        let other = one.note("Other", b"other");
+        one.sync();
+        one.write(pair.doc, b"second");
+        let (tasks, doc) = (one.tasks.clone(), pair.doc);
+        let mut n = 0;
+        pair.far.cut(move || {
+            n += 1;
+            if n == at {
+                let seq = load(&tasks, doc).seq;
+                redrawn(&tasks, (doc, seq + 1), b"third");
+                tasks
+                    .send(Task::Shut(doc))
+                    .unwrap();
+                tasks
+                    .send(Task::Delete { doc: other })
+                    .unwrap();
+                ask(&tasks, Task::Footprint).unwrap();
+            }
+            None
+        });
+        let stuck = matches!(one.sync(), Some(Report::Stuck(..)));
+        pair.far.cut(|| None);
+        assert!(!stuck, "at request {at}");
+    });
+}
+
+#[test]
+fn a_book_that_changes_elsewhere_while_open_has_its_new_count() {
+    let pair = Pair::new();
+    let [one, two] = &pair.tablets;
+    let (doc, _) = written(&one.tasks, "Book", letter(3));
+    one.shut(doc);
+    assert!(one.synced() && two.synced());
+    load(&two.tasks, doc);
+    one.write(doc, &letter(4));
+    assert!(one.synced());
+    two.sync();
+    two.shut(doc);
+    assert!(two.synced());
+    assert_eq!(two.docs()[&doc].count, Some(4));
+}
+
+#[test]
+fn an_entry_is_taken_before_what_it_says_so_it_is_never_behind() {
+    let Pair {
+        tablets, doc, _dir, ..
+    } = Pair::new();
+    let [one, two] = tablets;
+    let refs = one
+        .root
+        .join("docs")
+        .join(doc.to_string())
+        .join("refs");
+    let before = fs::read(&refs).unwrap();
+    two.write(doc, b"elsewhere");
+    assert!(two.synced() && one.synced());
+    let one = one.stopped(|_| fs::write(&refs, before).unwrap());
+    one.lose();
+    assert!(one.synced());
+    assert_eq!(one.shows(doc), Some(Hash::of(b"elsewhere")));
 }

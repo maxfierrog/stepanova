@@ -66,10 +66,16 @@ impl Store {
         if !done.as_ref().is_err_and(full) {
             return done;
         }
+        self.clear();
+        act(self)
+    }
+
+    /// Makes what room there is to make: sweeps the disk, and gives up the
+    /// reserve.
+    pub(super) fn clear(&mut self) {
         self.sweep();
         let _ = fs::remove_file(self.root.join(RESERVE.0));
         self.untidy = true;
-        act(self)
     }
 
     /// Sets the reserve aside again, if it was given up and has room.

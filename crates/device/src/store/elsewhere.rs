@@ -41,30 +41,39 @@ pub(crate) enum Fate {
 /* IMPLEMENTATIONS */
 
 impl Store {
-    /// Replaces checkpoint `over` of `doc`, which the server has, with
-    /// `head`, which was made of it elsewhere, and is stored; the entry it
-    /// then has, with what the book it holds says of itself, `facts`. Does
-    /// nothing if the document is open, or was changed since.
-    pub(super) fn advance(
-        &mut self,
+    /// What `doc` is to hold: checkpoint `head`, which is stored, and was
+    /// made elsewhere of `over`, which the server has. Nothing if the
+    /// document is open, or was changed since that.
+    pub(super) fn newer(
+        &self,
         doc: DocID,
         (over, head): (Option<Hash>, Hash),
-        facts: Facts,
-    ) -> Result<Option<Meta>> {
+    ) -> Result<Option<Doc>> {
         let refs = self.refs(doc)?;
         let open = self.shown.contains(&doc);
         if over != Some(refs.head) || open || !self.quiet(doc, &refs)? {
             return Ok(None);
         }
-        let Ok(content) = self.version(head) else {
-            return Ok(None);
+        Ok(self.version(head).ok())
+    }
+
+    /// Has `doc` hold `content`, that of checkpoint `head`, as
+    /// [`Store::newer`] says, its entry filed as that has it: so power lost
+    /// before this has it done over.
+    pub(super) fn advance(
+        &mut self,
+        doc: DocID,
+        head: Hash,
+        content: &Doc,
+    ) -> Result<()> {
+        let refs = Refs {
+            head,
+            ..self.refs(doc)?
         };
-        let refs = Refs { head, ..refs };
         self.point(doc, &refs.based(Some(head)))?;
         self.dismiss(doc);
-        self.reconciled(doc, &content);
-        let meta = self.entry(doc)?;
-        Ok(Some(described(meta, &content, facts)))
+        self.reconciled(doc, content);
+        Ok(())
     }
 
     /// Has the latest checkpoint of `doc` follow `latest`, which the server
@@ -99,7 +108,7 @@ impl Store {
             && meta.mints.len() <= held(&meta) as usize
             && !meta.unread();
         if !had || !self.quiet(doc, &refs)? {
-            self.unsynced(doc)?;
+            self.unsynced(doc, false)?;
             return Ok(Fate::Kept);
         }
         self.unlist(doc)?;
@@ -130,7 +139,8 @@ pub(super) fn described(meta: Meta, content: &Doc, facts: Facts) -> Meta {
     Meta {
         count: facts
             .count
-            .or_else(|| session::count(content)),
+            .or_else(|| session::count(content))
+            .or(meta.count),
         author: facts.author.or(meta.author),
         root: rooted(content).unwrap_or(Root::Canvas),
         links: Link::all(content),

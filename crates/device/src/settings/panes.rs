@@ -37,6 +37,7 @@ use crate::canvas::panels::Panel;
 use crate::os::battery;
 use crate::os::battery::Charge;
 use crate::os::device;
+use crate::os::network::Link;
 use crate::overlay::editor::Listed;
 use crate::overlay::editor::Rearrangement;
 use crate::overlay::editor::Wardrobe;
@@ -507,14 +508,16 @@ impl Settings {
                     .view(scene, (y, right), size, link);
                 if !self.wifi.types() {
                     let y = size.1 - wifi::FOOT;
-                    network(scene, (y, right), &self.system);
+                    network(scene, (y, right), &self.system, facts.link);
                 }
             },
             Group::History => {
                 self.history
                     .view(scene, (y, right), size, &self.profile);
             },
-            Group::About => about(scene, y, right, &self.system),
+            Group::About => {
+                about(scene, (y, right), &self.system, facts.link);
+            },
             Group::Server => self
                 .server
                 .view(scene, (y, right), size),
@@ -532,6 +535,12 @@ impl System {
             model: device::model(),
             ssh: device::ssh(),
         }
+    }
+
+    /// The tablet's address over Wi-Fi, if `link` is up.
+    fn air(&self, link: Link) -> Option<String> {
+        let address = self.address?.to_string();
+        (link == Link::Online).then_some(address)
     }
 }
 
@@ -854,8 +863,12 @@ fn power<I>(
 }
 
 /// About: the version and commit, facts about the tablet, and the licence.
-fn about<I>(scene: &mut Scene<I>, y: i32, right: i32, system: &System)
-where
+fn about<I>(
+    scene: &mut Scene<I>,
+    (y, right): (i32, i32),
+    system: &System,
+    link: Link,
+) where
     I: Copy + Eq + Hash + From<Id>,
 {
     let pane = Id::Pane.into();
@@ -868,12 +881,7 @@ where
     let facts = [
         ("reMarkable", system.release.clone()),
         ("Device", system.model.map(str::to_owned)),
-        (
-            "Address",
-            system
-                .address
-                .map(|a| a.to_string()),
-        ),
+        ("Address", system.air(link)),
         ("SSH", Some(ssh.to_owned())),
     ];
     let end = listing(scene, (y + 113 + GAP + 12, right), &facts);
@@ -889,19 +897,18 @@ where
 
 /// The rest of Network: the Wi-Fi and USB addresses, and whether SSH is
 /// served.
-fn network<I>(scene: &mut Scene<I>, (y, right): (i32, i32), system: &System)
-where
+fn network<I>(
+    scene: &mut Scene<I>,
+    (y, right): (i32, i32),
+    system: &System,
+    link: Link,
+) where
     I: Copy + Eq + Hash + From<Id>,
 {
     let pane = Id::Pane.into();
     let ssh = if system.ssh { "On" } else { "Off" };
     let facts = [
-        (
-            "Wi-Fi",
-            system
-                .address
-                .map(|a| a.to_string()),
-        ),
+        ("Wi-Fi", system.air(link)),
         ("USB", system.usb.map(|a| a.to_string())),
         ("SSH", Some(ssh.to_owned())),
     ];
@@ -1042,7 +1049,6 @@ mod test {
 
     use crate::os::clock::Now;
     use crate::os::device::Disk;
-    use crate::os::network::Link;
     use crate::ui::geom::Point;
     use stepanova_core::routine::DAILY;
     use stepanova_core::routine::Routine;
@@ -1118,6 +1124,31 @@ mod test {
         assert_eq!(hit(1500, 432), stays);
         let half = Some(Both::Pane(Id::Clock(Clock::Half)));
         assert_eq!(hit(1500, 335), half);
+    }
+
+    #[test]
+    fn the_address_over_wifi_shows_only_while_it_is_connected() {
+        let mut settings = Settings::new(Profile::default());
+        settings.system.address = Some(Ipv4Addr::new(192, 0, 2, 7));
+        let shown = |settings: &Settings, link| {
+            let mut scene: Scene<Both> = Scene::new();
+            let facts = Facts { link, ..facts() };
+            settings.view(&mut scene, (1620, 2160), (&facts, &[]));
+            scene.nodes().iter().any(|node| {
+                let Look::Label { text, .. } = &node.look else {
+                    return false;
+                };
+                text == "192.0.2.7"
+            })
+        };
+        [Group::Network, Group::About]
+            .into_iter()
+            .for_each(|group| {
+                settings.choose(group);
+                assert!(shown(&settings, Link::Online));
+                assert!(!shown(&settings, Link::Airplane));
+                assert!(!shown(&settings, Link::Offline));
+            });
     }
 
     #[test]

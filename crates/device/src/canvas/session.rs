@@ -105,8 +105,9 @@ const BEFORE: i64 = 40;
 const BELOW: i64 = 55;
 /// The gap before an answer's box, or the sheet waiting for it.
 const AFTER: i64 = 16;
-/// How far a sheet's grey line and progress mark are set in.
-const INSET: i64 = 60;
+/// The margin on either side of an answer's text, and of what the sheet
+/// waiting for it says.
+const INSET: i64 = 90;
 /// The progress mark's dots, darkest first: at each beat every dot takes the
 /// shade of the one before it, so the darkest goes round.
 const DOTS: [u8; 3] = [ICON_DEFAULT, ICON_MUTED, TEXT_DISABLED];
@@ -117,8 +118,6 @@ const DONE: i64 = 104;
 const BESIDE: i64 = 110;
 /// How many seconds what is said of a waiting question stays the same.
 const TICK: u64 = 10;
-/// How long an answer's lines are at most, in ems: more is hard to read.
-const MEASURE: f32 = 60.0;
 /// The room above an answer's text.
 const ABOVE: i64 = 48;
 /// The gap between an answer's text and its grey line.
@@ -1196,9 +1195,8 @@ fn answer(doc: &Doc, id: GlyphID) -> Option<&Reply> {
 /// `reply` laid out as the session design sets an answer, its text of
 /// `size`, in pixels at fit width.
 fn set(reply: &Reply, size: Size) -> Flow {
-    let em = em(size);
     let room = (DESIGN - 2 * INSET) as f32;
-    flow(&reply.blocks, room.min(MEASURE * em), em)
+    flow(&reply.blocks, room, em(size))
 }
 
 /// The size of an answer's text, in pixels to the em: at medium, on the
@@ -1292,6 +1290,7 @@ pub(crate) mod test {
     use stepanova_core::session::Tier;
 
     use crate::canvas::note::Note;
+    use crate::ui::flow;
     use crate::ui::ink::Ink;
     use crate::ui::ink::Mark;
     use crate::ui::ink::Width;
@@ -1690,6 +1689,36 @@ pub(crate) mod test {
             small < tall && tall < large,
             "{small} {tall} {large}"
         );
+    }
+
+    #[test]
+    fn an_answer_keeps_the_same_margin_on_either_side_at_every_size() {
+        let doc = answered(&pending(), &"Cover the set. ".repeat(80));
+        [Size::Small, Size::Medium, Size::Large]
+            .into_iter()
+            .for_each(|size| {
+                let turns = Turns::new(&doc, (size, None), &Heard::new());
+                let turns = turns.unwrap();
+                let (_, flow) = held(&turns.bubbles[1]);
+                let sides = flow
+                    .marks
+                    .iter()
+                    .filter_map(|mark| match mark {
+                        flow::Mark::Text { path, at, .. } => {
+                            Some((at.0, at.0 + path.bounds().right()))
+                        },
+                        _ => None,
+                    });
+                let (left, right) = sides
+                    .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+                    .unwrap();
+                let room = (DESIGN - 2 * INSET) as f32;
+                assert!(left.abs() < 3.0, "{size:?}: {left}");
+                assert!(
+                    right <= room && right > room - 4.0 * em(size),
+                    "{size:?}: {right} of {room}"
+                );
+            });
     }
 
     #[test]

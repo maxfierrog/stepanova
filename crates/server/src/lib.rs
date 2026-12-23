@@ -754,6 +754,64 @@ mod test {
     }
 
     #[test]
+    fn a_checkpoint_is_taken_only_with_its_tree() {
+        let (_dir, service) = service();
+        let doc = DocID::new([5; 16]);
+        let head = seal(&Head {
+            tree: Hash::of(b"a tree never sent"),
+            device: DeviceID::new([1; 16]),
+            time: Stamp(1),
+            parent: None,
+            next: 1,
+        });
+        let hash = Hash::of(&head);
+        assert!(service.put(hash, &head).unwrap());
+        let commit = Request::Commit {
+            base: None,
+            head: hash,
+            doc,
+        };
+        assert!(matches!(
+            service.handle(commit),
+            Response::Refused {
+                again: Again::Later,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn a_library_is_kept_by_one_server_at_a_time() {
+        let (dir, service) = service();
+        assert!(Service::open(dir.path()).is_err());
+        drop(service);
+        assert!(Service::open(dir.path()).is_ok());
+    }
+
+    #[test]
+    fn a_document_deleted_takes_no_card_until_it_is_back() {
+        let (_dir, service) = service();
+        let doc = DocID::new([6; 16]);
+        let head = checkpoint(&service, None, 1);
+        let commit = |head| {
+            let base = None;
+            service.handle(Request::Commit { base, head, doc })
+        };
+        let named = || {
+            let fields = Card::ALL;
+            let card = Meta::new("Title".into(), Stamp(1)).card();
+            let set = Request::Card { fields, card, doc };
+            matches!(service.handle(set), Response::Ack { .. })
+        };
+        commit(head);
+        assert!(named());
+        service.handle(Request::Delete(doc));
+        assert!(!named());
+        commit(head);
+        assert!(named());
+    }
+
+    #[test]
     fn cards_merge_field_by_field_and_versions_follow_in_order() {
         let (_dir, service) = service();
         let doc = DocID::new([2; 16]);

@@ -597,6 +597,37 @@ mod test {
     }
 
     #[test]
+    fn tables_of_a_newer_server_are_refused() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join(TABLES);
+        drop(Db::open(&path).unwrap());
+        let newer = Connection::open(&path).unwrap();
+        newer
+            .pragma_update(None, "user_version", LAYOUT + 1)
+            .unwrap();
+        assert!(Db::open(&path).is_err());
+    }
+
+    #[test]
+    fn a_feed_row_that_does_not_read_holds_back_no_other() {
+        let dir = tempdir().unwrap();
+        let mut db = Db::open(&dir.path().join(TABLES)).unwrap();
+        let (doc, head) = (DocID::new([1; 16]), Hash::of(b"head"));
+        let mut cut = bytes(&Item::Deleted(DocID::new([2; 16])));
+        cut.pop();
+        assert!(Item::read(&cut).is_err());
+        db.sql
+            .execute(
+                "INSERT INTO feed (doc, item) VALUES (?1, ?2)",
+                params![[2u8; 16], cut],
+            )
+            .unwrap();
+        let last = db.set(doc, head).unwrap();
+        let read = vec![Item::Head { doc, head }];
+        assert_eq!(db.feed(0).unwrap(), (read, last));
+    }
+
+    #[test]
     fn a_feed_holds_what_is_latest_of_each_document_alone() {
         let dir = tempdir().unwrap();
         let mut db = Db::open(&dir.path().join(TABLES)).unwrap();

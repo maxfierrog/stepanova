@@ -135,7 +135,8 @@ mod test {
             .chars()
             .collect();
         assert_eq!(found(&text, " theorie "), [4..12, 21..28]);
-        assert_eq!(found(&text, "THÉORIE DE LA"), [4..20]);
+        let whole = Range { start: 4, end: 20 };
+        assert_eq!(found(&text, "THÉORIE DE LA"), [whole]);
         assert_eq!(found(&text, "mesure"), []);
         assert_eq!(found(&text, "  "), []);
     }

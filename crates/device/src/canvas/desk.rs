@@ -3129,6 +3129,32 @@ pub(crate) mod test {
     }
 
     #[test]
+    fn a_passage_of_a_pdf_brought_into_view_is_on_the_screen() {
+        let text = "BT /F1 20 Tf 72 40 Td (the last line) Tj ET";
+        let bytes = pages(&[text; 3]);
+        let mut desk = opened(bytes.clone());
+        let book = Book::open(Bytes::new(bytes), Hash::of(b"pdf")).unwrap();
+        let said = book
+            .text(2)
+            .unwrap()
+            .spans(2, |_, _| true);
+        let line = said[0].quads[0].1;
+        let part = Part::Passage(said[0].clone());
+        desk.sheet.bring(&part, SIZE);
+        let corner = desk
+            .sheet
+            .corner(GlyphID::page(2))
+            .unwrap();
+        let at = desk
+            .sheet
+            .note
+            .view()
+            .px(line.moved(corner).min);
+        assert!((0..SIZE.0).contains(&at.x), "across: {at:?}");
+        assert!((0..SIZE.1).contains(&at.y), "down: {at:?}");
+    }
+
+    #[test]
     fn a_note_reaches_the_store_with_its_first_edit() {
         let (ports, _cmds, tasks) = ports();
         let mut desk = blank();

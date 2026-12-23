@@ -17,13 +17,16 @@ use hayro::hayro_interpret::Image;
 use hayro::hayro_interpret::ImageDrawProps;
 use hayro::hayro_interpret::InterpreterCache;
 use hayro::hayro_interpret::InterpreterSettings;
+use hayro::hayro_interpret::Paint;
 use hayro::hayro_interpret::SoftMask;
 use hayro::hayro_interpret::font::Glyph;
 use hayro::hayro_interpret::font::GlyphRun;
 use hayro::hayro_interpret::hayro_cmap::BfString;
 use hayro::hayro_interpret::interpret_page;
+use hayro::hayro_interpret::pattern::Pattern;
 use hayro::hayro_interpret::util::TransformExt;
 use hayro::hayro_syntax::page::Page;
+use hayro::kurbo::Affine;
 use hayro::kurbo::BezPath;
 use hayro::kurbo::Rect as Frame;
 use stepanova_core::geom::Point;
@@ -55,7 +58,8 @@ const DESCENT: f64 = -200.0;
 const CONTEXT: usize = 32;
 const ASCENT: f64 = 800.0;
 const SPACE: f64 = 0.15;
-/// What an image takes to draw, in glyphs and paths.
+/// What an image, or the tile of a pattern, takes to draw, in glyphs and
+/// paths.
 const IMAGE: usize = 100;
 /// What a form, or a cut to a shape, takes.
 const CLIP: usize = 4;
@@ -241,6 +245,15 @@ impl<'a> Device<'a> for Reading {
         self.ask(run.glyphs().len());
         run.glyphs()
             .iter()
+            .for_each(|glyph| match &**glyph {
+                Glyph::Outline(_) => self.fill(&props.paint),
+                Glyph::Type3(drawn) => self.within(|inner| {
+                    let at = Affine::IDENTITY;
+                    drawn.interpret(inner, at, at, &props.paint);
+                }),
+            });
+        run.glyphs()
+            .iter()
             .for_each(|glyph| {
                 let advance = match &**glyph {
                     Glyph::Outline(o) => o.advance_width(),
@@ -259,8 +272,9 @@ impl<'a> Device<'a> for Reading {
             });
     }
 
-    fn draw_path(&mut self, _: &BezPath, _: DrawProps<'a>, _: &DrawMode) {
+    fn draw_path(&mut self, _: &BezPath, props: DrawProps<'a>, _: &DrawMode) {
         self.ask(1);
+        self.fill(&props.paint);
     }
 
     fn push_clip_path(&mut self, _: &ClipPath) {
@@ -313,6 +327,31 @@ impl Reading {
         if self.asked > WORK {
             resume_unwind(Box::new(()));
         }
+    }
+
+    /// Asks for what `paint` takes: a pattern is drawn anew for each thing it
+    /// fills.
+    fn fill(&mut self, paint: &Paint<'_>) {
+        let Paint::Pattern(pattern) = paint else {
+            return;
+        };
+        let Pattern::Tiling(tile) = &**pattern else {
+            return;
+        };
+        self.ask(IMAGE);
+        self.within(|inner| {
+            tile.interpret(inner, Affine::IDENTITY);
+        });
+    }
+
+    /// Asks for all that `draw` draws, none of whose text is the page's.
+    fn within(&mut self, draw: impl FnOnce(&mut Self)) {
+        let mut inner = Self {
+            asked: self.asked,
+            ..Self::default()
+        };
+        draw(&mut inner);
+        self.asked = inner.asked;
     }
 
     /// Takes the characters of one glyph drawn in `frame`, sharing its

@@ -167,6 +167,40 @@ pub fn swelling(text: &str) -> Vec<u8> {
     file(&objects)
 }
 
+/// A PDF of one page made to be drawn for ever: filled with a pattern whose
+/// ten marks are filled with another, and so on.
+pub fn patterned() -> Vec<u8> {
+    let stream = |head: &str, drawn: &str| {
+        let size = drawn.len();
+        format!("<< {head} /Length {size} >>\nstream\n{drawn}\nendstream")
+    };
+    let held = |n: usize| format!("/Resources << /Pattern << /P {n} 0 R >> >>");
+    let tile = |n: usize| {
+        let head = format!(
+            "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 \
+             /BBox [0 0 9 9] /XStep 9 /YStep 9 {}",
+            held(6 + n)
+        );
+        let marks = "0 0 9 9 re f ".repeat(10);
+        stream(&head, &format!("/Pattern cs /P scn {marks}"))
+    };
+    let page = format!(
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] {} \
+         /Contents 4 0 R >>",
+        held(5)
+    );
+    let objects: Vec<String> = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        page,
+        stream("", "/Pattern cs /P scn 0 0 600 700 re f"),
+    ]
+    .into_iter()
+    .chain((0..12).map(tile))
+    .collect();
+    file(&objects)
+}
+
 /// A PDF file of `objects`, numbered from 1, the first its catalog.
 fn file(objects: &[String]) -> Vec<u8> {
     let mut body = b"%PDF-1.4\n".to_vec();

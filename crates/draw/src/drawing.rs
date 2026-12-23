@@ -26,6 +26,8 @@ use tiny_skia::Transform;
 const FINE: f32 = 1000.0;
 /// What says that a path is filled only where it does not cross itself.
 const EVEN: &str = " fill-rule=\"evenodd\"";
+/// The colour of a shape that says none.
+const BLACK: &str = "#000000";
 
 /* API STRUCTURES */
 
@@ -135,9 +137,10 @@ impl Shape {
     }
 
     /// The shape `element` says, one as [`svg`](Self::svg) writes it after
-    /// its name.
+    /// its name: black if it says no colour.
     fn read(element: &str) -> Option<Self> {
-        let rgb = attribute(element, "fill")?.strip_prefix('#')?;
+        let fill = attribute(element, "fill").unwrap_or(BLACK);
+        let rgb = fill.strip_prefix('#')?;
         Some(Self {
             rule: match element.contains(EVEN) {
                 true => FillRule::EvenOdd,
@@ -289,6 +292,22 @@ mod test {
         });
         let broken = svg.replace("d=\"M48", "d=\"Q48");
         assert_eq!(Drawing::read(broken.as_bytes()), None);
+    }
+
+    #[test]
+    fn a_formula_stored_without_a_colour_is_black() {
+        let stored = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 \
+                      5 3\"><path d=\"M0 0L4 0Q5 1 4 2C3 3 2 3 1 2Z\"/></svg>";
+        let read = Drawing::read(stored.as_bytes()).unwrap();
+        assert_eq!((read.size, read.shapes.len()), ((5.0, 3.0), 1));
+        assert_eq!(read.shapes[0].rgb, 0);
+        assert_eq!(
+            read.shapes[0]
+                .path
+                .bounds()
+                .bottom(),
+            3.0
+        );
     }
 
     #[test]

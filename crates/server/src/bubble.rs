@@ -35,6 +35,7 @@ use stepanova_core::profile::Profile;
 use stepanova_core::version::Line;
 
 use crate::Service;
+use crate::jobs::Job;
 use crate::settings;
 use crate::shelf::clipped;
 use crate::tools::identified;
@@ -95,6 +96,7 @@ struct Composer<'a> {
     service: &'a Service,
     own: Vec<u16>,
     parts: usize,
+    job: &'a Job,
     now: World,
 }
 
@@ -102,16 +104,18 @@ struct Composer<'a> {
 
 impl Service {
     /// The interactive bubble `args` describe, for the tablet and the session
-    /// of `asker`, where the answer has those of `left` already.
+    /// of `asker`, under the answer of `job`.
     pub(crate) fn composed(
         &self,
         args: &Json,
         asker: (DeviceID, DocID),
-        left: &[Applet],
+        job: &Job,
     ) -> Result<Applet> {
         let mut profile = self.profile(asker.0)?;
         if let Some(profile) = &mut profile {
-            profile.spent = profile.spent.max(given(left));
+            profile.spent = profile
+                .spent
+                .max(given(&job.left()));
         }
         let now = World {
             cards: BTreeMap::new(),
@@ -123,6 +127,7 @@ impl Service {
             service: self,
             parts: 0,
             asker,
+            job,
             now,
         };
         let parts = composer.all(&args["parts"], 1)?;
@@ -207,7 +212,8 @@ impl Composer<'_> {
             bail!("A bubble has at most {PARTS} parts.");
         }
         if let Some(text) = said(given, "text") {
-            return Ok(Part::Text(self.service.set(text)?));
+            let text = self.job.placed(text);
+            return Ok(Part::Text(self.service.set(&text, true)?));
         }
         if given.get("row").is_some() {
             return Ok(Part::Row(self.all(&given["row"], deep + 1)?));
@@ -809,7 +815,11 @@ pub(crate) mod test {
     /// The bubble of `parts`, or why there is none.
     fn made(service: &Service, parts: Json) -> Result<Applet, String> {
         service
-            .composed(&json!({ "parts": parts }), (DEVICE, SESSION), &[])
+            .composed(
+                &json!({ "parts": parts }),
+                (DEVICE, SESSION),
+                &Job::begun(None),
+            )
             .map_err(|error| format!("{error:#}"))
     }
 
@@ -1005,7 +1015,7 @@ pub(crate) mod test {
             "parts": set(json!([{ "setting": "clock", "to": "12" }])),
         });
         let told = service
-            .composed(&clock, (other, SESSION), &[])
+            .composed(&clock, (other, SESSION), &Job::begun(None))
             .unwrap_err();
         assert!(format!("{told:#}").contains("has not told"));
     }
@@ -1108,7 +1118,7 @@ pub(crate) mod test {
     #[test]
     fn what_several_controls_would_make_never_shares_an_id() {
         let (_dir, service, _) = served();
-        let job = |title: &str| {
+        let offer = |title: &str| {
             json!({ "button": title, "set": {
                 "job": title, "times": ["07:00"], "words": "What is new?",
             } })
@@ -1117,8 +1127,8 @@ pub(crate) mod test {
         let parts = json!([
             { "button": "Reading", "set": {
                 "preset": "Reading", "panels": panels } },
-            job("Rivers"),
-            job("Lakes"),
+            offer("Rivers"),
+            offer("Lakes"),
         ]);
         let first = made(&service, parts).unwrap();
         let ids = |applet: &Applet| -> Vec<u16> {
@@ -1130,9 +1140,11 @@ pub(crate) mod test {
                 .collect()
         };
         assert_eq!(ids(&first), [1, 2, 3]);
-        let args = json!({ "parts": [job("Seas")] });
+        let args = json!({ "parts": [offer("Seas")] });
+        let job = Job::begun(None);
+        job.leave(first);
         let second = service
-            .composed(&args, (DEVICE, SESSION), &[first])
+            .composed(&args, (DEVICE, SESSION), &job)
             .unwrap();
         assert_eq!(ids(&second), [4], "nor under one answer");
     }

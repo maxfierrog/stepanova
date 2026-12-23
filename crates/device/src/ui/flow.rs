@@ -273,15 +273,10 @@ fn one(
             let text = unknown.plain.trim_end();
             lines(&words(text, body, (at, room)), span, body, marks)
         },
-        Block::Math(figure) => {
+        Block::Math(figure) | Block::Image(figure) => {
             let (wide, tall) = scaled(figure, size, span.1 - span.0);
             let x = span.0 + (span.1 - span.0 - wide).max(0.0) / 2.0;
             push_figure(marks, figure.object, (x, 0.0, wide, tall));
-            tall
-        },
-        Block::Image(figure) => {
-            let (wide, tall) = scaled(figure, size, span.1 - span.0);
-            push_figure(marks, figure.object, (span.0, 0.0, wide, tall));
             tall
         },
         Block::Table(rows) => table(rows, span, (body, at), marks),
@@ -875,9 +870,9 @@ fn moved(mark: Mark, dy: f32) -> Mark {
 mod test {
     use super::*;
 
-    use stepanova_core::geom::Sp;
-
     use std::slice;
+
+    use stepanova_core::geom::Sp;
 
     fn text(words: &str) -> Inline {
         Inline::Text(words.into())

@@ -9,7 +9,6 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use anyhow::Result;
-use anyhow::bail;
 use stepanova_core::backdrop::Again;
 use stepanova_core::backdrop::Backdrop;
 use stepanova_core::edit::Edit;
@@ -30,20 +29,10 @@ use crate::Service;
 use crate::agent::Part;
 use crate::import::filed;
 use crate::import::stamp;
-use crate::plain::plain;
 use crate::shelf::Edition;
 use crate::sight::Scene;
 use crate::sight::paper;
-
-/* CONSTANTS */
-
-/// The most characters one is written in, and its shapes are kept in.
-const SOURCE: usize = 200_000;
-const DRAWN: usize = 2_000_000;
-/// The longest and the shortest side of one, in points: one that is there
-/// again and again would else be drawn too often.
-const LONGEST: f32 = 3_000.0;
-const SHORTEST: f32 = 8.0;
+use crate::sketch::Script;
 
 /* API STRUCTURES */
 
@@ -60,23 +49,7 @@ impl Paper {
     /// The paper `source` draws in SVG, there again as `again` says, or why
     /// it cannot be.
     pub(crate) fn drawn(source: &str, again: Again) -> Result<Self> {
-        if source.len() > SOURCE {
-            bail!("It is too long: at most {SOURCE} characters.");
-        }
-        let drawing = plain(source)?;
-        let (wide, tall) = drawing.size;
-        if drawing.shapes.is_empty() {
-            bail!("It draws nothing.");
-        }
-        if wide.max(tall) > LONGEST || wide.min(tall) < SHORTEST {
-            bail!(
-                "It is {wide} by {tall} points: each side is to be from \
-                 {SHORTEST} to {LONGEST}."
-            );
-        }
-        if drawing.svg().len() > DRAWN {
-            bail!("It holds too much to draw.");
-        }
+        let drawing = Script::Svg.drawn(source)?;
         Ok(Self {
             source: source.to_owned(),
             drawing,

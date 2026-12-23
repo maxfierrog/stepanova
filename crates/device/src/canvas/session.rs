@@ -8,7 +8,7 @@
 //! grey line naming the model tier and effort asked, and how long ago, over
 //! a progress mark and the step the agent is on. An answer is set on its
 //! sheet as rich text, in the reply typography, its grey line under it; its
-//! formulas are drawn from their stored figures once they are read. What
+//! formulas and drawings are painted once they are read. What
 //! makes a stroke a cutoff, rather than writing, is decided here too; none
 //! is ever drawn. Everything scales with the view. Each turn is a frame
 //! whose writing is in its own space. Sizes follow the session's width, so
@@ -44,15 +44,13 @@ use stepanova_core::path::Span;
 use stepanova_core::profile::Size;
 use stepanova_core::richtext::Block;
 use stepanova_core::richtext::Inline;
-use stepanova_core::richtext::outline;
 use stepanova_core::session;
 use stepanova_core::session::PLAIN;
 use stepanova_core::session::Reply;
 use stepanova_core::session::Session;
 use stepanova_core::session::Stage;
 use stepanova_core::session::Turn;
-use stepanova_draw::drawing::path;
-use tiny_skia::Path;
+use stepanova_draw::drawing::Drawing;
 use tiny_skia::Pixmap;
 
 use crate::canvas::applet;
@@ -75,6 +73,7 @@ use crate::ui::paint::Class;
 use crate::ui::paint::Strip;
 use crate::ui::scene::Align;
 use crate::ui::scene::Look;
+use crate::ui::scene::Plate;
 use crate::ui::scene::Scene;
 use crate::ui::token::CAPTION;
 use crate::ui::token::GROUND;
@@ -154,10 +153,6 @@ const CONTEXT: usize = 32;
 
 /* TYPE ALIASES */
 
-/// A figure's outline, from its view box's corner, and the view box's
-/// width.
-type Drawing = (Arc<Path>, (f32, f32));
-
 /// A box on the ground, and the frame it is, if any.
 type Framed = (Option<GlyphID>, Bubble);
 
@@ -177,7 +172,7 @@ pub(crate) type Known<'a> = (&'a Heard, &'a Things);
 /// with when it last did.
 #[derive(Clone, Debug)]
 pub(crate) struct Turns {
-    figures: HashMap<Hash, Option<Drawing>>,
+    figures: HashMap<Hash, Option<Arc<Drawing>>>,
     frozen: HashMap<GlyphID, Bubble>,
     bubbles: Vec<Bubble>,
     layout: Arc<Layout>,
@@ -410,7 +405,7 @@ impl Turns {
         Turns::new(doc, (self.size, Some(self)), known)
     }
 
-    /// Reads the figures of the answers' formulas not read yet.
+    /// Reads the answers' figures not read yet.
     pub(crate) fn develop(&mut self, ports: &Ports) {
         let missing: Vec<Hash> = self
             .bubbles
@@ -425,9 +420,9 @@ impl Turns {
             .collect();
         missing.iter().for_each(|object| {
             let read = ports.media(*object);
-            let drawing = read.and_then(|map| drawing(map.as_ref()));
+            let drawing = read.and_then(|map| Drawing::read(map.as_ref()));
             self.figures
-                .insert(*object, drawing);
+                .insert(*object, drawing.map(Arc::new));
         });
     }
 
@@ -997,19 +992,15 @@ impl Turns {
                     scene.push((), drawn(*at, size), look);
                 },
                 Mark::Figure { area: rect, object } => {
-                    let Some(Some((path, (wide, tall)))) =
-                        self.figures.get(object)
-                    else {
+                    let Some(Some(drawing)) = self.figures.get(object) else {
                         return;
                     };
+                    let (wide, tall) = drawing.size;
                     let fits = (rect.width() / wide.max(1.0))
                         .min(rect.height() / tall.max(1.0));
-                    let scale = scale * fits;
-                    let path = Arc::clone(path);
-                    let look = Look::Path {
-                        path,
-                        scale,
-                        color: 0,
+                    let look = Look::Plate {
+                        plate: Plate(Arc::clone(drawing)),
+                        scale: scale * fits,
                     };
                     let size = (rect.width(), rect.height());
                     scene.push((), drawn((rect.x(), rect.y()), size), look);
@@ -1482,13 +1473,6 @@ fn span(plain: &[char], (from, to): (u32, u32)) -> Span {
     }
 }
 
-/// The outline and view box size of a figure's SVG, as the server writes
-/// one: a single path in a plain view box.
-fn drawing(bytes: &[u8]) -> Option<Drawing> {
-    let (d, size) = outline(bytes)?;
-    Some((Arc::new(path(d)?), size))
-}
-
 /// The lowest point of the writing in turn `id` of `doc`, in the turn's
 /// space; the top if there is none.
 fn lowest(doc: &Doc, id: GlyphID) -> i64 {
@@ -1530,6 +1514,7 @@ pub(crate) mod test {
     use stepanova_core::session::Params;
 
     use stepanova_core::richtext::Block;
+    use stepanova_core::richtext::Figure;
     use stepanova_core::richtext::Inline;
     use stepanova_core::session::Answer;
 
@@ -1543,6 +1528,9 @@ pub(crate) mod test {
     use crate::ui::ink::Mark;
     use crate::ui::ink::Width;
     use stepanova_core::color::Color;
+    use stepanova_draw::drawing::Shape;
+    use stepanova_draw::drawing::path;
+    use tiny_skia::FillRule;
 
     /// `n` pixels at 100 % zoom, in sp.
     fn px(n: i64) -> Sp {
@@ -1586,9 +1574,15 @@ pub(crate) mod test {
 
     /// `pending`, its question answered in one paragraph of `words`.
     pub(crate) fn answered(pending: &Doc, words: &str) -> Doc {
+        let blocks = vec![Block::Para(vec![Inline::Text(words.into())])];
+        said(pending, words, blocks)
+    }
+
+    /// `pending`, its question answered with `blocks`, written as `words`.
+    fn said(pending: &Doc, words: &str, blocks: Vec<Block>) -> Doc {
         let answer = Answer {
             reply: Reply {
-                blocks: vec![Block::Para(vec![Inline::Text(words.into())])],
+                blocks,
                 source: words.into(),
             },
             label: "balanced · medium".into(),
@@ -1744,6 +1738,52 @@ pub(crate) mod test {
         .unwrap();
         let turns = drawn(&doc);
         assert_eq!(shown(&turns), [(0, scaled(OPEN + ROOM), true)]);
+    }
+
+    #[test]
+    fn a_drawing_is_painted_in_the_middle_in_its_colours() {
+        let shape = |d: &str, rgb| Shape {
+            rule: FillRule::Winding,
+            path: path(d).unwrap(),
+            rgb,
+        };
+        let drawing = Drawing {
+            shapes: vec![
+                shape("M0 0H60V120H0Z", 0xcc_0000),
+                shape("M60 0H120V120H60Z", 0x00_00cc),
+            ],
+            size: (120.0, 120.0),
+        };
+        let object = Hash::of(b"drawing");
+        let figure = Figure {
+            height: Sp(120 << 16),
+            width: Sp(120 << 16),
+            object,
+        };
+        let doc = said(&pending(), "", vec![Block::Image(figure)]);
+        let mut turns = drawn(&doc);
+        turns
+            .figures
+            .insert(object, Some(Arc::new(drawing)));
+        let view = turns.fit(1620);
+        let screen = Area::new(0, 0, PANEL.0, PANEL.1);
+        let mut strip = Strip::new(screen, Class::Page);
+        turns.paint(&view, &mut strip);
+        let sheet = area(&view, turns.bubbles[1].rect);
+        let (x0, y0, x1, _) = sheet.bounds().unwrap();
+        let mut at = |x: i32| {
+            let y = y0 + (x1 - x0) / 10;
+            strip
+                .pixels()
+                .copy(Area::sized(x, y, 1, 1))[0]
+                & 0xff_ffff
+        };
+        let middle = (x0 + x1) / 2;
+        assert_eq!(
+            (at(middle - 40), at(middle + 40)),
+            (0xcc_0000, 0xcc)
+        );
+        assert_eq!(at(x0 + 60), 0xff_ffff, "nothing at its side");
     }
 
     #[test]
@@ -2168,16 +2208,6 @@ pub(crate) mod test {
             seen.len() == 1 && held(seen[0]).0 == id,
             "only the answer's sheet"
         );
-    }
-
-    #[test]
-    fn a_figure_is_read_from_the_svg_the_server_writes() {
-        let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 \
-                   1200 500\"><path d=\"M0 0L1200 0L1200 500Z\"/></svg>";
-        let (path, size) = drawing(svg.as_bytes()).unwrap();
-        assert_eq!(size, (1200.0, 500.0));
-        assert_eq!(path.bounds().height(), 500.0);
-        assert!(drawing(b"<svg/>").is_none());
     }
 
     #[test]

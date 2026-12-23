@@ -84,8 +84,6 @@ use stepanova_core::richtext::Block;
 use stepanova_core::richtext::Figure;
 use stepanova_core::richtext::Inline;
 use stepanova_core::richtext::Unknown;
-use stepanova_core::richtext::outline;
-use stepanova_core::richtext::svg;
 use stepanova_core::routine::Routine;
 use stepanova_core::session::Cut;
 use stepanova_core::session::Effort;
@@ -928,11 +926,6 @@ fn samples() -> Vec<Sample> {
         sample("session meta", &kinded),
         sample("asking profile", &asking),
         sample("send", &sending),
-        (
-            "formula",
-            svg("M0 0L4 0Q5 1 4 2C3 3 2 3 1 2Z", (5.0, 3.0)).into_bytes(),
-            |bytes| outline(bytes).map(|(d, size)| svg(d, size).into_bytes()),
-        ),
         sample("unknown tree", &unknown),
         sample("unread reply tree", &unread),
         sample("left-handed profile", &left),

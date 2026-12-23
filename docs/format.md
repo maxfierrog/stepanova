@@ -488,8 +488,9 @@ The kinds of run written in it:
 | ---- | ------ | ------------ | ------- | ------------------------------ |
 | 1    | `Link` | what it says | nothing | the document it leads to: its id, 16 bytes |
 
-`Figure`: the object `hash` (SVG for a formula, PNG for an image), width
-`Sp`, height `Sp`. Blocks and inlines nest at most 16 deep, counting each
+`Figure`: the object `hash`, width `Sp`, height `Sp`. The object is a drawing
+in plain shapes, as on the paper of a note (see `Backdrop`): of a formula one
+path, black if it says no colour, of an `Image` any number. Blocks and inlines nest at most 16 deep, counting each
 list, quote, table and run of runs; deeper is `Range`. A reply names every
 figure's object, so sweeps keep them.
 
@@ -1916,9 +1917,9 @@ meta     ... 07 02 00 06 01 03 08 09 ... 7e 01 01 80 01 01 02
 - **Server store.** The tables carry a layout (`PRAGMA user_version`); a
   library from before they did is refused, and values are still stored
   unsealed.
-- **Figures.** A formula's picture is the one-path SVG `richtext::svg`
-  writes and `richtext::outline` reads (vector `formula`), with absolute
-  commands M, L, Q, C and Z. Whether figure sizes are relative to the em
+- **Figures.** A formula's picture stays one path, as tablets that speak a
+  protocol before 3.8 read no more of one; those are sent the code of an
+  answer's drawing in its place. Whether figure sizes are relative to the em
   is open.
 - **Residency.** A restore fetches everything; decide on a residency tag
   and whether a card alone carries the document's kind.

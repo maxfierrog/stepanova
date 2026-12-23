@@ -18,6 +18,7 @@ use std::fs::OpenOptions;
 use std::io::ErrorKind;
 use std::io::Read;
 use std::io::Write;
+use std::iter;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -65,6 +66,9 @@ use crate::shelf::clipped;
 use crate::shelf::linked;
 use crate::sight::View;
 use crate::sight::area;
+use crate::sketch::Script;
+use crate::sketch::Sketch;
+use crate::sketch::mark;
 use crate::template::Paper;
 use crate::work::added;
 use crate::work::filled;
@@ -91,8 +95,9 @@ const LISTED: &str = include_str!("tools.json");
 /// Why an area cannot be looked at.
 const AREA: &str = "Give the area as [left, top, right, bottom], in points, \
                     as pictures and links tell theirs.";
-/// Those of them only a tablet that shows interactive bubbles has use for.
-const BUBBLES: [&str; 2] = ["bubble", "settings"];
+/// Those of them only a tablet that shows interactive bubbles, and so
+/// drawings, has use for.
+const BUBBLES: [&str; 3] = ["bubble", "draw", "settings"];
 /// The JSON-RPC code of a method unknown.
 const UNKNOWN: i64 = -32_601;
 
@@ -175,6 +180,7 @@ impl Tools {
             "server" => self.server(),
             "fetch" => self.fetch(args),
             "links" => self.links(args),
+            "draw" => self.draw(args),
             "list" => self.list(args),
             "look" => self.look(args),
             "read" => self.read(args),
@@ -488,16 +494,40 @@ impl Tools {
         Ok(parts)
     }
 
+    /// Makes a drawing for the answer, and shows it.
+    fn draw(&self, args: &Value) -> Result<Vec<Part>> {
+        self.job.does("Drawing");
+        let (script, source) = match (said(args, "mermaid"), said(args, "svg"))
+        {
+            (Some(source), None) => (Script::Mermaid, source),
+            (None, Some(source)) => (Script::Svg, source),
+            _ => bail!("Give either mermaid or svg."),
+        };
+        let sketch = Sketch::of(script, source)?;
+        let (size, picture) = (sketch.told(), sketch.picture());
+        let n = self
+            .job
+            .sketched(sketch)
+            .context("The answer has as many drawings as it may.")?;
+        let place = mark(n);
+        let told = format!(
+            "Drawing {n}, {size} It looks so. A line of your answer that \
+             says {place} and nothing else shows it there."
+        );
+        let picture = picture.map(Part::Image);
+        Ok(iter::once(Part::Text(told))
+            .chain(picture)
+            .collect())
+    }
+
     /// Leaves an interactive bubble under the answer.
     fn bubble(&self, args: &Value) -> Result<Vec<Part>> {
         self.job
             .does("Making something to tap");
         let device = self.waits()?;
-        let applet = self.service.composed(
-            args,
-            (device, self.ask.doc),
-            &self.job.left(),
-        )?;
+        let applet =
+            self.service
+                .composed(args, (device, self.ask.doc), &self.job)?;
         let now = |value: &_| {
             self.service
                 .now(value, Some(device))
@@ -897,6 +927,38 @@ mod test {
         let strange = json!({ "svg": svg, "again": "often" });
         assert!(used(&tools, "template", strange).1);
         assert!(used(&tools, "template", json!({})).1);
+    }
+
+    #[test]
+    fn a_drawing_is_shown_and_told_how_to_be_placed() {
+        let (_dir, tools) = tools();
+        let flow = json!({ "mermaid": "flowchart LR\nA[Rain] --> B[River]" });
+        let (shown, failed) = used(&tools, "draw", flow);
+        assert!(
+            !failed && shown.starts_with("Drawing 1, "),
+            "{shown}"
+        );
+        assert!(shown.contains("[drawing 1]"), "{shown}");
+        assert!(shown.ends_with("(picture)"), "{shown}");
+        assert_eq!(tools.job.step(), "Drawing");
+        let line = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 \
+                    9 9\"><path d=\"M1 1H8\" stroke=\"#000\"/></svg>";
+        let (second, _) = used(&tools, "draw", json!({ "svg": line }));
+        assert!(
+            second.starts_with("Drawing 2, 9 by 9"),
+            "{second}"
+        );
+        let placed = tools.job.placed("[drawing 2]");
+        assert_eq!(placed, format!("```svg\n{line}\n```\n"));
+        [json!({}), json!({ "svg": "?" })]
+            .into_iter()
+            .for_each(|args| assert!(used(&tools, "draw", args).1));
+        let (told, failed) = used(
+            &tools,
+            "draw",
+            json!({ "svg": "<svg", "mermaid": "x" }),
+        );
+        assert!(failed && told.contains("either"), "{told}");
     }
 
     #[test]

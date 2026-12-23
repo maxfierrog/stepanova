@@ -53,6 +53,8 @@ use stepanova_server::opener::answer;
 use stepanova_server::pair::HOLDS;
 use stepanova_server::pair::code;
 use stepanova_server::revoke;
+use stepanova_server::sketch::Script;
+use stepanova_server::sketch::draw;
 use tokio::select;
 use tokio::signal::ctrl_c;
 use tokio::signal::unix::SignalKind;
@@ -176,6 +178,13 @@ enum Command {
         /// The part to start from, from 1.
         from: usize,
     },
+    /// Says what the drawing on the standard input shows, for the server
+    /// itself.
+    #[command(hide = true)]
+    Draw {
+        /// What it is written in: `svg` or `mermaid`.
+        script: String,
+    },
     /// Lists the devices paired with the server keeping its library in
     /// `dir`, by identity.
     Devices {
@@ -230,6 +239,10 @@ async fn main() -> Result<()> {
             }
         },
         Command::Open { from } => answer(from),
+        Command::Draw { script } => match Script::named(&script) {
+            None => bail!("It draws SVG or Mermaid, not {script}."),
+            Some(script) => draw(script),
+        },
         Command::Devices { dir } => {
             let devices = devices(&dir)?;
             if devices.is_empty() {

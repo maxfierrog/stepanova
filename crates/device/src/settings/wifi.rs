@@ -426,7 +426,7 @@ impl Wifi {
             (Now::Apart, _) if self.networks().is_empty() => {
                 "Nothing in reach".to_owned()
             },
-            (Now::Apart, _) => "Not connected. Choose one.".to_owned(),
+            (Now::Apart, _) => "Not connected".to_owned(),
         };
         let news = fault.is_some() || matches!(now, Now::Joining(_));
         (says, news)
@@ -553,7 +553,7 @@ impl Wifi {
     {
         if !self.looked() {
             let at = Area::sized(LEFT, y + 22, right - LEFT, 36);
-            let says = "Looking for networks, about 8 seconds";
+            let says = "Looking for networks\u{2026}";
             let id = Id::Air.into();
             widget::text(scene, id, at, says, BODY, TEXT_SECONDARY);
             return;
@@ -691,8 +691,8 @@ impl Wifi {
         I: Copy + Eq + Hash + From<Id>,
     {
         let says = match gone {
-            false => "The tablet joins it by itself.",
-            true => "It is forgotten once you leave this page.",
+            false => "Connected",
+            true => "Forgotten",
         };
         let x = page(scene, (y, right), name, (y + 80, says));
         let (id, label) = match gone {
@@ -723,15 +723,10 @@ impl Wifi {
         let says = match self.failed(name) {
             _ if self.joins(name) => "Joining\u{2026}",
             Some(Refusal::Password) if self.typed.is_empty() => {
-                "The password it had did not work."
+                "The password it had did not work"
             },
-            Some(Refusal::Password) if self.typed.chars().count() < 8 => {
-                "That did not work. Most have 8 characters or more."
-            },
-            Some(Refusal::Password) => {
-                "That password did not work. It is kept, to correct."
-            },
-            Some(_) => "It did not answer. It may be too far away.",
+            Some(Refusal::Password) => "That password did not work",
+            Some(_) => "No answer",
             None => "",
         };
         let x = page(scene, (y, right), name, (y + 192, says));

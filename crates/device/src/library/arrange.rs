@@ -140,8 +140,6 @@ impl Stand {
         goes: bool,
     ) -> Self {
         let (says, follows) = match (here, there, wide) {
-            (false, true, false) => (Some("Sideways stays as it is"), None),
-            (false, true, true) => (Some("Upright stays as it is"), None),
             (true, true, false) => {
                 (Some("Only while upright"), Some("Match sideways"))
             },

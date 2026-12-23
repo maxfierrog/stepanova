@@ -44,11 +44,6 @@ use crate::ui::widget;
 
 /// The computer at the end of the USB link, as the device reaches it.
 const USB: &str = "10.11.99.2";
-/// What to do before pairing, the first time: start the server.
-const FIRST: [&str; 2] = [
-    "First start the server on the computer, its library in a folder",
-    "you back up: stepanova-server serve --dir ~/Stepanova",
-];
 /// What prints a code to pair by, on the server's computer.
 const COMMAND: &str = "stepanova-server pair --dir ~/Stepanova";
 /// How far rows under a step are set in.
@@ -340,14 +335,6 @@ impl Server {
             widget::button(scene, undo, (LEFT, y + 8), "Undo");
             y += 88;
         }
-        FIRST
-            .iter()
-            .zip(0..)
-            .for_each(|(line, n)| {
-                let at = Area::sized(LEFT, y + 4 + 38 * n, right - LEFT, 31);
-                widget::text(scene, pane, at, line, CAPTION, TEXT_SECONDARY);
-            });
-        y += 4 + 38 * FIRST.len() as i32 + 16;
         y = step(scene, (y, pane), 1, "Choose a server");
         self.addresses
             .iter()
@@ -418,10 +405,7 @@ impl Server {
         widget::boxed(scene, id, area, ring);
         let at = Area::sized(x + 20, y + 17, right - x - 40, 36);
         let typing = self.addressing && self.typing.up();
-        let words = (
-            self.typed.as_str(),
-            "Address, such as notes.example.org",
-        );
+        let words = (self.typed.as_str(), "Address");
         widget::line(scene, id, at, words, BODY, typing);
         scene.target(id, area);
         y + 71 + 24
@@ -532,12 +516,10 @@ impl Server {
         );
         let noun = match self.away {
             0 => return,
-            1 => "1 document is".to_owned(),
-            n => format!("{n} documents are"),
+            1 => "1 document".to_owned(),
+            n => format!("{n} documents"),
         };
-        let told = format!(
-            "{noun} only on this server, and won't open while unpaired."
-        );
+        let told = format!("{noun} only on this server");
         let at = Area::sized(LEFT, low + 95, right - LEFT, 31);
         widget::text(scene, pane, at, &told, CAPTION, TEXT_SECONDARY);
     }

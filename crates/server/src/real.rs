@@ -119,7 +119,7 @@ impl Talk {
         });
         let limits = Limits {
             micros: MOST,
-            ..Limits::default()
+            ..Limits::USUAL
         };
         let reach = match able() {
             false => Reach::Nothing,

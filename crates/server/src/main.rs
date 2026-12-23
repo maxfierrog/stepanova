@@ -28,9 +28,11 @@ use anyhow::Error;
 use anyhow::Result;
 use anyhow::bail;
 use anyhow::ensure;
+use clap::Args;
 use clap::Parser;
 use clap::Subcommand;
 use clap::ValueEnum;
+use clap::value_parser;
 use stepanova_core::VERSION;
 use stepanova_core::wire::Reach;
 use stepanova_core::wire::Spent;
@@ -68,8 +70,8 @@ const OPEN: &str = "--open answers every device, so give an --address that \
 const CANNED: Duration = Duration::from_secs(4);
 const STEP: Duration = Duration::from_millis(100);
 
-/// The least each limit of a question is, in dollars, minutes and turns.
-const LEAST: (f64, u64, u32) = (0.01, 1, 1);
+/// The least a question may be held to, in dollars.
+const LEAST: f64 = 0.01;
 
 /* ENUMERATIONS */
 
@@ -86,71 +88,7 @@ enum Answers {
 #[derive(Subcommand)]
 enum Command {
     /// Keeps the library in `dir` and answers devices on `address`.
-    Serve {
-        /// Where the library is kept.
-        #[arg(long)]
-        dir: PathBuf,
-        /// Where to answer, such as the USB link's address.
-        #[arg(long, default_value = "127.0.0.1:7830")]
-        address: SocketAddr,
-        /// The model behind the strongest tier.
-        #[arg(long, default_value = "claude-opus-5-6")]
-        strongest: String,
-        /// The model behind the balanced tier.
-        #[arg(long, default_value = "claude-sonnet-5-6")]
-        balanced: String,
-        /// About how many tokens of a session a question reads at most: the
-        /// earliest turns are left out past it.
-        #[arg(long, default_value_t = BUDGET)]
-        budget: u64,
-        /// Keeps what the model reads cached an hour rather than five
-        /// minutes: writing the cache costs more, so this pays only when
-        /// questions in a session come minutes apart.
-        #[arg(long)]
-        long_cache: bool,
-        /// Where the models answer, if not at Anthropic's own address: such
-        /// as a proxy. The key is sent there.
-        #[arg(long)]
-        api: Option<String>,
-        /// The model behind the fast tier.
-        #[arg(long, default_value = "claude-haiku-5-5")]
-        fast: String,
-        /// Where MathJax is installed (the directory holding
-        /// `node_modules/mathjax-full`), to draw the agent's formulas.
-        #[arg(long)]
-        mathjax: Option<PathBuf>,
-        /// Answers every question with the Markdown in this file, a few
-        /// seconds after it is asked, instead of asking a model.
-        #[arg(long)]
-        canned: Option<PathBuf>,
-        /// Answers every device, paired or not: for trying a device on a
-        /// link no one else is on, so only at an address of such a link.
-        #[arg(long)]
-        open: bool,
-        /// The most tokens the tiers may spend in a day (UTC), all told;
-        /// past it, questions fail until midnight. 0 sets no limit.
-        #[arg(long, default_value_t = DAILY)]
-        daily_tokens: u64,
-        /// What answers questions. Without this, Claude Code does if it is
-        /// installed: with a shell only where this system can confine it.
-        #[arg(long, value_enum)]
-        agent: Option<Answers>,
-        /// The most a question may cost Claude Code, in dollars, about:
-        /// near it, it is told to answer with what it has.
-        #[arg(long, default_value_t = 1.0)]
-        question_dollars: f64,
-        /// The most minutes it may take over a question.
-        #[arg(long, default_value_t = 10)]
-        question_minutes: u64,
-        /// The most times it may ask the model for a question.
-        #[arg(long, default_value_t = 40)]
-        question_turns: u32,
-        /// Runs Claude Code with no sandbox: whatever it is asked to, and
-        /// whatever a document or web page tricks it into, it does as you,
-        /// with all your files, accounts and network.
-        #[arg(long)]
-        unconfined: bool,
-    },
+    Serve(Serve),
     /// Prints a code to pair a device with the server keeping its library
     /// in `dir`, running or not.
     Pair {
@@ -203,7 +141,216 @@ struct Line {
     command: Command,
 }
 
+/* STRUCTURES */
+
+/// Where the server keeps its library and answers, and what with.
+#[derive(Args)]
+struct Serve {
+    /// Where the library is kept.
+    #[arg(long)]
+    dir: PathBuf,
+    /// Where to answer, such as the USB link's address.
+    #[arg(long, default_value = "127.0.0.1:7830")]
+    address: SocketAddr,
+    /// The model behind the strongest tier.
+    #[arg(long, default_value = "claude-opus-5-6")]
+    strongest: String,
+    /// The model behind the balanced tier.
+    #[arg(long, default_value = "claude-sonnet-5-6")]
+    balanced: String,
+    /// About how many tokens of a session a question reads at most: the
+    /// earliest turns are left out past it.
+    #[arg(long, default_value_t = BUDGET)]
+    budget: u64,
+    /// Keeps what the model reads cached an hour rather than five
+    /// minutes: writing the cache costs more, so this pays only when
+    /// questions in a session come minutes apart.
+    #[arg(long)]
+    long_cache: bool,
+    /// Where the models answer, if not at Anthropic's own address: such
+    /// as a proxy. The key is sent there.
+    #[arg(long)]
+    api: Option<String>,
+    /// The model behind the fast tier.
+    #[arg(long, default_value = "claude-haiku-5-5")]
+    fast: String,
+    /// Where MathJax is installed (the directory holding
+    /// `node_modules/mathjax-full`), to draw the agent's formulas.
+    #[arg(long)]
+    mathjax: Option<PathBuf>,
+    /// Answers every question with the Markdown in this file, a few
+    /// seconds after it is asked, instead of asking a model.
+    #[arg(long)]
+    canned: Option<PathBuf>,
+    /// Answers every device, paired or not: for trying a device on a
+    /// link no one else is on, so only at an address of such a link.
+    #[arg(long)]
+    open: bool,
+    /// The most tokens the tiers may spend in a day (UTC), all told;
+    /// past it, questions fail until midnight. 0 sets no limit.
+    #[arg(long, default_value_t = DAILY)]
+    daily_tokens: u64,
+    /// What answers questions. Without this, Claude Code does if it is
+    /// installed: with a shell only where this system can confine it.
+    #[arg(long, value_enum)]
+    agent: Option<Answers>,
+    #[command(flatten)]
+    question: Question,
+    /// Runs Claude Code with no sandbox: whatever it is asked to, and
+    /// whatever a document or web page tricks it into, it does as you,
+    /// with all your files, accounts and network.
+    #[arg(long)]
+    unconfined: bool,
+}
+
+/// The most each question may take of Claude Code.
+#[derive(Args)]
+struct Question {
+    /// The most a question may cost Claude Code, in dollars, about:
+    /// near it, it is told to answer with what it has.
+    #[arg(
+        long = "question-dollars",
+        default_value_t = Limits::USUAL.micros as f64 / 1e6,
+        value_parser = dollars
+    )]
+    dollars: f64,
+    /// The most minutes it may take over a question.
+    #[arg(
+        long = "question-minutes",
+        default_value_t = Limits::USUAL.time.as_secs() / 60,
+        value_parser = value_parser!(u64).range(1..)
+    )]
+    minutes: u64,
+    /// The most times it may ask the model for a question.
+    #[arg(
+        long = "question-turns",
+        default_value_t = Limits::USUAL.turns,
+        value_parser = value_parser!(u32).range(1..)
+    )]
+    turns: u32,
+}
+
 /* IMPLEMENTATIONS */
+
+impl Question {
+    /// What a question is held to.
+    fn limits(&self) -> Limits {
+        Limits {
+            time: Duration::from_secs(60 * self.minutes),
+            micros: (self.dollars * 1e6) as u64,
+            turns: self.turns,
+            ..Limits::USUAL
+        }
+    }
+}
+
+impl Serve {
+    /// Keeps the library and answers devices, until told to end.
+    async fn serve(self) -> Result<()> {
+        ensure!(!self.open || near(self.address.ip()), OPEN);
+        let service = Service::open(&self.dir)?;
+        let service = match self.open {
+            true => service.opened(),
+            false => service,
+        };
+        let service = match self.agent()? {
+            Some(agent) => service.answering(agent),
+            None => service,
+        };
+        let service = match self.mathjax.map(MathJax::new) {
+            Some(math) => {
+                service.drawing(Arc::new(move |texs| math.draw(texs)))
+            },
+            None => service,
+        };
+        let service = Arc::new(service);
+        let listener = http::bind(self.address).await?;
+        service.attend();
+        let print = service.key().fingerprint();
+        println!(
+            "stepanova-server {VERSION} on {}, key {print}",
+            self.address
+        );
+        if self.open {
+            println!("stepanova-server: answers every device, unpaired");
+        }
+        let serving = http::serve(Arc::clone(&service), listener);
+        select! {
+            () = serving => {},
+            ended = ended() => ended?,
+        }
+        service.halt();
+        Ok(())
+    }
+
+    /// What answers questions, if anything can: the canned answer, or the
+    /// models the key in the environment pays for.
+    fn agent(&self) -> Result<Option<Agent>> {
+        let agent = match (&self.canned, env::var(KEY)) {
+            (Some(path), _) => {
+                let markdown = fs::read_to_string(path)?;
+                let answerer =
+                    move |_: &Prompt, stop: &AtomicBool| can(&markdown, stop);
+                Agent::new(Arc::new(answerer), Models::all("canned"))
+            },
+            (None, Ok(key)) => self.asking(key)?,
+            (None, Err(_)) => {
+                println!("stepanova-server: {KEY} is not set; no agent");
+                return Ok(None);
+            },
+        };
+        Ok(Some(Agent {
+            daily: (self.daily_tokens > 0).then_some(self.daily_tokens),
+            budget: self.budget,
+            ..agent
+        }))
+    }
+
+    /// The agent that puts questions to Claude, paid for by `key`: through
+    /// Claude Code, unless that is not to answer or cannot run here. Says
+    /// which.
+    fn asking(&self, key: String) -> Result<Agent> {
+        let models = Models {
+            strongest: self.strongest.clone(),
+            balanced: self.balanced.clone(),
+            fast: self.fast.clone(),
+        };
+        let claude = Claude::new(key, models.clone(), self.long_cache)?;
+        let claude = Arc::new(match &self.api {
+            Some(base) => claude.at(base),
+            None => claude,
+        });
+        let how = (self.question.limits(), self.reach());
+        let harness = match self.agent {
+            Some(Answers::Direct) => None,
+            _ => Harness::find(&self.dir, Arc::clone(&claude), how)
+                .inspect_err(told)
+                .ok(),
+        };
+        if self.agent == Some(Answers::Code) && harness.is_none() {
+            bail!("Claude Code was asked for, and cannot run.");
+        }
+        announce(harness.as_ref());
+        let asked = Arc::clone(&claude);
+        let answerer = move |prompt: &Prompt, stop: &AtomicBool| {
+            asked.complete(prompt, stop)
+        };
+        Ok(Agent {
+            claude: Some(claude),
+            harness,
+            ..Agent::new(Arc::new(answerer), models)
+        })
+    }
+
+    /// What Claude Code may reach on this system.
+    fn reach(&self) -> Reach {
+        match (self.unconfined, able()) {
+            (false, false) => Reach::Nothing,
+            (false, true) => Reach::Confined,
+            (true, _) => Reach::Unconfined,
+        }
+    }
+}
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -244,98 +391,7 @@ async fn main() -> Result<()> {
             println!("Unpaired {device}: it is refused from now on.");
             Ok(())
         },
-        Command::Serve {
-            question_dollars,
-            question_minutes,
-            question_turns,
-            daily_tokens,
-            long_cache,
-            unconfined,
-            strongest,
-            balanced,
-            mathjax,
-            address,
-            canned,
-            budget,
-            agent,
-            fast,
-            open,
-            api,
-            dir,
-        } => {
-            let daily = (daily_tokens > 0).then_some(daily_tokens);
-            let models = Models {
-                strongest,
-                balanced,
-                fast,
-            };
-            ensure!(!open || near(address.ip()), OPEN);
-            let service = Service::open(&dir)?;
-            let service = match open {
-                true => service.opened(),
-                false => service,
-            };
-            let service = match (canned, env::var(KEY)) {
-                (Some(path), _) => {
-                    let markdown = fs::read_to_string(path)?;
-                    let answerer = move |_: &Prompt, stop: &AtomicBool| {
-                        can(&markdown, stop)
-                    };
-                    let models = Models::all("canned");
-                    service.answering(Agent {
-                        budget,
-                        daily,
-                        ..Agent::new(Arc::new(answerer), models)
-                    })
-                },
-                (None, Ok(key)) => {
-                    let (dollars, minutes, turns) = LEAST;
-                    let minutes = question_minutes.max(minutes);
-                    let limits = Limits {
-                        micros: (question_dollars.max(dollars) * 1e6) as u64,
-                        time: Duration::from_secs(60 * minutes),
-                        turns: question_turns.max(turns),
-                        ..Limits::default()
-                    };
-                    let claude = Claude::new(key, models, long_cache)?;
-                    let claude = match api {
-                        Some(base) => claude.at(&base),
-                        None => claude,
-                    };
-                    let how = (agent, limits, unconfined);
-                    service.answering(Agent {
-                        budget,
-                        daily,
-                        ..asking(&dir, Arc::new(claude), how)?
-                    })
-                },
-                (None, Err(_)) => {
-                    println!("stepanova-server: {KEY} is not set; no agent");
-                    service
-                },
-            };
-            let service = match mathjax.map(MathJax::new) {
-                Some(math) => {
-                    service.drawing(Arc::new(move |texs| math.draw(texs)))
-                },
-                None => service,
-            };
-            let service = Arc::new(service);
-            let listener = http::bind(address).await?;
-            service.attend();
-            let print = service.key().fingerprint();
-            println!("stepanova-server {VERSION} on {address}, key {print}");
-            if open {
-                println!("stepanova-server: answers every device, unpaired");
-            }
-            let serving = http::serve(Arc::clone(&service), listener);
-            select! {
-                () = serving => {},
-                ended = ended() => ended?,
-            }
-            service.halt();
-            Ok(())
-        },
+        Command::Serve(serve) => serve.serve().await,
     }
 }
 
@@ -362,38 +418,11 @@ fn filed(dir: &Path, file: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The agent that puts questions to `claude`, for the library in `dir`:
-/// through Claude Code, each question held to `limits`, unless `agent` says
-/// otherwise or it cannot run here. Says which.
-fn asking(
-    dir: &Path,
-    claude: Arc<Claude>,
-    (agent, limits, unconfined): (Option<Answers>, Limits, bool),
-) -> Result<Agent> {
-    let reach = match (unconfined, able()) {
-        (false, false) => Reach::Nothing,
-        (false, true) => Reach::Confined,
-        (true, _) => Reach::Unconfined,
-    };
-    let harness = match agent {
-        Some(Answers::Direct) => None,
-        _ => Harness::find(dir, Arc::clone(&claude), (limits, reach))
-            .inspect_err(told)
-            .ok(),
-    };
-    if agent == Some(Answers::Code) && harness.is_none() {
-        bail!("Claude Code was asked for, and cannot run.");
-    }
-    announce(harness.as_ref());
-    let models = claude.models().clone();
-    let asked = Arc::clone(&claude);
-    let answerer =
-        move |prompt: &Prompt, stop: &AtomicBool| asked.complete(prompt, stop);
-    Ok(Agent {
-        claude: Some(claude),
-        harness,
-        ..Agent::new(Arc::new(answerer), models)
-    })
+/// The dollars `text` says, no fewer than [`LEAST`].
+fn dollars(text: &str) -> Result<f64> {
+    let dollars: f64 = text.parse()?;
+    ensure!(dollars >= LEAST, "less than {LEAST}");
+    Ok(dollars)
 }
 
 /// Waits until the server is told to end: from its terminal, or by the
@@ -453,6 +482,52 @@ fn can(markdown: &str, stop: &AtomicBool) -> Result<Completion> {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    /// What `serve` is told with `options`, if they are taken.
+    fn serve(options: &[&str]) -> Option<Serve> {
+        let line = ["stepanova-server", "serve", "--dir", "library"];
+        let line = Line::try_parse_from(line.iter().chain(options)).ok()?;
+        match line.command {
+            Command::Serve(serve) => Some(serve),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_question_is_held_to_what_is_usual_or_to_what_is_said() {
+        let usual = serve(&[]).unwrap();
+        assert_eq!(usual.question.limits(), Limits::USUAL);
+        let said = [
+            "--question-dollars=0.5",
+            "--question-minutes=3",
+            "--question-turns=7",
+        ];
+        let limits = Limits {
+            time: Duration::from_secs(180),
+            micros: 500_000,
+            turns: 7,
+            ..Limits::USUAL
+        };
+        assert_eq!(
+            serve(&said)
+                .unwrap()
+                .question
+                .limits(),
+            limits
+        );
+        let none = |option: &&str| serve(&[option]).is_none();
+        assert!(
+            [
+                "--question-dollars=0",
+                "--question-dollars=NaN",
+                "--question-minutes=0",
+                "--question-turns=0"
+            ]
+            .iter()
+            .all(none),
+            "a question that may take nothing gets no answer"
+        );
+    }
 
     #[test]
     fn only_an_address_nearby_may_answer_every_device() {

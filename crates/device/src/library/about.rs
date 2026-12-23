@@ -296,23 +296,56 @@ pub(crate) fn dates(meta: &Meta) -> String {
     )
 }
 
-/// A document in one line, for a list: who wrote it, if anything says, its
-/// kind and size, and when it was made, or that its content is elsewhere.
-pub(crate) fn summary(meta: &Meta) -> String {
-    let by = match &meta.by()[..] {
-        [one, _, _, ..] => format!("{one} and others"),
-        few => few.join(" and "),
-    };
-    let last = match meta.home {
-        Home::Device => format!("{} {}", made(meta), day(meta.created)),
+/// What goes under a document's title, in lines for `width` pixels: who
+/// wrote it, and when it was written or appeared, as far as is known.
+pub(crate) fn credits(meta: &Meta, width: i32) -> Vec<String> {
+    [by(meta, width), dated(meta)]
+        .into_iter()
+        .filter(|line| !line.is_empty())
+        .collect()
+}
+
+/// A document in one line, for a list with `width` pixels for it: who wrote
+/// it, its kind and size, when it was written or appeared, and where its
+/// content is if that is elsewhere; or as [`credits`] has it if that is too
+/// long; or nothing.
+pub(crate) fn summary(meta: &Meta, width: i32) -> String {
+    let away = match meta.home {
         Home::Server | Home::Wanted => home(meta).to_owned(),
+        Home::Device => String::new(),
     };
-    joined([by, kind(meta), last])
+    let all = [by(meta, width), kind(meta), dated(meta), away];
+    [joined(all), credits(meta, width).join(" · ")]
+        .into_iter()
+        .find(|line| widget::measure(line, SMALL) <= width)
+        .unwrap_or_default()
+}
+
+/// Who wrote a document, if anything says: both of two if `width` pixels
+/// hold them, and the first of more.
+fn by(meta: &Meta, width: i32) -> String {
+    let names = meta.by();
+    let both = names.join(" and ");
+    match names[..] {
+        [] | [_] => both,
+        [_, _] if widget::measure(&both, SMALL) <= width => both,
+        [first, ..] => format!("{first} et al."),
+    }
+}
+
+/// When a document was written or appeared, if that is known: a note or a
+/// session, when it was created. When a file was added says nothing of it.
+fn dated(meta: &Meta) -> String {
+    let date = &meta.work.date;
+    match meta.root {
+        Root::Session | Root::Canvas if date.is_empty() => day(meta.created),
+        _ => spelled(date),
+    }
 }
 
 /// How a document came to be: added, for a file, or created, for a note
 /// or a session.
-pub(crate) fn made(meta: &Meta) -> &'static str {
+fn made(meta: &Meta) -> &'static str {
     match meta.root {
         Root::Session | Root::Canvas => "Created",
         Root::Epub | Root::Pdf => "Added",
@@ -392,7 +425,7 @@ mod test {
         meta.author = Some("Friedrich Nietzsche".into());
         assert_eq!(facts(&meta)[0], "By Friedrich Nietzsche");
         assert_eq!(facts(&meta).len(), 3);
-        assert!(summary(&meta).starts_with("Friedrich Nietzsche · Note"));
+        assert!(summary(&meta, 900).starts_with("Friedrich Nietzsche · Note"));
     }
 
     #[test]
@@ -425,11 +458,66 @@ mod test {
             told.iter()
                 .all(|line| widget::measure(line, SMALL) < WIDTH - 64)
         );
-        assert!(summary(&meta).starts_with("Ashish Vaswani and others · "));
+        assert_eq!(
+            summary(&meta, 900),
+            "Ashish Vaswani et al. · Note · 12 Jun 2017"
+        );
         let written = ["1895", "2017-06", "2017-13-01", "c. 380 BC", ""];
         assert_eq!(
             written.map(spelled),
             ["1895", "Jun 2017", "2017-13-01", "c. 380 BC", ""]
+        );
+    }
+
+    #[test]
+    fn under_a_title_are_authors_and_when_it_appeared_never_when_added() {
+        let added = Stamp(1_700_000_000_000);
+        let of = |root, authors: &[&str], date: &str| Meta {
+            work: Work {
+                authors: authors
+                    .iter()
+                    .map(|name| (*name).into())
+                    .collect(),
+                date: date.into(),
+                ..Work::default()
+            },
+            root,
+            ..Meta::new("It".into(), added)
+        };
+        let under = |meta: &Meta| credits(meta, 314).join(" / ");
+        let paper = ["Ashish Vaswani", "Noam Shazeer", "Niki Parmar"];
+        let paper = of(Root::Pdf, &paper, "2017-06-12");
+        assert_eq!(
+            under(&paper),
+            "Ashish Vaswani et al. / 12 Jun 2017"
+        );
+        let book = of(Root::Epub, &["Friedrich Nietzsche"], "1895");
+        assert_eq!(under(&book), "Friedrich Nietzsche / 1895");
+        let two = of(Root::Pdf, &["Ann Lee", "Bo Chen"], "2020-03");
+        assert_eq!(under(&two), "Ann Lee and Bo Chen / Mar 2020");
+        let long = [
+            "Bartholomew Featherstone",
+            "Wilhelmina Vandenberg",
+        ];
+        let long = of(Root::Pdf, &long, "");
+        assert_eq!(under(&long), "Bartholomew Featherstone et al.");
+        assert_eq!(
+            under(&of(Root::Pdf, &[], "")),
+            "",
+            "nothing known"
+        );
+        let note = of(Root::Canvas, &[], "");
+        assert_eq!(under(&note), day(added), "a note, when created");
+        assert_eq!(under(&of(Root::Session, &[], "")), day(added));
+        assert_eq!(summary(&book, 330), "Friedrich Nietzsche · 1895");
+        assert_eq!(summary(&book, 100), "", "no room");
+        let away = Meta {
+            home: Home::Server,
+            ..book
+        };
+        assert_eq!(
+            summary(&away, 900),
+            "Friedrich Nietzsche · EPUB · 1895 · On server"
         );
     }
 

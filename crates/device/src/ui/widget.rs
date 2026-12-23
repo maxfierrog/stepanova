@@ -423,13 +423,14 @@ where
 }
 
 /// Document thumbnail: the preview in an outlined frame, then the title and
-/// the date. `at` is its top left pixel; all of it answers taps.
+/// up to two lines under it. `at` is its top left pixel; all of it answers
+/// taps.
 pub(crate) fn thumbnail<I>(
     scene: &mut Scene<I>,
     id: I,
     at: (i32, i32),
     preview: Option<Picture>,
-    lines: (&str, &str),
+    (title, under): (&str, &[String]),
 ) where
     I: Copy + Eq + Hash,
 {
@@ -443,18 +444,17 @@ pub(crate) fn thumbnail<I>(
             ring(LINE_DEFAULT, STROKE_DEFAULT, RADIUS_M),
         );
     }
-    let title = Area::sized(at.0, at.1 + BELOW, PREVIEW.0, 36);
-    let date = Area::sized(at.0, at.1 + BELOW + 40, PREVIEW.0, 31);
-    text(
-        scene,
-        id,
-        title,
-        lines.0,
-        BODY_STRONG,
-        TEXT_PRIMARY,
-    );
-    let look = Look::label(lines.1, SMALL, TEXT_SECONDARY, Align::Start);
-    scene.push(id, date, look);
+    let head = Area::sized(at.0, at.1 + BELOW, PREVIEW.0, 36);
+    text(scene, id, head, title, BODY_STRONG, TEXT_PRIMARY);
+    under
+        .iter()
+        .zip(0..)
+        .for_each(|(line, n)| {
+            let y = at.1 + BELOW + 40 + 34 * n;
+            let area = Area::sized(at.0, y, PREVIEW.0, 31);
+            let look = Look::label(line, SMALL, TEXT_SECONDARY, Align::Start);
+            scene.push(id, area, look);
+        });
     scene.target(id, Area::sized(at.0, at.1, THUMB.0, THUMB.1));
 }
 

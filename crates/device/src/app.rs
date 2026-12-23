@@ -1312,15 +1312,9 @@ impl App {
         let values = asked
             .iter()
             .filter(|value| value.settable())
-            .filter_map(|value| match value {
-                Value::Config(piece) => {
-                    Some(Value::Config(profile.piece(piece.part())))
-                },
-                Value::Entry(doc, fact) => {
-                    let card = self.entry(*doc)?.card();
-                    Some(Value::Entry(*doc, card.fact(fact)))
-                },
-                Value::Own(..) => None,
+            .filter_map(|value| {
+                let card = |doc| Some(self.entry(doc)?.card());
+                value.now(card, |part| Some(profile.piece(part)))
             })
             .collect();
         let titles = asked
@@ -1451,7 +1445,6 @@ impl App {
             },
             panes::Id::Shutdown => self.after = Some(After::Shutdown),
             panes::Id::Restart => self.after = Some(After::Restart),
-            panes::Id::Clock(clock) => self.set(|s| s.clock = clock),
             panes::Id::Guard(guards) => {
                 return match (guards, self.guard.code) {
                     (false, Some(_)) => self.ask(Aim::Remove),
@@ -1460,32 +1453,17 @@ impl App {
                 };
             },
             panes::Id::Recode => return self.ask(Aim::Change),
-            panes::Id::Idle(minutes) => self.set(|s| s.idle = minutes),
+            panes::Id::Set(part, n) => {
+                let piece = part
+                    .choices()
+                    .into_iter()
+                    .nth(n.into())?;
+                return self.reset(vec![piece]);
+            },
             panes::Id::Roams(roams) => {
-                self.set(|s| s.roams = roams);
-                self.seek = Instant::now();
-            },
-            panes::Id::Thumbs(thumbs) => {
-                self.set(|s| s.thumbs = thumbs);
-                self.shelf.redraw();
-            },
-            panes::Id::Open(open) => self.set(|s| s.open = open),
-            panes::Id::Hand(hand) => {
-                self.set(|s| s.hand = hand);
-                self.desk.hand(hand);
-            },
-            panes::Id::Tier(tier) => {
-                self.set(|s| s.asks.tier = tier);
-                self.desk.ask(self.chosen().asks);
-            },
-            panes::Id::Effort(effort) => {
-                self.set(|s| s.asks.effort = effort);
-                self.desk.ask(self.chosen().asks);
-            },
-            panes::Id::Letter(size) => {
-                self.set(|s| s.answers = size);
-                self.desk.letter(size);
-                self.shelf.redraw();
+                let zone = &self.settings.profile.zone;
+                let zone = (!roams).then(|| zone.clone());
+                return self.reset(vec![Piece::Zone(zone)]);
             },
             panes::Id::Period(period) => self.settings.period = period,
             panes::Id::Jobs(page) => self.settings.page = page,
@@ -1556,32 +1534,34 @@ impl App {
 
     /// Has the tablet be set as `pieces` say from now on.
     fn reset(&mut self, pieces: Vec<Piece>) -> Damage {
-        let was = *self.chosen();
+        let was = self.settings.profile.clone();
         pieces
             .into_iter()
             .for_each(|piece| self.settings.profile.put(piece));
         self.keep();
-        self.obey(was)
+        self.obey(&was)
     }
 
     /// Has all that follows the settings follow them as they now are, `was`
-    /// being what the person had chosen: what a control of each does as it is
-    /// tapped. The note on view, if there is one, is dressed as it shows.
-    fn obey(&mut self, was: Chosen) -> Damage {
-        let (now, zone) = (*self.chosen(), self.settings.profile.zone.clone());
+    /// being how it was set: all a control of one does as it is tapped. The
+    /// note on view, if there is one, is dressed as it shows.
+    fn obey(&mut self, was: &Profile) -> Damage {
+        let is = &self.settings.profile;
+        let (then, now) = (was.settings, is.settings);
+        if is.pages != was.pages {
+            self.shelf.divide(is.pages.clone());
+        }
+        if (now.roams, &is.zone) != (then.roams, &was.zone) {
+            clock::settle(&is.zone);
+            self.seek = Instant::now();
+        }
+        self.readings.now = clock::now();
         self.desk.hand(now.hand);
         self.desk.letter(now.answers);
         self.desk.ask(now.asks);
-        self.shelf
-            .divide(self.settings.profile.pages.clone());
-        if (now.thumbs, now.answers) != (was.thumbs, was.answers) {
+        if (now.thumbs, now.answers) != (then.thumbs, then.answers) {
             self.shelf.redraw();
         }
-        match now.roams {
-            false => drop(clock::settle(&zone)),
-            true => self.seek = Instant::now(),
-        }
-        self.readings.now = clock::now();
         self.turned(self.felt)
     }
 
@@ -2262,7 +2242,10 @@ impl App {
             return None;
         };
         self.leave(true);
-        let meta = self.shelf.filed(doc)?;
+        let meta = Meta {
+            news: false,
+            ..self.shelf.filed(doc)?
+        };
         let (width, open) = (self.size.0, self.chosen().open);
         let meta = self
             .desk
@@ -2273,6 +2256,7 @@ impl App {
             Change::Opened(meta.opened),
             Change::Links(meta.links.clone()),
             Change::Count(meta.count),
+            Change::News(false),
         ];
         self.shelf.file(doc, meta, None);
         self.ports.change(doc, changes);
@@ -2524,6 +2508,7 @@ mod test {
 
     use std::fs;
     use std::fs::Permissions;
+    use std::hint::black_box;
     use std::os::unix::fs::PermissionsExt;
     use std::sync::mpsc::channel;
     use std::thread;
@@ -2536,6 +2521,7 @@ mod test {
     use stepanova_core::backdrop::Again;
     use stepanova_core::backdrop::Backdrop;
     use stepanova_core::color::Color;
+    use stepanova_core::config;
     use stepanova_core::digest::digest;
     use stepanova_core::edit::Edit;
     use stepanova_core::epub::Epub;
@@ -2576,7 +2562,6 @@ mod test {
     use stepanova_core::version::Bump;
     use stepanova_core::version::Stamp;
     use stepanova_epub::pack;
-    use tempfile::TempDir;
     use tempfile::tempdir;
 
     use crate::canvas::desk::test::commands;
@@ -2600,6 +2585,7 @@ mod test {
     use crate::store::docs::Loaded;
     use crate::store::docs::Store;
     use crate::store::docs::Task;
+    use crate::store::docs::test::Stocked;
     use crate::store::elsewhere::Fate;
     use crate::sync::Command;
     use crate::ui::ink::Ink;
@@ -2646,17 +2632,14 @@ mod test {
     }
 
     /// An app on a real store, and the fresh directory it is in.
-    fn stored() -> (TempDir, App) {
+    fn stored() -> (Stocked, App) {
         let (dir, app, _) = shown();
         (dir, app)
     }
 
     /// As [`stored`], with what the screen is told.
-    fn shown() -> (TempDir, App, Receiver<Input>) {
-        let dir = tempdir().unwrap();
-        let store = Store::open(dir.path()).unwrap();
-        let (tasks, inbox) = channel();
-        thread::spawn(move || store.run(inbox));
+    fn shown() -> (Stocked, App, Receiver<Input>) {
+        let (dir, tasks) = Stocked::new();
         let (tx, rx) = channel();
         let ports = Ports::new(tx, tasks, channel().0);
         let mut app = App::new(
@@ -2670,7 +2653,7 @@ mod test {
     }
 
     /// As [`stored`], a new note on view with one stroke in it.
-    fn written() -> (TempDir, App) {
+    fn written() -> (Stocked, App) {
         let (dir, mut app) = stored();
         act(&mut app, swiped(Side::Right));
         act(&mut app, Event::Tap(BLANK).into());
@@ -3968,7 +3951,7 @@ mod test {
 
     /// The library of a real store, its one note marked as on the server
     /// alone, and that note tapped.
-    fn sought() -> (TempDir, App, DocID) {
+    fn sought() -> (Stocked, App, DocID) {
         let (dir, mut app) = written();
         act(&mut app, swiped(Side::Left));
         let doc = app.shelf.docs()[0];
@@ -4027,11 +4010,18 @@ mod test {
 
     /// The picker of a real store, which has a template, kept out of the
     /// library: "Weekly", a note with a stroke on lines printed in grey.
-    fn offering() -> (TempDir, App, DocID) {
+    fn offering() -> (Stocked, App, DocID) {
+        printed("0 0 600 100", "M0 40H600V60H0Z")
+    }
+
+    /// The same, a grey `path` printed again and again in place of the
+    /// lines, each time in a box of `size`.
+    fn printed(size: &str, path: &str) -> (Stocked, App, DocID) {
         let (dir, mut app) = stored();
-        let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" \
-                   viewBox=\"0 0 600 100\"><path d=\"M0 40H600V60H0Z\" \
-                   fill=\"#808080\"/></svg>";
+        let svg = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"{size}\">\
+             <path d=\"{path}\" fill=\"#808080\"/></svg>"
+        );
         let drawing = app.ports.put(svg.into()).unwrap();
         let backdrop = Backdrop {
             again: Again::Below,
@@ -4045,7 +4035,7 @@ mod test {
             .for_each(|(body, at)| {
                 let tree = Tree::leaf(GlyphID(content.next()), body);
                 let parent = GlyphID::ROOT;
-                let edit = Edit::Insert { tree, parent, at };
+                let edit = Edit::insert(parent, at, tree);
                 content.apply(&edit).unwrap();
             });
         let doc = DocID::new([7; 16]);
@@ -4065,6 +4055,61 @@ mod test {
     fn pixel(app: &App, x: i32, y: i32) -> u32 {
         let area = Area::sized(x, y, 1, 1);
         app.strip(area, Class::Page).pixels[0] & 0xff_ffff
+    }
+
+    #[test]
+    #[ignore = "a measure, not a test: run it in a release build"]
+    fn how_long_a_frame_takes() {
+        let mean = |most: u32, act: &mut dyn FnMut()| {
+            let since = Instant::now();
+            (0..most).for_each(|_| act());
+            since.elapsed() / most
+        };
+        let measure = |name: &str, app: &App| {
+            let scene = app.view();
+            let seen = mean(200, &mut || {
+                black_box(app.view());
+            });
+            let told = mean(200, &mut || {
+                black_box(scene.diff(&app.scene));
+            });
+            let page = mean(10, &mut || {
+                black_box(app.strip(app.area(), Class::Page));
+            });
+            println!("{name}: scene {seen:?}, diff {told:?}, page {page:?}");
+        };
+        let dots: String = (0..40)
+            .map(|n| format!("M{} 7h1v1h-1z", 15 * n + 7))
+            .collect();
+        let rings: String = (0..400)
+            .map(|n| {
+                format!(
+                    "M{} {}q9 -20 18 0z",
+                    n % 20 * 30,
+                    n / 20 * 40 + 20
+                )
+            })
+            .collect();
+        [
+            ("dots", "0 0 600 15", &dots),
+            ("rings", "0 0 600 800", &rings),
+        ]
+        .into_iter()
+        .for_each(|(name, size, path)| {
+            let (_dir, mut app, template) = printed(size, path);
+            measure("picker", &app);
+            tap(&mut app, picker::Id::Template(template));
+            measure(name, &app);
+        });
+        let (_dir, mut app) = written();
+        measure("a note", &app);
+        app.go(View::Library);
+        measure("library", &app);
+        app.go(View::Settings);
+        measure("settings", &app);
+        app.step([]);
+        tap(&mut app, sidebar::Id::Group(Group::Agent));
+        measure("agent", &app);
     }
 
     #[test]
@@ -4267,25 +4312,42 @@ mod test {
             };
         let on = panes::Id::Light(quick::Id::Lamp);
         choose(Group::Display, on, |s| s.lamp.on = true);
-        let half = panes::Id::Clock(Clock::Half);
+        let half = panes::Id::Set(config::Part::Clock, 1);
         choose(Group::Display, half, |s| s.clock = Clock::Half);
         let fixed = panes::Id::Roams(false);
         choose(Group::Display, fixed, |s| s.roams = false);
-        let left = panes::Id::Hand(Hand::Left);
+        let left = panes::Id::Set(config::Part::Hand, 1);
         choose(Group::Input, left, |s| s.hand = Hand::Left);
-        let thumbs = panes::Id::Thumbs(Open::Last);
+        let thumbs = panes::Id::Set(config::Part::Thumbs, 1);
         choose(Group::Library, thumbs, |s| s.thumbs = Open::Last);
-        let opens = panes::Id::Open(Open::First);
+        let opens = panes::Id::Set(config::Part::Open, 0);
         choose(Group::Library, opens, |s| s.open = Open::First);
-        let tier = panes::Id::Tier(Tier::Fast);
+        let tier = panes::Id::Set(config::Part::Tier, 0);
         choose(Group::Agent, tier, |s| s.asks.tier = Tier::Fast);
-        let letter = panes::Id::Letter(Size::Large);
+        let letter = panes::Id::Set(config::Part::Answers, 2);
         choose(Group::Agent, letter, |s| s.answers = Size::Large);
-        let effort = panes::Id::Effort(Effort::High);
+        let effort = panes::Id::Set(config::Part::Effort, 2);
         choose(Group::Agent, effort, |s| {
             s.asks.effort = Effort::High
         });
-        choose(Group::Power, panes::Id::Idle(0), |s| s.idle = 0);
+        choose(
+            Group::Power,
+            panes::Id::Set(config::Part::Idle, 3),
+            |s| s.idle = 0,
+        );
+    }
+
+    #[test]
+    fn a_setting_tapped_does_not_ask_where_the_tablet_is() {
+        let (mut app, _tasks) = library();
+        app.go(View::Settings);
+        app.frame(Vec::new());
+        let later = Instant::now() + SEEK;
+        app.seek = later;
+        tap(&mut app, sidebar::Id::Group(Group::Input));
+        tap(&mut app, panes::Id::Set(config::Part::Hand, 1));
+        assert_eq!(app.chosen().hand, Hand::Left);
+        assert_eq!(app.seek, later);
     }
 
     /// The words History shows, in Settings.
@@ -4309,9 +4371,9 @@ mod test {
         app.ports.snapshot();
         let history = sidebar::Id::Group(Group::History);
         tap(&mut app, sidebar::Id::Group(Group::Input));
-        tap(&mut app, panes::Id::Hand(Hand::Left));
+        tap(&mut app, panes::Id::Set(config::Part::Hand, 1));
         tap(&mut app, sidebar::Id::Group(Group::Library));
-        tap(&mut app, panes::Id::Thumbs(Open::Last));
+        tap(&mut app, panes::Id::Set(config::Part::Thumbs, 1));
         tap(&mut app, history);
         let shown = recounted(&app);
         assert!(
@@ -4852,14 +4914,14 @@ mod test {
 
     /// An app on a real store, a session on view whose answer leads to a
     /// note, and that note.
-    fn answered() -> (TempDir, App, DocID) {
+    fn answered() -> (Stocked, App, DocID) {
         let (dir, mut app, note, done) = asked();
         act(&mut app, done);
         (dir, app, note)
     }
 
     /// The same, before its answer, which is to come.
-    fn asked() -> (TempDir, App, DocID, Report) {
+    fn asked() -> (Stocked, App, DocID, Report) {
         let (dir, mut app) = written();
         let note = app.desk.doc().unwrap();
         app.session();
@@ -4888,7 +4950,7 @@ mod test {
     /// value 0: the bubble's glyph.
     fn bubbled(
         parts: impl FnOnce(DocID) -> Vec<Part>,
-    ) -> (TempDir, App, DocID, GlyphID) {
+    ) -> (Stocked, App, DocID, GlyphID) {
         let (dir, mut app, note, done) = asked();
         let Report::Answered(asked, JobState::Done(answer)) = done else {
             panic!("an answer");
@@ -5138,7 +5200,9 @@ mod test {
             turn: GlyphID::ROOT,
             doc,
         };
-        app.ports.hand(Task::Ran(asked));
+        let act = move |store: &mut Store| store.ran(asked);
+        app.ports
+            .hand(Task::Sync(0, Box::new(act)));
         let answer = Answer {
             reply: session::Reply {
                 blocks: vec![Block::Para(vec![Inline::Text(
@@ -5155,7 +5219,7 @@ mod test {
 
     /// What is listed as awaiting its answer by the store in `dir`, once it
     /// did all that `app` told it to.
-    fn awaits(app: &App, dir: &TempDir) -> String {
+    fn awaits(app: &App, dir: &Stocked) -> String {
         app.ports.flush();
         fs::read_to_string(dir.path().join("asking")).unwrap_or_default()
     }
@@ -5361,8 +5425,13 @@ mod test {
         app.leave(false);
         app.go(View::Library);
         app.step([]);
-        let left = app.shelf.filed(doc).unwrap().last;
-        assert_eq!(left.unwrap().page, Some(0), "at the question");
+        let filed = app.shelf.filed(doc).unwrap();
+        assert_eq!(
+            filed.last.unwrap().page,
+            Some(0),
+            "at the question"
+        );
+        assert!(!filed.news, "nothing to see yet");
         let waiting = app
             .shelf
             .preview(doc)
@@ -5386,12 +5455,9 @@ mod test {
         let content = app.ports.load(doc).unwrap().doc;
         let turns = content.kids(GlyphID::ROOT);
         assert_eq!(turns.len(), 3, "the turn, its answer, a new turn");
-        let left = app
-            .shelf
-            .filed(doc)
-            .unwrap()
-            .last
-            .unwrap();
+        let filed = app.shelf.filed(doc).unwrap();
+        assert!(filed.news, "an answer to see");
+        let left = filed.last.unwrap();
         assert_eq!(left.page, Some(1), "it opens at the answer");
         assert_eq!(left.origin.y, Sp(0));
         assert!(matches!(
@@ -5408,6 +5474,34 @@ mod test {
             .preview(doc)
             .expect("the tile, answered");
         assert_ne!(answered, waiting, "drawn again");
+        app.load(doc);
+        app.go(View::Library);
+        let filed = app.shelf.filed(doc).unwrap();
+        assert!(!filed.news, "seen");
+    }
+
+    #[test]
+    fn an_answer_not_seen_is_kept_as_news_until_its_session_is_opened() {
+        let news = |seen: bool| {
+            let (mut dir, mut app, _, done) = asked();
+            let session = app.desk.doc().unwrap();
+            app.go(View::Library);
+            act(&mut app, done);
+            if seen {
+                app.load(session);
+            }
+            drop(app);
+            let listed = dir.kept().catalog();
+            let of = |(doc, _): &&(DocID, Meta)| *doc == session;
+            listed
+                .iter()
+                .find(of)
+                .unwrap()
+                .1
+                .news
+        };
+        assert!(news(false));
+        assert!(!news(true));
     }
 
     #[test]

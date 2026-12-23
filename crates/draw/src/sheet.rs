@@ -170,11 +170,11 @@ mod test {
             .iter()
             .for_each(|backdrop| {
                 let id = GlyphID(doc.next());
-                let edit = Edit::Insert {
-                    tree: Tree::leaf(id, Body::Backdrop(*backdrop)),
-                    parent: GlyphID::ROOT,
-                    at: 0,
-                };
+                let edit = Edit::insert(
+                    GlyphID::ROOT,
+                    0,
+                    Tree::leaf(id, Body::Backdrop(*backdrop)),
+                );
                 doc.apply(&edit).unwrap();
             });
         doc

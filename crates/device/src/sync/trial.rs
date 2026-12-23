@@ -88,6 +88,7 @@ use crate::sync::test::copied;
 use crate::sync::test::hearing;
 use crate::sync::test::kept;
 use crate::sync::test::load;
+use crate::sync::test::made;
 use crate::sync::test::media;
 use crate::sync::test::object;
 use crate::sync::test::redrawn;
@@ -465,17 +466,14 @@ impl Tablet {
 
     /// The versions of `doc` the tablet knows by name.
     fn names(&self, doc: DocID) -> Names {
-        ask(&self.tasks, |reply| Task::Names(reply, doc))
-            .unwrap()
+        made(&self.tasks, move |store| store.names(doc))
             .flatten()
             .unwrap_or_default()
     }
 
     /// The documents that have something the server has yet to take.
     fn owes(&self) -> Vec<DocID> {
-        ask(&self.tasks, Task::Owed)
-            .unwrap()
-            .unwrap()
+        made(&self.tasks, |store| Ok(store.owed())).unwrap()
     }
 }
 
@@ -1503,11 +1501,11 @@ fn what_was_only_journaled_as_the_tablet_stopped_is_sent() {
     };
     one.tasks.send(make).unwrap();
     assert!(one.synced() && two.synced());
-    let edit = Edit::Insert {
-        tree: Tree::leaf(GlyphID(1), Body::Stroke(stroke(100))),
-        parent: GlyphID::ROOT,
-        at: 0,
-    };
+    let edit = Edit::insert(
+        GlyphID::ROOT,
+        0,
+        Tree::leaf(GlyphID(1), Body::Stroke(stroke(100))),
+    );
     let seq = 1;
     one.tasks
         .send(Task::Journal { edit, doc, seq })
@@ -1531,14 +1529,14 @@ fn a_link_opens_though_its_source_was_unloaded_and_then_deleted() {
     let holder = one.note("Holder", b"holder");
     let body = taken((pair.doc, head), true);
     let mut held = Doc::new(Body::Canvas);
-    held.apply(&Edit::Insert {
-        tree: Tree {
+    held.apply(&Edit::insert(
+        GlyphID::ROOT,
+        0,
+        Tree {
             kids: vec![Tree::leaf(GlyphID(2), Body::Snap)],
             ..Tree::leaf(GlyphID(1), body)
         },
-        parent: GlyphID::ROOT,
-        at: 0,
-    })
+    ))
     .unwrap();
     let seq = load(&one.tasks, holder).seq + 1;
     one.tasks

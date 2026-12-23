@@ -251,9 +251,14 @@ impl Desk {
         self.kit.hand = hand;
     }
 
-    /// Starts new questions with `asks`, as Settings now say.
+    /// Starts new questions with `asks`, as Settings now say, and so the one
+    /// being written, unless something else was chosen for that.
     pub(crate) fn ask(&mut self, asks: Params) {
+        let chosen = self.kit.cut != self.params();
         self.asks = asks;
+        if !chosen {
+            self.kit.cut = self.params();
+        }
     }
 
     /// Sets the text of answers in `size` from now on.
@@ -1968,11 +1973,10 @@ pub(crate) mod test {
     use stepanova_core::path::Selector;
     use stepanova_core::portal::Portal;
     use stepanova_core::session::Answer;
+    use stepanova_core::session::Effort;
     use stepanova_core::session::Reply;
     use stepanova_core::session::Tier;
     use stepanova_core::version::Stamp;
-    use tempfile::TempDir;
-    use tempfile::tempdir;
     use tiny_skia::Color as Shade;
     use tiny_skia::Pixmap;
 
@@ -1993,8 +1997,8 @@ pub(crate) mod test {
     use crate::reader::worker::Done;
     use crate::reader::worker::Job;
     use crate::store::docs::Loaded;
-    use crate::store::docs::Store;
     use crate::store::docs::Task;
+    use crate::store::docs::test::Stocked;
     use crate::sync::Command;
     use crate::ui::ink::Ink;
     use crate::ui::ink::Mark;
@@ -2409,11 +2413,8 @@ pub(crate) mod test {
     }
 
     /// Ports to a real store, and the fresh directory it is in.
-    fn stocked() -> (TempDir, Ports) {
-        let dir = tempdir().unwrap();
-        let store = Store::open(dir.path()).unwrap();
-        let (tasks, inbox) = channel();
-        thread::spawn(move || store.run(inbox));
+    fn stocked() -> (Stocked, Ports) {
+        let (dir, tasks) = Stocked::new();
         (dir, Ports::new(channel().0, tasks, channel().0))
     }
 
@@ -4071,6 +4072,29 @@ pub(crate) mod test {
             ),
             "the copy asks nothing: {tree:?}"
         );
+    }
+
+    #[test]
+    fn a_question_being_written_follows_settings_until_it_has_its_own() {
+        let (ports, _cmds, _tasks) = ports();
+        let mut desk = session(&ports);
+        let before = desk.asks;
+        let harder = Params {
+            effort: Effort::High,
+            ..before
+        };
+        assert_ne!(harder, before);
+        desk.ask(harder);
+        assert_eq!(
+            desk.kit.cut, harder,
+            "changed by a bubble above it"
+        );
+        desk.kit
+            .tap(panels::Id::Tier(Tier::Strongest));
+        let own = desk.kit.cut;
+        desk.ask(before);
+        assert_eq!(desk.kit.cut, own, "chosen for it");
+        assert_eq!(desk.params(), before, "but not for the next");
     }
 
     #[test]

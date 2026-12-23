@@ -88,7 +88,7 @@ impl Store {
 
     /// The questions listed, to ask and to take back: but for those of a
     /// routine whose session is on the server alone, which wait for it.
-    pub(super) fn questions(&self) -> Result<Questions> {
+    pub(crate) fn questions(&self) -> Result<Questions> {
         let here = |doc: DocID| {
             self.entry(doc)
                 .is_ok_and(|meta| meta.home == Home::Device)
@@ -116,7 +116,7 @@ impl Store {
 
     /// Lists `asked`, which a routine asked and the server has the answer
     /// to, if the library has its session.
-    pub(super) fn ran(&self, asked: Asked) -> Result<()> {
+    pub(crate) fn ran(&self, asked: Asked) -> Result<()> {
         let mut asking = self.listed(ASKING, Asked::parse)?;
         if asking.contains(&asked) || self.entry(asked.doc).is_err() {
             return Ok(());
@@ -179,7 +179,7 @@ impl Store {
 
     /// Stores `objects`, held for the question under `ticket` while it
     /// awaits its answer.
-    pub(super) fn hold(
+    pub(crate) fn hold(
         &mut self,
         ticket: Hash,
         objects: &[Vec<u8>],
@@ -209,7 +209,7 @@ impl Store {
     /// Drops `ticket` from the questions to take back, as the server took it
     /// back, or had finished with it; and what a routine asked under it from
     /// those awaiting their answers, as its answer is in the session.
-    pub(super) fn taken(&mut self, ticket: Hash) -> Result<()> {
+    pub(crate) fn taken(&mut self, ticket: Hash) -> Result<()> {
         let mut asking = self.listed(ASKING, Asked::parse)?;
         let was = asking.len();
         asking.retain(|kept| !kept.routine() || kept.ticket != ticket);

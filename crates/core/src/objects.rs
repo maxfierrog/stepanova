@@ -43,6 +43,11 @@ pub struct Objects {
     root: PathBuf,
 }
 
+/// A file staged ([`Objects::stage`]), which goes when this does unless it
+/// was adopted.
+#[derive(Debug)]
+pub struct Staged(PathBuf);
+
 /* STRUCTURES */
 
 /// Writes go to a file and a hasher both.
@@ -87,60 +92,48 @@ impl Objects {
             return Ok(hash);
         }
         let staged = self.stage(hash, &mut &bytes[..])?;
-        let kept = self.adopt(&hash, &staged);
-        if kept.is_err() {
-            let _ = fs::remove_file(&staged);
-        }
-        kept.map(|()| hash)
+        self.adopt(&hash, &staged)?;
+        Ok(hash)
     }
 
     /// Streams `from` into a temporary file, durably, hashing it as it
-    /// goes: where it is, to [`Objects::adopt`] as object `hash`. Refused,
-    /// and removed, if its bytes are not that object. Threads may stage
-    /// at once, even the same object.
+    /// goes, to [`Objects::adopt`] as object `hash`. Refused if its bytes
+    /// are not that object. Threads may stage at once, even the same object.
     pub fn stage(
         &self,
         hash: Hash,
         from: &mut impl io::Read,
-    ) -> io::Result<PathBuf> {
+    ) -> io::Result<Staged> {
         let n = WRITES.fetch_add(1, Ordering::Relaxed);
         let tmp = self
             .root
             .join("tmp")
             .join(format!("{hash}.{}.{n}", process::id()));
-        let staged = File::create(&tmp).and_then(|mut file| {
-            let mut hasher = blake3::Hasher::new();
-            let mut tee = Tee(&mut file, &mut hasher);
-            io::copy(from, &mut tee)?;
-            file.set_permissions(Permissions::from_mode(READONLY))?;
-            file.sync_all()?;
-            Ok(Hash::new(*hasher.finalize().as_bytes()))
-        });
-        match staged {
-            Ok(got) if got == hash => Ok(tmp),
-            Ok(got) => {
-                let _ = fs::remove_file(&tmp);
-                let why = format!("bytes of {got} sent as {hash}");
-                Err(io::Error::new(io::ErrorKind::InvalidData, why))
-            },
-            Err(e) => {
-                let _ = fs::remove_file(&tmp);
-                Err(e)
-            },
+        let mut file = File::create(&tmp)?;
+        let staged = Staged(tmp);
+        let mut hasher = blake3::Hasher::new();
+        io::copy(from, &mut Tee(&mut file, &mut hasher))?;
+        file.set_permissions(Permissions::from_mode(READONLY))?;
+        file.sync_all()?;
+        let got = Hash::new(*hasher.finalize().as_bytes());
+        if got != hash {
+            let why = format!("bytes of {got} sent as {hash}");
+            return Err(io::Error::new(ErrorKind::InvalidData, why));
         }
+        Ok(staged)
     }
 
-    /// Stores the file [`Objects::stage`] staged at `staged` as object
+    /// Stores the file [`Objects::stage`] staged as `staged` as object
     /// `hash`, durably, moving it into place: that of any file there, which
     /// may be damaged where this one was just hashed.
-    pub fn adopt(&self, hash: &Hash, staged: &Path) -> io::Result<()> {
+    pub fn adopt(&self, hash: &Hash, staged: &Staged) -> io::Result<()> {
         let path = self.path(hash);
         let shard = path.parent().unwrap_or(&self.root);
         if !shard.exists() {
             fs::create_dir_all(shard)?;
             File::open(&self.root)?.sync_all()?;
         }
-        fs::rename(staged, &path)?;
+        fs::rename(&staged.0, &path)?;
         File::open(shard)?.sync_all()
     }
 
@@ -193,6 +186,19 @@ impl Objects {
         self.root
             .join(&name[..2])
             .join(name)
+    }
+}
+
+impl Staged {
+    /// Where the file is.
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
     }
 }
 
@@ -314,7 +320,10 @@ mod test {
         objects
             .adopt(&hash, &again)
             .unwrap();
-        assert!(!again.exists(), "a second copy takes its place");
+        assert!(
+            !again.path().exists(),
+            "a second copy takes its place"
+        );
     }
 
     #[test]

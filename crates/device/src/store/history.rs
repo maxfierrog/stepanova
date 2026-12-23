@@ -104,7 +104,7 @@ impl Store {
     /// What a push of the versions carries, or nothing if the server has
     /// them all. Where one of them does not read, those since follow the
     /// last the server took instead.
-    pub(super) fn parcel(&mut self) -> Result<Option<Parcel>> {
+    pub(crate) fn parcel(&mut self) -> Result<Option<Parcel>> {
         let Some(refs) = self.owing()? else {
             return Ok(None);
         };
@@ -122,7 +122,7 @@ impl Store {
 
     /// Records that the server, whose news then ended with item `heard`,
     /// took the versions up to `head`.
-    pub(super) fn shifted(&mut self, head: Hash, heard: NewsID) -> Result<()> {
+    pub(crate) fn shifted(&mut self, head: Hash, heard: NewsID) -> Result<()> {
         self.hear(heard)?;
         let Some(refs) = self.config()? else {
             return Ok(());
@@ -135,7 +135,7 @@ impl Store {
     /// version it holds that they do not know of, whose checkpoint and what
     /// that holds are `objects`; then makes one of how the tablet is set, if
     /// that differs. What the tablet is set to stays: only it writes that.
-    pub(super) fn rejoin(
+    pub(crate) fn rejoin(
         &mut self,
         latest: Hash,
         objects: &[Vec<u8>],

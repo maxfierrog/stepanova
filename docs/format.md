@@ -149,6 +149,7 @@ Defined tags:
 | `Meta`    | 20  | `AUTHOR` | `str`                              |
 | `Meta`    | 22  | `WORK`   | `Work`                             |
 | `Meta`    | 24  | `SENT`   | `Card`, then `Stamp`               |
+| `Meta`    | 26  | `NEWS`   | flag, empty                        |
 | `Card`    | 2   | `KNOWN`  | `Work`                             |
 | `Profile` | 2   | `THUMBS` | one raw byte                       |
 | `Profile` | 4   | `OPEN`   | one raw byte                       |
@@ -205,7 +206,7 @@ as they are, unsealed.
 
 ## Revision
 
-`codec::REVISION` is 30. It is bumped by every change to any encoder, and
+`codec::REVISION` is 31. It is bumped by every change to any encoder, and
 by every new reference to stored objects that an older build would not
 keep. The store's `FORMAT` line carries it.
 
@@ -264,8 +265,10 @@ keep. The store's `FORMAT` line carries it.
 |          | `SPENT`); what is printed on a note's paper (`Body` 11,     |
 |          | kind 14); the scheduled jobs (`Profile` `ROUTINES`), whose  |
 |          | answers have a context (`Turn`)                             |
+| 31       | the model and the effort of new questions, each a setting   |
+|          | of its own in a bubble (`Piece` 14, 15, in place of 6)      |
 
-The device store opens revisions 1 to 29 unchanged (`READS` in
+The device store opens revisions 1 to 30 unchanged (`READS` in
 `crates/device/src/store/docs.rs`).
 
 ## Geometry
@@ -523,8 +526,10 @@ in the same order.
 A `Piece` is what a `Profile` says of one part, each as the profile has it: 0
 `Layout`, a root and its panels, if it has its own; 1 `Preset`, an id and the
 preset, if there is one; 2 `Uses`; 3 `Locked`; 4 `Zone`, none if it follows the
-tablet; 5 `Pages`; 6 `Asks`; 7 `Answers`; 8 `Thumbs`; 9 `Clock`; 10 `Open`; 11
-`Hand`; 12 `Idle`; 13 `Routine`, an id and the job, if there is one. No piece is of a passcode, a pairing or a network. A `Fact`
+tablet; 5 `Pages`; 7 `Answers`; 8 `Thumbs`; 9 `Clock`; 10 `Open`; 11 `Hand`;
+12 `Idle`; 13 `Routine`, an id and the job, if there is one; 14 `Effort`; 15
+`Tier`. 6 was the last two in one, and is not used again. No piece is of a
+passcode, a pairing or a network. A `Fact`
 is what a `Card` says of one thing: 0 `Title`; 1 `Authors`; 2 `Date`; 3
 `Publisher`; 4 `Edition`; 5 `Language`; 6 `Id`; 7 `Source`; 8 `About`; 9 `Tag`,
 a tag and whether it has it; 10 `Created`; 11 `Hidden`; 12 `Locked`; 13 `Last`.
@@ -848,13 +853,10 @@ own, and never sent. 0, the content being on the device, is not written.
 Reading:
 
 - `HIDDEN` and `LOCKED` are set when present, whatever their value.
-- `COUNT`, `MINTS` and `LINKS` must read with no bytes left over. `LAST`,
-  `SYNCED`, `SENT` and `WORK` ignore bytes after their value.
-- A `COUNT` or `LAST` value that does not read counts as absent, and the
-  tag is dropped on rewrite.
-- A `MINTS`, `LINKS`, `SYNCED`, `HOME`, `AUTHOR` or `WORK` value that does
-  not read counts as absent, and the tag is kept on rewrite as an unknown
-  tag.
+- `ROOT`, `HOME`, `LAST`, `SYNCED`, `SENT` and `WORK` ignore bytes after their
+  value, which are not written again. The others must read with none left over.
+- A value that does not read counts as absent, and its tag is kept on rewrite
+  as an unknown one.
 - A `MINTS` list of no versions does not read.
 - While a `MINTS` tag is kept unread, the device adds no version to the
   entry, pushes none of its versions, and its store sweep removes nothing.
@@ -1072,6 +1074,7 @@ The store's directory is `/home/root/.local/share/stepanova` (`STORE` in
 | `cursor`                       | how far the server's news was followed   |
 | `bond`                         | the server backed up to, and its token   |
 | `passcode`                     | the passcode asked for on waking         |
+| `promise`                      | what a tap in a bubble is having be so   |
 | `deleting`                     | documents the server has yet to delete   |
 | `asking`                       | questions awaiting their answers         |
 | `cancelling`                   | questions to take back from the server   |
@@ -1149,7 +1152,7 @@ The store's directory is `/home/root/.local/share/stepanova` (`STORE` in
 ### Writes
 
 `FORMAT`, `device`, `refs`, `meta`, `buffer`, `profile`, `config`, `cursor`,
-`bond`, `passcode`, `deleting`, `asking`, `cancelling`,
+`bond`, `promise`, `passcode`, `deleting`, `asking`, `cancelling`,
 `coverless`, `suspect` and `cover` are replaced whole: written to
 `<name>.tmp`, synced, renamed over the file, and the directory synced. The
 app writes `covering` in place and deletes it when done.
@@ -1164,16 +1167,16 @@ The store writes a sealed value only after the sealed bytes open again.
 ### FORMAT
 
 One line: `stepanova-store`, the layout generation (1), the codec
-revision, `blake3`, and a newline. At revision 30:
+revision, `blake3`, and a newline. At revision 31:
 
 ```
-stepanova-store 1 30 blake3
+stepanova-store 1 31 blake3
 ```
 
 | `FORMAT` when the store opens            | Result                       |
 | ---------------------------------------- | ---------------------------- |
 | the line for `REVISION`                  | opens                        |
-| the line for a revision in `READS`, 1-29 | rewritten for 30, then opens |
+| the line for a revision in `READS`, 1-30 | rewritten for 31, then opens |
 | missing                                  | written, then opens          |
 | anything else, or unreadable             | the store is refused         |
 
@@ -1838,11 +1841,9 @@ Any error is `Refused`, `Later`, with its message.
   sequence if nothing changed.
 - `Mint`: a version whose number the server holds is `Ack` with its
   sequence if the head matches, else `Refused`, `Never`. A new version is
-  `Ack`ed only if its number follows the latest by one major, minor or
-  patch bump (0.1.0 for the first), the document has a head, the server
-  holds the version's head and its tree, and that head is not the latest
-  version's. It is refused `Later` if the server lacks the head, the tree
-  or the document's head, and `Never` otherwise.
+  `Ack`ed only if its number is greater than the latest's, the document has
+  a head, and the server holds the version's head and its tree. It is
+  refused `Never` if its number is not, and `Later` otherwise.
 
 ## Test vectors
 
@@ -1886,13 +1887,9 @@ meta     ... 07 02 00 06 01 03 08 09 ... 7e 01 01 80 01 01 02
   `Profile` keep them; every other record drops tags it does not know.
 - `Error::Critical` reads "unknown critical extension", but the decoder
   refuses every odd tag. There is no list of known critical tags.
-- Tag values are read with different strictness: a bad `PLACE` refuses the
-  whole tree, while bad `BASE`, `PRINT` and `Meta` values read as absent.
-  `LAST` and `SYNCED` ignore trailing bytes; `PLACE`, `PRINT`, `COUNT`,
-  `MINTS` and `LINKS` do not.
-- `Meta`'s doc comment says tags from newer builds are kept, but a `COUNT`
-  or `LAST` value this build cannot read is dropped on rewrite, and a
-  non-empty `HIDDEN` or `LOCKED` value is rewritten empty.
+- A bad `PLACE` refuses the whole tree, and a bad `OWNER` the link, while any
+  other tag's value that does not read counts as absent.
+- A non-empty `HIDDEN` or `LOCKED` value of a `Meta` is rewritten empty.
 - The `REVISION` history does not name `Mint` tag `PRINT`, nor the earlier
   `LAST` value without a page, which `meta.rs` says is not read.
 - The vectors' header says an encoder change changes a vector, but vectors
@@ -1910,10 +1907,7 @@ meta     ... 07 02 00 06 01 03 08 09 ... 7e 01 01 80 01 01 02
   inline, so each checkpoint of a long session rewrites every answer.
   Options: a subtree object per turn, or replies stored by hash. Decide
   after measuring a session on the device.
-- **Card.** It drops unknown tags, has five fixed field bits, and its fields
-  are duplicated in `Meta`. Before tags arrive: nest `Card` in `Meta` with
-  unchanged bytes, use typed field bits, and keep unknown tags through
-  merges.
+- **Card.** It drops unknown tags, and its fields are duplicated in `Meta`.
 - **Server store.** The tables carry a layout (`PRAGMA user_version`); a
   library from before they did is refused, and values are still stored
   unsealed.

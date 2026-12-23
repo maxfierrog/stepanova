@@ -71,12 +71,13 @@ impl Catalog {
         all
     }
 
-    /// The hidden entries, newest opened first.
+    /// The hidden entries, in the order of the others.
     pub(crate) fn hidden(&self) -> &[(DocID, Meta)] {
         &self.hidden
     }
 
-    /// The visible entries, newest opened first.
+    /// The visible entries, newest opened first, after those that hold an
+    /// answer not seen yet.
     pub(crate) fn recent(&self) -> &[(DocID, Meta)] {
         &self.recent
     }
@@ -146,7 +147,7 @@ impl Catalog {
             .iter()
             .map(|(doc, meta)| (*doc, meta.clone()))
             .collect();
-        all.sort_by_key(|(_, meta)| Reverse(meta.opened));
+        all.sort_by_key(|(_, meta)| Reverse((meta.news, meta.opened)));
         (self.hidden, self.recent) = all
             .into_iter()
             .partition(|(_, meta)| meta.hidden);
@@ -191,6 +192,27 @@ mod test {
             tagged(2, &["Rivers", "seas"]),
         ]);
         assert_eq!(catalog.tags(), ["Seas", "Lakes", "Rivers"]);
+    }
+
+    #[test]
+    fn what_holds_an_answer_not_seen_comes_first_until_it_is_seen() {
+        let filed = |n: u8, news| {
+            let meta = Meta::new("AIS".into(), Stamp(n.into()));
+            (DocID::new([n; 16]), Meta { news, ..meta })
+        };
+        let entries = vec![filed(3, false), filed(1, true), filed(2, false)];
+        let mut catalog = Catalog::new(entries);
+        let order = |catalog: &Catalog| -> Vec<i64> {
+            catalog
+                .recent()
+                .iter()
+                .map(|(_, meta)| meta.opened.0)
+                .collect()
+        };
+        assert_eq!(order(&catalog), [1, 3, 2]);
+        let (doc, _) = filed(1, false);
+        catalog.change(&[doc], |meta| meta.news = false);
+        assert_eq!(order(&catalog), [3, 2, 1]);
     }
 
     #[test]

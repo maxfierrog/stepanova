@@ -58,7 +58,7 @@ pub(super) struct Unsaved {
 impl Store {
     /// Does `act`; and, if the disk has no room for it, once more after a
     /// sweep, in the room of the reserve.
-    pub(super) fn roomy<T>(
+    pub(crate) fn roomy<T>(
         &mut self,
         act: impl Fn(&mut Self) -> Result<T>,
     ) -> Result<T> {
@@ -72,7 +72,7 @@ impl Store {
 
     /// Makes what room there is to make: sweeps the disk, and gives up the
     /// reserve.
-    pub(super) fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.sweep();
         let _ = fs::remove_file(self.root.join(RESERVE.0));
         self.untidy = true;

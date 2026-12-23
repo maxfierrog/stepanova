@@ -34,12 +34,14 @@ use serde_json::Value;
 use serde_json::json;
 use stepanova_core::VERSION;
 use stepanova_core::backdrop::Again;
+use stepanova_core::entry::Fact;
 use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
-use stepanova_core::meta::Card;
+use stepanova_core::meta::Meta;
 use stepanova_core::meta::Work;
 use stepanova_core::session::Asked;
+use stepanova_core::version::Stamp;
 use stepanova_core::wire::Hit;
 use stepanova_core::wire::Response;
 use stepanova_core::wire::Spent;
@@ -71,7 +73,7 @@ use crate::sketch::Sketch;
 use crate::sketch::mark;
 use crate::template::Paper;
 use crate::work::added;
-use crate::work::filled;
+use crate::work::facts;
 use crate::work::missing;
 
 /* CONSTANTS */
@@ -171,6 +173,7 @@ impl Tools {
         );
         let done = match name {
             _ if self.job.stopped() => Err(anyhow!("Taken back.")),
+            _ if let Some(why) = extra(name, args) => Err(anyhow!(why)),
             "describe" => self.describe(args),
             "template" => self.template(args),
             "settings" => self.settings(),
@@ -421,19 +424,20 @@ impl Tools {
         }
         let opening = opened(bytes.clone(), 1)?;
         self.another()?;
+        let mut card = Meta::new(title.to_owned(), Stamp::default()).card();
         let from = said(args, "url").unwrap_or_default();
-        let known = Work {
-            source: from.to_owned(),
-            ..Work::default()
-        };
-        let work = filled(args, known);
+        iter::once(Fact::Source(from.into()))
+            .chain(facts(args))
+            .filter(|fact| !fact.blank())
+            .for_each(|fact| card.put(fact));
+        let work = card.work;
         let doc = self
             .service
             .file(&bytes, (title, work))?;
         let (link, about) = (linked(title, doc), opening.about);
         Ok(vec![Part::Text(format!(
-            "Added: {link}, {about}. It reaches the tablet when that next \
-             syncs.{}",
+            "Added: {link}, {about}. It comes to the tablet with your \
+             answer.{}",
             self.wanting(doc)?
         ))])
     }
@@ -484,8 +488,8 @@ impl Tools {
                     .template(title, &paper)?;
                 let link = linked(title, doc);
                 format!(
-                    "Made: {link}. It is offered for a new note once the \
-                     tablet next syncs. It looks so."
+                    "Made: {link}. It comes to the tablet with your answer, \
+                     and is offered for new notes from then on. It looks so."
                 )
             },
         };
@@ -574,11 +578,10 @@ impl Tools {
         let (card, _) = db
             .card(doc)?
             .context("The server has yet to hear of it from the tablet.")?;
-        let work = added(args, card.work.clone())?;
-        if work != card.work {
-            let card = Card { work, ..card };
+        let full = added(args, &card)?;
+        if full != card {
             self.service
-                .enter(&mut db, doc, card)?;
+                .enter(&mut db, doc, full)?;
         }
         drop(db);
         let link = linked(&title, doc);
@@ -706,12 +709,61 @@ fn shown(part: &Part) -> Value {
     }
 }
 
+/// Why `args` are not what tool `name` takes, if they hold something it does
+/// not list: passed over, that would seem to have been heeded.
+fn extra(name: &str, args: &Value) -> Option<String> {
+    let listed: Value = serde_json::from_str(LISTED).ok()?;
+    let tool = listed["tools"]
+        .as_array()?
+        .iter()
+        .find(|tool| tool["name"] == name)?;
+    let takes = tool["inputSchema"]["properties"].as_object()?;
+    let other = args
+        .as_object()?
+        .keys()
+        .find(|arg| !takes.contains_key(*arg))?;
+    let takes: Vec<&str> = takes
+        .keys()
+        .map(String::as_str)
+        .collect();
+    Some(format!(
+        "Nothing was done: {name} takes no {other}, only {}.",
+        takes.join(", ")
+    ))
+}
+
 /// The text `args` give as `name`, unless it is blank.
 pub(crate) fn said<'a>(args: &'a Value, name: &str) -> Option<&'a str> {
     args[name]
         .as_str()
         .map(str::trim)
         .filter(|text| !text.is_empty())
+}
+
+/// What `word` stands for among `words`, or, if for nothing, which there are.
+pub(crate) fn meant<T: Copy>(words: &[(&str, T)], word: &str) -> Result<T> {
+    let found = words
+        .iter()
+        .find(|(known, _)| *known == word);
+    let (_, thing) = found.with_context(|| {
+        let known: Vec<&str> = words
+            .iter()
+            .map(|(known, _)| *known)
+            .collect();
+        format!("{word:?} is none of {}.", known.join(", "))
+    })?;
+    Ok(*thing)
+}
+
+/// The word among `words` that stands for `thing`; blank if none does.
+pub(crate) fn word<T: PartialEq>(
+    words: &[(&'static str, T)],
+    thing: &T,
+) -> &'static str {
+    words
+        .iter()
+        .find(|(_, known)| known == thing)
+        .map_or("", |(word, _)| word)
 }
 
 /// The number `args` give as `name`, written as one or in words.
@@ -802,7 +854,7 @@ fn kept(url: &str, kind: &str) -> String {
 }
 
 #[cfg(test)]
-mod test {
+pub(crate) mod test {
     use super::*;
 
     use std::fs;
@@ -1030,6 +1082,46 @@ mod test {
         );
     }
 
+    /// Whether what the agent is told of tool `name` has every one of
+    /// `words` that stands for something, in one table of them.
+    pub(crate) fn tells<T>(name: &str, words: &[(&str, T)]) -> bool {
+        let listed: Value = serde_json::from_str(LISTED).unwrap();
+        let tools = listed["tools"].as_array().unwrap();
+        let tool = tools
+            .iter()
+            .find(|tool| tool["name"] == name);
+        let told = tool.unwrap().to_string();
+        let told: Vec<&str> = told
+            .split(|c: char| !c.is_alphanumeric())
+            .collect();
+        words
+            .iter()
+            .all(|(word, _)| told.contains(word))
+    }
+
+    #[test]
+    fn a_tool_refuses_what_it_does_not_take() {
+        let (_dir, tools) = tools();
+        [
+            (
+                "describe",
+                json!({ "doc": "x", "author": "Ann Writer" }),
+            ),
+            ("read", json!({ "doc": "x", "page": 3 })),
+            ("list", json!({ "query": "rivers" })),
+        ]
+        .into_iter()
+        .for_each(|(name, args)| {
+            let (told, failed) = used(&tools, name, args);
+            assert!(
+                failed && told.contains("Nothing was done"),
+                "{told}"
+            );
+        });
+        let (told, failed) = used(&tools, "list", json!({ "from": 1 }));
+        assert!(!failed, "{told}");
+    }
+
     #[test]
     fn a_pdf_is_downloaded_and_added_once() {
         let (_dir, tools) = tools();
@@ -1068,6 +1160,21 @@ mod test {
             .split(['(', ')'])
             .nth(1)
             .unwrap();
+        let base = site("application/pdf", pages(&["Lakes stay."]));
+        let lakes = json!({ "url": base, "title": "Lakes", "source": " " });
+        let (lakes, _) = used(&tools, "import", lakes);
+        let lakes = lakes
+            .split(['(', ')'])
+            .nth(1)
+            .unwrap();
+        let lakes = named(&json!({ "doc": lakes })).unwrap();
+        let (card, _) = tools
+            .service
+            .tables()
+            .card(lakes)
+            .unwrap()
+            .unwrap();
+        assert_eq!(card.work.source, base, "blank, it says nothing");
         let known = json!({
             "about": "Where rivers end, and why.",
             "publisher": "Water Letters",

@@ -1730,7 +1730,8 @@ pub(super) fn reach(arrival: &Arrival) -> Outcome {
 /// Ends question `asked` of a session not on the desk, `loaded` and filed as
 /// `meta`, as its job ended, with `answer` or without one: the session
 /// changed, journaled and checkpointed through `ports`, as an entry of its
-/// own. It opens at the answer from then on. Returns the session as it now
+/// own. It opens at the answer from then on, and is news until it is opened.
+/// Returns the session as it now
 /// stands, and its entry.
 pub(crate) fn closed(
     asked: &Asked,
@@ -1750,6 +1751,8 @@ pub(crate) fn closed(
         true => context.and_then(|context| delivered(&content, &context)),
         false => reply(&content, asked.turn),
     };
+    let told = there.map(|_| Change::News(true));
+    entry.meta.news |= there.is_some();
     let there = there.zip(entry.meta.last);
     if let Some((n, last)) = there {
         entry.meta.last = Some(Last {
@@ -1765,6 +1768,7 @@ pub(crate) fn closed(
         .counted(&content)
         .into_iter()
         .chain(left)
+        .chain(told)
         .collect();
     if !changes.is_empty() {
         ports.change(asked.doc, changes);

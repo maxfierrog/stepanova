@@ -63,7 +63,7 @@ impl Store {
     /// The next version of the entry of `doc` the server lacks, if it lacks
     /// any: the one sent before that it has yet to acknowledge, or else one
     /// of the entry as it is, recorded as sent.
-    pub(super) fn draft(&self, doc: DocID) -> Result<Option<Draft>> {
+    pub(crate) fn draft(&self, doc: DocID) -> Result<Option<Draft>> {
         if !self.exists(doc) {
             return Ok(None);
         }
@@ -94,7 +94,7 @@ impl Store {
 
     /// The versions of `doc` the device knows by name, if it has that
     /// document.
-    pub(super) fn names(&self, doc: DocID) -> Result<Option<Names>> {
+    pub(crate) fn names(&self, doc: DocID) -> Result<Option<Names>> {
         if !self.exists(doc) {
             return Ok(None);
         }
@@ -123,7 +123,7 @@ impl Store {
 
     /// Records that the server, whose news then ended with item `heard`,
     /// took version `to` of the entry of `doc`.
-    pub(super) fn entered(
+    pub(crate) fn entered(
         &self,
         doc: DocID,
         (to, heard): (Hash, NewsID),

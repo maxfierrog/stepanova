@@ -164,11 +164,7 @@ pub(crate) mod test {
         let stroke = Stroke::new(brush, paint, &[spot(x), spot(x + 9_000)]);
         let mut doc = Doc::new(Body::Canvas);
         let tree = Tree::leaf(GlyphID(1), Body::Stroke(stroke.unwrap()));
-        let insert = Edit::Insert {
-            parent: GlyphID::ROOT,
-            at: 0,
-            tree,
-        };
+        let insert = Edit::insert(GlyphID::ROOT, 0, tree);
         doc.apply(&insert).unwrap();
         let shape = Shape::Rect(Rect {
             min: Point::new(Sp(x - 100), Sp(0)),

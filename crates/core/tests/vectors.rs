@@ -4,7 +4,7 @@
 //! converter, or a store reads list entry, for stores written before it).
 //! So must a new reference to stored objects that an older build would
 //! not keep, even when the bytes are unchanged. Vectors are only ever
-//! added, never re-blessed in place.
+//! added, never re-blessed in place; one goes only with its encoder.
 
 use std::collections::BTreeMap;
 use std::fmt::Debug;
@@ -393,6 +393,57 @@ fn samples() -> Vec<Sample> {
             own: vec![1],
         })),
     );
+    let docked = Docked {
+        items: vec![1, 14],
+        place: None,
+        edge: 1,
+    };
+    let named = Preset {
+        panels: vec![docked.clone()],
+        name: "Reading".into(),
+        id: 1,
+    };
+    let daily = Routine {
+        session: DocID::new([7; 16]),
+        words: "What is new?".into(),
+        title: "Rivers".into(),
+        params: Params::default(),
+        times: vec![420],
+        days: 1,
+        on: None,
+        id: 2,
+    };
+    let pieces = [
+        Piece::Layout(Root::Pdf, Some(vec![docked])),
+        Piece::Preset(1, Some(named)),
+        Piece::Uses(BTreeMap::from([(DocID::new([7; 16]), 1)])),
+        Piece::Locked(Some(3)),
+        Piece::Zone(Some("Europe/Rome".into())),
+        Piece::Pages(vec![Page::Upright(Shelves::default())]),
+        Piece::Answers(Size::Large),
+        Piece::Thumbs(Open::Last),
+        Piece::Clock(Clock::Half),
+        Piece::Open(Open::First),
+        Piece::Hand(Hand::Left),
+        Piece::Idle(60),
+        Piece::Routine(2, Some(daily)),
+        Piece::Effort(Effort::High),
+        Piece::Tier(Tier::Fast),
+    ];
+    let everything = Tree::leaf(
+        GlyphID(9),
+        Body::Applet(Box::new(Applet {
+            parts: vec![Part::Control(Control {
+                states: vec![State {
+                    says: pieces.map(Value::Config).into(),
+                    label: "All".into(),
+                }],
+                look: Look::Button,
+                label: "All".into(),
+            })],
+            own: Vec::new(),
+        })),
+    );
     let paper = Tree {
         kids: vec![Tree::leaf(
             GlyphID(1),
@@ -450,11 +501,11 @@ fn samples() -> Vec<Sample> {
         ],
         ..Tree::leaf(GlyphID::ROOT, Body::Canvas)
     };
-    let insert = Edit::Insert {
-        tree: Tree::leaf(GlyphID(1), Body::Stroke(stroke())),
-        parent: GlyphID::ROOT,
-        at: 0,
-    };
+    let insert = Edit::insert(
+        GlyphID::ROOT,
+        0,
+        Tree::leaf(GlyphID(1), Body::Stroke(stroke())),
+    );
     let remove = Edit::Remove { id: GlyphID(1) };
     let batch = Edit::Batch(vec![remove.clone(), insert.clone()]);
     let cut = Cut {
@@ -555,6 +606,7 @@ fn samples() -> Vec<Sample> {
         opened: Stamp(2),
         hidden: true,
         locked: false,
+        news: false,
         count: Some(3),
         last: Some(Last {
             origin: point(-5, 1 << 40),
@@ -750,6 +802,15 @@ fn samples() -> Vec<Sample> {
         ],
         ..profile.clone()
     };
+    let rearranged = Profile {
+        layouts: [Root::Pdf, Root::Canvas]
+            .map(|root| Layout {
+                panels: Vec::new(),
+                root,
+            })
+            .into(),
+        ..profile.clone()
+    };
     let slid = Profile {
         layouts: vec![Layout {
             panels: vec![Docked {
@@ -900,6 +961,10 @@ fn samples() -> Vec<Sample> {
         }),
         ..shared.clone()
     };
+    let news = Meta {
+        news: true,
+        ..Meta::new("AIS".into(), Stamp(7))
+    };
     vec![
         sample("note tree", &note),
         sample("pdf tree", &pdf),
@@ -958,6 +1023,9 @@ fn samples() -> Vec<Sample> {
         sample("printed tree", &paper),
         sample("routine profile", &routine),
         sample("delivered tree", &delivered),
+        sample("configuring tree", &everything),
+        sample("rearranged profile", &rearranged),
+        sample("news meta", &news),
     ]
 }
 
@@ -969,7 +1037,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// The revision these vectors were written at.
-const PINNED: u32 = 30;
+const PINNED: u32 = 31;
 
 /// Each sample's name, encoding in hex, and BLAKE3 hash, one per line.
 const VECTORS: &str = include_str!("vectors.txt");

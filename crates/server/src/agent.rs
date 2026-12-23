@@ -77,7 +77,7 @@ pub type Images<'a> = &'a dyn Fn(&Hash) -> Option<Pixmap>;
 pub type Stored<'a> = &'a dyn Fn(&Hash) -> Option<Vec<Part>>;
 
 /// Tells what the server knows now of the source a portal quotes.
-pub type Facts<'a> = &'a dyn Fn(&Origin) -> Fact;
+pub type Facts<'a> = &'a dyn Fn(&Origin) -> Standing;
 
 /* ENUMERATIONS */
 
@@ -101,12 +101,14 @@ pub enum Part {
 
 /// What the server knows now of the source a portal quotes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Fact {
+pub enum Standing {
     /// It has changed since the version quoted.
-    Newer,
+    Changed,
     /// It was deleted.
     Deleted,
-    /// It is as quoted, or the server cannot tell.
+    /// The server never held it, or cannot tell.
+    Missing,
+    /// It is as quoted.
     Same,
 }
 
@@ -148,6 +150,18 @@ pub struct Prompt {
 }
 
 /* IMPLEMENTATIONS */
+
+impl Standing {
+    /// What it is, for the model, after what tells of the source.
+    pub(crate) fn told(self) -> &'static str {
+        match self {
+            Standing::Missing => " It is not on the server.",
+            Standing::Deleted => " It has been deleted.",
+            Standing::Changed => " It has changed since.",
+            Standing::Same => "",
+        }
+    }
+}
 
 /// The question turn `turn` of session `doc` asks: the conversation up to
 /// it, each question answered before as `stored` holds it under its
@@ -452,11 +466,7 @@ fn quotes(
                 .and_then(|glyph| glyph.number())
                 .map(|n| format!(", page {}", n + 1))
                 .unwrap_or_default();
-            let fact = match facts(origin) {
-                Fact::Newer => " It has changed since.",
-                Fact::Deleted => " It has been deleted.",
-                Fact::Same => "",
-            };
+            let fact = facts(origin).told();
             let snap = snapped(doc, id);
             let words = words(doc, &snap)
                 .map(|words| format!(" It reads: \"{words}\""))
@@ -660,11 +670,11 @@ pub(crate) mod test {
         let mut doc = Doc::new(Body::Session(Session {
             width: Sp(500 << 16),
         }));
-        doc.apply(&Edit::Insert {
-            tree: Tree::leaf(GlyphID(1), turn(Turn::open())),
-            parent: GlyphID::ROOT,
-            at: 0,
-        })
+        doc.apply(&Edit::insert(
+            GlyphID::ROOT,
+            0,
+            Tree::leaf(GlyphID(1), turn(Turn::open())),
+        ))
         .unwrap();
         let place = Place::new(1, 1, Point::new(Sp(0), Sp(0))).unwrap();
         doc.apply(&capture::paste(&doc, GlyphID(1), 0, entry, place))
@@ -679,7 +689,7 @@ pub(crate) mod test {
             .unwrap();
         let none = |_: &Hash| None;
         let nothing = |_: &Hash| None;
-        let newer = |_: &Origin| Fact::Newer;
+        let newer = |_: &Origin| Standing::Changed;
         let look = Lookups {
             image: &none,
             stored: &nothing,
@@ -725,11 +735,11 @@ pub(crate) mod test {
             span,
         };
         source
-            .apply(&Edit::Insert {
-                tree: Tree::leaf(GlyphID(1), Body::Highlight(highlight)),
-                parent: GlyphID::page(2),
-                at: 0,
-            })
+            .apply(&Edit::insert(
+                GlyphID::page(2),
+                0,
+                Tree::leaf(GlyphID(1), Body::Highlight(highlight)),
+            ))
             .unwrap();
         let picture = Raster {
             width: Sp(400 << 16),
@@ -751,11 +761,11 @@ pub(crate) mod test {
     fn a_quoted_portal_is_named_with_its_source_and_what_became_of_it() {
         let mut source = Doc::new(Body::Canvas);
         source
-            .apply(&Edit::Insert {
-                tree: Tree::leaf(GlyphID(1), ink((0, 0), (40, 30))),
-                parent: GlyphID::ROOT,
-                at: 0,
-            })
+            .apply(&Edit::insert(
+                GlyphID::ROOT,
+                0,
+                Tree::leaf(GlyphID(1), ink((0, 0), (40, 30))),
+            ))
             .unwrap();
         let around = Shape::Rect(Rect {
             min: Point::new(Sp(-10), Sp(-10)),
@@ -878,12 +888,12 @@ pub(crate) mod test {
             .for_each(|(at, tree)| {
                 let parent = GlyphID::ROOT;
                 let at = at as u32;
-                doc.apply(&Edit::Insert { parent, tree, at })
+                doc.apply(&Edit::insert(parent, at, tree))
                     .unwrap();
             });
         let none = |_: &Hash| None;
         let nothing = |_: &Hash| None;
-        let same = |_: &Origin| Fact::Same;
+        let same = |_: &Origin| Standing::Same;
         let look = Lookups {
             image: &none,
             stored: &nothing,
@@ -940,12 +950,8 @@ pub(crate) mod test {
         };
         let paint = Paint { tone: 1, color: 0 };
         let mark = Body::Highlight(Highlight { paint, span });
-        doc.apply(&Edit::Insert {
-            parent: GlyphID(3),
-            tree: leaf(7, mark),
-            at: 1,
-        })
-        .unwrap();
+        doc.apply(&Edit::insert(GlyphID(3), 1, leaf(7, mark)))
+            .unwrap();
         let lit = prompt(&doc, GlyphID(5), &look).unwrap();
         assert_eq!(
             lit.turns[1], asked.turns[1],
@@ -969,12 +975,8 @@ pub(crate) mod test {
             parts: vec![hint],
             own: vec![1],
         }));
-        doc.apply(&Edit::Insert {
-            parent: GlyphID(3),
-            tree: leaf(8, applet),
-            at: 2,
-        })
-        .unwrap();
+        doc.apply(&Edit::insert(GlyphID(3), 2, leaf(8, applet)))
+            .unwrap();
         let left = prompt(&doc, GlyphID(5), &look).unwrap();
         assert_eq!(left.turns[1], asked.turns[1], "still as it was");
         let Some(Part::Text(told)) = left.turns[2].parts.last() else {

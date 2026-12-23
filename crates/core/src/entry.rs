@@ -79,6 +79,24 @@ impl Fact {
         }
     }
 
+    /// Whether it says that nothing is known, or no such tag is there.
+    pub fn blank(&self) -> bool {
+        match self {
+            Fact::Publisher(text)
+            | Fact::Language(text)
+            | Fact::Edition(text)
+            | Fact::Source(text)
+            | Fact::About(text)
+            | Fact::Title(text)
+            | Fact::Date(text)
+            | Fact::Id(text) => text.is_empty(),
+            Fact::Created(_) | Fact::Hidden(_) | Fact::Locked(_) => false,
+            Fact::Authors(authors) => authors.is_empty(),
+            Fact::Last(last) => last.is_none(),
+            Fact::Tag(_, has) => !has,
+        }
+    }
+
     /// What it is of, as the library names it.
     pub fn name(&self) -> String {
         let name = match self {

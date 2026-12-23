@@ -117,11 +117,11 @@ mod test {
     fn note(xs: &[i64]) -> Doc {
         let mut doc = Doc::new(Body::Canvas);
         xs.iter().for_each(|x| {
-            let edit = Edit::Insert {
-                tree: Tree::leaf(GlyphID(doc.next()), ink(*x)),
-                at: doc.kids(GlyphID::ROOT).len() as u32,
-                parent: GlyphID::ROOT,
-            };
+            let edit = Edit::insert(
+                GlyphID::ROOT,
+                doc.kids(GlyphID::ROOT).len() as u32,
+                Tree::leaf(GlyphID(doc.next()), ink(*x)),
+            );
             doc.apply(&edit).unwrap();
         });
         doc

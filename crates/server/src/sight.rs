@@ -18,6 +18,7 @@ use anyhow::bail;
 use stepanova_core::geom::Point;
 use stepanova_core::geom::Rect;
 use stepanova_core::geom::Sp;
+use stepanova_core::meta::Root;
 use stepanova_draw::sheet::Printed;
 use tiny_skia::Color;
 use tiny_skia::Paint;
@@ -179,9 +180,9 @@ impl<'a> Reel<'a> {
     /// The parts of `volume`, as `service` draws them.
     pub(crate) fn of(service: &'a Service, volume: &'a Volume) -> Result<Self> {
         let whole = || service.looking(None, |look| volume.scene(0, look));
-        let note = match volume.unit() {
-            "part" => Some(Rc::new(whole()?)),
-            _ => None,
+        let note = match volume.root() {
+            Root::Canvas => Some(Rc::new(whole()?)),
+            Root::Session | Root::Epub | Root::Pdf => None,
         };
         Ok(Reel {
             service,
@@ -628,11 +629,11 @@ mod test {
     fn what_is_written_on_a_page_is_seen_with_it() {
         let (dir, service, volume) = shelved(&printed(&["", "Two."]));
         let (mut book, _) = latest(&service, volume.id);
-        book.apply(&Edit::Insert {
-            tree: Tree::leaf(GlyphID(1), ink((100, 700), (300, 700))),
-            parent: GlyphID::page(0),
-            at: 0,
-        })
+        book.apply(&Edit::insert(
+            GlyphID::page(0),
+            0,
+            Tree::leaf(GlyphID(1), ink((100, 700), (300, 700))),
+        ))
         .unwrap();
         kept(&service, (volume.id, "A Book"), &book);
         let volume = service
@@ -661,12 +662,8 @@ mod test {
             Tree::leaf(GlyphID(id), ink)
         });
         lines.into_iter().for_each(|tree| {
-            note.apply(&Edit::Insert {
-                parent: GlyphID::ROOT,
-                at: 0,
-                tree,
-            })
-            .unwrap();
+            note.apply(&Edit::insert(GlyphID::ROOT, 0, tree))
+                .unwrap();
         });
         let id = DocID::new([9; 16]);
         kept(&service, (id, "Tall"), &note);

@@ -116,7 +116,11 @@ mod test {
         assert!(code.is("0417"));
         assert!(!code.is("0418"));
         let text = code.text();
-        assert!(!text.contains("0417"));
+        let bare = Hash::of(b"0417").to_string();
+        assert!(
+            text.lines()
+                .all(|line| line != bare)
+        );
         assert_eq!(Passcode::read(&text), Some(code));
         assert_ne!(Passcode::new("0417"), code, "salted");
         assert_eq!(Passcode::read("junk"), None);

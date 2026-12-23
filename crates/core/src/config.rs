@@ -24,14 +24,15 @@ use crate::profile::Preset;
 use crate::profile::Profile;
 use crate::profile::Size;
 use crate::routine::Routine;
-use crate::session::Params;
+use crate::session::Effort;
+use crate::session::Tier;
 use crate::shelves::Page;
 use crate::version::Change;
 
 /* CONSTANTS */
 
 /// The parts every profile has, but for its presets and routines.
-const PARTS: [Part; 15] = [
+const PARTS: [Part; 16] = [
     Part::Pages,
     Part::Layout(Root::Canvas),
     Part::Layout(Root::Pdf),
@@ -45,9 +46,13 @@ const PARTS: [Part; 15] = [
     Part::Hand,
     Part::Locked,
     Part::Idle,
-    Part::Asks,
+    Part::Tier,
+    Part::Effort,
     Part::Answers,
 ];
+
+/// How many minutes left alone the tablet may sleep after; 0 for never.
+const SLEEPS: [u16; 4] = [5, 20, 60, 0];
 
 /* ENUMERATIONS */
 
@@ -72,10 +77,12 @@ pub enum Part {
     Clock,
     /// The time zone.
     Zone,
-    /// What new questions start with.
-    Asks,
+    /// How hard the model thinks about new questions.
+    Effort,
     /// Where documents open.
     Open,
+    /// Which model new questions are for.
+    Tier,
     /// The hand the person writes with.
     Hand,
     /// When the tablet goes to sleep.
@@ -104,8 +111,8 @@ pub enum Piece {
     Zone(Option<String>),
     /// The library's pages.
     Pages(Vec<Page>),
-    /// The parameters a new question starts with.
-    Asks(Params),
+    /// The effort a new question starts with.
+    Effort(Effort),
     /// How large the text of answers is.
     Answers(Size),
     /// What library thumbnails show.
@@ -114,6 +121,8 @@ pub enum Piece {
     Clock(Clock),
     /// Where documents open.
     Open(Open),
+    /// The tier a new question starts with.
+    Tier(Tier),
     /// The hand the person writes with.
     Hand(Hand),
     /// How many minutes left alone the tablet sleeps after; 0 for never.
@@ -160,7 +169,8 @@ impl Profile {
             }),
             Part::Clock => Piece::Clock(settings.clock),
             Part::Uses => Piece::Uses(self.uses.clone()),
-            Part::Asks => Piece::Asks(settings.asks),
+            Part::Effort => Piece::Effort(settings.asks.effort),
+            Part::Tier => Piece::Tier(settings.asks.tier),
             Part::Open => Piece::Open(settings.open),
             Part::Hand => Piece::Hand(settings.hand),
             Part::Idle => Piece::Idle(settings.idle),
@@ -206,7 +216,8 @@ impl Profile {
             Piece::Locked(turns) => settings.locked = turns,
             Piece::Thumbs(open) => settings.thumbs = open,
             Piece::Clock(clock) => settings.clock = clock,
-            Piece::Asks(params) => settings.asks = params,
+            Piece::Effort(effort) => settings.asks.effort = effort,
+            Piece::Tier(tier) => settings.asks.tier = tier,
             Piece::Idle(minutes) => settings.idle = minutes,
             Piece::Pages(pages) => self.pages = pages,
             Piece::Open(open) => settings.open = open,
@@ -310,9 +321,67 @@ impl Change<Piece> {
                     some(n.max(gone.count()), "document")
                 )
             },
-            (Piece::Locked(_), _) => "Turned around".into(),
             (Piece::Routine(..), _) => "Changed".into(),
             _ => "Rearranged".into(),
+        }
+    }
+}
+
+impl Part {
+    /// All it may be said to be, in the order Settings has them, if that is
+    /// one of a few things.
+    pub fn choices(self) -> Vec<Piece> {
+        let screens = [Open::First, Open::Last];
+        match self {
+            Part::Locked => [None, Some(0), Some(1), Some(2), Some(3)]
+                .map(Piece::Locked)
+                .into(),
+            Part::Clock => [Clock::Full, Clock::Half]
+                .map(Piece::Clock)
+                .into(),
+            Part::Hand => [Hand::Right, Hand::Left]
+                .map(Piece::Hand)
+                .into(),
+            Part::Answers => Size::ALL
+                .map(Piece::Answers)
+                .into(),
+            Part::Effort => Effort::ALL
+                .map(Piece::Effort)
+                .into(),
+            Part::Thumbs => screens.map(Piece::Thumbs).into(),
+            Part::Tier => Tier::ALL.map(Piece::Tier).into(),
+            Part::Open => screens.map(Piece::Open).into(),
+            Part::Idle => SLEEPS.map(Piece::Idle).into(),
+            Part::Layout(_)
+            | Part::Preset(_)
+            | Part::Routine(_)
+            | Part::Pages
+            | Part::Zone
+            | Part::Uses => Vec::new(),
+        }
+    }
+
+    /// Its name in Settings.
+    pub fn name(self) -> &'static str {
+        match self {
+            Part::Layout(Root::Session) => "AIS panels",
+            Part::Layout(Root::Canvas) => "Note panels",
+            Part::Layout(Root::Epub) => "EPUB panels",
+            Part::Layout(Root::Pdf) => "PDF panels",
+            Part::Uses => "Documents with a preset",
+            Part::Answers => "Text of answers",
+            Part::Pages => "Library pages",
+            Part::Thumbs => "Thumbnails",
+            Part::Hand => "Writing hand",
+            Part::Preset(_) => "Preset",
+            Part::Routine(_) => "Job",
+            Part::Locked => "Rotation",
+            Part::Zone => "Time zone",
+            Part::Effort => "Effort",
+            Part::Open => "Open at",
+            Part::Clock => "Clock",
+            Part::Idle => "Sleep after",
+            Part::Tier => "Model",
         }
     }
 }
@@ -330,7 +399,8 @@ impl Piece {
             Piece::Pages(_) => Part::Pages,
             Piece::Clock(_) => Part::Clock,
             Piece::Zone(_) => Part::Zone,
-            Piece::Asks(_) => Part::Asks,
+            Piece::Effort(_) => Part::Effort,
+            Piece::Tier(_) => Part::Tier,
             Piece::Open(_) => Part::Open,
             Piece::Hand(_) => Part::Hand,
             Piece::Idle(_) => Part::Idle,
@@ -359,33 +429,12 @@ impl Piece {
     /// What it is of, as Settings names it: what the person named, by that
     /// name.
     pub fn name(&self) -> String {
-        if let Some(called) = self.called() {
-            let what = match self {
-                Piece::Routine(..) => "Job",
-                _ => "Preset",
-            };
-            return format!("{what} \u{201c}{called}\u{201d}");
+        match self.called() {
+            Some(called) => {
+                format!("{} \u{201c}{called}\u{201d}", self.part().name())
+            },
+            None => self.part().name().to_owned(),
         }
-        let name = match self {
-            Piece::Layout(Root::Session, _) => "AIS panels",
-            Piece::Layout(Root::Canvas, _) => "Note panels",
-            Piece::Layout(Root::Epub, _) => "EPUB panels",
-            Piece::Layout(Root::Pdf, _) => "PDF panels",
-            Piece::Uses(_) => "Documents with a preset",
-            Piece::Answers(_) => "Text of answers",
-            Piece::Pages(_) => "Library pages",
-            Piece::Asks(_) => "New questions",
-            Piece::Hand(_) => "Writing hand",
-            Piece::Thumbs(_) => "Thumbnails",
-            Piece::Preset(..) => "Preset",
-            Piece::Routine(..) => "Job",
-            Piece::Locked(_) => "Rotation",
-            Piece::Zone(_) => "Time zone",
-            Piece::Open(_) => "Open at",
-            Piece::Clock(_) => "Clock",
-            Piece::Idle(_) => "Sleep",
-        };
-        name.to_owned()
     }
 
     /// What it says, in a few words.
@@ -399,15 +448,16 @@ impl Piece {
                 Some(_) => routine.when(Clock::Full),
                 None => "Off".into(),
             },
-            Piece::Locked(Some(turns)) if turns % 2 == 0 => {
-                "Locked upright".into()
-            },
-            Piece::Locked(Some(_)) => "Locked sideways".into(),
+            Piece::Locked(Some(0)) => "Locked upright".into(),
+            Piece::Locked(Some(1)) => "Locked sideways".into(),
+            Piece::Locked(Some(2)) => "Locked upside down".into(),
+            Piece::Locked(Some(_)) => "Locked sideways, turned over".into(),
             Piece::Locked(None) => "Automatic".into(),
             Piece::Zone(None) => "Automatic".into(),
             Piece::Zone(Some(zone)) => zone.replace('_', " "),
             Piece::Pages(pages) => titled(pages),
-            Piece::Asks(params) => params.label(),
+            Piece::Effort(effort) => capital(effort.name()),
+            Piece::Tier(tier) => capital(tier.name()),
             Piece::Uses(uses) => uses.len().to_string(),
             Piece::Answers(Size::Medium) => "Medium".into(),
             Piece::Answers(Size::Small) => "Small".into(),
@@ -438,7 +488,6 @@ tagged!(Piece {
     3 => Locked(turns),
     4 => Zone(zone),
     5 => Pages(pages),
-    6 => Asks(params),
     7 => Answers(size),
     8 => Thumbs(open),
     9 => Clock(clock),
@@ -446,6 +495,8 @@ tagged!(Piece {
     11 => Hand(hand),
     12 => Idle(minutes),
     13 => Routine(id, routine),
+    14 => Effort(effort),
+    15 => Tier(tier),
 });
 
 /// Puts `thing` in the place of the one of `all` with its id, or else where
@@ -474,6 +525,12 @@ fn arranged(panels: &[Docked]) -> String {
         .sum();
     let panels = some(panels.len(), "panel");
     format!("{panels}, {}", some(items, "item"))
+}
+
+/// `name` with its first letter large.
+fn capital(name: &str) -> String {
+    let (first, rest) = name.split_at(name.len().min(1));
+    first.to_uppercase() + rest
 }
 
 /// `n` of `what`.
@@ -505,8 +562,7 @@ mod test {
     use crate::profile::Lamp;
     use crate::profile::Settings;
     use crate::routine::DAILY;
-    use crate::session::Effort;
-    use crate::session::Tier;
+    use crate::session::Params;
     use crate::shelves::Section;
     use crate::shelves::Shelves;
 
@@ -557,10 +613,8 @@ mod test {
         [
             Piece::Layout(Root::Pdf, Some(preset(1, "").panels)),
             Piece::Zone(Some("Europe/Rome".into())),
-            Piece::Asks(Params {
-                effort: Effort::High,
-                tier: Tier::Fast,
-            }),
+            Piece::Effort(Effort::High),
+            Piece::Tier(Tier::Fast),
             Piece::Answers(Size::Large),
             Piece::Thumbs(Open::Last),
             Piece::Clock(Clock::Half),
@@ -578,7 +632,7 @@ mod test {
     fn making_the_changes_makes_it_the_other_and_back_again() {
         let (bare, full) = (Profile::default(), full());
         let changes = bare.changes(&full);
-        assert_eq!(changes.len(), 16, "{changes:#?}");
+        assert_eq!(changes.len(), 17, "{changes:#?}");
         let made = |mut profile: Profile, changes: &[Change<Piece>]| {
             changes
                 .iter()
@@ -704,7 +758,6 @@ mod test {
         assert_eq!(told(uses(1, 1), uses(1, 2)), "1 document changed");
         assert_eq!(told(uses(1, 1), uses(2, 1)), "1 document changed");
         let locked = |turns| Piece::Locked(Some(turns));
-        assert_eq!(told(locked(1), locked(3)), "Turned around");
         assert_eq!(
             told(locked(0), locked(1)),
             "Locked upright → Locked sideways"
@@ -734,8 +787,9 @@ mod test {
                 "Time zone: Automatic → Europe/Rome",
                 "Writing hand: Right → Left",
                 "Rotation: Automatic → Locked sideways",
-                "Sleep: 20 min → Never",
-                "New questions: balanced · medium → fast · high",
+                "Sleep after: 20 min → Never",
+                "Model: Balanced → Fast",
+                "Effort: Medium → High",
                 "Text of answers: Medium → Large",
             ]
         );

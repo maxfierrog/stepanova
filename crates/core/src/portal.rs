@@ -182,11 +182,7 @@ mod test {
             ..Tree::leaf(GlyphID(1), body)
         };
         let mut doc = Doc::new(Body::Canvas);
-        let insert = Edit::Insert {
-            parent: GlyphID::ROOT,
-            at: 0,
-            tree,
-        };
+        let insert = Edit::insert(GlyphID::ROOT, 0, tree);
         doc.apply(&insert).unwrap();
         doc
     }
@@ -202,30 +198,19 @@ mod test {
             Body::Portal(Box::new(portal(false, 1))),
         );
         let mut empty = Doc::new(Body::Canvas);
-        let insert = |tree| Edit::Insert {
-            parent: GlyphID::ROOT,
-            at: 0,
-            tree,
-        };
+        let insert = |tree| Edit::insert(GlyphID::ROOT, 0, tree);
         assert!(
             empty.apply(&insert(bare)).is_err(),
             "never without a snap"
         );
         let mut doc = note(false);
-        let before = Edit::Insert {
-            parent: GlyphID(1),
-            tree: ink(9),
-            at: 0,
-        };
+        let before = Edit::insert(GlyphID(1), 0, ink(9));
         assert!(
             doc.apply(&before).is_err(),
             "nothing before the snap"
         );
-        let snap = Edit::Insert {
-            tree: Tree::leaf(GlyphID(9), Body::Snap),
-            parent: GlyphID(1),
-            at: 1,
-        };
+        let snap =
+            Edit::insert(GlyphID(1), 1, Tree::leaf(GlyphID(9), Body::Snap));
         assert!(doc.apply(&snap).is_err(), "one snap");
         assert!(
             doc.apply(&Edit::Remove { id: GlyphID(2) })
@@ -241,11 +226,7 @@ mod test {
             doc.apply(&Edit::Remove { id: GlyphID(3) }),
             frozen
         );
-        let into = Edit::Insert {
-            parent: GlyphID(2),
-            tree: ink(9),
-            at: 0,
-        };
+        let into = Edit::insert(GlyphID(2), 0, ink(9));
         assert_eq!(doc.apply(&into), Err(Refusal::Frozen(GlyphID(2))));
         assert!(
             doc.apply(&Edit::Remove { id: GlyphID(4) })
@@ -304,11 +285,7 @@ mod test {
                 ..Tree::leaf(GlyphID(1), body)
             };
             let mut doc = Doc::new(Body::Canvas);
-            let insert = Edit::Insert {
-                parent: GlyphID::ROOT,
-                at: 0,
-                tree,
-            };
+            let insert = Edit::insert(GlyphID::ROOT, 0, tree);
             doc.apply(&insert).unwrap();
             doc
         };

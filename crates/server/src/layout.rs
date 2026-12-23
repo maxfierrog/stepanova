@@ -34,7 +34,9 @@ use stepanova_core::shelves::Shelves;
 use stepanova_core::shelves::Split;
 
 use crate::shelf::clipped;
+use crate::tools::meant;
 use crate::tools::said;
+use crate::tools::word;
 
 /* CONSTANTS */
 
@@ -71,12 +73,7 @@ pub(crate) fn set(profile: &mut Profile, args: &Value) -> Result<Option<Part>> {
     } else if let Some(name) = said(args, "preset") {
         preset(profile, name, &args["panels"])?
     } else if let Some(kind) = said(args, "panels_of") {
-        let (_, root) = KINDS
-            .into_iter()
-            .find(|(name, _)| *name == kind)
-            .with_context(|| {
-                format!("panels_of is not {kind:?}: {}", kinds())
-            })?;
+        let root = meant(&KINDS, kind).context("panels_of")?;
         let Piece::Layout(_, before) = profile.piece(Part::Layout(root)) else {
             return Ok(None);
         };
@@ -240,16 +237,9 @@ fn section(given: &Value) -> Result<Section> {
         (Some(tag), None) => Filter::Tag(clipped(tag, NAME)),
         (None, Some("all")) => Filter::All,
         (None, Some("hidden")) => Filter::Hidden,
-        (None, Some(kind)) => KINDS
-            .into_iter()
-            .find(|(name, _)| *name == kind)
-            .map(|(_, root)| Filter::Kind(root))
-            .with_context(|| {
-                format!(
-                    "shows {kind:?}, not all, hidden, or one of {}",
-                    kinds()
-                )
-            })?,
+        (None, Some(kind)) => Filter::Kind(
+            meant(&KINDS, kind).context("show is all, hidden or a kind")?,
+        ),
         _ => bail!(
             "is neither columns, nor rows, nor a section, which shows \
              documents with one tag or, with show, of one kind: {}",
@@ -257,12 +247,7 @@ fn section(given: &Value) -> Result<Section> {
         ),
     };
     let sort = said(given, "sort").unwrap_or("opened");
-    let (_, order) = ORDERS
-        .into_iter()
-        .find(|(name, _)| *name == sort)
-        .with_context(|| {
-            format!("sorts by opened, created or title, not {sort:?}.")
-        })?;
+    let order = meant(&ORDERS, sort).context("sort")?;
     let title = said(given, "title").unwrap_or(filter.title());
     Ok(Section {
         title: clipped(title, NAME),
@@ -294,21 +279,17 @@ fn told_of(shelves: &Shelves) -> Value {
             })
         },
         Shelves::Section(section) => {
-            let sort = ORDERS
-                .into_iter()
-                .find(|(_, order)| *order == section.order)
-                .map(|(name, _)| name);
             let (shows, what) = match &section.filter {
                 Filter::Tag(tag) => ("tag", &**tag),
                 Filter::Hidden => ("show", "hidden"),
                 Filter::All => ("show", "all"),
-                Filter::Kind(root) => ("show", kind(*root)),
+                Filter::Kind(root) => ("show", word(&KINDS, root)),
             };
             json!({
                 shows: what,
                 "title": section.title,
                 "list": section.rows,
-                "sort": sort,
+                "sort": word(&ORDERS, &section.order),
             })
         },
     }
@@ -419,8 +400,7 @@ fn suited(item: &Listed) -> String {
     let kinds: Vec<&str> = item
         .kinds
         .iter()
-        .copied()
-        .map(kind)
+        .map(|root| word(&KINDS, root))
         .collect();
     match kinds.len() == KINDS.len() {
         true => item.name.into(),
@@ -428,24 +408,18 @@ fn suited(item: &Listed) -> String {
     }
 }
 
-/// What the agent calls the documents of kind `root`.
-fn kind(root: Root) -> &'static str {
-    KINDS
-        .into_iter()
-        .find(|(_, kind)| *kind == root)
-        .map_or("all", |(name, _)| name)
-}
-
-/// What the agent calls each kind of document.
-fn kinds() -> String {
-    KINDS
-        .map(|(name, _)| name)
-        .join(", ")
-}
-
 #[cfg(test)]
 mod test {
     use super::*;
+
+    use crate::tools::test::tells;
+
+    #[test]
+    fn the_agent_is_told_every_word_a_library_is_arranged_in() {
+        assert!(tells("bubble", &KINDS));
+        assert!(tells("bubble", &ORDERS));
+        assert!(tells("bubble", &WAYS));
+    }
 
     /// `profile` once it says `args`, or why it does not.
     fn so(profile: &Profile, args: &Value) -> Result<Profile, String> {

@@ -1115,7 +1115,7 @@ pub(crate) mod test {
 
     #[test]
     fn a_bubble_is_left_for_a_tablet_that_shows_one() {
-        let set = json!([{ "setting": "clock", "to": "12" }]);
+        let set = json!([{ "setting": "clock", "to": "12 h" }]);
         let parts = json!([{ "button": "12 hours", "set": set }]);
         let uses = || {
             let parts = json!({ "parts": parts });

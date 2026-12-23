@@ -413,11 +413,7 @@ pub fn ticket(session: DocID, version: &Hash, turn: GlyphID, seq: u64) -> Hash {
 pub fn new(width: Sp) -> Doc {
     let mut doc = Doc::new(Body::Session(Session { width }));
     let turn = Body::Turn(Box::new(Turn::open()));
-    let first = Edit::Insert {
-        tree: Tree::leaf(GlyphID(1), turn),
-        parent: GlyphID::ROOT,
-        at: 0,
-    };
+    let first = Edit::insert(GlyphID::ROOT, 0, Tree::leaf(GlyphID(1), turn));
     doc.apply(&first)
         .expect("a new session takes its first turn");
     doc
@@ -603,11 +599,7 @@ pub fn answer(doc: &Doc, ticket: &Hash, answer: Answer) -> Option<Edit> {
     let context = answer.context;
     let (reply, after) = replied(doc, answer, None);
     let open = Tree::leaf(GlyphID(after), Body::Turn(Box::new(Turn::open())));
-    let place = |tree, n| Edit::Insert {
-        parent: GlyphID::ROOT,
-        at: (at + n) as u32,
-        tree,
-    };
+    let place = |tree, n| Edit::insert(GlyphID::ROOT, (at + n) as u32, tree);
     Some(Edit::Batch(vec![
         set(asked, Turn::Ask(Stage::Answered { context, cut })),
         place(reply, 1),
@@ -628,11 +620,7 @@ pub fn deliver(doc: &Doc, answer: Answer) -> Option<Edit> {
     let context = Some(answer.context);
     let (reply, after) = replied(doc, answer, context);
     let open = Tree::leaf(GlyphID(after), Body::Turn(Box::new(Turn::open())));
-    let place = |tree, at: usize| Edit::Insert {
-        parent: GlyphID::ROOT,
-        at: at as u32,
-        tree,
-    };
+    let place = |tree, at: usize| Edit::insert(GlyphID::ROOT, at as u32, tree);
     let below = turn
         .closed()
         .then(|| place(open, at + 1));
@@ -953,10 +941,8 @@ mod test {
         let width = Sp(1_000_000);
         let mut doc = Doc::new(Body::Session(Session { width }));
         let ask = |stage| Body::Turn(Box::new(Turn::Ask(stage)));
-        let insert = |parent, id, body, at| Edit::Insert {
-            tree: Tree::leaf(GlyphID(id), body),
-            parent,
-            at,
+        let insert = |parent, id, body, at| {
+            Edit::insert(parent, at, Tree::leaf(GlyphID(id), body))
         };
         let set = |body| Edit::Set {
             id: GlyphID(1),
@@ -1093,10 +1079,8 @@ mod test {
     fn a_question_closes_under_its_writing_and_is_written_in_again() {
         let width = Sp(1_000);
         let mut doc = new(width);
-        let insert = |id, body, at| Edit::Insert {
-            tree: Tree::leaf(GlyphID(id), body),
-            parent: GlyphID(1),
-            at,
+        let insert = |id, body, at| {
+            Edit::insert(GlyphID(1), at, Tree::leaf(GlyphID(id), body))
         };
         assert_eq!(close(&doc, cut().params), None, "nothing written");
         doc.apply(&insert(2, ink_from((0, 0), (90, 30)), 0))
@@ -1190,11 +1174,11 @@ mod test {
     #[test]
     fn what_a_routine_asked_is_answered_above_what_is_being_written() {
         let mut doc = new(Sp(1_000));
-        let ink = Edit::Insert {
-            tree: Tree::leaf(GlyphID(2), ink_from((0, 0), (90, 30))),
-            parent: GlyphID(1),
-            at: 0,
-        };
+        let ink = Edit::insert(
+            GlyphID(1),
+            0,
+            Tree::leaf(GlyphID(2), ink_from((0, 0), (90, 30))),
+        );
         doc.apply(&ink).unwrap();
         let ran = Asked {
             doc: DocID::new([1; 16]),
@@ -1255,10 +1239,8 @@ mod test {
     fn a_question_is_cut_sent_taken_back_sent_again_and_answered() {
         let width = Sp(1_000_000);
         let mut doc = Doc::new(Body::Session(Session { width }));
-        let insert = |parent, id, body, at| Edit::Insert {
-            tree: Tree::leaf(GlyphID(id), body),
-            parent,
-            at,
+        let insert = |parent, id, body, at| {
+            Edit::insert(parent, at, Tree::leaf(GlyphID(id), body))
         };
         let open = Body::Turn(Box::new(Turn::open()));
         doc.apply(&insert(GlyphID::ROOT, 1, open, 0))
@@ -1439,11 +1421,7 @@ mod test {
         };
         let doc = Doc::from(tree, 3).unwrap();
         assert_eq!(doc.kids(GlyphID(1)), &[GlyphID(2)]);
-        let more = Edit::Insert {
-            tree: Tree::leaf(GlyphID(3), ink()),
-            parent: GlyphID(1),
-            at: 1,
-        };
+        let more = Edit::insert(GlyphID(1), 1, Tree::leaf(GlyphID(3), ink()));
         assert!(
             doc.clone().apply(&more).is_err(),
             "but takes nothing more"

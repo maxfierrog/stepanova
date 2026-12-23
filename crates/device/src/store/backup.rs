@@ -20,6 +20,7 @@ use stepanova_core::meta::Home;
 use stepanova_core::meta::Meta;
 use stepanova_core::meta::Root;
 use stepanova_core::meta::Synced;
+use stepanova_core::objects::Staged;
 use stepanova_core::objects::replace;
 use stepanova_core::version;
 use stepanova_core::version::Head;
@@ -35,8 +36,6 @@ use std::fs;
 use std::io;
 use std::io::ErrorKind;
 use std::iter;
-use std::mem;
-use std::path::PathBuf;
 
 use crate::import::Facts;
 use crate::os::clock::stamp;
@@ -96,7 +95,7 @@ pub(crate) struct Acked {
 /// device's that one is to replace, if it is; the objects the device lacked
 /// for them, by name; and, for a book the device lacked, what its file says
 /// of it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default)]
 pub(crate) struct Pulled {
     pub(crate) objects: Vec<(Hash, Kept)>,
     pub(crate) mints: Option<Vec<Mint>>,
@@ -107,10 +106,10 @@ pub(crate) struct Pulled {
 }
 
 /// An object pulled: its bytes, held, if it is small; or, if it is a
-/// file, where it was staged ([`Objects::stage`]), to adopt.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// file, staged ([`Objects::stage`]), to adopt.
+#[derive(Debug)]
 pub(crate) enum Kept {
-    Staged(PathBuf),
+    Staged(Staged),
     Held(Vec<u8>),
 }
 
@@ -176,7 +175,7 @@ impl Bond {
 
 impl Store {
     /// Records that the server's news was taken in up to item `last`.
-    pub(super) fn read(&self, last: NewsID) -> Result<()> {
+    pub(crate) fn read(&self, last: NewsID) -> Result<()> {
         self.trace(Trail {
             read: Some(last),
             ..self.trail()
@@ -185,7 +184,7 @@ impl Store {
 
     /// Records that the server told of item `last` of its news, before
     /// anything it said by then is believed.
-    pub(super) fn hear(&self, last: NewsID) -> Result<()> {
+    pub(crate) fn hear(&self, last: NewsID) -> Result<()> {
         let trail = self.trail();
         if trail.heard == Some(last) {
             return Ok(());
@@ -217,7 +216,7 @@ impl Store {
     }
 
     /// The versions the deletion of `doc` names, if it is listed.
-    pub(super) fn deletion(&self, doc: DocID) -> Result<Option<Vec<Hash>>> {
+    pub(crate) fn deletion(&self, doc: DocID) -> Result<Option<Vec<Hash>>> {
         Ok(self
             .listed(DELETING, Deletion::read)?
             .into_iter()
@@ -267,7 +266,7 @@ impl Store {
 
     /// Pins `key`, the fingerprint of the certificate the server showed
     /// first, as the one it is trusted by from now on.
-    pub(super) fn pin(&self, key: Hash) -> Result<()> {
+    pub(crate) fn pin(&self, key: Hash) -> Result<()> {
         match self.bond()? {
             Some(bond) => self.bind(&Bond {
                 pin: Some(key),
@@ -281,7 +280,7 @@ impl Store {
     /// whose refs do not read among them, as nothing says it has them, and
     /// those with something yet to be saved, or journaled as the tablet
     /// stopped.
-    pub(super) fn owed(&self) -> Vec<DocID> {
+    pub(crate) fn owed(&self) -> Vec<DocID> {
         let unsaved: HashSet<DocID> = self
             .unsaved
             .keys()
@@ -306,7 +305,7 @@ impl Store {
 
     /// Where backing up resumes: how far the server's news was followed,
     /// and the documents deleted that the server has yet to take as such.
-    pub(super) fn resume(&self) -> (Trail, Vec<DocID>) {
+    pub(crate) fn resume(&self) -> (Trail, Vec<DocID>) {
         (self.trail(), self.pending())
     }
 
@@ -328,30 +327,28 @@ impl Store {
     /// it, then restores the document if the device lacks it, whether those
     /// could be stored or not, or else takes what the server holds of its
     /// entry, as `merged` says. Returns the entry if it changed.
-    pub(super) fn pull(
+    pub(crate) fn pull(
         &mut self,
         doc: DocID,
-        mut pulled: Pulled,
+        pulled: &Pulled,
     ) -> Result<Option<Meta>> {
-        let objects = mem::take(&mut pulled.objects);
         if self.deletion(doc)?.is_some() {
-            discard(objects);
             return Ok(None);
         }
-        let adopted = self.adopt(objects);
+        let adopted = self.adopt(&pulled.objects);
         if self.exists(doc) {
             adopted?;
-            return self.roomy(|store| store.accept(doc, pulled.clone()));
+            return self.roomy(|store| store.accept(doc, pulled));
         }
         if let Err(e) = adopted {
             say!("store: {doc}: {e:#}");
         }
-        self.roomy(|store| store.restore(doc, pulled.clone()))
+        self.roomy(|store| store.restore(doc, pulled))
     }
 
     /// Takes what the server holds of `doc`, which the device has, as
     /// `pulled` says, its objects stored. Returns the entry if it changed.
-    fn accept(&mut self, doc: DocID, pulled: Pulled) -> Result<Option<Meta>> {
+    fn accept(&mut self, doc: DocID, pulled: &Pulled) -> Result<Option<Meta>> {
         let meta = self.entry(doc)?;
         let newer = match pulled.head {
             Some(head) if meta.home == Home::Device => self
@@ -365,11 +362,11 @@ impl Store {
         };
         let now = match &newer {
             Some((_, content)) => {
-                described(meta.clone(), content, pulled.facts)
+                described(meta.clone(), content, pulled.facts.clone())
             },
             None => meta.clone(),
         };
-        let merged = merged(now, pulled.entry, pulled.mints);
+        let merged = merged(now, pulled.entry.clone(), pulled.mints.clone());
         if merged != meta {
             self.file(doc, &merged)?;
         }
@@ -381,25 +378,23 @@ impl Store {
 
     /// Stores `objects`, pulled, in their order, which has a checkpoint
     /// after all it names: one cut short leaves none that lacks something.
-    /// Those still staged are removed if any cannot be stored.
-    pub(super) fn adopt(&mut self, objects: Vec<(Hash, Kept)>) -> Result<()> {
-        let kept = objects
+    /// Making room for one sweeps none of those before it.
+    pub(crate) fn adopt(&mut self, objects: &[(Hash, Kept)]) -> Result<()> {
+        objects
             .iter()
             .try_for_each(|(hash, kept)| {
+                self.promised
+                    .push((None, Named::File(*hash)));
                 self.roomy(|store| match kept {
-                    Kept::Staged(path) => {
-                        Ok(store.objects.adopt(hash, path)?)
+                    Kept::Staged(staged) => {
+                        Ok(store.objects.adopt(hash, staged)?)
                     },
                     Kept::Held(bytes) => Ok(store
                         .objects
                         .put(bytes)
                         .map(drop)?),
                 })
-            });
-        if kept.is_err() {
-            discard(objects);
-        }
-        kept
+            })
     }
 
     /// Writes document `doc`, which the device lacks, as the server holds
@@ -412,27 +407,26 @@ impl Store {
     /// build's, the document is entered as one whose content is on the
     /// server alone: so it is seen, and comes once wanted, when that can be
     /// had.
-    fn restore(&mut self, doc: DocID, pulled: Pulled) -> Result<Option<Meta>> {
-        let Pulled {
-            mints,
-            facts,
-            entry,
-            head,
-            ..
-        } = pulled;
-        let Some(head) = head else {
+    fn restore(&mut self, doc: DocID, pulled: &Pulled) -> Result<Option<Meta>> {
+        let Some(head) = pulled.head else {
             return Ok(None);
         };
         let content = self
             .version(head)
             .inspect_err(|e| say!("store: {doc} left on the server: {e:#}"))
             .ok();
-        let mints = mints.unwrap_or_default();
-        let synced = entry.map(|entry| Synced {
-            mints: mints.len() as u32,
-            head: Some(entry.latest),
-            card: entry.card,
-        });
+        let mints = pulled
+            .mints
+            .clone()
+            .unwrap_or_default();
+        let synced = pulled
+            .entry
+            .clone()
+            .map(|entry| Synced {
+                mints: mints.len() as u32,
+                head: Some(entry.latest),
+                card: entry.card,
+            });
         let card = match &synced {
             Some(synced) => synced.card.clone(),
             None => Meta::new(UNTITLED.into(), stamp()).card(),
@@ -447,7 +441,7 @@ impl Store {
             ..Meta::new(String::new(), card.created)
         };
         let entry = match &content {
-            Some(content) => described(blank, content, facts),
+            Some(content) => described(blank, content, pulled.facts.clone()),
             None => Meta {
                 home: Home::Server,
                 ..blank
@@ -474,7 +468,7 @@ impl Store {
 
     /// Records that the server, whose news then ended with item `heard`,
     /// took the deletion of `doc`.
-    pub(super) fn forget(&self, doc: DocID, heard: NewsID) -> Result<()> {
+    pub(crate) fn forget(&self, doc: DocID, heard: NewsID) -> Result<()> {
         self.hear(heard)?;
         self.deleting(doc, None)
     }
@@ -482,7 +476,7 @@ impl Store {
     /// Has `doc`, deleted here, come back as the server holds it, which is
     /// not what was deleted: something was written elsewhere since. The news
     /// is read from the start for it.
-    pub(super) fn regret(&self, doc: DocID) -> Result<()> {
+    pub(crate) fn regret(&self, doc: DocID) -> Result<()> {
         self.reread()?;
         self.deleting(doc, None)
     }
@@ -531,7 +525,7 @@ impl Store {
     /// Starts over with the server, each document being settled already:
     /// what was parting stays on the tablet, no version of how that is set
     /// counts as acknowledged, and the news is to be read from the start.
-    pub(super) fn doubt(&mut self) -> Result<()> {
+    pub(crate) fn doubt(&mut self) -> Result<()> {
         self.stay();
         self.unshifted()?;
         self.trace(Trail::default())
@@ -541,7 +535,7 @@ impl Store {
     /// the version of its entry both last had, if that is `still` one the
     /// server has. A document whose refs hold nothing that reads is passed
     /// over, as nothing in them counts as acknowledged either.
-    pub(super) fn unsynced(&self, doc: DocID, still: bool) -> Result<()> {
+    pub(crate) fn unsynced(&self, doc: DocID, still: bool) -> Result<()> {
         let refs = match self.refs(doc) {
             Err(e) if !e.is::<io::Error>() => return Ok(()),
             refs => refs?,
@@ -563,7 +557,7 @@ impl Store {
 
     /// Forgets the version of `doc` that `number` names, unless the server
     /// took it.
-    pub(super) fn unname(&self, doc: DocID, number: Semver) -> Result<()> {
+    pub(crate) fn unname(&self, doc: DocID, number: Semver) -> Result<()> {
         let mut meta = self.entry(doc)?;
         let mut rest = meta
             .mints
@@ -584,7 +578,7 @@ impl Store {
     /// it is not known to hold that content, as after it changed; nor if
     /// there is no such document, as once it is deleted. Sweeps leave all of
     /// it alone until that is recorded, or another document seen to.
-    pub(super) fn outbox(&mut self, doc: DocID) -> Result<Option<Outbox>> {
+    pub(crate) fn outbox(&mut self, doc: DocID) -> Result<Option<Outbox>> {
         if !self.exists(doc) {
             return Ok(None);
         }
@@ -698,7 +692,7 @@ impl Store {
     /// the versions it now holds, once it has its entry; or nothing, for all
     /// of it to be pushed again, if it named no item of its news to know it
     /// by.
-    pub(super) fn pushed(&mut self, doc: DocID, acked: Acked) -> Result<()> {
+    pub(crate) fn pushed(&mut self, doc: DocID, acked: Acked) -> Result<()> {
         self.promised.clear();
         let Some(heard) = acked.heard else {
             return Ok(());
@@ -732,15 +726,4 @@ pub(super) fn rooted(content: &Doc) -> Option<Root> {
 pub(super) fn owes(refs: &Refs, meta: &Meta) -> bool {
     let more = !meta.unread() && meta.mints.len() > held(meta) as usize;
     refs.base != Some(refs.head) || unsent(meta) || more
-}
-
-/// Removes the files staged among `objects`, which were not adopted.
-pub(crate) fn discard(objects: Vec<(Hash, Kept)>) {
-    objects
-        .into_iter()
-        .for_each(|(_, kept)| {
-            if let Kept::Staged(path) = kept {
-                let _ = fs::remove_file(path);
-            }
-        });
 }

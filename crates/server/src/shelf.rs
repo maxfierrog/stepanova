@@ -83,19 +83,6 @@ const SNIPPET: usize = 120;
 
 /* ENUMERATIONS */
 
-/// What the server knows of a link's source.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Standing {
-    /// It was deleted.
-    Deleted,
-    /// It has changed since it was linked.
-    Changed,
-    /// The server never held it.
-    Missing,
-    /// It is as linked.
-    Same,
-}
-
 /// Which version of a document to open.
 #[derive(Clone, Copy)]
 pub(crate) enum Edition<'a> {
@@ -138,20 +125,28 @@ struct Tie<'a> {
 /* IMPLEMENTATIONS */
 
 impl Volume {
+    /// What kind of document it is.
+    pub(crate) fn root(&self) -> Root {
+        self.doc
+            .body(GlyphID::ROOT)
+            .and_then(Root::of)
+            .unwrap_or(Root::Canvas)
+    }
+
     /// What its parts are called.
     pub(crate) fn unit(&self) -> &'static str {
-        match self.doc.body(GlyphID::ROOT) {
-            Some(Body::Session(_)) => "turn",
-            Some(Body::Epub(_)) => "section",
-            Some(Body::Pdf(_)) => "page",
-            _ => "part",
+        match self.root() {
+            Root::Session => "turn",
+            Root::Epub => "section",
+            Root::Canvas => "part",
+            Root::Pdf => "page",
         }
     }
 
     /// How many parts it has.
     pub(crate) fn len(&self) -> usize {
-        match (&self.book, self.unit()) {
-            (_, "turn") => self.doc.kids(GlyphID::ROOT).len(),
+        match (&self.book, self.root()) {
+            (_, Root::Session) => self.doc.kids(GlyphID::ROOT).len(),
             (Some(book), _) => book.len(),
             _ => 1,
         }
@@ -159,27 +154,27 @@ impl Volume {
 
     /// The glyph holding part `n`, from 0.
     fn part(&self, n: usize) -> GlyphID {
-        match self.unit() {
-            "turn" => self
+        match self.root() {
+            Root::Session => self
                 .doc
                 .kids(GlyphID::ROOT)
                 .get(n)
                 .copied()
                 .unwrap_or(GlyphID::ROOT),
-            "page" => GlyphID::page(n as u32),
-            _ => GlyphID::ROOT,
+            Root::Pdf => GlyphID::page(n as u32),
+            Root::Canvas | Root::Epub => GlyphID::ROOT,
         }
     }
 
     /// The parts something lies in, from 0, with the glyph holding each.
     fn used(&self) -> Vec<(usize, GlyphID)> {
         let kids = self.doc.kids(GlyphID::ROOT).iter();
-        match self.unit() {
-            "turn" => kids.copied().enumerate().collect(),
-            "page" => kids
+        match self.root() {
+            Root::Session => kids.copied().enumerate().collect(),
+            Root::Pdf => kids
                 .filter_map(|page| Some((page.number()? as usize, *page)))
                 .collect(),
-            _ => vec![(0, GlyphID::ROOT)],
+            Root::Canvas | Root::Epub => vec![(0, GlyphID::ROOT)],
         }
     }
 
@@ -204,18 +199,16 @@ impl Volume {
     /// Which part, from 0, holds what `path` leads to, if the document has
     /// parts.
     fn holds(&self, path: &Path) -> Option<usize> {
-        if self.unit() == "section" {
-            return self.starts(path).map(|(n, _)| n);
-        }
-        let first = path.chain.first()?;
-        match self.unit() {
-            "turn" => self
+        let first = path.chain.first();
+        match self.root() {
+            Root::Session => self
                 .doc
                 .kids(GlyphID::ROOT)
                 .iter()
-                .position(|turn| turn == first),
-            "page" => first.number().map(|n| n as usize),
-            _ => None,
+                .position(|turn| Some(turn) == first),
+            Root::Pdf => first?.number().map(|n| n as usize),
+            Root::Epub => self.starts(path).map(|(n, _)| n),
+            Root::Canvas => None,
         }
     }
 
@@ -244,10 +237,10 @@ impl Volume {
             .as_ref()
             .map(|book| book.marks(n))
             .unwrap_or_default();
-        match self.unit() {
-            "section" => return Scene::apart(under),
-            "turn" => under.extend(asked(&self.doc, part, look.image)),
-            _ => {
+        match self.root() {
+            Root::Epub => return Scene::apart(under),
+            Root::Session => under.extend(asked(&self.doc, part, look.image)),
+            Root::Canvas | Root::Pdf => {
                 under.extend(marks(&self.doc, part, (&[], None), look.image));
             },
         }
@@ -270,9 +263,9 @@ impl Volume {
     /// Where in the part holding it what `path` leads to lies, if it is
     /// drawn there and the document still has it.
     fn spot(&self, path: &Path) -> Option<Rect> {
-        let inner = match self.unit() {
-            "part" | "section" => &path.chain[..],
-            _ => path.chain.get(1..)?,
+        let inner = match self.root() {
+            Root::Canvas | Root::Epub => &path.chain[..],
+            Root::Session | Root::Pdf => path.chain.get(1..)?,
         };
         let said = path
             .chain
@@ -318,7 +311,7 @@ impl Volume {
     /// The words highlighted in part `n`, from 0, each on a line under a
     /// heading.
     fn lit(&self, n: usize) -> String {
-        let section = self.unit() == "section";
+        let section = self.root() == Root::Epub;
         let here = |span: &Span| {
             let at = self.book.as_ref()?.holds(span)?;
             Some(at.0 == n)
@@ -504,7 +497,7 @@ impl Service {
         let body = volume
             .text(at)
             .filter(|text| !text.trim().is_empty())?;
-        let note = match unit == "page" && volume.written(at) {
+        let note = match volume.root() == Root::Pdf && volume.written(at) {
             true => "\n(The user wrote or drew on this page: look at it.)",
             false => "",
         };
@@ -517,7 +510,7 @@ impl Service {
     /// note, what it links to is told with the first.
     fn blank(&self, volume: &Volume, n: usize) -> String {
         let unit = volume.unit();
-        let after = match unit == "part" && n > 1 {
+        let after = match volume.root() == Root::Canvas && n > 1 {
             false => self.after(volume, n - 1),
             true => String::new(),
         };
@@ -574,12 +567,7 @@ impl Service {
             .and_then(|source| source.spot(&origin.path))
             .map(|spot| format!(", area {}", told(spot)))
             .unwrap_or_default();
-        let standing = match self.standing(tie.portal) {
-            Standing::Missing => " It is not on the server.",
-            Standing::Deleted => " It has been deleted.",
-            Standing::Changed => " It has changed since.",
-            Standing::Same => "",
-        };
+        let standing = self.standing(origin).told();
         let words = tie
             .words
             .as_ref()
@@ -593,21 +581,6 @@ impl Service {
         format!(
             "{name}, {kind}{place}{spot}, version {number}.{standing}{words}"
         )
-    }
-
-    /// What the server knows of what `portal` was taken from.
-    fn standing(&self, portal: &Portal) -> Standing {
-        let db = self.tables();
-        let origin = &portal.origin;
-        let doc = origin.path.doc;
-        match (db.head(doc), db.card(doc)) {
-            (Ok(Some((head, _))), _) if head != origin.version.head => {
-                Standing::Changed
-            },
-            (Ok(Some(_)), _) => Standing::Same,
-            (_, Ok(Some(_))) => Standing::Deleted,
-            _ => Standing::Missing,
-        }
     }
 
     /// What `volume` links to, and what those documents link to in turn,
@@ -866,15 +839,12 @@ impl Volume {
     /// What kind of document it is, who wrote it, and, of a book, what the
     /// library does not know of it.
     fn known(&self) -> String {
-        let blank = matches!(
-            self.doc.body(GlyphID::ROOT),
-            Some(Body::Pdf(_) | Body::Epub(_))
-        )
-        .then(|| missing(&self.work))
-        .flatten()
-        .map_or(String::new(), |blank| {
-            format!(" (not known: {blank})")
-        });
+        let blank = matches!(self.root(), Root::Pdf | Root::Epub)
+            .then(|| missing(&self.work))
+            .flatten()
+            .map_or(String::new(), |blank| {
+                format!(" (not known: {blank})")
+            });
         let tags = match &self.work.tags[..] {
             [] => String::new(),
             tags => format!(", tagged {}", tags.join(", ")),
@@ -885,15 +855,11 @@ impl Volume {
 
     /// What kind of document it is, as the library calls it.
     fn kind(&self) -> &'static str {
-        self.doc
-            .body(GlyphID::ROOT)
-            .and_then(Root::of)
-            .map_or("document", |root| match root {
-                Root::Session => "session",
-                Root::Canvas => "handwritten note",
-                Root::Epub => "EPUB",
-                Root::Pdf => "PDF",
-            })
+        match self.root() {
+            Root::Canvas => "handwritten note",
+            Root::Session => "session",
+            root => root.name(),
+        }
     }
 }
 
@@ -1089,11 +1055,11 @@ pub(crate) mod test {
                 from: 0,
             },
         };
-        book.apply(&Edit::Insert {
-            tree: Tree::leaf(GlyphID(1), Body::Highlight(highlight)),
-            parent: GlyphID::page(page),
-            at: 0,
-        })
+        book.apply(&Edit::insert(
+            GlyphID::page(page),
+            0,
+            Tree::leaf(GlyphID(1), Body::Highlight(highlight)),
+        ))
         .unwrap();
         let png = Pixmap::new(128, 15)
             .unwrap()
@@ -1315,11 +1281,11 @@ pub(crate) mod test {
             paint: Paint { tone: 1, color: 0 },
             span: span(43, "The sea."),
         };
-        book.apply(&Edit::Insert {
-            tree: Tree::leaf(GlyphID(1), Body::Highlight(highlight)),
-            parent: GlyphID::ROOT,
-            at: 0,
-        })
+        book.apply(&Edit::insert(
+            GlyphID::ROOT,
+            0,
+            Tree::leaf(GlyphID(1), Body::Highlight(highlight)),
+        ))
         .unwrap();
         kept(&service, (id, "Rivers"), &book);
         let volume = service
@@ -1423,11 +1389,11 @@ pub(crate) mod test {
             version: 2,
             engine: 1,
         };
-        book.apply(&Edit::Insert {
-            tree: Tree::leaf(GlyphID(1), mark(span(page, vec![(0, area)]))),
-            parent: GlyphID::page(0),
-            at: 0,
-        })
+        book.apply(&Edit::insert(
+            GlyphID::page(0),
+            0,
+            Tree::leaf(GlyphID(1), mark(span(page, vec![(0, area)]))),
+        ))
         .unwrap();
         kept(&service, (id, "A Book"), &book);
         let volume = service
@@ -1477,11 +1443,7 @@ pub(crate) mod test {
         };
         let parent = GlyphID::ROOT;
         session
-            .apply(&Edit::Insert {
-                parent,
-                tree,
-                at: 0,
-            })
+            .apply(&Edit::insert(parent, 0, tree))
             .unwrap();
         let id = DocID::new([9; 16]);
         kept(&service, (id, "AIS"), &session);
@@ -1528,11 +1490,11 @@ pub(crate) mod test {
         let mut note = Doc::new(Body::Canvas);
         (0..40).for_each(|n: i64| {
             let ink = ink((0, 300 * n), (100, 300 * n + 40));
-            note.apply(&Edit::Insert {
-                tree: Tree::leaf(GlyphID(n as u64 + 1), ink),
-                parent: GlyphID::ROOT,
-                at: 0,
-            })
+            note.apply(&Edit::insert(
+                GlyphID::ROOT,
+                0,
+                Tree::leaf(GlyphID(n as u64 + 1), ink),
+            ))
             .unwrap();
         });
         let id = DocID::new([9; 16]);
@@ -1579,11 +1541,7 @@ pub(crate) mod test {
             };
             let at = session.kids(GlyphID::ROOT).len() as u32;
             session
-                .apply(&Edit::Insert {
-                    parent: GlyphID::ROOT,
-                    tree,
-                    at,
-                })
+                .apply(&Edit::insert(GlyphID::ROOT, at, tree))
                 .unwrap();
         };
         add(&mut session, 1, "The first answer.");

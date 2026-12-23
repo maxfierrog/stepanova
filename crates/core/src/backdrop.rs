@@ -127,11 +127,11 @@ mod test {
     }
 
     fn put(doc: &mut Doc, body: Body) -> bool {
-        let edit = Edit::Insert {
-            tree: Tree::leaf(GlyphID(doc.next()), body),
-            parent: GlyphID::ROOT,
-            at: 0,
-        };
+        let edit = Edit::insert(
+            GlyphID::ROOT,
+            0,
+            Tree::leaf(GlyphID(doc.next()), body),
+        );
         doc.apply(&edit).is_ok()
     }
 

@@ -40,6 +40,8 @@ use crate::settings;
 use crate::shelf::clipped;
 use crate::tools::identified;
 use crate::tools::said;
+use crate::tools::word;
+use crate::work::facts;
 
 /* CONSTANTS */
 
@@ -49,8 +51,6 @@ const PARTS: usize = 80;
 const STATES: usize = 50;
 const THINGS: usize = 1_000;
 const LABEL: usize = 120;
-/// The most characters of what is said of a document.
-const TEXT: usize = 1_500;
 
 /// The controls, by what the agent calls each.
 const LOOKS: [(&str, Look); 5] = [
@@ -60,24 +60,6 @@ const LOOKS: [(&str, Look); 5] = [
     ("slider", Look::Slider),
     ("check", Look::Check),
 ];
-
-/// What may be said of a document in a few words, by what the agent calls
-/// each.
-const SAYS: [(&str, Said); 8] = [
-    ("publisher", Fact::Publisher),
-    ("language", Fact::Language),
-    ("edition", Fact::Edition),
-    ("source", Fact::Source),
-    ("title", Fact::Title),
-    ("about", Fact::About),
-    ("date", Fact::Date),
-    ("id", Fact::Id),
-];
-
-/* TYPE ALIASES */
-
-/// Makes what is said of a document of a few words.
-type Said = fn(String) -> Fact;
 
 /* STRUCTURES */
 
@@ -159,34 +141,23 @@ impl Service {
         value: &Value,
         device: Option<DeviceID>,
     ) -> Option<Value> {
-        match value {
-            Value::Entry(doc, fact) => {
-                let (card, _) = self.tables().card(*doc).ok()??;
-                Some(Value::Entry(*doc, card.fact(fact)))
-            },
-            Value::Config(piece) => {
-                let profile = self.profile(device?).ok()??;
-                Some(Value::Config(profile.piece(piece.part())))
-            },
-            Value::Own(..) => None,
-        }
+        let card = |doc| Some(self.tables().card(doc).ok()??.0);
+        let piece = |part| {
+            Some(
+                self.profile(device?)
+                    .ok()??
+                    .piece(part),
+            )
+        };
+        value.now(card, piece)
     }
 }
 
 impl World {
     /// How the thing `value` is of is in it.
     fn says(&self, value: &Value) -> Option<Value> {
-        match value {
-            Value::Entry(doc, fact) => {
-                let card = self.cards.get(doc)?;
-                Some(Value::Entry(*doc, card.fact(fact)))
-            },
-            Value::Config(piece) => {
-                let profile = self.profile.as_ref()?;
-                Some(Value::Config(profile.piece(piece.part())))
-            },
-            Value::Own(..) => None,
-        }
+        let piece = |part| Some(self.profile.as_ref()?.piece(part));
+        value.now(|doc| self.cards.get(&doc).cloned(), piece)
     }
 }
 
@@ -525,7 +496,10 @@ impl World {
         {
             return Ok(vec![value]);
         }
-        let facts = facts(item)?;
+        let facts = facts(item);
+        if facts.contains(&Fact::Title(String::new())) {
+            bail!("leaves a document without a title.");
+        }
         if docs.is_empty() || facts.is_empty() {
             bail!(
                 "sets nothing of a document, nor how the tablet is set: {}",
@@ -606,44 +580,6 @@ fn documents(item: &Json) -> Result<Vec<DocID>> {
         .collect()
 }
 
-/// What `item` says of the documents it names.
-fn facts(item: &Json) -> Result<Vec<Fact>> {
-    let texts = SAYS
-        .iter()
-        .filter_map(|(name, fact)| {
-            let text = item.get(name)?.as_str()?;
-            Some(fact(clipped(text.trim(), TEXT)))
-        });
-    let flag = |name: &str| {
-        item.get(name)
-            .and_then(Json::as_bool)
-    };
-    let tag = said(item, "tag").map(|tag| {
-        let has = flag("to").unwrap_or(true);
-        Fact::Tag(clipped(tag, LABEL), has)
-    });
-    let authors = item["authors"]
-        .as_array()
-        .map(|authors| {
-            let authors = authors
-                .iter()
-                .filter_map(Json::as_str)
-                .map(|author| clipped(author.trim(), LABEL))
-                .collect();
-            Fact::Authors(authors)
-        });
-    let facts: Vec<Fact> = texts
-        .chain(tag)
-        .chain(authors)
-        .chain(flag("hidden").map(Fact::Hidden))
-        .chain(flag("locked").map(Fact::Locked))
-        .collect();
-    if facts.contains(&Fact::Title(String::new())) {
-        bail!("leaves a document without a title.");
-    }
-    Ok(facts)
-}
-
 /// Which of `states` `at` names: by its label, or, of two, by whether it is
 /// the second.
 fn place(states: &[State], at: &Json) -> Option<usize> {
@@ -673,10 +609,7 @@ pub(crate) fn told(applet: &Applet, now: Now) -> String {
         .controls()
         .into_iter()
         .map(|control| {
-            let kind = LOOKS
-                .iter()
-                .find(|(_, look)| *look == control.look)
-                .map_or("control", |(kind, _)| *kind);
+            let kind = word(&LOOKS, &control.look);
             let changes: String = control
                 .told(&now)
                 .iter()
@@ -751,6 +684,14 @@ pub(crate) mod test {
     use stepanova_core::wire::Response;
     use tempfile::TempDir;
     use tempfile::tempdir;
+
+    use crate::tools::test::tells;
+
+    #[test]
+    fn the_agent_is_told_every_control_there_is() {
+        assert!(tells("bubble", &LOOKS));
+        assert!(!tells("bubble", &[("lever", Look::Button)]));
+    }
 
     pub(crate) const DEVICE: DeviceID = DeviceID::new([4; 16]);
     const SESSION: DocID = DocID::new([6; 16]);
@@ -837,8 +778,8 @@ pub(crate) mod test {
         let parts = json!([
             { "text": "Set in $x$ **bold**." },
             { "button": "Large text, tagged", "set": [
-                { "setting": "answers", "to": "large" },
-                { "setting": "clock", "to": "24" },
+                { "setting": "text of answers", "to": "large" },
+                { "setting": "clock", "to": "24 h" },
                 { "docs": [rivers.to_string(), lakes.to_string()],
                   "tag": "rivers" },
                 { "doc": format!("stepanova:{lakes}"),
@@ -889,7 +830,7 @@ pub(crate) mod test {
     fn a_choice_has_the_way_it_is_now_among_its_options() {
         let (_dir, service, _) = served();
         let sized = |label: &str, to: &str| {
-            let set = json!({ "setting": "answers", "to": to });
+            let set = json!({ "setting": "text of answers", "to": to });
             json!({ "label": label, "set": [set] })
         };
         let choice = |options: &[Json]| {
@@ -1012,7 +953,7 @@ pub(crate) mod test {
         });
         let other = DeviceID::new([5; 16]);
         let clock = json!({
-            "parts": set(json!([{ "setting": "clock", "to": "12" }])),
+            "parts": set(json!([{ "setting": "clock", "to": "12 h" }])),
         });
         let told = service
             .composed(&clock, (other, SESSION), &Job::begun(None))
@@ -1152,7 +1093,7 @@ pub(crate) mod test {
     #[test]
     fn how_a_control_stands_is_told_as_things_change() {
         let (_dir, service, _) = served();
-        let set = json!([{ "setting": "clock", "to": "12" }]);
+        let set = json!([{ "setting": "clock", "to": "12 h" }]);
         let parts = json!([{ "button": "12 hours", "set": set }]);
         let applet = made(&service, parts).unwrap();
         let stood = |profile: Profile| {

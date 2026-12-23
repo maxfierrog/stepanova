@@ -192,14 +192,18 @@ pub(crate) fn thumbnail<I>(
         Home::Server => Some(Icon::Server),
         Home::Device => None,
     };
-    meta.locked
-        .then_some(Icon::Lock)
-        .into_iter()
-        .chain(away)
-        .zip(0..)
-        .for_each(|(icon, n)| {
-            widget::badge(scene, id, (x + 12 + 56 * n, y + 12), icon);
-        });
+    [
+        meta.news.then_some(Icon::Agent),
+        meta.locked.then_some(Icon::Lock),
+        away,
+    ]
+    .into_iter()
+    .flatten()
+    .zip(0..)
+    .for_each(|(icon, n)| {
+        let told = icon == Icon::Agent;
+        widget::badge(scene, id, (x + 12 + 56 * n, y + 12), (icon, told));
+    });
     if let Some(on) = card.chosen {
         let tick = Area::sized(x + THUMB.0 - 52, y + 12, 40, 40);
         widget::checkbox(scene, id, tick, on);

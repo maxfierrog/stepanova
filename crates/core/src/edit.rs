@@ -85,6 +85,13 @@ pub enum Refusal {
 
 /* IMPLEMENTATIONS */
 
+impl Edit {
+    /// Puts `tree` as kid number `at` of `parent`.
+    pub fn insert(parent: GlyphID, at: u32, tree: Tree) -> Self {
+        Edit::Insert { parent, tree, at }
+    }
+}
+
 impl Object for Edit {
     const KIND: Kind = Kind::Record;
     const SCHEMA: u8 = 1;
@@ -127,11 +134,7 @@ impl Decode for Edit {
 /// crafted record cannot nest batches deep enough to overflow the stack.
 fn edit(r: &mut Reader<'_>, nested: bool) -> Result<Edit> {
     let edit = match r.uint()? {
-        INSERT => Edit::Insert {
-            parent: r.get()?,
-            at: r.get()?,
-            tree: r.get()?,
-        },
+        INSERT => Edit::insert(r.get()?, r.get()?, r.get()?),
         REMOVE => Edit::Remove { id: r.get()? },
         SET => Edit::Set {
             id: r.get()?,

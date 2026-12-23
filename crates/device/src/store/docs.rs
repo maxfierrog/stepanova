@@ -48,7 +48,6 @@ use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
-use stepanova_core::hash::NewsID;
 use stepanova_core::meta::Change;
 use stepanova_core::meta::Meta;
 use stepanova_core::meta::Root;
@@ -58,7 +57,6 @@ use stepanova_core::objects::replace;
 use stepanova_core::portal::Buffer;
 use stepanova_core::profile::Profile;
 use stepanova_core::session;
-use stepanova_core::session::Asked;
 use stepanova_core::version;
 use stepanova_core::version::Bump;
 use stepanova_core::version::Head;
@@ -67,7 +65,6 @@ use stepanova_core::version::Refs;
 use stepanova_core::version::Semver;
 use thiserror::Error;
 
-use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fmt::Display;
@@ -96,23 +93,11 @@ use crate::os::log::say;
 use crate::os::map::map;
 use crate::os::random::fresh;
 use crate::ports::Report;
-use crate::store::asks::Questions;
-use crate::store::away::Distant;
-use crate::store::away::Wanted;
-use crate::store::backup::Acked;
 use crate::store::backup::Bond;
-use crate::store::backup::Kept;
-use crate::store::backup::Outbox;
-use crate::store::backup::Pulled;
 use crate::store::backup::Trail;
-use crate::store::backup::discard;
-use crate::store::elsewhere::Fate;
-use crate::store::entries::Draft;
-use crate::store::entries::Names;
 use crate::store::gc;
 use crate::store::gc::Known;
 use crate::store::history::PROFILE;
-use crate::store::history::Parcel;
 use crate::store::history::Past;
 use crate::store::journal::Journal;
 use crate::store::passcode::Passcode;
@@ -126,7 +111,7 @@ const PROMISE: &str = "promise";
 
 /// The revisions read as they are: every change since only added kinds and
 /// tags, so their bytes decode unchanged (a converter that does nothing).
-pub(crate) const READS: RangeInclusive<u32> = 1..=29;
+pub(crate) const READS: RangeInclusive<u32> = 1..=30;
 /// The file holding the passcode.
 const PASSCODE: &str = "passcode";
 const ANSWER: Duration = Duration::from_secs(30);
@@ -140,6 +125,11 @@ const SUSPECT: &str = "suspect";
 /// The files of a document's folder that hold its entry and where it stands.
 pub(super) const META: &str = "meta";
 pub(super) const REFS: &str = "refs";
+
+/* TYPE ALIASES */
+
+/// Something to do in the store's thread, handing back an error to be told.
+pub(crate) type Act = Box<dyn FnOnce(&mut Store) -> Result<()> + Send>;
 
 /* ENUMERATIONS */
 
@@ -165,42 +155,12 @@ pub(crate) enum Task {
         cover: Option<Vec<u8>>,
         doc: DocID,
     },
-    /// Stores the objects fetched for a document to come back, answering on
-    /// `reply` with whether it is still wanted.
-    Land {
-        reply: Reply<bool>,
-        objects: Vec<(Hash, Kept)>,
-        doc: DocID,
-    },
     /// Answers on `reply` with the preview kept of a document whose content
     /// is on the server alone.
     Cover { reply: Reply<Vec<u8>>, doc: DocID },
     /// Answers on the reply with the documents that may be unloaded, and
     /// the bytes each would free.
     Spare(Reply<Vec<(DocID, u64)>>),
-    /// Answers on the reply with the documents to come back.
-    Wanted(Reply<Vec<Wanted>>),
-    /// Answers on `reply` with those of `docs` whose content is on the server
-    /// alone.
-    Away {
-        reply: Reply<BTreeSet<DocID>>,
-        docs: BTreeSet<DocID>,
-    },
-    /// Answers on the reply with the documents on the tablet.
-    Docs(Reply<Vec<DocID>>),
-    /// Answers on the reply with the versions the tablet lacks that links
-    /// stamp, of documents it no longer has.
-    Strays(Reply<BTreeSet<Hash>>),
-    /// Stores the objects fetched for links, answering on `reply` once done.
-    Adopt {
-        reply: Reply<()>,
-        objects: Vec<(Hash, Kept)>,
-    },
-    /// Makes what room there is to make on the disk, answering once done.
-    Clear(Reply<()>),
-    /// Answers on the reply with what the server should hold of each of
-    /// them.
-    Distant(Reply<Vec<Distant>>),
     /// Writes a new document holding `tree`, handing out ids from `next`,
     /// and its catalog entry, answering on `reply` once it is written, or
     /// with nothing if it could not be.
@@ -256,26 +216,6 @@ pub(crate) enum Task {
     /// server takes the deletion too, the document is listed as deleting,
     /// so no pull brings it back.
     Delete { doc: DocID },
-    /// Lists a document as deleted on the server too, whose news then ended
-    /// with this item: it is deleting no longer.
-    Forget(DocID, NewsID),
-    /// Answers on the reply with the versions of a document its deletion
-    /// names, the last the server acknowledged first, or with nothing if it
-    /// is not deleting.
-    Deletion(Reply<Option<Vec<Hash>>>, DocID),
-    /// Has a document deleted here come back as the server holds it, which
-    /// has something of it that was not deleted, answering once it will.
-    Regret(Reply<()>, DocID),
-    /// Lets go of the content of a document unloaded: the server was seen to
-    /// hold all of it.
-    Part(DocID),
-    /// Has a document open at an older checkpoint: its latest does not
-    /// read, and the server does not have it either.
-    Lost(DocID),
-    /// Starts over with the server, answering once done: it is not the one
-    /// the device last synced with, or it was put back to an earlier state,
-    /// or the device lost its place. The news is read from the start.
-    Doubt(Reply<()>),
     /// Replaces the device's profile.
     Profile(Profile),
     /// Writes down that things are to be as these values say, whatever
@@ -287,19 +227,6 @@ pub(crate) enum Task {
     /// Answers on the reply with the versions of how the tablet was set that
     /// it holds, latest first.
     Past(Reply<Vec<Past>>),
-    /// Answers on the reply with what a push of those versions carries, or
-    /// nothing if the server has them all.
-    Parcel(Reply<Option<Parcel>>),
-    /// Records that the server, whose news then ended with an item, took
-    /// those versions up to this one.
-    Shifted(Hash, NewsID),
-    /// Has the versions the server has yet to take follow `latest`, one it
-    /// holds and they do not, stored as `objects`.
-    Rejoin {
-        objects: Vec<Vec<u8>>,
-        reply: Reply<()>,
-        latest: Hash,
-    },
     /// Keeps the passcode the tablet asks for, or that it asks for none.
     Passcode(Option<Passcode>),
     /// Backs up to the server the bond names from now on, sending the
@@ -307,13 +234,9 @@ pub(crate) enum Task {
     Pair(Bond),
     /// Forgets the token the server gave, so nothing is backed up.
     Unpair,
-    /// Pins the fingerprint of the certificate the server showed first.
-    Pin(Hash),
     /// Answers on the reply with how many documents have something the
     /// server has yet to take.
     Waiting(Reply<usize>),
-    /// Answers on the reply with those documents.
-    Owed(Reply<Vec<DocID>>),
     /// Answers on the reply with where backing up resumes: how far the
     /// server's news was followed, and the documents deleted that the server
     /// has yet to take as such.
@@ -323,100 +246,20 @@ pub(crate) enum Task {
     Media { reply: Reply<Mmap>, media: Hash },
     /// Makes everything durable, answering on the sender when done.
     Flush(Sender<()>),
-    /// Answers on the reply with the store's objects, for the sync thread
-    /// to stage the files it fetches in.
-    Objects(Reply<Objects>),
     /// A sync thread starts at this epoch: the tasks of those started
     /// before are dropped from now on.
     Epoch(u64),
-    /// A task of the sync thread started at an epoch, done only if none
-    /// has started since; else dropped, unanswered.
-    Sync(u64, Box<Task>),
-    /// Answers on `reply` with what a push of `doc` carries, or nothing if
-    /// it has nothing to push or cannot be read.
-    Outbox {
-        reply: Reply<Option<Outbox>>,
-        doc: DocID,
-    },
-    /// Records what the server took of a push of `doc`.
-    Pushed { acked: Acked, doc: DocID },
-    /// Answers on the reply with the next version of a document's entry the
-    /// server lacks, recorded as sent, or nothing if it has them all.
-    Draft(Reply<Option<Draft>>, DocID),
-    /// Answers on the reply with the versions of a document known by name,
-    /// or nothing if there is no such document.
-    Names(Reply<Option<Names>>, DocID),
-    /// Takes a document as deleted elsewhere, answering on the reply with
-    /// what becomes of it.
-    Cede(Reply<Fate>, DocID),
-    /// Counts nothing of `doc` as taken by the server any more, but for the
-    /// version of its entry both last had, if that is `still` one it has,
-    /// answering once done.
-    Unsync {
-        reply: Reply<()>,
-        still: bool,
-        doc: DocID,
-    },
-    /// Forgets the version of `doc` that `number` names, which nothing holds
-    /// any more, answering once done.
-    Unname {
-        reply: Reply<()>,
-        number: Semver,
-        doc: DocID,
-    },
-    /// Makes the latest checkpoint of `doc` follow `latest`, which the server
-    /// holds, answering once done.
-    Join {
-        reply: Reply<()>,
-        latest: Hash,
-        doc: DocID,
-    },
-    /// Records that the server, whose news then ended with an item, took the
-    /// version `to` of a document's entry, answering once done.
-    Entered {
-        reply: Reply<()>,
-        heard: NewsID,
-        doc: DocID,
-        to: Hash,
-    },
+    /// Does what the sync thread started at an epoch asks, only if none has
+    /// started since; else drops it, unanswered.
+    Sync(u64, Act),
     /// Keeps `buffer` as the selection buffer, and what it names through
     /// sweeps, in place of what was kept before.
     Buffer(Buffer),
     /// Answers on `reply` with what the store takes of its disk.
     Footprint(Reply<Footprint>),
-    /// Answers on `reply` with the questions listed.
-    Questions(Reply<Questions>),
-    /// Answers on `reply` with those of `named` the store lacks: a
-    /// checkpoint also if it lacks its tree, or a file that names.
-    Lacks {
-        reply: Reply<Vec<Hash>>,
-        named: Vec<Named>,
-    },
-    /// Takes what the server holds of `doc`, as `pulled`, answering on
-    /// `reply` once it has, with its entry if that changed.
-    Pull {
-        reply: Reply<Option<Meta>>,
-        pulled: Pulled,
-        doc: DocID,
-    },
-    /// Records the last item the server told of, answering once done, before
-    /// anything of its news is taken in.
-    Hear { reply: Reply<()>, last: NewsID },
-    /// Records that the server's news was taken in up to an item.
-    Read(NewsID),
-    /// Lists what a routine asked, which the server has the answer to.
-    Ran(Asked),
-    /// Drops a question's ticket from those to take back: the server took
-    /// it back, or had finished with it; or what a routine asked under it, as
-    /// its answer is in the session.
+    /// Drops what a routine asked under a ticket from the questions, as its
+    /// answer is in the session.
     Taken(Hash),
-    /// Stores `objects`, an answer's figures, held for the question under
-    /// `ticket` until it is answered or taken back.
-    Hold {
-        objects: Vec<Vec<u8>>,
-        reply: Reply<()>,
-        ticket: Hash,
-    },
     /// Ends the store after the batch it arrives in, even while others,
     /// such as the sync thread, still hold a line to it.
     Close,
@@ -872,41 +715,11 @@ impl Store {
                 let cover = cover.as_deref();
                 reply.send(self.roomy(|store| store.unload(doc, cover)))
             },
-            Task::Land {
-                reply,
-                objects,
-                doc,
-            } => {
-                let landed = self.land(doc, objects);
-                self.promised.clear();
-                reply.send(landed)
-            },
             Task::Want { doc, wanted } => {
                 self.roomy(|store| store.want(doc, wanted))
             },
             Task::Cover { reply, doc } => reply.send(self.cover(doc)),
             Task::Spare(reply) => reply.send(self.spare()),
-            Task::Wanted(reply) => reply.send(self.wanted()),
-            Task::Away { reply, docs } => reply.send(Ok(self.away(docs))),
-            Task::Docs(reply) => {
-                let docs = self.catalog().into_iter();
-                reply.send(Ok(docs.map(|(doc, _)| doc).collect()))
-            },
-            Task::Strays(reply) => reply.send(self.strays()),
-            Task::Adopt { reply, objects } => {
-                let adopted = self.adopt(objects);
-                self.promised.clear();
-                reply.send(adopted)
-            },
-            Task::Clear(reply) => {
-                self.clear();
-                reply.send(Ok(()))
-            },
-            Task::Distant(reply) => reply.send(Ok(self.distant())),
-            Task::Part(doc) => {
-                self.part(doc);
-                Ok(())
-            },
             Task::Version { reply, head } => {
                 let version = self.version(head);
                 reply.send(version.with_context(|| format!("version {head}")))
@@ -915,56 +728,10 @@ impl Store {
                 self.untidy = true;
                 self.discard(doc)
             },
-            Task::Taken(ticket) => self.taken(ticket),
-            Task::Ran(asked) => self.ran(asked),
             Task::Pair(bond) => self.roomy(|store| store.bind(&bond)),
             Task::Resume(reply) => reply.send(Ok(self.resume())),
             Task::Unpair => self.unpair(),
-            Task::Pin(key) => self.pin(key),
             Task::Waiting(reply) => reply.send(Ok(self.owed().len())),
-            Task::Owed(reply) => reply.send(Ok(self.owed())),
-            Task::Hold {
-                objects,
-                reply,
-                ticket,
-            } => reply.send(self.roomy(|store| store.hold(ticket, &objects))),
-            Task::Forget(doc, heard) => {
-                self.roomy(|store| store.forget(doc, heard))
-            },
-            Task::Deletion(reply, doc) => reply.send(self.deletion(doc)),
-            Task::Regret(reply, doc) => {
-                let regretted = self.roomy(|store| store.regret(doc));
-                reply.send(regretted)
-            },
-            Task::Draft(reply, doc) => {
-                let draft = self.roomy(|store| store.draft(doc));
-                reply.send(draft.with_context(|| format!("entry of {doc}")))
-            },
-            Task::Names(reply, doc) => reply.send(self.names(doc)),
-            Task::Cede(reply, doc) => reply.send(self.cede(doc)),
-            Task::Unsync { reply, still, doc } => {
-                reply.send(self.roomy(|store| store.unsynced(doc, still)))
-            },
-            Task::Unname { reply, number, doc } => {
-                reply.send(self.roomy(|store| store.unname(doc, number)))
-            },
-            Task::Join { reply, latest, doc } => {
-                reply.send(self.roomy(|store| store.join(doc, latest)))
-            },
-            Task::Entered {
-                reply,
-                heard,
-                doc,
-                to,
-            } => {
-                let taken = (to, heard);
-                reply.send(self.roomy(|store| store.entered(doc, taken)))
-            },
-            Task::Lost(doc) => {
-                self.worn.insert(doc, true);
-                Ok(())
-            },
-            Task::Doubt(reply) => reply.send(self.doubt()),
             Task::Entry { doc, changes } => {
                 self.roomy(|store| store.change(doc, &changes))
             },
@@ -991,11 +758,7 @@ impl Store {
                 minting,
                 doc,
             } => reply.send(self.mint(doc, minting)),
-            Task::Media { reply, media } => {
-                let file = self.objects.file(&media);
-                let read = file.and_then(|f| map(&f));
-                reply.send(read.with_context(|| format!("media {media}")))
-            },
+            Task::Media { reply, media } => reply.send(self.media(media)),
             Task::Profile(profile) => {
                 self.unsettled();
                 sealed(&profile)
@@ -1007,36 +770,12 @@ impl Store {
             },
             Task::Snapshot => self.snapshot(),
             Task::Past(reply) => reply.send(self.past()),
-            Task::Parcel(reply) => reply.send(self.parcel()),
-            Task::Shifted(head, heard) => {
-                self.roomy(|store| store.shifted(head, heard))
-            },
-            Task::Rejoin {
-                objects,
-                reply,
-                latest,
-            } => reply.send(self.rejoin(latest, &objects)),
             Task::Passcode(code) => {
                 let text = code.map(|code| code.text().into());
                 self.keep(PASSCODE, text)
             },
-            Task::Outbox { reply, doc } => reply.send(self.outbox(doc)),
-            Task::Pushed { acked, doc } => {
-                self.roomy(|store| store.pushed(doc, acked))
-            },
             Task::Footprint(reply) => reply.send(self.footprint()),
-            Task::Questions(reply) => reply.send(self.questions()),
             Task::Close => Ok(()),
-            Task::Lacks { reply, named } => reply.send(Ok(self.lacks(named))),
-            Task::Pull { reply, pulled, doc } => {
-                let taken = self.pull(doc, pulled);
-                self.promised.clear();
-                reply.send(taken)
-            },
-            Task::Hear { reply, last } => {
-                reply.send(self.roomy(|store| store.hear(last)))
-            },
-            Task::Read(last) => self.roomy(|store| store.read(last)),
             Task::Buffer(buffer) => {
                 self.held = named(&buffer);
                 sealed(&buffer)
@@ -1050,28 +789,14 @@ impl Store {
                 }
                 reply.send(put.map_err(Into::into))
             },
-            Task::Objects(reply) => {
-                self.promised.clear();
-                reply.send(Ok(self.objects.clone()))
-            },
             Task::Flush(done) => {
                 self.sync();
                 let _ = done.send(());
                 Ok(())
             },
-            Task::Sync(epoch, task) if epoch == self.epoch => {
-                self.task(*task);
-                Ok(())
-            },
-            Task::Sync(_, task) => {
-                match *task {
-                    Task::Pull { pulled, .. } => discard(pulled.objects),
-                    Task::Land { objects, .. }
-                    | Task::Adopt { objects, .. } => discard(objects),
-                    _ => {},
-                }
-                Ok(())
-            },
+            Task::Taken(ticket) => self.roomy(|store| store.taken(ticket)),
+            Task::Sync(epoch, act) if epoch == self.epoch => act(self),
+            Task::Sync(..) => Ok(()),
             Task::Epoch(epoch) => {
                 self.epoch = epoch;
                 Ok(())
@@ -1082,13 +807,50 @@ impl Store {
         }
     }
 
+    /// The documents on the tablet.
+    pub(crate) fn ids(&self) -> Vec<DocID> {
+        self.catalog()
+            .into_iter()
+            .map(|(doc, _)| doc)
+            .collect()
+    }
+
+    /// The file stored as `media`, such as a PDF, or what an object holds.
+    pub(crate) fn media(&self, media: Hash) -> Result<Mmap> {
+        let file = self.objects.file(&media);
+        file.and_then(|file| map(&file))
+            .with_context(|| format!("media {media}"))
+    }
+
+    /// The store's objects, for the sync thread to stage the files it
+    /// fetches in.
+    pub(crate) fn staging(&mut self) -> Objects {
+        self.promised.clear();
+        self.objects.clone()
+    }
+
+    /// Does `act`, which stores the last of what the sync thread fetched.
+    pub(crate) fn fetched<T>(&mut self, act: impl FnOnce(&mut Self) -> T) -> T {
+        let done = act(self);
+        self.promised.clear();
+        done
+    }
+
+    /// Has `doc` open at an older checkpoint: its latest does not read, and
+    /// the server does not have it either.
+    pub(crate) fn lose(&mut self, doc: DocID) -> Result<()> {
+        self.worn.insert(doc, true);
+        Ok(())
+    }
+
     /// Those of `named` the store lacks. Sweeps leave the others alone
     /// until the rest of what the sync thread fetches is stored, or it
     /// begins to fetch another document.
-    fn lacks(&mut self, named: Vec<Named>) -> Vec<Hash> {
+    pub(crate) fn lacks(&mut self, named: &[Named]) -> Vec<Hash> {
         let (here, lacks): (Vec<_>, Vec<_>) =
             named
-                .into_iter()
+                .iter()
+                .copied()
                 .partition(|named| {
                     self.known
                         .holds(&self.objects, *named)
@@ -1861,10 +1623,14 @@ pub(crate) mod test {
     use tempfile::TempDir;
     use tempfile::tempdir;
 
+    use std::cell::Cell;
+    use std::collections::BTreeSet;
     use std::thread::JoinHandle;
 
     use stepanova_core::glyph::Arrange;
     use stepanova_core::glyph::Pdf;
+    use stepanova_core::hash::NewsID;
+    use stepanova_core::session::Asked;
     use stepanova_core::wire::Address;
     use stepanova_core::wire::PROTOCOL;
 
@@ -1883,6 +1649,7 @@ pub(crate) mod test {
 
     use crate::canvas::session::test::stroke;
     use crate::store::asks::ASKING;
+    use crate::store::away::Distant;
     use crate::store::backup::Acked;
     use crate::store::backup::Kept;
     use crate::store::backup::Pulled;
@@ -1929,15 +1696,57 @@ pub(crate) mod test {
         ink.push(Point::new(x, 10), 100);
         ink.push(Point::new(x + 20, 30), 100);
         let body = Body::Stroke(ink.glyph().unwrap());
-        Edit::Insert {
-            tree: Tree::leaf(GlyphID(doc.next()), body),
-            at: doc.kids(GlyphID::ROOT).len() as u32,
-            parent: GlyphID::ROOT,
-        }
+        Edit::insert(
+            GlyphID::ROOT,
+            doc.kids(GlyphID::ROOT).len() as u32,
+            Tree::leaf(GlyphID(doc.next()), body),
+        )
     }
 
     fn meta() -> Meta {
         Meta::new("Note, 20 Dec 2026".into(), Stamp(1))
+    }
+
+    /// A fresh directory that a store runs in, which goes once the store has
+    /// ended: before that, what it writes last would bring the directory
+    /// back. The store ends once nothing can send it tasks.
+    pub(crate) struct Stocked {
+        keeper: Option<JoinHandle<()>>,
+        dir: TempDir,
+    }
+
+    impl Stocked {
+        /// One with a new store in it, and what sends that tasks.
+        pub(crate) fn new() -> (Self, Sender<Task>) {
+            let dir = tempdir().unwrap();
+            let store = Store::open(dir.path()).unwrap();
+            let (tasks, inbox) = channel();
+            let keeper = Some(thread::spawn(move || store.run(inbox)));
+            (Self { keeper, dir }, tasks)
+        }
+
+        pub(crate) fn path(&self) -> PathBuf {
+            self.dir.path().to_owned()
+        }
+
+        /// The store as it is on the disk, once all that sent it tasks is
+        /// gone.
+        pub(crate) fn kept(&mut self) -> Store {
+            self.end();
+            Store::open(self.dir.path()).unwrap()
+        }
+
+        fn end(&mut self) {
+            self.keeper
+                .take()
+                .map(JoinHandle::join);
+        }
+    }
+
+    impl Drop for Stocked {
+        fn drop(&mut self) {
+            self.end();
+        }
     }
 
     /// The root of the PDF in `bytes`.
@@ -2030,17 +1839,14 @@ pub(crate) mod test {
         let mut store = Store::open(dir.path()).unwrap();
         let mut live = Doc::new(Body::Session(Session { width: Sp(1 << 20) }));
         let open = Body::Turn(Box::new(Turn::open()));
-        let first = Edit::Insert {
-            tree: Tree::leaf(GlyphID(1), open),
-            parent: GlyphID::ROOT,
-            at: 0,
-        };
+        let first =
+            Edit::insert(GlyphID::ROOT, 0, Tree::leaf(GlyphID(1), open));
         live.apply(&first).unwrap();
-        let ink = Edit::Insert {
-            tree: Tree::leaf(GlyphID(2), Body::Stroke(stroke(100))),
-            parent: GlyphID(1),
-            at: 0,
-        };
+        let ink = Edit::insert(
+            GlyphID(1),
+            0,
+            Tree::leaf(GlyphID(2), Body::Stroke(stroke(100))),
+        );
         live.apply(&ink).unwrap();
         store.task(Task::Create {
             tree: live.tree(),
@@ -2097,7 +1903,7 @@ pub(crate) mod test {
                 .cancelling
         };
         assert_eq!(cancelling(&store), [one.ticket], "taken back");
-        store.task(Task::Taken(one.ticket));
+        store.taken(one.ticket).unwrap();
         assert!(cancelling(&store).is_empty());
         let edit = session::close(&live, params).unwrap();
         journal(&mut store, &mut live, edit);
@@ -2120,14 +1926,14 @@ pub(crate) mod test {
         let (news, later) = (runs(b"news"), runs(b"later"));
         [news, later, news]
             .into_iter()
-            .for_each(|asked| store.task(Task::Ran(asked)));
+            .for_each(|asked| store.ran(asked).unwrap());
         store.load(doc).unwrap();
         assert_eq!(
             store.asking().len(),
             3,
             "each once, loaded or not"
         );
-        store.task(Task::Taken(news.ticket));
+        store.taken(news.ticket).unwrap();
         assert_eq!(
             store.asking(),
             [two, later],
@@ -2137,7 +1943,7 @@ pub(crate) mod test {
             doc: DocID::new([8; 16]),
             ..news
         };
-        store.task(Task::Ran(elsewhere));
+        store.ran(elsewhere).unwrap();
         assert_eq!(store.asking().len(), 2, "of no session here");
         let filed = |store: &Store, home: Home| {
             let meta = store.entry(doc).unwrap();
@@ -2175,18 +1981,18 @@ pub(crate) mod test {
         let late = || {
             let (tasks, inbox) = channel::<Task>();
             thread::spawn(move || {
-                let Ok(Task::Questions(reply)) = inbox.recv() else {
+                let Ok(Task::Waiting(reply)) = inbox.recv() else {
                     return;
                 };
                 thread::sleep(Duration::from_millis(200));
-                let _ = reply.send(Ok(Questions::default()));
+                let _ = reply.send(Ok(0));
             });
             tasks
         };
         let patience = Some(Duration::from_millis(20));
-        let hurried = super::asked(&late(), Task::Questions, patience);
+        let hurried = super::asked(&late(), Task::Waiting, patience);
         assert_eq!(hurried.unwrap(), None, "the app gives up");
-        let waited = wait(&late(), Task::Questions);
+        let waited = wait(&late(), Task::Waiting);
         assert!(waited.unwrap().is_some(), "the sync thread waits");
     }
 
@@ -2602,7 +2408,7 @@ pub(crate) mod test {
         );
         let wanted = store.wanted().unwrap();
         assert_eq!(wanted[0].latest, Some(head));
-        assert!(store.land(doc, server).unwrap());
+        assert!(store.land(doc, &server).unwrap());
         assert_eq!(store.wanted().unwrap(), Vec::new());
         let loaded = store.load(doc).unwrap();
         assert_eq!(
@@ -2631,7 +2437,7 @@ pub(crate) mod test {
         assert!(store.load(doc).is_err());
         let wanted = store.wanted().unwrap();
         assert_eq!(wanted[0].latest, Some(base));
-        assert!(store.land(doc, server).unwrap());
+        assert!(store.land(doc, &server).unwrap());
         let loaded = store.load(doc).unwrap();
         assert_eq!(
             loaded.doc.tree(),
@@ -2655,7 +2461,7 @@ pub(crate) mod test {
         let base = store.refs(doc).unwrap().head;
         wear(&store, doc);
         assert!(store.load(doc).is_err());
-        store.task(Task::Lost(doc));
+        store.lose(doc).unwrap();
         assert_eq!(store.wanted().unwrap(), Vec::new());
         let loaded = store.load(doc).unwrap();
         assert_eq!(loaded.doc.tree(), older);
@@ -2746,14 +2552,14 @@ pub(crate) mod test {
             mask: Vec::new(),
             linked: true,
         };
-        let link = Edit::Insert {
-            tree: Tree {
+        let link = Edit::insert(
+            GlyphID::ROOT,
+            0,
+            Tree {
                 kids: vec![snap],
                 ..Tree::leaf(GlyphID(1), Body::Portal(Box::new(portal)))
             },
-            parent: GlyphID::ROOT,
-            at: 0,
-        };
+        );
         tasks
             .send(Task::Journal {
                 edit: link,
@@ -2782,7 +2588,9 @@ pub(crate) mod test {
                 .is_some(),
             "kept by the checkpoint"
         );
-        let answer = ask(&tasks, |reply| Task::Outbox { reply, doc: note });
+        let answer = ask(&tasks, |reply| {
+            Task::Sync(0, Box::new(move |s| reply.send(s.outbox(note))))
+        });
         let outbox = answer.unwrap().flatten().unwrap();
         assert!(
             outbox.hashes.contains(&head),
@@ -2865,7 +2673,7 @@ pub(crate) mod test {
     /// Unloads `doc`, the server seen to hold all of it.
     fn parted(store: &mut Store, doc: DocID) {
         store.unload(doc, None).unwrap();
-        store.part(doc);
+        store.part(doc).unwrap();
     }
 
     /// The entry of `doc`, as the library lists it.
@@ -2901,7 +2709,7 @@ pub(crate) mod test {
         store
             .unload(doc, Some(b"a preview"))
             .unwrap();
-        store.part(doc);
+        store.part(doc).unwrap();
         store.tidy();
         assert_eq!(store.objects.list().unwrap(), Vec::new());
         drop(store);
@@ -2919,7 +2727,7 @@ pub(crate) mod test {
         let wanted = store.wanted().unwrap();
         let head = store.refs(doc).unwrap().head;
         assert_eq!(wanted[0].latest, Some(head));
-        assert!(store.land(doc, server).unwrap());
+        assert!(store.land(doc, &server).unwrap());
         assert_eq!(listed(&store, doc).home, Home::Device);
         assert_eq!(store.load(doc).unwrap().doc.tree(), content);
         store.tidy();
@@ -2953,7 +2761,7 @@ pub(crate) mod test {
             head: Some(store.refs(doc).unwrap().head),
             ..Pulled::default()
         };
-        store.pull(doc, echo).unwrap();
+        store.pull(doc, &echo).unwrap();
         store.want(doc, true).unwrap();
         assert!(matches!(
             heard.try_recv(),
@@ -2985,7 +2793,7 @@ pub(crate) mod test {
         store.tidy();
         store.want(doc, true).unwrap();
         store.want(doc, false).unwrap();
-        assert!(!store.land(doc, server).unwrap());
+        assert!(!store.land(doc, &server).unwrap());
         assert_eq!(store.objects.list().unwrap(), Vec::new());
         assert_eq!(listed(&store, doc).home, Home::Server);
     }
@@ -3064,7 +2872,7 @@ pub(crate) mod test {
             ..Pulled::default()
         };
         let taken = store
-            .pull(doc, pulled)
+            .pull(doc, &pulled)
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -3118,14 +2926,14 @@ pub(crate) mod test {
         let head = store.refs(book).unwrap().head;
         let body = taken((book, head), true);
         let mut live = Doc::new(Body::Canvas);
-        let edit = Edit::Insert {
-            tree: Tree {
+        let edit = Edit::insert(
+            GlyphID::ROOT,
+            0,
+            Tree {
                 kids: vec![Tree::leaf(GlyphID(2), Body::Snap)],
                 ..Tree::leaf(GlyphID(1), body)
             },
-            parent: GlyphID::ROOT,
-            at: 0,
-        };
+        );
         live.apply(&edit).unwrap();
         store.task(checkpoint(note, &live, 1));
         let links = Link::all(&live);
@@ -3179,7 +2987,7 @@ pub(crate) mod test {
             "a note that does not read hides no other's links"
         );
         store.delete(broken).unwrap();
-        assert!(store.land(book, server).unwrap());
+        assert!(store.land(book, &server).unwrap());
         store.tidy();
         assert!(store.objects.has(&Hash::of(file)));
     }
@@ -3197,14 +3005,14 @@ pub(crate) mod test {
             kids: vec![Tree::leaf(GlyphID(3), Body::Raster(raster))],
             ..Tree::leaf(GlyphID(2), Body::Snap)
         };
-        Edit::Insert {
-            tree: Tree {
+        Edit::insert(
+            GlyphID::ROOT,
+            0,
+            Tree {
                 kids: vec![shown],
                 ..Tree::leaf(GlyphID(1), copy)
             },
-            parent: GlyphID::ROOT,
-            at: 0,
-        }
+        )
     }
 
     /// Has `store` sweep, with an empty buffer, as after a deletion.
@@ -3304,19 +3112,36 @@ pub(crate) mod test {
             .objects
             .put(b"a picture")
             .unwrap();
-        let (reply, answer) = asked();
-        let named = vec![Named::File(png)];
-        store.task(Task::Lacks { reply, named });
-        assert_eq!(answer.recv().unwrap(), Some(Vec::new()));
+        assert_eq!(store.lacks(&[Named::File(png)]), Vec::new());
         swept(&mut store);
         assert!(
             store.objects.has(&png),
             "what names it is on its way"
         );
-        let (reply, _answer) = asked();
-        store.task(Task::Objects(reply));
+        store.staging();
         swept(&mut store);
         assert!(!store.objects.has(&png), "nothing came");
+    }
+
+    #[test]
+    fn room_made_for_a_fetch_leaves_what_came_of_it_already() {
+        let (_dir, mut store, _) = noted();
+        let bytes = b"a book".to_vec();
+        let book = Hash::of(&bytes);
+        let full = Cell::new(true);
+        let come = [(book, Kept::Held(bytes))];
+        store.adopt(&come).unwrap();
+        let next = store.roomy(|store| match full.replace(false) {
+            true => Err(io::Error::from(ErrorKind::StorageFull).into()),
+            false => Ok(store
+                .objects
+                .put(b"its checkpoint")?),
+        });
+        assert!(next.is_ok(), "in the room made");
+        assert!(
+            store.objects.has(&book),
+            "swept with what was loose"
+        );
     }
 
     #[test]
@@ -3469,15 +3294,15 @@ pub(crate) mod test {
             .objects
             .stage(hash, &mut &bytes[..])
             .unwrap();
-        let (reply, _answer) = asked();
+        let path = staged.path().to_owned();
         let pulled = Pulled {
-            objects: vec![(hash, Kept::Staged(staged.clone()))],
+            objects: vec![(hash, Kept::Staged(staged))],
             ..Pulled::default()
         };
         let doc = fresh();
-        let pull = Task::Pull { reply, pulled, doc };
+        let pull = move |store: &mut Store| store.pull(doc, &pulled).map(drop);
         store.task(Task::Sync(0, Box::new(pull)));
-        assert!(!staged.exists(), "dropped with the pull");
+        assert!(!path.exists(), "dropped with the pull");
         assert!(!store.objects.has(&hash), "and not adopted");
     }
 
@@ -3493,16 +3318,15 @@ pub(crate) mod test {
             .objects
             .stage(hash, &mut &bytes[..])
             .unwrap();
+        let path = staged.path().to_owned();
         let pulled = Pulled {
-            objects: vec![(hash, Kept::Staged(staged.clone()))],
+            objects: vec![(hash, Kept::Staged(staged))],
             ..Pulled::default()
         };
-        assert_eq!(
-            store.pull(doc, pulled).unwrap(),
-            None,
-            "not taken"
-        );
-        assert!(!staged.exists(), "nor left staged");
+        let taken = store.pull(doc, &pulled).unwrap();
+        assert_eq!(taken, None, "not taken");
+        drop(pulled);
+        assert!(!path.exists(), "nor left staged");
         assert!(!store.objects.has(&hash));
     }
 
@@ -3661,7 +3485,7 @@ pub(crate) mod test {
         tasks
             .send(checkpoint(doc, &live, 1))
             .unwrap();
-        ask(&tasks, Task::Owed).unwrap();
+        ask(&tasks, Task::Waiting).unwrap();
         jam(&dir, false);
         drop(tasks);
         keeper.join().unwrap();

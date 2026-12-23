@@ -11,6 +11,7 @@ use anyhow::Result;
 use anyhow::bail;
 use icu_normalizer::DecomposingNormalizerBorrowed;
 use serde_json::Value;
+use stepanova_core::entry::Fact;
 use stepanova_core::meta::Card;
 use stepanova_core::meta::Work;
 
@@ -29,77 +30,76 @@ const NAMED: usize = 3;
 /// The accents that letters are written with.
 const ACCENTS: RangeInclusive<char> = '\u{300}'..='\u{36f}';
 
+/// What may be said of a document in a few words, by what the agent calls
+/// each.
+const SAYS: [(&str, Said); 8] = [
+    ("publisher", Fact::Publisher),
+    ("language", Fact::Language),
+    ("edition", Fact::Edition),
+    ("source", Fact::Source),
+    ("title", Fact::Title),
+    ("about", Fact::About),
+    ("date", Fact::Date),
+    ("id", Fact::Id),
+];
+
+/* TYPE ALIASES */
+
+/// Makes what is said of a document of a few words.
+type Said = fn(String) -> Fact;
+
 /* IMPLEMENTATIONS */
 
-/// `known`, with each part that `args` give in place of its own.
-pub(crate) fn filled(args: &Value, known: Work) -> Work {
-    let text = |name: &str, most: usize, known: String| {
-        said(args, name).map_or(known, |text| clipped(text, most))
+/// What `args` say of a document, each in a fact.
+pub(crate) fn facts(args: &Value) -> Vec<Fact> {
+    let flag = |name: &str| {
+        args.get(name)
+            .and_then(Value::as_bool)
     };
-    let list = |name: &str, known: Vec<String>| {
-        let given = each(&args[name]);
-        if given.is_empty() { known } else { given }
-    };
-    Work {
-        publisher: text("publisher", SHORT, known.publisher),
-        language: text("language", SHORT, known.language),
-        edition: text("edition", SHORT, known.edition),
-        source: text("source", SHORT, known.source),
-        about: text("about", LONG, known.about),
-        date: text("date", SHORT, known.date),
-        authors: list("authors", known.authors),
-        id: text("id", SHORT, known.id),
-        tags: list("tags", known.tags),
-    }
+    let texts = SAYS
+        .iter()
+        .filter_map(|(name, fact)| {
+            let text = args.get(name)?.as_str()?.trim();
+            let most = if *name == "about" { LONG } else { SHORT };
+            Some(fact(clipped(text, most)))
+        });
+    let tags = each(&args["tags"]);
+    let tag = said(args, "tag").map(|tag| {
+        let has = flag("to").unwrap_or(true);
+        Fact::Tag(clipped(tag, SHORT), has)
+    });
+    texts
+        .chain(
+            args.get("authors")
+                .map(|given| Fact::Authors(each(given))),
+        )
+        .chain(
+            tags.into_iter()
+                .map(|tag| Fact::Tag(tag, true)),
+        )
+        .chain(tag)
+        .chain(flag("hidden").map(Fact::Hidden))
+        .chain(flag("locked").map(Fact::Locked))
+        .collect()
 }
 
-/// `known`, with each part that `args` give and it lacks, and the subjects
-/// they give besides its own. Fails if they give something else than it says:
-/// that is the user's to choose.
-pub(crate) fn added(args: &Value, known: Work) -> Result<Work> {
-    let has = |tag: &String| known.tagged(tag).is_some();
-    let given = filled(args, Work::default());
-    let more: Vec<String> = given
-        .tags
+/// `card`, with what `args` say that it does not. Fails if they say
+/// something else than it does: that is the user's to choose.
+pub(crate) fn added(args: &Value, card: &Card) -> Result<Card> {
+    let given = facts(args);
+    let given = given
         .iter()
-        .filter(|tag| !has(tag))
-        .cloned()
+        .filter(|fact| !fact.blank());
+    let (new, known): (Vec<&Fact>, Vec<&Fact>) =
+        given.partition(|fact| card.fact(fact).blank());
+    let other: Vec<String> = known
+        .into_iter()
+        .filter(|fact| !card.fact(fact).same(fact))
+        .map(|fact| match fact {
+            Fact::Id(_) => "id".into(),
+            fact => fact.name().to_lowercase(),
+        })
         .collect();
-    let work = filled(args, known.clone());
-    let other: Vec<&str> = [
-        (
-            "authors",
-            known.authors.join(", "),
-            work.authors.join(", "),
-        ),
-        (
-            "publisher",
-            known.publisher.clone(),
-            work.publisher.clone(),
-        ),
-        (
-            "language",
-            known.language.clone(),
-            work.language.clone(),
-        ),
-        (
-            "edition",
-            known.edition.clone(),
-            work.edition.clone(),
-        ),
-        (
-            "source",
-            known.source.clone(),
-            work.source.clone(),
-        ),
-        ("about", known.about.clone(), work.about.clone()),
-        ("date", known.date.clone(), work.date.clone()),
-        ("id", known.id.clone(), work.id.clone()),
-    ]
-    .into_iter()
-    .filter(|(_, is, to)| !is.is_empty() && is != to)
-    .map(|(name, ..)| name)
-    .collect();
     if !other.is_empty() {
         bail!(
             "The library says something else of its {} already. Leave that \
@@ -108,10 +108,10 @@ pub(crate) fn added(args: &Value, known: Work) -> Result<Work> {
             other.join(", ")
         );
     }
-    Ok(Work {
-        tags: [known.tags, more].concat(),
-        ..work
-    })
+    let mut card = card.clone();
+    new.into_iter()
+        .for_each(|fact| card.put(fact.clone()));
+    Ok(card)
 }
 
 /// What is not known of `work` that most have, if anything is not.
@@ -203,6 +203,21 @@ mod test {
     use serde_json::json;
     use stepanova_core::meta::Meta;
     use stepanova_core::version::Stamp;
+
+    use crate::tools::test::tells;
+
+    /// `work`, once it says what `args` do.
+    fn filled(args: &Value, work: Work) -> Work {
+        let card = Meta::new(String::new(), Stamp(1)).card();
+        added(args, &Card { work, ..card })
+            .unwrap()
+            .work
+    }
+
+    #[test]
+    fn the_agent_is_told_all_it_may_say_of_a_document() {
+        assert!(tells("bubble", &SAYS));
+    }
 
     #[test]
     fn what_is_given_takes_the_place_of_what_was_known_and_no_more() {

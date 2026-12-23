@@ -118,11 +118,11 @@ impl Service {
 /// A note with `backdrop` on its paper and nothing else.
 fn note(backdrop: Backdrop) -> Doc {
     let mut doc = Doc::new(Body::Canvas);
-    let edit = Edit::Insert {
-        tree: Tree::leaf(GlyphID(doc.next()), Body::Backdrop(backdrop)),
-        parent: GlyphID::ROOT,
-        at: 0,
-    };
+    let edit = Edit::insert(
+        GlyphID::ROOT,
+        0,
+        Tree::leaf(GlyphID(doc.next()), Body::Backdrop(backdrop)),
+    );
     let done = doc.apply(&edit);
     debug_assert!(done.is_ok(), "a note takes it");
     doc

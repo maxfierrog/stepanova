@@ -1541,11 +1541,11 @@ pub(crate) mod test {
     /// the turn then moved through `stages`.
     fn staged(stages: Vec<Stage>) -> Doc {
         let mut doc = blank();
-        doc.apply(&Edit::Insert {
-            tree: Tree::leaf(GlyphID(2), Body::Stroke(stroke(490))),
-            parent: GlyphID(1),
-            at: 0,
-        })
+        doc.apply(&Edit::insert(
+            GlyphID(1),
+            0,
+            Tree::leaf(GlyphID(2), Body::Stroke(stroke(490))),
+        ))
         .unwrap();
         stages
             .into_iter()
@@ -1627,11 +1627,11 @@ pub(crate) mod test {
             .find(|turn| matches!(doc.turn(**turn), Some(Turn::Reply { .. })))
             .unwrap();
         let id = GlyphID(doc.next());
-        doc.apply(&Edit::Insert {
-            tree: Tree::leaf(id, Body::Applet(Box::new(applet))),
-            at: doc.kids(reply).len() as u32,
-            parent: reply,
-        })
+        doc.apply(&Edit::insert(
+            reply,
+            doc.kids(reply).len() as u32,
+            Tree::leaf(id, Body::Applet(Box::new(applet))),
+        ))
         .unwrap();
         (doc, id)
     }
@@ -1730,12 +1730,8 @@ pub(crate) mod test {
     fn a_turn_grows_a_screen_at_a_time_as_writing_nears_its_foot() {
         let mut doc = blank();
         let low = Tree::leaf(GlyphID(2), Body::Stroke(stroke(1400)));
-        doc.apply(&Edit::Insert {
-            parent: GlyphID(1),
-            tree: low,
-            at: 0,
-        })
-        .unwrap();
+        doc.apply(&Edit::insert(GlyphID(1), 0, low))
+            .unwrap();
         let turns = drawn(&doc);
         assert_eq!(shown(&turns), [(0, scaled(OPEN + ROOM), true)]);
     }
@@ -2163,12 +2159,8 @@ pub(crate) mod test {
         let at = doc.kids(id).len() as u32;
         let glyph = GlyphID(doc.next());
         let tree = Tree::leaf(glyph, Body::Highlight(mark.clone()));
-        doc.apply(&Edit::Insert {
-            parent: id,
-            tree,
-            at,
-        })
-        .expect("a reply takes it");
+        doc.apply(&Edit::insert(id, at, tree))
+            .expect("a reply takes it");
         let marked = drawn(&doc);
         let bands = marked.bands(&marked.bubbles[1]);
         let [(banded, band)] = &bands[..] else {

@@ -5173,7 +5173,17 @@ mod test {
         let page = |app: &App| app.desk.last().page.unwrap();
         let report = ran(&app, doc, b"sunday");
         assert!(awaits(&app, &dir).contains(&doc.to_string()));
-        act(&mut app, report);
+        let Report::Answered(asked, state) = report else {
+            panic!("an answer");
+        };
+        let (area, _) = app
+            .answered(&asked, state)
+            .unwrap();
+        let (_, top, _, foot) = area.bounds().unwrap();
+        assert!(
+            top < foot && foot >= app.size.1,
+            "all below: {area:?}"
+        );
         assert_eq!(page(&app), 1, "the answer being read");
         assert_eq!(awaits(&app, &dir), "", "it is in the session");
         tap(&mut app, panels::Id::Paging(Paging::Last));
@@ -5217,6 +5227,21 @@ mod test {
             "told twice, it is there once"
         );
         assert_eq!(awaits(&app, &dir), "");
+        tap(&mut app, panels::Id::Paging(Paging::Previous));
+        assert_eq!(page(&app), 4, "at the answer, the ink in sight");
+        let before = app.desk.foot().unwrap();
+        assert!((0..app.size.1).contains(&before.y), "{before:?}");
+        let report = ran(&app, doc, b"wednesday");
+        app.rests = Instant::now();
+        act(&mut app, report);
+        app.rests = Instant::now();
+        app.due();
+        assert_eq!(turns(&app).len(), 7);
+        assert_eq!(
+            app.desk.foot(),
+            Some(before),
+            "nor does it from under an answer"
+        );
     }
 
     #[test]

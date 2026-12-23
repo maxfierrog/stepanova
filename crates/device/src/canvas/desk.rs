@@ -1192,6 +1192,18 @@ impl Desk {
         self.sheet.last()
     }
 
+    /// Where on the screen the session's last turn starts.
+    #[cfg(test)]
+    pub(crate) fn foot(&self) -> Option<Point> {
+        let turns = self
+            .sheet
+            .note
+            .doc()
+            .kids(GlyphID::ROOT);
+        let corner = self.sheet.corner(*turns.last()?)?;
+        Some(self.seen().px(corner))
+    }
+
     /// As [`Sheet::answered`], going to the answer, on the `size` screen,
     /// from wherever the person is; or hearing why the question failed, if
     /// it did, and showing that, unless they have gone half a screen from
@@ -1211,7 +1223,8 @@ impl Desk {
             JobState::Done(answer) => Some(answer.context),
             _ => None,
         };
-        let (params, last) = (self.params(), self.sheet.last());
+        let params = self.params();
+        let was = (self.sheet.last(), self.sheet.writing(size));
         let damage = self
             .sheet
             .answered(asked, state, ports);
@@ -1219,13 +1232,12 @@ impl Desk {
         let doc = self.sheet.note.doc();
         let told = why.and_then(|why| Told::failed(why, doc, asked.turn));
         self.hear((asked.doc, asked.turn), told);
-        let damage = damage?;
+        let damage = self.arranged(damage?);
         if !failed {
-            self.arrange();
             let there = context.and_then(|context| match asked.routine() {
                 true => self
                     .sheet
-                    .receive(&context, last, size),
+                    .receive(&context, was, size),
                 false => self.sheet.greet(asked.turn, size),
             });
             return there.or(Some(damage));
@@ -1239,14 +1251,23 @@ impl Desk {
     /// [`Sheet::attend`] does. Returns the area to repaint for it all.
     fn attend(
         &mut self,
-        (area, class): (Area, Class),
+        damage: (Area, Class),
         within: ((i32, i32), i32),
     ) -> (Area, Class) {
-        let grown = self.arrange();
-        let area = grown.map_or(area, |(grown, _)| area.join(grown));
+        let damage = self.arranged(damage);
         self.sheet
             .attend(within)
-            .unwrap_or((area, class))
+            .unwrap_or(damage)
+    }
+
+    /// Arranges the session, `damage` done to it. Returns the area to repaint
+    /// for both.
+    fn arranged(&mut self, (area, class): (Area, Class)) -> (Area, Class) {
+        let grown = self.arrange();
+        (
+            grown.map_or(area, |(grown, _)| area.join(grown)),
+            class,
+        )
     }
 
     /// As [`Sheet::prepare`].

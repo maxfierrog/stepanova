@@ -579,31 +579,43 @@ impl Sheet {
         Some(self.go(view, size))
     }
 
-    /// Goes to the answer that a routine asked for in `context`, now that it
-    /// is here, as [`Sheet::greet`] does: from the question below it, at
-    /// which the view was `last`, unless there is something in that. Then it,
-    /// or an earlier turn, stays where it is on the `size` screen. Returns
-    /// the area to repaint, if the view moved.
+    /// The screen on view, relative to the question being written, if there
+    /// is ink in it and a `size` screen shows some of it.
+    pub(super) fn writing(&self, size: (i32, i32)) -> Option<Last> {
+        let doc = self.note.doc();
+        let open = *doc.kids(GlyphID::ROOT).last()?;
+        let corner = self.corner(open)?;
+        let view = self.note.view();
+        let there = !doc.kids(open).is_empty() && view.px(corner).y < size.1;
+        there.then(|| view.last(None, corner))
+    }
+
+    /// Makes room for the answer that a routine asked for in `context`, now
+    /// that it is here, above the question to write. One who was `writing`
+    /// that, as [`Sheet::writing`] had it, keeps it where it was on the `size`
+    /// screen; one at it, still blank, the view `last`, goes to the answer, as
+    /// [`Sheet::greet`] has it; any other stays. Returns the area to repaint,
+    /// if the view moved.
     pub(super) fn receive(
         &mut self,
         context: &Hash,
-        last: Last,
+        (last, writing): (Last, Option<Last>),
         size: (i32, i32),
     ) -> Option<(Area, Class)> {
+        if self.viewing.past().is_some() {
+            return None;
+        }
         let doc = self.note.doc();
         let n = delivered(doc, context)?;
         let below = *doc
             .kids(GlyphID::ROOT)
             .get(n + 1)?;
-        let blank = doc.kids(below).is_empty();
-        if self.viewing.past().is_some() || last.page != Some(n as u32) {
-            return None;
-        }
-        let view = match blank {
-            true => self
+        let view = match writing {
+            Some(writing) => Viewport::from(writing, self.corner(below)?),
+            None if last.page == Some(n as u32) => self
                 .paper
                 .reach(&self.note.view(), n)?,
-            false => self.paper.kept(last, n + 1)?,
+            None => return None,
         };
         Some(self.go(view, size))
     }

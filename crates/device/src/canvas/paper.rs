@@ -336,13 +336,6 @@ impl Paper {
             .map_or(last, |reading| reading.placed(last, view))
     }
 
-    /// The view that shows page or turn `n`, from 0, where `last` had the one
-    /// it is kept relative to, unless it is a note.
-    pub(crate) fn kept(&self, last: Last, n: usize) -> Option<Viewport> {
-        let (_, layout) = self.focus()?;
-        Some(Viewport::from(last, layout.corner(n)))
-    }
-
     /// Where it opens on a `width` pixel screen: at `last`, a screen left
     /// before, if given; otherwise at the top, a book's first page or a
     /// session's first turn as wide as the screen, as a note is.

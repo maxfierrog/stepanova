@@ -198,11 +198,11 @@ struct Said {
 impl Limits {
     /// What a question may take unless the server is told otherwise.
     pub const USUAL: Limits = Limits {
-        time: Duration::from_secs(600),
-        micros: 1_000_000,
+        time: Duration::from_secs(1_800),
+        micros: 5_000_000,
         disk: 4 << 30,
         family: 256,
-        turns: 40,
+        turns: 200,
     };
 }
 

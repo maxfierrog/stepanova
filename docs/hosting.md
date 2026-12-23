@@ -147,8 +147,8 @@ server itself only holds it to ten documents a question. What the sandbox
 does not stop is a tricked model putting words it has read into a web search
 or a page's address.
 
-Each question is held to `--question-dollars` (1), `--question-minutes`
-(10) and `--question-turns` (40 requests to the model): near them, it is
+Each question is held to `--question-dollars` (5), `--question-minutes`
+(30) and `--question-turns` (200 requests to the model): near them, it is
 told to answer with what it has. One whose code takes more than 6 GB of
 memory, 4 GB of disk or 256 processes is ended. `--daily-tokens` holds for
 the day. Every request reads the question so far again, which counts in

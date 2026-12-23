@@ -17,6 +17,7 @@ use std::env;
 use std::fs;
 use std::fs::DirBuilder;
 use std::fs::OpenOptions;
+use std::fs::Permissions;
 use std::io;
 use std::io::BufRead;
 use std::io::BufReader;
@@ -27,6 +28,7 @@ use std::iter;
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::path::PathBuf;
@@ -229,10 +231,10 @@ impl Harness {
             reach,
         };
         let folder = dir.canonicalize()?.join(FOLDER);
-        cleared(&folder)?;
+        cleared(&folder);
         let trial = folder.join("trial");
         let version = harness.tried(&trial)?;
-        fs::remove_dir_all(&trial)?;
+        removed(&trial)?;
         Ok(Harness { version, ..harness })
     }
 
@@ -495,7 +497,7 @@ impl Desk {
     /// The folders for the question `ask` puts, in the library's folder
     /// `dir`. What the session kept there is gone if it is more than
     /// `most` bytes, so that one question that wrote too much does not stop
-    /// those after it.
+    /// those after it, unless another is being answered there.
     fn set(dir: &Path, ask: &Asked, most: u64) -> Result<Desk> {
         let session = dir
             .join(FOLDER)
@@ -503,10 +505,10 @@ impl Desk {
         let work = session.join("work");
         let run = session.join(format!("{RUN}{}", ask.ticket));
         if run.exists() {
-            fs::remove_dir_all(&run)?;
+            removed(&run)?;
         }
-        if size(&work) > most {
-            fs::remove_dir_all(&work)?;
+        if size(&work) > most && runs(&session).is_empty() {
+            removed(&work)?;
         }
         Self::made(work, run)
     }
@@ -551,7 +553,9 @@ impl Desk {
 
 impl Drop for Desk {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.run);
+        if let Err(e) = removed(&self.run) {
+            eprintln!("stepanova-server: {}: {e}", self.run.display());
+        }
     }
 }
 
@@ -837,7 +841,7 @@ pub(crate) fn forget(dir: &Path, doc: DocID) -> io::Result<()> {
     let folder = dir
         .join(FOLDER)
         .join(doc.to_string());
-    match fs::remove_dir_all(folder) {
+    match removed(&folder) {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
         done => done,
     }
@@ -860,31 +864,70 @@ fn size(folder: &Path) -> u64 {
 
 /// Ends what a server that kept this library before left running in
 /// `folder`, the sessions' folders, as one that crashed does, and removes
-/// the folders its jobs had for themselves.
-fn cleared(folder: &Path) -> Result<()> {
+/// the folders its jobs had for themselves: one that cannot be is logged.
+fn cleared(folder: &Path) {
     let mut left = Family::none();
     left.gather(folder);
     left.tell(Signal::KILL);
-    let inside = |dir: &Path| {
-        fs::read_dir(dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|entry| entry.path())
-            .collect::<Vec<PathBuf>>()
-    };
     inside(folder)
         .iter()
-        .flat_map(|session| inside(session))
-        .filter(|path| {
-            path.file_name()
-                .is_some_and(|name| {
-                    name.to_string_lossy()
-                        .starts_with(RUN)
-                })
-        })
-        .try_for_each(fs::remove_dir_all)
-        .context("What an earlier server left cannot be removed")
+        .flat_map(|session| runs(session))
+        .for_each(|run| {
+            if let Err(e) = removed(&run) {
+                eprintln!("stepanova-server: {}: {e}", run.display());
+            }
+        });
+}
+
+/// The folders in the folder `session` that its jobs have for themselves.
+fn runs(session: &Path) -> Vec<PathBuf> {
+    let own = |path: &PathBuf| {
+        path.file_name()
+            .is_some_and(|name| {
+                name.to_string_lossy()
+                    .starts_with(RUN)
+            })
+    };
+    inside(session)
+        .into_iter()
+        .filter(own)
+        .collect()
+}
+
+/// What `dir` holds.
+fn inside(dir: &Path) -> Vec<PathBuf> {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .collect()
+}
+
+/// Removes `dir` and all it holds, folders that code of the agent left so
+/// that nothing in them may be removed included.
+fn removed(dir: &Path) -> io::Result<()> {
+    fs::remove_dir_all(dir).or_else(|e| {
+        if e.kind() != ErrorKind::PermissionDenied {
+            return Err(e);
+        }
+        opened(dir);
+        fs::remove_dir_all(dir)
+    })
+}
+
+/// Lets the owner of folder `dir` change what it holds, and what each folder
+/// in it does, as far as may be; links are not followed.
+fn opened(dir: &Path) {
+    let folder = dir
+        .symlink_metadata()
+        .is_ok_and(|found| found.is_dir());
+    if folder {
+        let _ = fs::set_permissions(dir, Permissions::from_mode(0o700));
+        inside(dir)
+            .iter()
+            .for_each(|path| opened(path));
+    }
 }
 
 /// Where Claude Code is installed, past any links to it: on the path, or in
@@ -912,6 +955,7 @@ pub(crate) mod test {
     use std::net::TcpListener;
     use std::process::id;
 
+    use stepanova_core::glyph::GlyphID;
     use stepanova_core::hash::Hash;
     use stepanova_core::meta::Work;
     use stepanova_core::profile::Profile;
@@ -1623,6 +1667,25 @@ pub(crate) mod test {
     }
 
     #[test]
+    fn a_folder_too_large_is_emptied_but_not_under_another_answer() {
+        let dir = tempdir().unwrap();
+        let ask = |ticket: &[u8]| Asked {
+            version: Hash::of(b"version"),
+            doc: DocID::new([1; 16]),
+            ticket: Hash::of(ticket),
+            turn: GlyphID(1),
+        };
+        let first = Desk::set(dir.path(), &ask(b"first"), 0).unwrap();
+        let file = first.work.join("file");
+        fs::write(&file, [1; 5_000]).unwrap();
+        let second = Desk::set(dir.path(), &ask(b"second"), 0).unwrap();
+        assert!(file.exists(), "the first uses it");
+        drop((first, second));
+        let third = Desk::set(dir.path(), &ask(b"third"), 0).unwrap();
+        assert!(!file.exists() && third.work.exists());
+    }
+
+    #[test]
     fn what_a_server_that_crashed_left_is_cleared() {
         if cfg!(not(target_os = "macos")) {
             return;
@@ -1651,7 +1714,12 @@ pub(crate) mod test {
             left.count()
         };
         assert_eq!(running(), 2, "one, and what it started");
-        cleared(&folder).unwrap();
+        let kept = desk.run.join("kept");
+        fs::create_dir(&kept).unwrap();
+        fs::write(kept.join("file"), "words").unwrap();
+        let shut = Permissions::from_mode(0o500);
+        fs::set_permissions(&kept, shut).unwrap();
+        cleared(&folder);
         thread::sleep(STEP);
         assert_eq!(running(), 0);
         assert!(!desk.run.exists() && desk.work.exists());

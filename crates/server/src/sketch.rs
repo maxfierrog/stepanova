@@ -194,12 +194,21 @@ impl Sketch {
         sheet.encode_png().ok()
     }
 
-    /// It as it stands in Markdown, each line after `before`.
+    /// It as it stands in Markdown, after `before`, which quotes it or makes
+    /// it an item of a list, or both.
     fn fenced(&self, before: &str) -> String {
         let name = self.script.name();
+        let below: String = before
+            .chars()
+            .map(|c| if c == '>' { c } else { ' ' })
+            .collect();
         format!("{FENCE}{name}\n{}\n{FENCE}", self.source)
             .lines()
-            .map(|line| format!("{before}{line}\n"))
+            .enumerate()
+            .map(|(n, line)| match n {
+                0 => format!("{before}{line}\n"),
+                _ => format!("{below}{line}\n"),
+            })
             .collect()
     }
 }
@@ -230,21 +239,37 @@ pub(crate) fn mark(n: usize) -> String {
 /// that.
 pub(crate) fn placed(markdown: &str, sketches: &[Sketch]) -> String {
     let place = |line: &str| {
+        let line = line
+            .trim_end()
+            .trim_end_matches(['*', '_', '.', ':'])
+            .to_ascii_lowercase();
         let mut all = sketches.iter().enumerate();
         all.find_map(|(n, sketch)| {
             let before = line
-                .trim_end()
-                .strip_suffix(&mark(n + 1))?;
-            let bare = before
-                .chars()
-                .all(|c| c == ' ' || c == '>');
-            bare.then(|| sketch.fenced(before))
+                .strip_suffix(&mark(n + 1))?
+                .trim_end_matches(['*', '_']);
+            bare(before).then(|| sketch.fenced(before))
         })
     };
     markdown
         .split_inclusive('\n')
         .map(|line| place(line).unwrap_or_else(|| line.to_owned()))
         .collect()
+}
+
+/// Whether `before`, the start of a line of Markdown, has no words: it only
+/// quotes what follows, or makes it an item of a list.
+fn bare(before: &str) -> bool {
+    let item = before
+        .trim_start_matches([' ', '>'])
+        .trim_end();
+    let number = item.trim_end_matches(['.', ')']);
+    matches!(item, "" | "-" | "*" | "+")
+        || (!number.is_empty()
+            && number.len() < item.len()
+            && number
+                .chars()
+                .all(|c| c.is_ascii_digit()))
 }
 
 /* Utilities for Script */
@@ -431,10 +456,21 @@ mod test {
             quoted.contains("\n>   ```svg\n>   <svg"),
             "{quoted}"
         );
+        let item = set("1. As\n2. **[Drawing 2]**.\n");
+        let inside = red.replace('\n', "\n   ");
+        assert_eq!(item, format!("1. As\n2. {}\n", inside.trim_end()));
+        [
+            "**[drawing 2]**",
+            "[Drawing 2].",
+            "_[drawing 2]:_",
+        ]
+        .into_iter()
+        .for_each(|alone| assert_eq!(set(alone), red, "{alone}"));
         [
             "see [drawing 1]",
             "[drawing 3]",
             "[drawing 1] shows",
+            "... [drawing 1]",
         ]
         .into_iter()
         .for_each(|kept| assert_eq!(set(kept), kept));

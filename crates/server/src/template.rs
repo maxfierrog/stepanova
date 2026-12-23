@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use anyhow::Result;
+use anyhow::bail;
 use stepanova_core::backdrop::Again;
 use stepanova_core::backdrop::Backdrop;
 use stepanova_core::edit::Edit;
@@ -24,6 +25,7 @@ use stepanova_core::meta::Meta;
 use stepanova_core::meta::Work;
 use stepanova_draw::drawing::Drawing;
 use stepanova_draw::sheet::Printed;
+use stepanova_draw::sheet::SCREEN;
 
 use crate::Service;
 use crate::agent::Part;
@@ -33,6 +35,11 @@ use crate::shelf::Edition;
 use crate::sight::Scene;
 use crate::sight::paper;
 use crate::sketch::Script;
+
+/* CONSTANTS */
+
+/// The most shapes on a screen of paper.
+const SHAPES: usize = 100_000;
 
 /* API STRUCTURES */
 
@@ -50,6 +57,24 @@ impl Paper {
     /// it cannot be.
     pub(crate) fn drawn(source: &str, again: Again) -> Result<Self> {
         let drawing = Script::Svg.drawn(source)?;
+        let times = |screen: f32, size: f32| (screen / size).ceil() as usize;
+        let (across, down) = (
+            times(SCREEN.0, drawing.size.0),
+            times(SCREEN.1, drawing.size.1),
+        );
+        let times = match again {
+            Again::Everywhere => across.saturating_mul(down),
+            Again::Below => down,
+            Again::Never => 1,
+        };
+        let shapes = drawing.shapes.len();
+        if shapes.saturating_mul(times) > SHAPES {
+            bail!(
+                "It would take too long to draw: its {shapes} shapes are \
+                 there {times} times on a screen. Make it larger, or of \
+                 fewer shapes, or join shapes of one colour in one path."
+            );
+        }
         Ok(Self {
             source: source.to_owned(),
             drawing,
@@ -205,5 +230,12 @@ mod test {
         assert!(refused(&sized("9 4", rect)).contains("9 by 4 points"));
         assert!(refused(&sized("9 4000", rect)).contains("4000"));
         assert!(refused(&"<svg>".repeat(50_000)).contains("too long"));
+        let dense = sized("8 8", &rect.repeat(100));
+        let why = refused(&dense);
+        assert!(
+            why.contains("100 shapes are there 5440 times"),
+            "{why}"
+        );
+        assert!(Paper::drawn(&dense, Again::Below).is_ok());
     }
 }

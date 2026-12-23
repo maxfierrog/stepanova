@@ -670,23 +670,15 @@ impl Shelf {
         ports.change(doc, vec![Change::Fact(Fact::Title(title))]);
     }
 
-    /// Has the library say `facts` of `doc`, if it is one of its documents.
-    pub(crate) fn amend(&mut self, doc: DocID, facts: &[Fact], ports: &Ports) {
-        let changes: Vec<Change> = facts
-            .iter()
-            .cloned()
-            .map(Change::Fact)
-            .collect();
-        let known = self
-            .catalog
+    /// Makes `changes` to the entry of `doc` as the library shows it, if it
+    /// is one of its documents.
+    pub(crate) fn amend(&mut self, doc: DocID, changes: &[Change]) {
+        self.catalog
             .change(&[doc], |meta| {
                 changes
                     .iter()
                     .for_each(|change| meta.apply(change));
             });
-        if !known.is_empty() {
-            ports.change(doc, changes);
-        }
     }
 
     /// Closes the About card, back to multiselect.

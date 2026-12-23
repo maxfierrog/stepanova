@@ -67,7 +67,7 @@ const THICK: f32 = 0.14;
 const CORNER: f32 = 0.4;
 /// The gap above what a control changes, and the size of those words.
 const UNDER: f32 = 0.55;
-const FINE: f32 = 0.84;
+const FINE: f32 = 0.9;
 /// The weights of words, and of those that stand out.
 const REGULAR: f32 = 400.0;
 const STRONG: f32 = 500.0;
@@ -326,6 +326,7 @@ impl Setter<'_> {
         };
         let told = control.told(&|value| self.now(value));
         told.iter()
+            .filter(|told| !echoed(control, told))
             .fold(foot, |foot, told| {
                 let top = foot + UNDER * self.em;
                 let words = self.worded(told);
@@ -410,7 +411,7 @@ impl Setter<'_> {
         };
         let lines = self.lines(&control.label, wide - beside);
         let tall = (lines.len() as f32 * LINE * em).max(size.1);
-        let first = (LINE * em).max(size.1);
+        let first = SWITCH.1 * em;
         let frame = (left, y + (first - size.1) / 2.0, size.0, size.1);
         match control.look {
             Shown::Check => self.tick(frame, (on, line)),
@@ -687,6 +688,20 @@ impl Setter<'_> {
     }
 }
 
+/// Whether `control` shows all that `told` says already: its words are what
+/// that is of, and its options are what each makes of it.
+fn echoed(control: &Control, told: &Told) -> bool {
+    let options = matches!(control.look, Shown::Choice);
+    let labels = control
+        .states
+        .iter()
+        .map(|state| &state.label);
+    options
+        && told.docs.is_empty()
+        && told.name == control.label
+        && told.says.iter().eq(labels)
+}
+
 /// How wide `text` is in `kind`.
 fn span(text: &str, kind: Type) -> f32 {
     measure(text, kind) as f32
@@ -865,6 +880,30 @@ pub(super) mod test {
                 let apart = shown.spots[0].0.0 < shown.spots[1].0.0;
                 assert!(apart, "{look:?}: in their order");
             });
+    }
+
+    #[test]
+    fn a_choice_that_says_what_it_changes_does_not_say_it_twice() {
+        let named = |labels: [&str; 3]| {
+            let sizes = [Size::Small, Size::Medium, Size::Large];
+            let states = sizes.map(|is| vec![sized(is)]);
+            let mut choice = control(Shown::Choice, states.into());
+            choice.label = "Text of answers".into();
+            choice
+                .states
+                .iter_mut()
+                .zip(labels)
+                .for_each(|(state, label)| state.label = label.into());
+            let shown = laid(vec![Part::Control(choice)], &things());
+            joined(&shown)
+        };
+        let plain = named(["Small", "Medium", "Large"]);
+        assert_eq!(plain, "Text of answers Small Medium Large");
+        let other = named(["Large", "Medium", "Small"]);
+        assert!(
+            other.ends_with("Text of answers Small / Medium / Large"),
+            "words that say something else: {other}"
+        );
     }
 
     #[test]

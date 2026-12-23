@@ -1114,6 +1114,11 @@ impl Desk {
         &self.sheet.entry.meta.mints
     }
 
+    /// The entry of `doc`, if that is the document open.
+    pub(crate) fn entry(&self, doc: DocID) -> Option<Meta> {
+        (self.doc() == Some(doc)).then(|| self.sheet.entry.meta.clone())
+    }
+
     /// Takes on `meta`, the entry of `doc` as another device left it, if
     /// that is the document open: only what devices share, and not where
     /// the person is in it.

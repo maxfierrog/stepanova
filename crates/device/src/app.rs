@@ -780,7 +780,7 @@ impl App {
                 None
             },
             Report::Stuck(doc, why) => {
-                let entry = doc.and_then(|doc| self.shelf.filed(doc));
+                let entry = doc.and_then(|doc| self.entry(doc));
                 let what = match entry {
                     Some(entry) => format!("“{}” waits", entry.title),
                     None => "Something waits".to_owned(),
@@ -1225,19 +1225,34 @@ impl App {
         damage
     }
 
-    /// Has the library say `facts` of `doc`.
+    /// Has the library say `facts` of `doc`, if it is one of its documents.
     fn amend(&mut self, doc: DocID, facts: Vec<Fact>) {
-        self.shelf
-            .amend(doc, &facts, &self.ports);
-        if let Some(meta) = self.shelf.filed(doc) {
-            self.desk.filed(doc, &meta);
-        }
+        let Some(mut meta) = self.entry(doc) else {
+            return;
+        };
+        let changes: Vec<Change> = facts
+            .into_iter()
+            .map(Change::Fact)
+            .collect();
+        changes
+            .iter()
+            .for_each(|change| meta.apply(change));
+        self.shelf.amend(doc, &changes);
+        self.desk.filed(doc, &meta);
+        self.ports.change(doc, changes);
     }
 
-    /// How what the interactive bubbles of the note on view are of is.
-    fn things(&self) -> Things {
+    /// The entry of `doc`, also if it is on view and new, and so to be in
+    /// the library only once it is left.
+    fn entry(&self, doc: DocID) -> Option<Meta> {
+        self.desk
+            .entry(doc)
+            .or_else(|| self.shelf.filed(doc))
+    }
+
+    /// How what `asked` are of is.
+    fn things_of(&self, asked: &[&Value]) -> Things {
         let profile = &self.settings.profile;
-        let asked = self.desk.asks_of();
         let values = asked
             .iter()
             .filter(|value| value.settable())
@@ -1246,7 +1261,7 @@ impl App {
                     Some(Value::Config(profile.piece(piece.part())))
                 },
                 Value::Entry(doc, fact) => {
-                    let card = self.shelf.filed(*doc)?.card();
+                    let card = self.entry(*doc)?.card();
                     Some(Value::Entry(*doc, card.fact(fact)))
                 },
                 Value::Own(..) => None,
@@ -1255,7 +1270,7 @@ impl App {
         let titles = asked
             .iter()
             .filter_map(|value| value.doc())
-            .filter_map(|doc| Some((doc, self.shelf.filed(doc)?.title)))
+            .filter_map(|doc| Some((doc, self.entry(doc)?.title)))
             .collect();
         Things { titles, values }
     }
@@ -2199,7 +2214,8 @@ impl App {
             .into_iter()
             .filter_map(|report| self.report(report))
             .collect();
-        self.desk.learn(self.things());
+        self.desk
+            .learn(self.things_of(&self.desk.asks_of()));
         damage.extend(self.desk.arrange());
         if self.shown() {
             damage.extend(self.desk.beat(self.area()));
@@ -4671,6 +4687,37 @@ mod test {
         assert_eq!(past.len(), 7, "a version a tap");
         assert_eq!(past[0].profile, before.0, "and on the disk");
         assert!(!dir.path().join("promise").exists());
+    }
+
+    #[test]
+    fn a_bubble_names_the_session_it_is_in_before_that_is_left() {
+        let (_dir, mut app) = stored();
+        app.session();
+        act(&mut app, Report::Link(Reach::Up));
+        act(&mut app, Report::Stroke(1, line(500)));
+        let here = app.desk.doc().unwrap();
+        assert!(
+            app.shelf.filed(here).is_none(),
+            "new, and on view"
+        );
+        let titled = Value::Entry(here, Fact::Title("Rivers".into()));
+        let before = app.things_of(&[&titled]);
+        app.change(&[titled]);
+        app.leave(false);
+        assert_eq!(
+            app.shelf
+                .filed(here)
+                .unwrap()
+                .title,
+            "Rivers"
+        );
+        app.change(&before.values);
+        let title = app
+            .shelf
+            .filed(here)
+            .unwrap()
+            .title;
+        assert_eq!(title, before.titles[&here], "and back");
     }
 
     #[test]

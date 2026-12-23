@@ -1971,8 +1971,6 @@ pub(crate) mod test {
     use stepanova_core::session::Reply;
     use stepanova_core::session::Tier;
     use stepanova_core::version::Stamp;
-    use tempfile::TempDir;
-    use tempfile::tempdir;
     use tiny_skia::Color as Shade;
     use tiny_skia::Pixmap;
 
@@ -1993,8 +1991,8 @@ pub(crate) mod test {
     use crate::reader::worker::Done;
     use crate::reader::worker::Job;
     use crate::store::docs::Loaded;
-    use crate::store::docs::Store;
     use crate::store::docs::Task;
+    use crate::store::docs::test::Stocked;
     use crate::sync::Command;
     use crate::ui::ink::Ink;
     use crate::ui::ink::Mark;
@@ -2409,11 +2407,8 @@ pub(crate) mod test {
     }
 
     /// Ports to a real store, and the fresh directory it is in.
-    fn stocked() -> (TempDir, Ports) {
-        let dir = tempdir().unwrap();
-        let store = Store::open(dir.path()).unwrap();
-        let (tasks, inbox) = channel();
-        thread::spawn(move || store.run(inbox));
+    fn stocked() -> (Stocked, Ports) {
+        let (dir, tasks) = Stocked::new();
         (dir, Ports::new(channel().0, tasks, channel().0))
     }
 

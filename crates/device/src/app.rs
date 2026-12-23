@@ -2576,7 +2576,6 @@ mod test {
     use stepanova_core::version::Bump;
     use stepanova_core::version::Stamp;
     use stepanova_epub::pack;
-    use tempfile::TempDir;
     use tempfile::tempdir;
 
     use crate::canvas::desk::test::commands;
@@ -2600,6 +2599,7 @@ mod test {
     use crate::store::docs::Loaded;
     use crate::store::docs::Store;
     use crate::store::docs::Task;
+    use crate::store::docs::test::Stocked;
     use crate::store::elsewhere::Fate;
     use crate::sync::Command;
     use crate::ui::ink::Ink;
@@ -2646,17 +2646,14 @@ mod test {
     }
 
     /// An app on a real store, and the fresh directory it is in.
-    fn stored() -> (TempDir, App) {
+    fn stored() -> (Stocked, App) {
         let (dir, app, _) = shown();
         (dir, app)
     }
 
     /// As [`stored`], with what the screen is told.
-    fn shown() -> (TempDir, App, Receiver<Input>) {
-        let dir = tempdir().unwrap();
-        let store = Store::open(dir.path()).unwrap();
-        let (tasks, inbox) = channel();
-        thread::spawn(move || store.run(inbox));
+    fn shown() -> (Stocked, App, Receiver<Input>) {
+        let (dir, tasks) = Stocked::new();
         let (tx, rx) = channel();
         let ports = Ports::new(tx, tasks, channel().0);
         let mut app = App::new(
@@ -2670,7 +2667,7 @@ mod test {
     }
 
     /// As [`stored`], a new note on view with one stroke in it.
-    fn written() -> (TempDir, App) {
+    fn written() -> (Stocked, App) {
         let (dir, mut app) = stored();
         act(&mut app, swiped(Side::Right));
         act(&mut app, Event::Tap(BLANK).into());
@@ -3968,7 +3965,7 @@ mod test {
 
     /// The library of a real store, its one note marked as on the server
     /// alone, and that note tapped.
-    fn sought() -> (TempDir, App, DocID) {
+    fn sought() -> (Stocked, App, DocID) {
         let (dir, mut app) = written();
         act(&mut app, swiped(Side::Left));
         let doc = app.shelf.docs()[0];
@@ -4027,7 +4024,7 @@ mod test {
 
     /// The picker of a real store, which has a template, kept out of the
     /// library: "Weekly", a note with a stroke on lines printed in grey.
-    fn offering() -> (TempDir, App, DocID) {
+    fn offering() -> (Stocked, App, DocID) {
         let (dir, mut app) = stored();
         let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" \
                    viewBox=\"0 0 600 100\"><path d=\"M0 40H600V60H0Z\" \
@@ -4852,14 +4849,14 @@ mod test {
 
     /// An app on a real store, a session on view whose answer leads to a
     /// note, and that note.
-    fn answered() -> (TempDir, App, DocID) {
+    fn answered() -> (Stocked, App, DocID) {
         let (dir, mut app, note, done) = asked();
         act(&mut app, done);
         (dir, app, note)
     }
 
     /// The same, before its answer, which is to come.
-    fn asked() -> (TempDir, App, DocID, Report) {
+    fn asked() -> (Stocked, App, DocID, Report) {
         let (dir, mut app) = written();
         let note = app.desk.doc().unwrap();
         app.session();
@@ -4888,7 +4885,7 @@ mod test {
     /// value 0: the bubble's glyph.
     fn bubbled(
         parts: impl FnOnce(DocID) -> Vec<Part>,
-    ) -> (TempDir, App, DocID, GlyphID) {
+    ) -> (Stocked, App, DocID, GlyphID) {
         let (dir, mut app, note, done) = asked();
         let Report::Answered(asked, JobState::Done(answer)) = done else {
             panic!("an answer");
@@ -5157,7 +5154,7 @@ mod test {
 
     /// What is listed as awaiting its answer by the store in `dir`, once it
     /// did all that `app` told it to.
-    fn awaits(app: &App, dir: &TempDir) -> String {
+    fn awaits(app: &App, dir: &Stocked) -> String {
         app.ports.flush();
         fs::read_to_string(dir.path().join("asking")).unwrap_or_default()
     }

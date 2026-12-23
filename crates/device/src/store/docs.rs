@@ -1707,6 +1707,37 @@ pub(crate) mod test {
         Meta::new("Note, 20 Dec 2026".into(), Stamp(1))
     }
 
+    /// A fresh directory that a store runs in, which goes once the store has
+    /// ended: before that, what it writes last would bring the directory
+    /// back. The store ends once nothing can send it tasks.
+    pub(crate) struct Stocked {
+        keeper: Option<JoinHandle<()>>,
+        dir: TempDir,
+    }
+
+    impl Stocked {
+        /// One with a new store in it, and what sends that tasks.
+        pub(crate) fn new() -> (Self, Sender<Task>) {
+            let dir = tempdir().unwrap();
+            let store = Store::open(dir.path()).unwrap();
+            let (tasks, inbox) = channel();
+            let keeper = Some(thread::spawn(move || store.run(inbox)));
+            (Self { keeper, dir }, tasks)
+        }
+
+        pub(crate) fn path(&self) -> PathBuf {
+            self.dir.path().to_owned()
+        }
+    }
+
+    impl Drop for Stocked {
+        fn drop(&mut self) {
+            self.keeper
+                .take()
+                .map(JoinHandle::join);
+        }
+    }
+
     /// The root of the PDF in `bytes`.
     fn pdf(bytes: &[u8]) -> Body {
         let arrange = Arrange::Column;

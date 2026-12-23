@@ -163,7 +163,7 @@ impl Builder<'_> {
             Event::HardBreak => self.inline(Inline::Text("\n".into())),
             Event::Start(tag) => self.stack.push(opened(tag)),
             Event::Code(code) => self.inline(Inline::Code(code.into())),
-            Event::Text(text) => self.text(&text),
+            Event::Text(text) => self.text(&drawable(&text)),
             Event::End(_) => self.close(),
             _ => {},
         }
@@ -392,6 +392,23 @@ fn number(level: HeadingLevel) -> u8 {
     }
 }
 
+/// `text` with what the device's fonts can draw of it: ticks and crosses as
+/// plain ones, and no other emoji.
+fn drawable(text: &str) -> String {
+    text.chars()
+        .filter_map(|ch| match ch {
+            '\u{2705}' | '\u{2714}' | '\u{2611}' => Some('✓'),
+            '\u{274c}' | '\u{2718}' | '\u{2716}' => Some('✗'),
+            '\u{1f1e6}'..='\u{1f1ff}'
+            | '\u{1f300}'..='\u{1faff}'
+            | '\u{fe0f}'
+            | '\u{200d}'
+            | '\u{2728}' => None,
+            ch => Some(ch),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod test {
     use super::*;
@@ -408,6 +425,13 @@ mod test {
 
     fn text(text: &str) -> Inline {
         Inline::Text(text.into())
+    }
+
+    #[test]
+    fn emoji_which_the_device_cannot_draw_are_left_out() {
+        let text =
+            "Hello \u{1f44b}\u{1f3fd} \u{2705} yes \u{274c}\u{fe0f} no ★";
+        assert_eq!(drawable(text), "Hello  ✓ yes ✗ no ★");
     }
 
     #[test]

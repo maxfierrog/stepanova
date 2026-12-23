@@ -12,6 +12,7 @@ mod arb;
 pub mod capture;
 pub mod codec;
 pub mod color;
+pub mod config;
 pub mod digest;
 pub mod edit;
 pub mod epub;

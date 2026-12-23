@@ -195,6 +195,16 @@ impl Shelves {
             })
     }
 
+    /// The titles of its sections, in order.
+    pub fn titles(&self) -> Vec<&str> {
+        match self {
+            Shelves::Section(section) => vec![&section.title],
+            Shelves::Split(split) => {
+                [split.first.titles(), split.second.titles()].concat()
+            },
+        }
+    }
+
     /// The section at `spot`, if there is one.
     pub fn section(&mut self, spot: u32) -> Option<&mut Section> {
         match self.at(spot)? {

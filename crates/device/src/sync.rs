@@ -1045,19 +1045,8 @@ impl Mirror {
         let mut name = [0; 16];
         name.copy_from_slice(&latest.bytes()[..16]);
         let copy = DocID::new(name);
-        let set = |line, to| {
-            let (from, to) = (None, Some(to));
-            match self
-                .remote
-                .ask(Request::Move { line, from, to })?
-            {
-                Response::Conflict { head: Some(_) } => Ok(()),
-                answer => taken(answer),
-            }
-        };
-        set(Line::Content(copy), latest)?;
-        let entered = versions(&self.remote, Line::Entry(doc), None)?;
-        let Some((_, head)) = entered.into_iter().next() else {
+        self.swap(Line::Content(copy), None, Some(latest))?;
+        let Some((_, head)) = self.latest(Line::Entry(doc))? else {
             return Ok(());
         };
         let card: Card = open(&self.remote.get(head.tree)?).map_err(newer)?;
@@ -1069,13 +1058,10 @@ impl Mirror {
             time: stamp(),
         };
         let objects = sent.objects(self.device, None);
-        objects
-            .iter()
-            .try_for_each(|bytes| {
-                self.remote
-                    .put(Hash::of(bytes), bytes)
-            })?;
-        set(Line::Entry(copy), Hash::of(&objects[1]))
+        self.lodge(&objects)?;
+        let to = Some(Hash::of(&objects[1]));
+        self.swap(Line::Entry(copy), None, to)
+            .map(drop)
     }
 
     /// Sends the next version of the entry of `doc` the server lacks, which
@@ -1092,31 +1078,20 @@ impl Mirror {
         let Some(Draft { objects, from, to }) = draft else {
             return Ok(false);
         };
-        objects
-            .iter()
-            .try_for_each(|bytes| {
-                self.remote
-                    .put(Hash::of(bytes), bytes)
-            })?;
-        let shift = |from| {
-            let to = Some(to);
-            self.remote
-                .ask(Request::Move { line, from, to })
+        self.lodge(&objects)?;
+        let shift = match self.swap(line, from, Some(to))? {
+            Shift::Gone => self.swap(line, None, Some(to))?,
+            shift => shift,
         };
-        let answer = match shift(from)? {
-            Response::Conflict { head: None } => shift(None)?,
-            answer => answer,
-        };
-        if let Response::Conflict { head } = answer {
+        if let Shift::Stays(at) = shift {
             let pulled = Pulled {
-                entry: self.theirs(doc, head)?,
+                entry: self.theirs(doc, Some(at))?,
                 ..Pulled::default()
             };
             let filed = self.merge(doc, pulled)?;
             self.filed(doc, filed);
             return Ok(true);
         }
-        taken(answer)?;
         let heard = self
             .remote
             .heard()
@@ -1145,6 +1120,16 @@ impl Mirror {
             .ok_or_else(|| anyhow!("{hash} cannot be read."))?;
         self.remote
             .put(hash, bytes.as_ref())
+    }
+
+    /// Sends the server `objects`, which are the device's own.
+    fn lodge(&self, objects: &[Vec<u8>]) -> Result<()> {
+        objects
+            .iter()
+            .try_for_each(|bytes| {
+                self.remote
+                    .put(Hash::of(bytes), bytes)
+            })
     }
 
     /// Asks the server whether it still holds the documents on it alone,
@@ -1203,22 +1188,38 @@ impl Mirror {
         line: Line,
         (from, to): (Option<Hash>, Hash),
     ) -> Result<Shift> {
-        let to = Some(to);
-        let shift = |from| {
-            self.remote
-                .ask(Request::Move { line, from, to })
+        let shift = self.swap(line, from, Some(to))?;
+        let Shift::Stays(at) = shift else {
+            return Ok(shift);
         };
-        let at = match shift(from)? {
-            Response::Conflict { head: Some(at) } => at,
-            Response::Conflict { head: None } => return Ok(Shift::Gone),
-            answer => return taken(answer).map(|()| Shift::Done),
-        };
-        match shift(Some(at)) {
-            Err(e) if again(&e) == Some(Again::Never) => Ok(Shift::Stays(at)),
-            Ok(Response::Conflict { head: Some(at) }) => Ok(Shift::Stays(at)),
-            Ok(Response::Conflict { head: None }) => Ok(Shift::Gone),
-            answer => taken(answer?).map(|()| Shift::Done),
+        match self.swap(line, Some(at), Some(to)) {
+            Err(e) if again(&e) == Some(Again::Never) => Ok(shift),
+            again => again,
         }
+    }
+
+    /// Has the server move `line` to version `to`, or delete it, if it is at
+    /// version `from`, or holds nothing of it.
+    fn swap(
+        &self,
+        line: Line,
+        from: Option<Hash>,
+        to: Option<Hash>,
+    ) -> Result<Shift> {
+        match self
+            .remote
+            .ask(Request::Move { line, from, to })?
+        {
+            Response::Conflict { head: Some(at) } => Ok(Shift::Stays(at)),
+            Response::Conflict { head: None } => Ok(Shift::Gone),
+            answer => taken(answer).map(|()| Shift::Done),
+        }
+    }
+
+    /// The version `line` is at on the server, if it holds any.
+    fn latest(&self, line: Line) -> Result<Option<(Hash, Head)>> {
+        let held = versions(&self.remote, line, None)?;
+        Ok(held.into_iter().next())
     }
 
     /// Pushes the versions of how the tablet is set that the server lacks.
@@ -1230,9 +1231,8 @@ impl Mirror {
         let Some(parcel) = self.parcel()? else {
             return Ok(());
         };
-        let latest = versions(&self.remote, line, None)?
-            .into_iter()
-            .next()
+        let latest = self
+            .latest(line)?
             .filter(|(latest, _)| parcel.base != Some(*latest))
             .filter(|(latest, _)| !parcel.hashes.contains(latest));
         let parcel = match latest {
@@ -1285,23 +1285,15 @@ impl Mirror {
             return Ok(());
         };
         let line = Line::Content(doc);
-        let delete = |from| {
-            let to = None;
-            self.remote
-                .ask(Request::Move { line, from, to })
+        let ours = |at| held.is_empty() || held.contains(at);
+        let shift = match self.swap(line, held.first().copied(), None)? {
+            Shift::Stays(at) if ours(&at) => self.swap(line, Some(at), None)?,
+            shift => shift,
         };
-        let ours = |head: &Hash| held.is_empty() || held.contains(head);
-        let answer = match delete(held.first().copied())? {
-            Response::Conflict { head: Some(head) } if ours(&head) => {
-                delete(Some(head))?
-            },
-            answer => answer,
-        };
-        if let Response::Conflict { .. } = answer {
+        if shift != Shift::Done {
             say!("sync: {doc} was written elsewhere, and comes back");
             return self.need(UNKEPT, move |store| store.regret(doc));
         }
-        taken(answer)?;
         let heard = self.remote.heard();
         self.keep(move |store| store.forget(doc, heard));
         Ok(())
@@ -1454,7 +1446,7 @@ impl Mirror {
     fn cede(&self, doc: DocID, left: &mut Left) -> Result<()> {
         let line = Line::Content(doc);
         let here = self.names(doc)?.is_some();
-        if !here || !versions(&self.remote, line, None)?.is_empty() {
+        if !here || self.latest(line)?.is_some() {
             return Ok(());
         }
         match self.need(UNKEPT, move |store| store.cede(doc))? {
@@ -1531,9 +1523,9 @@ impl Mirror {
         else {
             return Ok(None);
         };
-        let latest = versions(&self.remote, line, None)?
-            .first()
-            .map(|(latest, _)| *latest)
+        let latest = self
+            .latest(line)?
+            .map(|(latest, _)| latest)
             .filter(|latest| !known(latest));
         let Some(latest) = latest else {
             return Ok(None);
@@ -1566,9 +1558,9 @@ impl Mirror {
         let line = Line::Entry(doc);
         let names = self.names(doc)?;
         let latest = match (latest, &names) {
-            (None, None) => versions(&self.remote, line, None)?
-                .first()
-                .map(|(latest, _)| *latest),
+            (None, None) => self
+                .latest(line)?
+                .map(|(latest, _)| latest),
             _ => latest,
         };
         let Names { held, sent, .. } = names.unwrap_or_default();

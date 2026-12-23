@@ -200,6 +200,12 @@ fn each(given: &Value) -> Vec<String> {
 mod test {
     use super::*;
 
+    use serde_json::json;
+    use stepanova_core::meta::Meta;
+    use stepanova_core::version::Stamp;
+
+    use crate::tools::test::tells;
+
     /// `work`, once it says what `args` do.
     fn filled(args: &Value, work: Work) -> Work {
         let card = Meta::new(String::new(), Stamp(1)).card();
@@ -208,9 +214,10 @@ mod test {
             .work
     }
 
-    use serde_json::json;
-    use stepanova_core::meta::Meta;
-    use stepanova_core::version::Stamp;
+    #[test]
+    fn the_agent_is_told_all_it_may_say_of_a_document() {
+        assert!(tells("bubble", &SAYS));
+    }
 
     #[test]
     fn what_is_given_takes_the_place_of_what_was_known_and_no_more() {

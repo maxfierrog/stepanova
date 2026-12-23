@@ -4,7 +4,7 @@
 //! converter, or a store reads list entry, for stores written before it).
 //! So must a new reference to stored objects that an older build would
 //! not keep, even when the bytes are unchanged. Vectors are only ever
-//! added, never re-blessed in place.
+//! added, never re-blessed in place; one goes only with its encoder.
 
 use std::collections::BTreeMap;
 use std::fmt::Debug;

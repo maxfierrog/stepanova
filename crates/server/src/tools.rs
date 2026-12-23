@@ -854,7 +854,7 @@ fn kept(url: &str, kind: &str) -> String {
 }
 
 #[cfg(test)]
-mod test {
+pub(crate) mod test {
     use super::*;
 
     use std::fs;
@@ -1080,6 +1080,23 @@ mod test {
             told.ends_with("- one the server never had"),
             "{told}"
         );
+    }
+
+    /// Whether what the agent is told of tool `name` has every one of
+    /// `words` that stands for something, in one table of them.
+    pub(crate) fn tells<T>(name: &str, words: &[(&str, T)]) -> bool {
+        let listed: Value = serde_json::from_str(LISTED).unwrap();
+        let tools = listed["tools"].as_array().unwrap();
+        let tool = tools
+            .iter()
+            .find(|tool| tool["name"] == name);
+        let told = tool.unwrap().to_string();
+        let told: Vec<&str> = told
+            .split(|c: char| !c.is_alphanumeric())
+            .collect();
+        words
+            .iter()
+            .all(|(word, _)| told.contains(word))
     }
 
     #[test]

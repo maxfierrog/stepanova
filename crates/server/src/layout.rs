@@ -412,6 +412,15 @@ fn suited(item: &Listed) -> String {
 mod test {
     use super::*;
 
+    use crate::tools::test::tells;
+
+    #[test]
+    fn the_agent_is_told_every_word_a_library_is_arranged_in() {
+        assert!(tells("bubble", &KINDS));
+        assert!(tells("bubble", &ORDERS));
+        assert!(tells("bubble", &WAYS));
+    }
+
     /// `profile` once it says `args`, or why it does not.
     fn so(profile: &Profile, args: &Value) -> Result<Profile, String> {
         let mut profile = profile.clone();

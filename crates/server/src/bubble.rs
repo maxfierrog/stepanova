@@ -685,6 +685,14 @@ pub(crate) mod test {
     use tempfile::TempDir;
     use tempfile::tempdir;
 
+    use crate::tools::test::tells;
+
+    #[test]
+    fn the_agent_is_told_every_control_there_is() {
+        assert!(tells("bubble", &LOOKS));
+        assert!(!tells("bubble", &[("lever", Look::Button)]));
+    }
+
     pub(crate) const DEVICE: DeviceID = DeviceID::new([4; 16]);
     const SESSION: DocID = DocID::new([6; 16]);
 

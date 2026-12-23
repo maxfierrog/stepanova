@@ -740,6 +740,32 @@ pub(crate) fn said<'a>(args: &'a Value, name: &str) -> Option<&'a str> {
         .filter(|text| !text.is_empty())
 }
 
+/// What `word` stands for among `words`, or, if for nothing, which there are.
+pub(crate) fn meant<T: Copy>(words: &[(&str, T)], word: &str) -> Result<T> {
+    let found = words
+        .iter()
+        .find(|(known, _)| *known == word);
+    let (_, thing) = found.with_context(|| {
+        let known: Vec<&str> = words
+            .iter()
+            .map(|(known, _)| *known)
+            .collect();
+        format!("{word:?} is none of {}.", known.join(", "))
+    })?;
+    Ok(*thing)
+}
+
+/// The word among `words` that stands for `thing`; blank if none does.
+pub(crate) fn word<T: PartialEq>(
+    words: &[(&'static str, T)],
+    thing: &T,
+) -> &'static str {
+    words
+        .iter()
+        .find(|(_, known)| known == thing)
+        .map_or("", |(word, _)| word)
+}
+
 /// The number `args` give as `name`, written as one or in words.
 fn counted(args: &Value, name: &str) -> Option<usize> {
     let given = &args[name];

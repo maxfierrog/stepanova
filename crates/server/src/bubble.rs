@@ -40,6 +40,7 @@ use crate::settings;
 use crate::shelf::clipped;
 use crate::tools::identified;
 use crate::tools::said;
+use crate::tools::word;
 use crate::work::facts;
 
 /* CONSTANTS */
@@ -608,10 +609,7 @@ pub(crate) fn told(applet: &Applet, now: Now) -> String {
         .controls()
         .into_iter()
         .map(|control| {
-            let kind = LOOKS
-                .iter()
-                .find(|(_, look)| *look == control.look)
-                .map_or("control", |(kind, _)| *kind);
+            let kind = word(&LOOKS, &control.look);
             let changes: String = control
                 .told(&now)
                 .iter()

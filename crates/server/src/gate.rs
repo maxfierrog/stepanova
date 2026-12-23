@@ -275,23 +275,23 @@ async fn answer(keeper: Arc<Keeper>, request: Request<Incoming>) -> Reply {
     let foreign = head.headers.contains_key(ORIGIN);
     let path = head.uri.path().to_owned();
     if foreign || !keeper.knows(&head.headers, &path) {
-        return empty(StatusCode::UNAUTHORIZED);
+        return barred(StatusCode::UNAUTHORIZED);
     }
     let asks = [MESSAGES, COUNT].contains(&path.as_str());
     if !asks && path != TOOLS {
-        return empty(StatusCode::NOT_FOUND);
+        return barred(StatusCode::NOT_FOUND);
     }
     if head.method != Method::POST {
-        return empty(StatusCode::METHOD_NOT_ALLOWED);
+        return barred(StatusCode::METHOD_NOT_ALLOWED);
     }
     let Ok(body) = Limited::new(body, LARGEST)
         .collect()
         .await
     else {
-        return empty(StatusCode::PAYLOAD_TOO_LARGE);
+        return barred(StatusCode::PAYLOAD_TOO_LARGE);
     };
     let Ok(body) = serde_json::from_slice::<Value>(&body.to_bytes()) else {
-        return empty(StatusCode::BAD_REQUEST);
+        return barred(StatusCode::BAD_REQUEST);
     };
     match asks {
         true => asked(keeper, (path, head.headers), body).await,
@@ -300,7 +300,7 @@ async fn answer(keeper: Arc<Keeper>, request: Request<Incoming>) -> Reply {
             match spawn_blocking(used).await {
                 Ok(Some(reply)) => whole(StatusCode::OK, &reply),
                 Ok(None) => empty(StatusCode::ACCEPTED),
-                Err(_) => empty(StatusCode::INTERNAL_SERVER_ERROR),
+                Err(_) => barred(StatusCode::INTERNAL_SERVER_ERROR),
             }
         },
     }
@@ -601,6 +601,17 @@ fn whole(status: StatusCode, body: &Value) -> Reply {
     reply
         .headers_mut()
         .insert(CONTENT_TYPE, json);
+    *reply.status_mut() = status;
+    reply
+}
+
+/// A refusal with `status`, saying its name: a client that gets an empty one
+/// as the connection closes, having yet to send all it asks, may fail on it.
+fn barred(status: StatusCode) -> Reply {
+    let why = status
+        .canonical_reason()
+        .unwrap_or_default();
+    let mut reply = Response::new(Either::Left(Full::from(why)));
     *reply.status_mut() = status;
     reply
 }

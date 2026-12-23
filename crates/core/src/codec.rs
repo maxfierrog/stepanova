@@ -17,6 +17,7 @@ use std::sync::Arc;
 use crate::hash::DeviceID;
 use crate::hash::DocID;
 use crate::hash::Hash;
+use crate::hash::NewsID;
 
 /* CONSTANTS */
 
@@ -597,7 +598,7 @@ macro_rules! raws {
     )+};
 }
 
-raws!(Hash DocID DeviceID);
+raws!(Hash DocID NewsID DeviceID);
 
 /// Values written as what they hold.
 macro_rules! held {

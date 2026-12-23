@@ -75,7 +75,7 @@ fn ask(base: &str, token: Option<&str>, request: Request) -> Response {
         .read_to_end(&mut bytes)
         .unwrap();
     match open::<Message>(&bytes).unwrap() {
-        Message::Response(response) => response,
+        Message::Response(response, _) => response,
         Message::Request(_) => panic!("a request back"),
     }
 }

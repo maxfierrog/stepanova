@@ -6,7 +6,8 @@
 //! swept, and a reserve set aside for this given up, and is tried once
 //! more. What cannot be saved even so, or for another reason, is held here,
 //! as the app may show it no longer: the document opens as it was written,
-//! and is saved once it can be, tried after longer and longer waits.
+//! and is saved once it can be, tried after longer and longer waits. So are
+//! the small files that say how the tablet is set, such as its profile.
 
 use anyhow::Error;
 use anyhow::Result;
@@ -17,10 +18,14 @@ use stepanova_core::hash::DocID;
 use stepanova_core::meta::Meta;
 
 use std::fs;
+use std::fs::File;
 use std::io;
 use std::io::ErrorKind;
+use std::mem;
 use std::time::Duration;
 use std::time::Instant;
+
+use stepanova_core::objects::replace;
 
 use crate::os::log::say;
 use crate::ports::Report;
@@ -131,8 +136,42 @@ impl Store {
             self.block(doc, e);
         }
         self.unsaved.insert(doc, unsaved);
+        self.soon();
+    }
+
+    /// Has what is held tried again soon, unless it already is to be.
+    fn soon(&mut self) {
         self.retrying
             .get_or_insert_with(|| (Instant::now() + SOON, SOON));
+    }
+
+    /// Has root file `name` hold `bytes`, or be gone if there are none. What
+    /// cannot be written is held, in place of any held before, to be tried
+    /// again.
+    pub(super) fn keep(
+        &mut self,
+        name: &'static str,
+        bytes: Option<Vec<u8>>,
+    ) -> Result<()> {
+        let kept = self.roomy(|store| store.lay(name, bytes.as_deref()));
+        self.unkept.remove(name);
+        if kept.is_err() {
+            self.unkept.insert(name, bytes);
+            self.soon();
+        }
+        kept
+    }
+
+    /// Writes `bytes` as root file `name`, or removes it if there are none.
+    fn lay(&self, name: &str, bytes: Option<&[u8]>) -> Result<()> {
+        let path = self.root.join(name);
+        if let Some(bytes) = bytes {
+            return Ok(replace(&path, bytes)?);
+        }
+        match fs::remove_file(&path) {
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+            gone => Ok(gone.and_then(|()| File::open(&self.root)?.sync_all())?),
+        }
     }
 
     /// Tries once more to save what is held of `doc`, if anything is.
@@ -154,12 +193,19 @@ impl Store {
             .collect();
         docs.into_iter()
             .for_each(|doc| self.rescue(doc));
+        mem::take(&mut self.unkept)
+            .into_iter()
+            .for_each(|(name, bytes)| {
+                if let Err(e) = self.keep(name, bytes) {
+                    say!("store: {name} is not saved yet: {e:#}");
+                }
+            });
         let wait = self
             .retrying
             .take()
             .map_or(SOON, |(_, wait)| LONG.min(wait * 2));
-        self.retrying =
-            (!self.unsaved.is_empty()).then(|| (Instant::now() + wait, wait));
+        let done = self.unsaved.is_empty() && self.unkept.is_empty();
+        self.retrying = (!done).then(|| (Instant::now() + wait, wait));
     }
 
     /// What is held of `doc`, if it still cannot be saved.

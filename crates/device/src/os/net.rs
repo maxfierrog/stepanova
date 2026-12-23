@@ -39,6 +39,7 @@ use rustls::pki_types::UnixTime;
 use stepanova_core::codec::open;
 use stepanova_core::codec::seal;
 use stepanova_core::hash::Hash;
+use stepanova_core::hash::NewsID;
 use stepanova_core::wire::Address;
 use stepanova_core::wire::Again;
 use stepanova_core::wire::MESSAGES;
@@ -95,6 +96,7 @@ pub(crate) type Key = Arc<Mutex<Option<Hash>>>;
 /// The server, at an address such as `https://10.11.99.2:7830`.
 pub(crate) struct Remote {
     line: RefCell<(Agent, Instant)>,
+    heard: Cell<Option<NewsID>>,
     agreed: Cell<Option<u16>>,
     untrusted: Arc<AtomicBool>,
     tls: Option<Arc<ClientConfig>>,
@@ -163,6 +165,7 @@ impl Remote {
             .ok()
             .map(Arc::new);
         Self {
+            heard: Cell::new(None),
             agreed: Cell::new(None),
             line: RefCell::new((agent(tls.clone()), Instant::now())),
             base: address.to_string(),
@@ -200,6 +203,12 @@ impl Remote {
         self.agreed.set(Some(protocol));
     }
 
+    /// The last item of the server's news, as its latest answer named it: a
+    /// server whose news holds it did all it answered so far.
+    pub(crate) fn heard(&self) -> Option<NewsID> {
+        self.heard.get()
+    }
+
     /// Sends `request` and reads the answer, failing with [`Refused`] if the
     /// server refuses it.
     pub(crate) fn ask(&self, request: Request) -> Result<Response> {
@@ -222,12 +231,16 @@ impl Remote {
             .timeout(ANSWER)
             .send_bytes(&body)
             .map_err(|e| self.failed(denied(e)))?;
-        match open::<Message>(&read(reply, ENVELOPE)?)? {
-            Message::Response(Response::Refused { why, again }) => {
+        let answer = open::<Message>(&read(reply, ENVELOPE)?)?;
+        let Message::Response(response, heard) = answer else {
+            bail!("The server sent a request.");
+        };
+        self.heard.set(heard);
+        match response {
+            Response::Refused { why, again } => {
                 Err(Refused { again, why }.into())
             },
-            Message::Response(response) => Ok(response),
-            Message::Request(_) => bail!("The server sent a request."),
+            response => Ok(response),
         }
     }
 

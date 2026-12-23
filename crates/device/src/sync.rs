@@ -2194,7 +2194,12 @@ fn latest(items: Vec<Item>) -> BTreeMap<DocID, Latest> {
                 };
                 docs.insert(doc, latest);
             },
-            Item::Card { .. } | Item::Moved { .. } | Item::Ran { .. } => {},
+            Item::Moved {
+                line: Line::Config(_) | Line::Content(_),
+                ..
+            }
+            | Item::Card { .. }
+            | Item::Ran { .. } => {},
         });
     docs
 }

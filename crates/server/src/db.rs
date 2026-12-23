@@ -283,7 +283,7 @@ impl Db {
             entered(&step, doc, entry)?;
         }
         if !mints.is_empty() {
-            record(&step, doc, &Item::Mints { mints, doc })?;
+            record(&step, &Item::Mints { mints, doc })?;
         }
         step.commit()?;
         Ok(seq)
@@ -362,7 +362,7 @@ impl Db {
         let (n, bytes) = (mints.len() as i64, bytes(&mint));
         mints.push(mint);
         let step = self.sql.transaction()?;
-        let seq = record(&step, doc, &Item::Mints { mints, doc })?;
+        let seq = record(&step, &Item::Mints { mints, doc })?;
         step.execute(
             "INSERT INTO mints (doc, n, mint, seq) VALUES (?1, ?2, ?3, ?4)",
             params![doc.bytes(), n, bytes, seq],
@@ -481,9 +481,7 @@ impl Db {
              ON CONFLICT (ticket) DO UPDATE SET state = ?3",
             params![ask.ticket.bytes(), ask.doc.bytes(), bytes(&state)],
         )?;
-        let mut run = [0; 16];
-        run.copy_from_slice(&ask.ticket.bytes()[..16]);
-        record(&step, DocID::new(run), &Item::Ran { device, ask })?;
+        record(&step, &Item::Ran { device, ask })?;
         step.commit()?;
         Ok(())
     }
@@ -614,7 +612,7 @@ impl Db {
     /// versions stay. Returns the feed sequence.
     pub fn delete(&mut self, doc: DocID) -> Result<u64> {
         let step = self.sql.transaction()?;
-        let seq = record(&step, doc, &Item::Deleted(doc))?;
+        let seq = record(&step, &Item::Deleted(doc))?;
         let key = doc.bytes();
         step.execute("DELETE FROM words WHERE doc = ?1", [key])?;
         step.execute("DELETE FROM indexed WHERE doc = ?1", [key])?;
@@ -759,7 +757,7 @@ impl Db {
 
 /// Makes `head` the head of `doc` within `step`. Returns the feed sequence.
 fn headed(step: &Transaction<'_>, doc: DocID, head: Hash) -> Result<u64> {
-    let seq = record(step, doc, &Item::Head { doc, head })?;
+    let seq = record(step, &Item::Head { doc, head })?;
     step.execute(
         "INSERT INTO docs (doc, head, seq) VALUES (?1, ?2, ?3)
          ON CONFLICT (doc) DO UPDATE SET head = ?2, seq = ?3",
@@ -777,7 +775,7 @@ fn entered(
 ) -> Result<u64> {
     let bytes = bytes(&card);
     let card = Box::new(card);
-    let seq = record(step, doc, &Item::Card { card, doc })?;
+    let seq = record(step, &Item::Card { card, doc })?;
     step.execute(
         "INSERT INTO cards (doc, card, seq) VALUES (?1, ?2, ?3)
          ON CONFLICT (doc) DO UPDATE SET card = ?2, seq = ?3",
@@ -789,11 +787,7 @@ fn entered(
 /// Makes `to` the latest version of `line`, any but what a document holds,
 /// within `step`. Returns the feed sequence.
 fn moved(step: &Transaction<'_>, line: Line, to: Hash) -> Result<u64> {
-    let id = match line {
-        Line::Content(doc) | Line::Entry(doc) => doc,
-        Line::Config(device) => DocID::new(*device.bytes()),
-    };
-    let seq = record(step, id, &Item::Moved { line, to })?;
+    let seq = record(step, &Item::Moved { line, to })?;
     step.execute(
         "INSERT INTO lines (line, head, seq) VALUES (?1, ?2, ?3)
          ON CONFLICT (line) DO UPDATE SET head = ?2, seq = ?3",
@@ -802,13 +796,21 @@ fn moved(step: &Transaction<'_>, line: Line, to: Hash) -> Result<u64> {
     Ok(seq)
 }
 
-/// Adds `item`, about `doc`, or the device whose id it is, to the feed
-/// within `step`. Returns its sequence.
-fn record(step: &Transaction<'_>, doc: DocID, item: &Item) -> Result<u64> {
+/// Adds `item` to the feed within `step`, in place of the last of its kind
+/// that told of the same thing. Returns its sequence.
+fn record(step: &Transaction<'_>, item: &Item) -> Result<u64> {
+    let about = match item {
+        Item::Card { doc, .. }
+        | Item::Head { doc, .. }
+        | Item::Mints { doc, .. }
+        | Item::Deleted(doc) => bytes(doc),
+        Item::Ran { ask, .. } => bytes(&ask.ticket),
+        Item::Moved { line, .. } => bytes(line),
+    };
     step.execute(
         "INSERT INTO feed (doc, item, name)
          VALUES (?1, ?2, randomblob(16))",
-        params![doc.bytes(), bytes(item)],
+        params![about, bytes(item)],
     )?;
     Ok(step.last_insert_rowid() as u64)
 }
@@ -869,6 +871,22 @@ mod test {
             (1, last),
             "only the head after"
         );
+    }
+
+    #[test]
+    fn a_line_that_moves_hides_no_news_of_another() {
+        let dir = tempdir().unwrap();
+        let mut db = Db::open(&dir.path().join(TABLES)).unwrap();
+        let (doc, device) = (DocID::new([1; 16]), DeviceID::new([1; 16]));
+        let card = Meta::new("Note".into(), Stamp(1)).card();
+        let to = Hash::of(b"entry");
+        db.entered(doc, (to, card))
+            .unwrap();
+        db.turned(device, to).unwrap();
+        let (items, _) = db.feed(0).unwrap();
+        let moved = [Line::Entry(doc), Line::Config(device)];
+        let told = moved.map(|line| Item::Moved { line, to });
+        assert_eq!(items[1..], told);
     }
 
     #[test]

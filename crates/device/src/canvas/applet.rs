@@ -470,9 +470,7 @@ impl Setter<'_> {
         let mut laid = Laid::default();
         let foot = laid.text(blocks, (self.lit, self.em), (0.0, 0.0, wide));
         let rest = (wide - laid.reach()).max(0.0);
-        let drawn = blocks
-            .iter()
-            .all(|block| matches!(block, Block::Image(_) | Block::Math(_)));
+        let drawn = blocks.iter().all(figure);
         let under = self.slim && matches!(blocks, [Block::Para(_)]);
         self.slim = drawn || under;
         let left = match self.place {
@@ -540,14 +538,19 @@ impl Setter<'_> {
         }
         let laid = exhibit.seen(&told, view);
         let foot = y + laid.height;
+        let (left, right) = (laid.start(), wide - laid.reach());
+        let drawn = laid.texts().next().is_none()
+            && !told
+                .iter()
+                .any(|told| exhibit.timed(told));
         self.slim = under
             || !view.words
                 && self.place.is_none()
                 && told
                     .iter()
                     .all(|told| told.docs.is_empty())
-                && laid.start() > 0.0
-                && laid.reach() < wide - self.em;
+                && (left - right).abs() < self.em
+                && (drawn || left > self.em / 2.0);
         self.laid.add(laid, (x, y));
         foot
     }
@@ -625,7 +628,8 @@ impl Setter<'_> {
     /// One that shows nothing keeps its place, so that none moves by a tap.
     /// Boxes are as tall as the tallest; what stands in the others keeps to
     /// the height the group says, or, of several texts, to the top, and else
-    /// to the middle.
+    /// to the middle. A drawing that would stand in the middle of its cell
+    /// stands at the edge of the row, if it is there, beside words.
     fn abreast(&mut self, group: &Group, (x, y, wide): Room) -> f32 {
         let gap = APART * self.em;
         let count = group.parts.len();
@@ -648,25 +652,33 @@ impl Setter<'_> {
         {
             return self.stack(&group.parts, (x, y, wide));
         }
+        let beside = group.parts.iter().any(spoken);
         let mut slim = true;
-        let cells: Vec<(Laid, Option<Lit>)> = group
+        let cells: Vec<((Laid, Option<Lit>), f32)> = group
             .parts
             .iter()
             .zip(wides.clone())
-            .map(|(part, own)| {
+            .enumerate()
+            .map(|(n, (part, own))| {
                 let cell = self.cell(part, own);
                 slim &= self.slim || cell.0.height == 0.0;
-                cell
+                let moved = match n {
+                    _ if !beside || !self.slim => 0.0,
+                    0 => -cell.0.start(),
+                    n if n + 1 == count => own - cell.0.reach(),
+                    _ => 0.0,
+                };
+                (cell, moved)
             })
             .collect();
         self.slim = slim;
         let tall = cells
             .iter()
-            .map(|(laid, _)| laid.height)
+            .map(|((laid, _), _)| laid.height)
             .fold(0.0, f32::max);
         let texts = cells
             .iter()
-            .filter(|(laid, _)| laid.texts().next().is_some())
+            .filter(|((laid, _), _)| laid.texts().next().is_some())
             .count();
         let lefts = wides.clone().scan(x, |left, own| {
             let at = *left;
@@ -677,8 +689,8 @@ impl Setter<'_> {
         cells
             .into_iter()
             .zip(frames)
-            .filter(|((laid, _), _)| laid.height > 0.0)
-            .for_each(|(cell, (left, own))| {
+            .filter(|(((laid, _), _), _)| laid.height > 0.0)
+            .for_each(|((cell, moved), (left, own))| {
                 let rest = tall - cell.0.height;
                 let down = match group.place {
                     None if texts > 1 => 0.0,
@@ -686,7 +698,7 @@ impl Setter<'_> {
                     Some(Place::Start) => 0.0,
                     Some(Place::End) => rest,
                 };
-                self.framed(cell, (left, y, own, tall), down);
+                self.framed(cell, (left + moved, y, own, tall), down);
             });
         y + tall
     }
@@ -1470,6 +1482,24 @@ fn echoed(control: &Control, told: &Told) -> bool {
             .iter()
             .map(Option::as_deref)
             .eq(labels)
+}
+
+/// Whether `block` is no words, but stands in the middle by itself.
+fn figure(block: &Block) -> bool {
+    matches!(block, Block::Image(_) | Block::Math(_))
+}
+
+/// Whether `part` is but words.
+fn spoken(part: &Part) -> bool {
+    match part {
+        Part::Each(states) => states.iter().flatten().all(spoken),
+        Part::Group(group) => group.parts.iter().all(spoken),
+        Part::While(_, parts) => parts.iter().all(spoken),
+        Part::Text(blocks) => !blocks.iter().all(figure),
+        Part::Control(_) | Part::Row(_) => false,
+        Part::Shows(view) => view.words,
+        Part::Caption(_) => true,
+    }
 }
 
 /// Those of `told` that `view` is of: of what is said alike of several
@@ -2483,6 +2513,70 @@ pub(super) mod test {
         let (flow, _, (left, _)) = text.texts().next().unwrap();
         let middle = left + flow.reach() / 2.0;
         assert!((middle - WIDE / 2.0).abs() < 1.0, "{middle}");
+    }
+
+    #[test]
+    fn a_drawing_beside_words_stands_at_the_edge_of_the_row() {
+        let turns = [None, Some(0)]
+            .map(|turns| vec![Value::Config(Piece::Locked(turns))]);
+        let drawing = || view(&[0], Sight::Now, false);
+        let said = || words("It turns.");
+        let ends = |parts: Vec<Part>| {
+            let row = Part::Group(Group {
+                across: true,
+                parts,
+                ..Group::default()
+            });
+            let parts = vec![button(turns.clone()), row];
+            let shown = being(parts, turns[0].clone());
+            let drawn = boxes(&shown, 0.0)
+                .into_iter()
+                .map(|(frame, _)| frame)
+                .filter(|frame| frame.1 > 3.0 * EM);
+            drawn.fold(
+                (WIDE, 0.0_f32),
+                |(left, right), (x, _, wide, _)| {
+                    (left.min(x), right.max(x + wide))
+                },
+            )
+        };
+        let (left, _) = ends(vec![drawing(), said()]);
+        assert!(left.abs() < 1.0, "at the left: {left}");
+        let (_, right) = ends(vec![said(), drawing()]);
+        assert!(
+            (right - WIDE).abs() < 1.0,
+            "at the right: {right}"
+        );
+        let (left, right) = ends(vec![said(), drawing(), said()]);
+        assert!((left + right - WIDE).abs() < EM, "between them");
+        let (left, _) = ends(vec![drawing(), drawing()]);
+        assert!(left > EM / 2.0, "in its half: {left}");
+    }
+
+    #[test]
+    fn a_caption_stands_under_the_middle_of_however_wide_a_drawing() {
+        let states = [1, PAGES].map(|count| {
+            let page = Page::Upright(section("All", false));
+            vec![Value::Config(Piece::Pages(vec![page; count]))]
+        });
+        states.iter().for_each(|now| {
+            let parts = vec![
+                button(states.clone()),
+                view(&[0], Sight::Now, false),
+                Part::Caption("As it is".into()),
+            ];
+            let shown = being(parts, now.clone());
+            let middle = shown
+                .items
+                .iter()
+                .any(|item| match item {
+                    Item::Look(Look::Label { text, align, .. }, _) => {
+                        text == "As it is" && *align == Align::Center
+                    },
+                    _ => false,
+                });
+            assert!(middle, "{now:?}");
+        });
     }
 
     #[test]

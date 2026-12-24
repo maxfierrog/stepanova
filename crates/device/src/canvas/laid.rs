@@ -131,6 +131,29 @@ impl Lit {
     }
 }
 
+impl Item {
+    /// Where it begins and ends, from left to right: of a line of words,
+    /// where these do, and not its room.
+    fn ends(&self) -> (f32, f32) {
+        let (look, (x, _, wide, _)) = match self {
+            Item::Text(flow, _, (x, _)) => return (*x, x + flow.reach()),
+            Item::Look(look, frame) => (look, *frame),
+        };
+        let Look::Label {
+            align, text, kind, ..
+        } = look
+        else {
+            return (x, x + wide);
+        };
+        let rest = (wide - span(text, *kind)).max(0.0);
+        match align {
+            Align::Center => (x + rest / 2.0, x + wide - rest / 2.0),
+            Align::Start => (x, x + wide - rest),
+            Align::End => (x + rest, x + wide),
+        }
+    }
+}
+
 impl Laid {
     /// Its texts: each laid out, what it says, and where it begins.
     pub(super) fn texts(
@@ -148,10 +171,7 @@ impl Laid {
     pub(super) fn start(&self) -> f32 {
         self.items
             .iter()
-            .map(|item| match item {
-                Item::Text(_, _, (x, _)) => *x,
-                Item::Look(_, (x, ..)) => *x,
-            })
+            .map(|item| item.ends().0)
             .fold(f32::MAX, f32::min)
     }
 
@@ -159,10 +179,7 @@ impl Laid {
     pub(super) fn reach(&self) -> f32 {
         self.items
             .iter()
-            .map(|item| match item {
-                Item::Text(flow, _, (x, _)) => x + flow.reach(),
-                Item::Look(_, (x, _, wide, _)) => x + wide,
-            })
+            .map(|item| item.ends().1)
             .fold(0.0, f32::max)
     }
 

@@ -291,6 +291,11 @@ impl Exhibit<'_> {
         })
     }
 
+    /// Whether `told` is of a job, which its times are set beside its days for.
+    pub(super) fn timed(&self, told: &Told) -> bool {
+        self.jobs(told) != [None, None]
+    }
+
     /// Says how what `told` is of is, or, if `sight` is of another state, how
     /// it would be, or used to; and both if it is of both.
     fn words(&self, told: &Told, sight: Sight) -> Laid {
@@ -353,7 +358,7 @@ impl Exhibit<'_> {
         if scaled(told) {
             return self.scale(told, (n, lit), both);
         }
-        if self.jobs(told) != [None, None] {
+        if self.timed(told) {
             return self.job(told, (n, lit), both);
         }
         let room = (self.wide, self.kit);

@@ -306,7 +306,7 @@ impl Service {
         let job = match self.begin(&mut db, (ask, asker), TRIES)? {
             Begun { job: Err(why), .. } => {
                 let failed = JobState::Failed(why.into());
-                db.work(ask.ticket, ask.doc, failed.clone())?;
+                db.ended(&ask.ticket, &failed, None)?;
                 return Ok(Response::Job(failed));
             },
             Begun { job: Ok(job), .. } => job,
@@ -421,7 +421,7 @@ impl Service {
 
     /// Stops the job under `ticket`, if it is running: the job's state.
     pub(crate) fn cancel(&self, db: &mut Db, ticket: Hash) -> Result<Response> {
-        let Some((state, session)) = db.job(&ticket)? else {
+        let Some((state, _)) = db.job(&ticket)? else {
             return Ok(Response::refused(Again::Never, "No such job."));
         };
         if state != JobState::Running {
@@ -432,8 +432,9 @@ impl Service {
             job.stop
                 .store(true, Ordering::Relaxed);
         }
-        db.work(ticket, session, JobState::Cancelled)?;
-        Ok(Response::Job(JobState::Cancelled))
+        let state = JobState::Cancelled;
+        db.ended(&ticket, &state, None)?;
+        Ok(Response::Job(state))
     }
 
     /// Answers `ask` from `version`, or what is `due`, then records the
@@ -475,33 +476,19 @@ impl Service {
         if let JobState::Failed(why) = &state {
             log(format_args!("job {}: {why}", ask.ticket));
         }
-        let state = match (due, state) {
-            (Some(due), JobState::Failed(why))
-                if due.over(&why, since.elapsed()) =>
-            {
-                self.excuse(due, &why)
-                    .map_or(JobState::Failed(why), JobState::Done)
-            },
-            (_, state) => state,
+        let state = match due {
+            Some(due) => self.excused(due, state, since.elapsed()),
+            None => state,
         };
         let mut db = self.tables();
-        let running = matches!(
-            db.job(&ask.ticket),
-            Ok(Some((JobState::Running, _)))
-        );
-        if running && !job.stopped() {
-            let recorded = match (due, &state) {
-                (Some(due), JobState::Done(_)) => {
-                    db.ran(due.device, *ask, state)
-                },
-                _ => db.work(ask.ticket, ask.doc, state),
-            };
-            if let Err(e) = recorded {
+        if self.ending.load(Ordering::Relaxed) {
+            let _ = db.spare(&ask.ticket);
+        }
+        if !job.stopped() {
+            let ran = due.map(|due| (due.device, *ask));
+            if let Err(e) = db.ended(&ask.ticket, &state, ran) {
                 log(format_args!("job {}: {e:#}", ask.ticket));
             }
-        }
-        if running && self.ending.load(Ordering::Relaxed) {
-            let _ = db.spare(&ask.ticket);
         }
         locked(&self.running).remove(&ask.ticket);
     }

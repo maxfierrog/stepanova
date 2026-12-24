@@ -425,15 +425,6 @@ impl Service {
         };
         let most = RESTS.len() as u64 + 1;
         let begun = self.begin(&mut self.tables(), (ask, Some(asker)), most)?;
-        let job = match begun.job {
-            Err(why) => {
-                let excuse = JobState::Done(self.excuse(&due, why)?);
-                self.tables()
-                    .ran(due.device, ask, excuse)?;
-                return Ok(None);
-            },
-            Ok(job) => job,
-        };
         let rest = usize::try_from(begun.tries)
             .ok()
             .and_then(|tries| RESTS.get(tries.saturating_sub(1)))
@@ -441,6 +432,19 @@ impl Service {
         let due = Due {
             begun: (now, rest),
             ..due
+        };
+        let job = match begun.job {
+            Err(why) => {
+                let failed = JobState::Failed(why.into());
+                let state = self.excused(&due, failed, Duration::ZERO);
+                self.tables().ended(
+                    &ask.ticket,
+                    &state,
+                    Some((due.device, ask)),
+                )?;
+                return Ok(None);
+            },
+            Ok(job) => job,
         };
         let service = Arc::clone(self);
         let run = move || service.run((&ask, &session), &job, Some(&due));
@@ -472,8 +476,25 @@ impl Service {
             })
     }
 
+    /// `state`, what came of what is `due`, `after` it was begun, as it is
+    /// told: once it failed and is not tried again, that is why, in the place
+    /// of its answer.
+    pub(crate) fn excused(
+        &self,
+        due: &Due,
+        state: JobState,
+        after: Duration,
+    ) -> JobState {
+        match state {
+            JobState::Failed(why) if due.over(&why, after) => self
+                .excuse(due, &why)
+                .map_or(JobState::Failed(why), JobState::Done),
+            state => state,
+        }
+    }
+
     /// What is delivered in place of an answer to `due`: why there is none.
-    pub(crate) fn excuse(&self, due: &Due, why: &str) -> Result<Answer> {
+    fn excuse(&self, due: &Due, why: &str) -> Result<Answer> {
         let source = format!("{}{why}", due.heading());
         Ok(Answer {
             context: self.keep(&[Part::Text(due.asks())])?,
@@ -620,7 +641,7 @@ impl Due {
 
     /// Whether it is not tried again, having failed for `why`, so long
     /// `after` it began: as when the next is due by then.
-    pub(crate) fn over(&self, why: &str, after: Duration) -> bool {
+    fn over(&self, why: &str, after: Duration) -> bool {
         let (began, rest) = self.begun;
         let ended = began.saturating_add_unsigned(after.as_secs());
         VAIN.contains(&why) || rest.is_none_or(|rest| ended + rest >= self.next)

@@ -1335,12 +1335,17 @@ mod test {
                     .iter()
                     .all(|line| told.contains(line));
                 assert!(all, "{size:?}: {told:?}");
-                ["Rivers", "Every day at 07:00", "Strongest", "High"]
-                    .into_iter()
-                    .for_each(|is| {
-                        let has = told.iter().any(|word| word == is);
-                        assert!(has, "{is}: {told:?}");
-                    });
+                [
+                    "Rivers",
+                    "Every day at 07:00",
+                    "Strongest",
+                    "High",
+                ]
+                .into_iter()
+                .for_each(|is| {
+                    let has = told.iter().any(|word| word == is);
+                    assert!(has, "{is}: {told:?}");
+                });
             });
         let leads = |jobs: &[Job]| {
             let mut scene: Scene<Id> = Scene::new();

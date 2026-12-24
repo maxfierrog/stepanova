@@ -39,6 +39,8 @@ use stepanova_core::profile::Clock;
 use stepanova_core::profile::Hand;
 use stepanova_core::richtext::Block;
 use stepanova_core::richtext::Inline;
+use stepanova_core::routine::DAILY;
+use stepanova_core::routine::Days;
 use stepanova_core::routine::Routine;
 use stepanova_core::session::Effort;
 use stepanova_core::session::Params;
@@ -1470,7 +1472,8 @@ fn views(part: &Part, state: Option<usize>) -> Vec<&View> {
 }
 
 /// What of `told` a tap changes that a view may be of alone: of a job, those
-/// of its sides that differ, and of all else nothing by itself.
+/// of its sides that differ, or all if there is but one, though not the days
+/// of what goes round the clock on all of them; of all else nothing by itself.
 fn facets(told: &Told) -> Vec<Option<Facet>> {
     let [
         Value::Config(Piece::Routine(_, was)),
@@ -1480,8 +1483,17 @@ fn facets(told: &Told) -> Vec<Option<Facet>> {
         return vec![None];
     };
     let (Some(was), Some(is)) = (was, is) else {
-        let all = [Facet::Hours, Facet::Days, Facet::Words];
-        return all.map(Some).into();
+        let round =
+            |job: &Routine| job.days == Days::Week(DAILY) && job.hours.whole();
+        let days = !was.iter().chain(is).all(round);
+        return [
+            Some(Some(Facet::Hours)),
+            days.then_some(Some(Facet::Days)),
+            Some(Some(Facet::Words)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
     };
     let hours = (&was.hours, &was.zone) != (&is.hours, &is.zone);
     let sides = [
@@ -2130,6 +2142,24 @@ mod test {
         );
         let both = vec![facet(Facet::Hours), facet(Facet::Days)];
         assert_eq!(left(&jobs, both), 0, "its words are as they were");
+        let round = Routine {
+            hours: Hours::Every(20, 0, 1_439),
+            ..routine("News?")
+        };
+        let none = Value::Config(Piece::Routine(1, None));
+        let two = || vec![facet(Facet::Hours), facet(Facet::Words)];
+        let made = |new: Value| [vec![none.clone()], vec![new]];
+        let drawn = |new: Value| {
+            let new = made(new);
+            left(&new, vec![swap(Sight::Now, 1)])
+        };
+        let named = |new: Value| {
+            let parts = vec![Part::Each(vec![Vec::new(), two()])];
+            left(&made(new), parts)
+        };
+        assert_eq!(drawn(asks(round.clone())), 0);
+        assert_eq!(named(asks(round)), 0, "it never rests");
+        assert_eq!(named(job("News?")), 1, "on which days");
         let things = Things {
             values: sizes[0].clone(),
             ..Things::default()
@@ -2512,6 +2542,29 @@ mod test {
             .collect();
         let many = shown([vec![all], many]);
         inside(&many);
+    }
+
+    #[test]
+    fn what_each_option_makes_is_drawn_at_one_scale() {
+        let states = [1, 2, 3].map(|count| {
+            let pages = (0..count)
+                .map(|n| Page::Upright(section(&format!("{count}.{n}"), true)))
+                .collect();
+            vec![Value::Config(Piece::Pages(pages))]
+        });
+        let choice = control(Shown::Choice, states.to_vec());
+        let shown = being(vec![Part::Control(choice)], states[0].clone());
+        let wide: Vec<f32> = boxes(&shown, 5.0)
+            .iter()
+            .map(|(frame, _)| frame.2)
+            .collect();
+        assert!(wide.len() > 3, "{wide:?}");
+        assert!(
+            wide.iter()
+                .all(|one| (one - wide[0]).abs() < 0.1),
+            "{wide:?}"
+        );
+        inside(&shown);
     }
 
     /// Holds that all of `laid` is within its room.

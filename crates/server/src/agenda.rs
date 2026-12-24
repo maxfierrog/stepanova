@@ -404,7 +404,18 @@ fn times(given: &Value) -> Result<Hours> {
         })?;
     times.sort_unstable();
     times.dedup();
-    Ok(Hours::At(times))
+    Ok(even(&times).unwrap_or(Hours::At(times)))
+}
+
+/// What `times` are if they go round the clock evenly: every so many minutes.
+fn even(times: &[u16]) -> Option<Hours> {
+    let step = DAY / times.len() as u16;
+    let even = times.len() > 2
+        && usize::from(step) * times.len() == usize::from(DAY)
+        && times
+            .windows(2)
+            .all(|pair| pair[1] - pair[0] == step);
+    even.then(|| Hours::Every(step, times[0], DAY - 1))
 }
 
 /// Every so many minutes or hours, as `given` says it: from when to when, or
@@ -530,6 +541,14 @@ mod test {
             (
                 json!({ "times": { "every": "6 hours", "from": "01:00" } }),
                 "Every 6 hours from 01:00, New York time",
+            ),
+            (
+                json!({ "times": ["01:00", "19:00", "07:00", "13:00"] }),
+                "Every 6 hours from 01:00, New York time",
+            ),
+            (
+                json!({ "times": ["07:00", "19:00"] }),
+                "Every day at 07:00 and 19:00, New York time",
             ),
             (
                 json!({

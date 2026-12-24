@@ -181,17 +181,10 @@ impl Object {
             })
             .collect();
         let gap = APART * em;
-        let whole: f32 = leaves
-            .iter()
-            .map(|(_, size)| size.0 * em)
-            .sum();
-        let gaps = leaves.len().saturating_sub(1) as f32 * gap;
-        let scale = ((room - gaps) / whole).clamp(LEAST, 1.0);
-        let own = em * scale;
         let mut lines: Vec<Line> = Vec::new();
         leaves
             .into_iter()
-            .map(|(shelves, (wide, tall))| (shelves, (wide * own, tall * own)))
+            .map(|(shelves, (wide, tall))| (shelves, (wide * em, tall * em)))
             .for_each(|(shelves, size)| match lines.last_mut() {
                 Some(line) if line.0 + gap + size.0 <= room + 1.0 => {
                     line.2
@@ -214,8 +207,8 @@ impl Object {
                     .for_each(|(x, shelves, (w, h))| {
                         let frame = (left + x, top + (tall - h) / 2.0, w, h);
                         let laid = &mut object.laid;
-                        laid.put(lit.edge(CORNER * own), frame);
-                        shelve(laid, shelves, frame, (lit, own));
+                        laid.put(lit.edge(CORNER * em), frame);
+                        shelve(laid, shelves, frame, (lit, em));
                     });
                 top + tall + gap
             });
@@ -685,18 +678,35 @@ impl Object {
 }
 
 /// State `n` of what `told` is of, drawn in a room `room` wide, and as small
-/// as that has it: nothing if it is of something that is only told in words.
+/// as its states need for the largest of them to have room, so that one can
+/// be compared to another: nothing if it is of something that is only told in
+/// words.
 pub fn object(
     told: &Told,
     n: usize,
     (lit, room, kit): (Lit, f32, Kit),
 ) -> Option<Object> {
-    let whole = drawn(told, n, (lit, room, kit))?;
-    if whole.wide <= room {
-        return Some(whole);
-    }
-    let em = kit.em * room / whole.wide;
+    let scale = (0..told.states.len())
+        .filter_map(|n| scale(told, n, (lit, room, kit)))
+        .fold(1.0, f32::min);
+    let em = kit.em * scale;
     drawn(told, n, (lit, room, Kit { em, ..kit }))
+}
+
+/// How much smaller than `kit` has it state `n` of what `told` is of has to be
+/// for a room `room` wide: pages stand in one line if they do not become too
+/// small for that.
+fn scale(
+    told: &Told,
+    n: usize,
+    (lit, room, kit): (Lit, f32, Kit),
+) -> Option<f32> {
+    let (free, least) = match told.pages() {
+        Some(_) => (f32::INFINITY, LEAST),
+        None => (room, 0.0),
+    };
+    let whole = drawn(told, n, (lit, free, kit))?;
+    Some((room / whole.wide).clamp(least, 1.0))
 }
 
 /// As [`object`], as large as `kit` has it.

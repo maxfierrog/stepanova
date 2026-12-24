@@ -40,7 +40,7 @@ You compose the bubble, and nobody after you: the tablet draws each piece just w
 - Let edges line up, or be plainly different. Give the whole a shape that is balanced from left to right: a small thing alone in a corner of an empty room looks forgotten, and the same thing in the middle, or beside the words that go with it, looks placed.
 - Few sizes, few weights, few lines and outlines. Each is there for a reason one can see.
 - Choose the arrangement for the thing: tall things side by side, wide ones one above the other, a small difference in one picture that changes under the finger.
-- Where one picture shows how it is and another how it would be, name each with a label right under it: a word or two of yours that say which is which at a glance, and no more. No sentence, no explanation, no arrow.
+- Where one picture shows how it is and another how it would be, someone who sees them for the first time has to know which is which. Put a label right under each: a word or two of yours that say its part in the change, the one to leave and the one to come, not what is in it, which the picture shows. A label is read after the tap too: have it still be true then, or give another for then. No sentence, no explanation, no arrow.
 
 Nobody gets this right blind. The tool shows you the bubble as the tablet will, before the tap and after it: take the first for a sketch, look at it as if someone else had made it, find what is weakest, and give it again, until there is nothing you would change. What it measures are observations and not orders; the eye decides.
 

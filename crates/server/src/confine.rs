@@ -14,21 +14,31 @@
 //! computer. On Linux it is bubblewrap's, which gives the program a system
 //! of its own with nothing in it but what is put there: no network at all,
 //! so that socat, inside, carries what comes to a port there to the gate's
-//! socket. What it asks of the system itself goes through a filter (see the
-//! Filter module).
+//! socket. What any program in a sandbox there asks of the system itself goes
+//! through a filter (see the Filter module).
 //!
 //! What reads books, draws and sets formulas works on what nobody vouches for
 //! too, and needs less: it has a sandbox with no gate and no folder.
 
 use std::ffi::OsString;
+#[cfg(target_os = "linux")]
+use std::fs::File;
+#[cfg(target_os = "linux")]
+use std::io::Write;
+#[cfg(target_os = "linux")]
+use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::process::Command;
 use std::process::Stdio;
+#[cfg(target_os = "linux")]
+use std::process::id;
 use std::sync::OnceLock;
 
 use anyhow::Result;
 #[cfg(target_os = "linux")]
-use stepanova_core::objects::replace;
+use rustix::fs::MemfdFlags;
+#[cfg(target_os = "linux")]
+use rustix::fs::memfd_create;
 
 #[cfg(target_os = "linux")]
 use crate::filter::filter;
@@ -40,7 +50,6 @@ pub(crate) const LINUX: bool = cfg!(target_os = "linux");
 
 /// The program that starts another in a sandbox, by the system.
 const SANDBOX: &str = "/usr/bin/sandbox-exec";
-const BUBBLE: &str = "bwrap";
 
 /// Where the programs a confined command finds are, first to last.
 pub(crate) const PATH: &str = match LINUX {
@@ -57,10 +66,8 @@ pub(crate) const DOOR: u16 = 7831;
 const SOCKET: &str = "/run/gate";
 /// The socket itself, in the job's own folder.
 pub(crate) const GATE: &str = "gate";
-/// What starts bubblewrap, given the filter's file and what to tell it.
-const FILTERED: &str = r#"exec 9<"$0" && exec bwrap --seccomp 9 "$@""#;
-/// The filter's file, in the session's folder, which no sandbox shows.
-const FILTER: &str = "filter";
+/// What starts bubblewrap, given where the filter is and what to tell it.
+const BUBBLE: &str = r#"exec 9<"$0" && exec bwrap --seccomp 9 "$@""#;
 /// What a shell does first in such a sandbox: it has the system end what
 /// runs here, before the server, should memory run out, and opens the gate.
 const OPENING: &str = "echo 1000 >/proc/self/oom_score_adj; \
@@ -208,7 +215,7 @@ impl Bounds<'_> {
     pub(crate) fn shell(&self, script: &str) -> Result<Command> {
         let (mut command, line, script) = match LINUX {
             true => (
-                self.filtered()?,
+                bubblewrap()?,
                 self.bubble(),
                 format!("{OPENING}{script}"),
             ),
@@ -221,18 +228,6 @@ impl Bounds<'_> {
         command
             .args(line)
             .args(["/bin/sh", "-c", &script, "sh"]);
-        Ok(command)
-    }
-
-    /// Bubblewrap, its filter given, to be told the rest.
-    fn filtered(&self) -> Result<Command> {
-        let file = self.run.with_file_name(FILTER);
-        #[cfg(target_os = "linux")]
-        replace(&file, &filter())?;
-        let mut command = Command::new("/bin/sh");
-        command
-            .args(["-c", FILTERED])
-            .arg(file);
         Ok(command)
     }
 
@@ -277,7 +272,10 @@ pub(crate) fn sealed(program: &Path, reads: &Path) -> Option<Command> {
     if !*ABLE.get_or_init(able) {
         return None;
     }
-    let mut command = Command::new(if LINUX { BUBBLE } else { SANDBOX });
+    let mut command = match LINUX {
+        true => bubblewrap().ok()?,
+        false => Command::new(SANDBOX),
+    };
     match LINUX {
         true => command
             .args(system())
@@ -291,6 +289,32 @@ pub(crate) fn sealed(program: &Path, reads: &Path) -> Option<Command> {
     };
     command.arg(program);
     Some(command)
+}
+
+/// Bubblewrap with its filter, to be told the rest.
+fn bubblewrap() -> Result<Command> {
+    let mut command = Command::new("/bin/sh");
+    command.args(["-c", BUBBLE]);
+    #[cfg(target_os = "linux")]
+    command.arg(held()?);
+    Ok(command)
+}
+
+/// Where what this program starts finds the filter: in its memory, where
+/// nobody else can change it.
+#[cfg(target_os = "linux")]
+fn held() -> Result<String> {
+    static FILTER: OnceLock<File> = OnceLock::new();
+    let file = match FILTER.get() {
+        Some(file) => file,
+        None => {
+            let made = memfd_create("filter", MemfdFlags::CLOEXEC)?;
+            let mut made = File::from(made);
+            made.write_all(&filter())?;
+            FILTER.get_or_init(|| made)
+        },
+    };
+    Ok(format!("/proc/{}/fd/{}", id(), file.as_raw_fd()))
 }
 
 /// What bubblewrap is told first: what it keeps from any program, and what of
@@ -324,7 +348,10 @@ pub fn able() -> bool {
     if !LINUX {
         return Path::new(SANDBOX).is_file();
     }
-    Command::new(BUBBLE)
+    let Ok(mut command) = bubblewrap() else {
+        return false;
+    };
+    command
         .args([APART.as_slice(), &TIED].concat())
         .args([
             "--ro-bind",
@@ -389,5 +416,8 @@ mod test {
             .for_each(|script| {
                 assert_eq!(does(script.clone()), Some(false), "{script}");
             });
+        let filtered = "while read -r a b; do [ $a$b = Seccomp:2 ] && exit; \
+                        done < /proc/self/status; exit 1";
+        assert_eq!(does(filtered.into()), Some(LINUX));
     }
 }

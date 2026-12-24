@@ -146,8 +146,9 @@ const GAPS: (f64, f64) = (0.0, 12.0);
 const WIDTHS: (f64, f64) = (0.1, 20.0);
 /// The size of a label that does not say.
 const SMALL: u16 = 90;
-/// What an option says.
-const OPTION: [Kind; 1] = [("label", &["set"])];
+/// What an option says: what it is called and sets, or the setting whose ways
+/// there are to pick from, or which of them.
+const OPTION: [Kind; 2] = [("label", &["set"]), ("setting", &["to"])];
 /// What the states of a button are called, where a bubble has parts for
 /// each.
 const SIDES: [&str; 2] = ["before", "after"];
@@ -218,12 +219,15 @@ impl Service {
         };
         let control = composer.control(args)?;
         composer.control = Some(control.clone());
+        let under = composer.subtitle(&args["subtitle"])?;
+        let under = under.map(|under| [Part::Space(0), under]);
         let more = match &args["parts"] {
             Json::Null => Vec::new(),
             parts => composer.all(parts, 1)?,
         };
         let applet = Applet {
             parts: iter::once(Part::Control(control))
+                .chain(under.into_iter().flatten())
                 .chain(more)
                 .collect(),
             own: composer.own,
@@ -270,7 +274,9 @@ impl Service {
             bail!(
                 "A tap would change what the bubble does not show before it, \
                  and the user is to see what they agree to. Have a view of \
-                 each there from the start, or leave the change out: {}.",
+                 each there from the start, or leave the change out: {}. \
+                 Options show it themselves if they are the ways of one \
+                 setting, called what Settings calls them.",
                 missing.join("; ")
             );
         }
@@ -504,9 +510,67 @@ impl Composer<'_> {
         Ok(Part::Text(blocks))
     }
 
-    /// What `given` has for each state of the control, by what that is
-    /// called, of which only that of the one that holds is to show.
+    /// The line right under the title, as `given` has it, if it has one: how
+    /// things are, in a sentence of the tablet's own or in words for each
+    /// state of the control. Words that never change would only explain.
+    fn subtitle(&mut self, given: &Json) -> Result<Option<Part>> {
+        match given {
+            Json::String(_) => bail!(
+                "subtitle tells how things are, so it turns with the \
+                 control: give words for each side of the change, \
+                 {{\"before\": \"…\", \"after\": \"…\"}}, or for each \
+                 option by its label, or a view, or leave it out."
+            ),
+            Json::Null => Ok(None),
+            given if given.get("view").is_some() => {
+                self.sentence(given).map(Some)
+            },
+            given => {
+                let states = given.get("when").unwrap_or(given);
+                self.sided(states, |composer, own| {
+                    let own = match own.as_str() {
+                        Some(words) => composer.label(words, &Json::Null)?,
+                        None => composer.sentence(own)?,
+                    };
+                    Ok(vec![own])
+                })
+                .context("subtitle is a view, or words for each side")
+                .map(Some)
+            },
+        }
+    }
+
+    /// How the thing the view `given` is of is, in a sentence of the tablet's
+    /// own, small and grey.
+    fn sentence(&mut self, given: &Json) -> Result<Part> {
+        let view = self.view(&fits(given, &SAYS)?)?;
+        let words = View {
+            words: true,
+            ..view
+        };
+        Ok(Part::Group(Group {
+            parts: vec![Part::Shows(words)],
+            size: SMALL,
+            ..Group::default()
+        }))
+    }
+
+    /// What `given` has for each state of the control, of which only that of
+    /// the one that holds is to show.
     fn each(&mut self, given: &Json, deep: u8) -> Result<Part> {
+        self.sided(given, |composer, own| match own {
+            Json::Array(_) => composer.all(own, deep + 1),
+            own => Ok(vec![composer.part(own, deep + 1)?]),
+        })
+    }
+
+    /// For each state of the control what `set` makes of what `given` has for
+    /// that, by what it is called: nothing where it has nothing.
+    fn sided(
+        &mut self,
+        given: &Json,
+        mut set: impl FnMut(&mut Self, &Json) -> Result<Vec<Part>>,
+    ) -> Result<Part> {
         let given = given
             .as_object()
             .filter(|given| !given.is_empty())
@@ -523,8 +587,7 @@ impl Composer<'_> {
         let states = names
             .iter()
             .map(|name| match given.get(name) {
-                Some(parts @ Json::Array(_)) => self.all(parts, deep + 1),
-                Some(part) => Ok(vec![self.part(part, deep + 1)?]),
+                Some(own) => set(self, own),
                 None => Ok(Vec::new()),
             })
             .collect::<Result<Vec<Vec<Part>>>>();
@@ -647,26 +710,24 @@ impl Composer<'_> {
     /// The control `given` describes: a button, or, if it has options, a
     /// choice of those.
     fn control(&mut self, given: &Json) -> Result<Control> {
+        let options = given["options"].as_array();
+        let setting = options
+            .into_iter()
+            .flatten()
+            .find_map(|option| said(option, "setting"));
         let title = said(given, "title")
+            .or(setting)
             .context("Give it a title: what it is for, in a few words.")?;
         let title = labelled(title)?;
-        let offered = given["options"]
-            .as_array()
+        let offered = options
             .map(|options| {
                 options
                     .iter()
-                    .map(|option| {
-                        let option = fits(option, &OPTION)?;
-                        let name = option
-                            .get("label")
-                            .unwrap_or(&option);
-                        let name = plainly(name)
-                            .context("Each option needs a label.")?;
-                        Ok((labelled(&name)?, option["set"].clone()))
-                    })
-                    .collect::<Result<Vec<(String, Json)>>>()
+                    .map(offers)
+                    .collect::<Result<Vec<Vec<(String, Json)>>>>()
             })
-            .transpose()?;
+            .transpose()?
+            .map(|options| options.concat());
         let picks = offered.is_some();
         let words = said(given, "button");
         let (look, states) = match (offered, words) {
@@ -962,6 +1023,20 @@ impl World {
     }
 }
 
+/// The options `option` stands for, each by its label and what it sets: more
+/// than one if it only names a setting, whose ways they are.
+fn offers(option: &Json) -> Result<Vec<(String, Json)>> {
+    let option = fits(option, &OPTION)?;
+    if option["setting"].is_string() {
+        return settings::ways(&option);
+    }
+    let name = option
+        .get("label")
+        .unwrap_or(&option);
+    let name = plainly(name).context("Each option needs a label.")?;
+    Ok(vec![(labelled(&name)?, option["set"].clone())])
+}
+
 /// Whether `value` is of a scheduled job.
 fn asks(value: &Value) -> bool {
     matches!(value, Value::Config(Piece::Routine(..)))
@@ -1205,6 +1280,7 @@ pub(crate) mod test {
 
     use serde_json::json;
     use stepanova_core::codec::seal;
+    use stepanova_core::config::PARTS;
     use stepanova_core::config::Piece;
     use stepanova_core::meta::Work;
     use stepanova_core::profile::Clock;
@@ -1214,6 +1290,7 @@ pub(crate) mod test {
     use stepanova_core::version::Stamp;
     use stepanova_core::wire::Request;
     use stepanova_core::wire::Response;
+    use stepanova_ui::bubble::applet::subtitle;
     use tempfile::TempDir;
     use tempfile::tempdir;
 
@@ -1531,6 +1608,128 @@ pub(crate) mod test {
             why.contains("the same of \"One\" and \"Two\""),
             "{why}"
         );
+    }
+
+    #[test]
+    fn a_setting_is_picked_from_all_it_can_be() {
+        let (_dir, service, _) = served();
+        let picks = |args: Json| {
+            service
+                .composed(&args, (DEVICE, SESSION), &Job::begun(None))
+                .map_err(|error| format!("{error:#}"))
+        };
+        PARTS
+            .iter()
+            .filter(|part| !part.choices().is_empty())
+            .for_each(|part| {
+                let options = json!([{ "setting": part.name() }]);
+                let applet = picks(json!({ "options": options })).unwrap();
+                let control = applet.controls()[0];
+                assert_eq!(control.label, part.name());
+                let ways: Vec<Vec<Value>> = part
+                    .choices()
+                    .into_iter()
+                    .map(|way| vec![Value::Config(way)])
+                    .collect();
+                let says = control
+                    .states
+                    .iter()
+                    .map(|state| state.says.clone());
+                assert_eq!(says.collect::<Vec<_>>(), ways);
+            });
+        let some = json!({
+            "title": "How it turns",
+            "options": [{ "setting": "Rotation", "to": "Automatic" },
+                        { "setting": "Rotation", "to": "Locked upright" }],
+        });
+        let some = picks(some).unwrap();
+        assert_eq!(some.controls()[0].label, "How it turns");
+        assert_eq!(
+            labels(some.controls()[0]),
+            ["Automatic", "Locked upright"]
+        );
+        let why = |setting: &str| {
+            let options = json!([{ "setting": setting }]);
+            picks(json!({ "options": options })).unwrap_err()
+        };
+        assert!(why("Time zone").contains("too many things"));
+        assert!(why("Passcode").contains("no setting"));
+    }
+
+    #[test]
+    fn a_title_has_under_it_what_tells_more() {
+        let (_dir, service, _) = served();
+        let set = json!([{ "setting": "Sleep after", "to": "5 min" }]);
+        let under = |subtitle: Json| {
+            let args = json!({
+                "title": "Sleep sooner", "button": "Change", "set": set,
+                "subtitle": subtitle, "parts": [{ "view": "all" }],
+            });
+            made(&service, args).map(|applet| {
+                assert_eq!(applet.parts[1], Part::Space(0));
+                subtitle_of(&applet)
+            })
+        };
+        let sides = json!({ "before": "It waits", "after": "It hurries" });
+        let whole = under(sides.clone()).unwrap();
+        assert_eq!(whole, under(json!({ "when": sides })).unwrap());
+        let Part::Each(states) = &whole else {
+            panic!("one for each side: {whole:?}");
+        };
+        let Part::Label(first) = &states[0][0] else {
+            panic!("words: {states:?}");
+        };
+        assert_eq!(first.words, "It waits");
+        assert!(first.quiet && first.size == SMALL);
+        let half = under(json!({ "after": { "view": "all" } })).unwrap();
+        assert!(matches!(&half, Part::Each(states) if states[0].is_empty()));
+        [
+            (
+                json!({ "later": "Soon" }),
+                "is of \"before\", \"after\"",
+            ),
+            (
+                json!("How long it waits"),
+                "turns with the control",
+            ),
+            (
+                json!({ "after": "a".repeat(LABEL + 1) }),
+                "81 characters",
+            ),
+            (
+                json!({ "view": "Clock" }),
+                "nothing that is changed",
+            ),
+        ]
+        .into_iter()
+        .for_each(|(subtitle, why)| {
+            let told = under(subtitle).unwrap_err();
+            assert!(told.contains(why), "{told}");
+        });
+        let bare = json!({ "button": "Change", "set": set, "title": "Sleep",
+                           "subtitle": { "view": "all" } });
+        let applet = service
+            .composed(&bare, (DEVICE, SESSION), &Job::begun(None))
+            .expect("the sentence shows all of the change");
+        assert_eq!(applet.parts.len(), 3);
+        let told = json!({ "button": "Change", "set": set, "title": "Sleep",
+                           "subtitle": { "after": "In a while" } });
+        let hidden = service
+            .composed(&told, (DEVICE, SESSION), &Job::begun(None))
+            .unwrap_err();
+        assert!(
+            hidden
+                .to_string()
+                .contains("does not show"),
+            "{hidden}"
+        );
+    }
+
+    /// What `applet` has right under its title.
+    fn subtitle_of(applet: &Applet) -> Part {
+        subtitle(&applet.parts)
+            .expect("a subtitle")
+            .clone()
     }
 
     #[test]

@@ -19,6 +19,7 @@ use anyhow::ensure;
 use stepanova_core::applet::Applet;
 use stepanova_core::applet::Facet;
 use stepanova_core::applet::Group;
+use stepanova_core::applet::Look;
 use stepanova_core::applet::Part;
 use stepanova_core::applet::Sight;
 use stepanova_core::applet::Value;
@@ -33,6 +34,7 @@ use stepanova_draw::drawing::Drawing;
 use stepanova_ui::bubble::applet::MANNERS;
 use stepanova_ui::bubble::applet::Things;
 use stepanova_ui::bubble::applet::lay;
+use stepanova_ui::bubble::applet::subtitle;
 use stepanova_ui::bubble::applet::tapped;
 use stepanova_ui::bubble::card::INSET;
 use stepanova_ui::bubble::card::ROOM;
@@ -79,6 +81,8 @@ const SLIGHT: f32 = 1.2;
 const SEEN: f32 = 2_500.0;
 /// How many ems a bubble may grow by a tap before that is told.
 const GROWTH: f32 = 3.0;
+/// How many parts a title takes that has something under it.
+const TITLED: usize = 3;
 /// How many pieces the places of are told.
 const LISTED: usize = 24;
 
@@ -293,6 +297,7 @@ pub(crate) fn measured(applet: &Applet, sheets: &[Sheet]) -> String {
         .iter()
         .flat_map(Sheet::notes)
         .chain(leaning)
+        .chain(pick(applet))
         .chain(labels(applet))
         .chain(changes(sheets))
         .for_each(|note| {
@@ -593,11 +598,41 @@ fn changes(sheets: &[Sheet]) -> Vec<String> {
     taller.chain(large).collect()
 }
 
+/// That `applet` only asks yes or no where there is something to pick, if so:
+/// its button changes one setting, which can be one of a few things.
+fn pick(applet: &Applet) -> Option<String> {
+    let controls = applet.controls();
+    let control = controls.first()?;
+    let (Look::Button, [_, there]) = (control.look, &control.states[..]) else {
+        return None;
+    };
+    let [Value::Config(piece)] = &there.says[..] else {
+        return None;
+    };
+    let name = piece.part().name();
+    let ways: Vec<String> = piece
+        .part()
+        .choices()
+        .iter()
+        .map(Piece::told)
+        .collect();
+    (!ways.is_empty()).then(|| {
+        format!(
+            "Its button asks yes or no, and {name} can be any of \u{201c}{}\u{201d}: \
+             with \"options\": [{{\"setting\": \"{name}\"}}] in place of the \
+             button and the set, the user picks, and sees which one holds.",
+            ways.join("\u{201d}, \u{201c}")
+        )
+    })
+}
+
 /// What to say of the words by the pictures of `applet` that are of one side
 /// of the change each: that there are none, or that some are long.
 fn labels(applet: &Applet) -> Vec<String> {
+    let titled = subtitle(&applet.parts).map_or(0, |_| TITLED);
+    let parts = &applet.parts[titled..];
     let whole = Group {
-        parts: applet.parts.clone(),
+        parts: parts.to_vec(),
         ..Group::default()
     };
     let (sided, words) = beside(&Part::Group(whole));
@@ -610,7 +645,7 @@ fn labels(applet: &Applet) -> Vec<String> {
          apart: a word or two under each."
             .to_owned()
     });
-    let long = labelling(&applet.parts)
+    let long = labelling(parts)
         .into_iter()
         .filter(|words| words.chars().count() > BRIEF)
         .map(|words| {
@@ -703,8 +738,8 @@ mod test {
     fn looked(parts: serde_json::Value) -> (String, Vec<Vec<u8>>) {
         let (_dir, service, _) = served();
         let args = json!({
-            "set": [{ "setting": "rotation", "to": "Locked upright" }],
-            "title": "Keep it upright", "button": "Lock",
+            "set": [{ "setting": "time zone", "to": "Europe/Paris" }],
+            "title": "On Paris time", "button": "Keep",
             "parts": parts,
         });
         let asker = (DEVICE, DocID::new([6; 16]));
@@ -724,7 +759,7 @@ mod test {
 
     #[test]
     fn a_bubble_is_seen_before_the_tap_and_after() {
-        let (told, pictures) = looked(json!([{ "view": "rotation" }]));
+        let (told, pictures) = looked(json!([{ "view": "time zone" }]));
         let [is, then] = &pictures[..] else {
             panic!("two pictures: {told}");
         };
@@ -745,7 +780,7 @@ mod test {
         );
         assert_ne!(is, then, "the tap shows");
         assert!(
-            told.contains("- the view of Rotation: 0.0, "),
+            told.contains("- the view of Time zone: 0.0, "),
             "{told}"
         );
     }
@@ -785,7 +820,7 @@ mod test {
 
     #[test]
     fn what_an_eye_passes_over_is_told_and_nothing_else() {
-        let side = |as_: &str| json!({ "view": "rotation", "as": as_ });
+        let side = |as_: &str| json!({ "view": "time zone", "as": as_ });
         let labelled = |label: &str, side: serde_json::Value| {
             json!({ "align": "middle",
                     "column": [side, { "label": label }] })
@@ -839,6 +874,50 @@ mod test {
         let uneven = json!({ "gap": 0, "pad": 0.4, "column": ["Words."] });
         let uneven = told(json!([side("now"), uneven, "More words."]));
         assert!(uneven.contains("are 0.4 apart"), "{uneven}");
+    }
+
+    #[test]
+    fn a_button_where_there_is_something_to_pick_is_remarked_on() {
+        let (_dir, service, _) = served();
+        let asker = (DEVICE, DocID::new([6; 16]));
+        let told = |args: serde_json::Value| {
+            let applet = service
+                .composed(&args, asker, &Job::begun(None))
+                .unwrap();
+            let things = service.things(&applet, DEVICE);
+            let sheets = service
+                .sheets(&applet, &things)
+                .unwrap();
+            measured(&applet, &sheets)
+        };
+        let sleep = json!({ "setting": "Sleep after", "to": "5 min" });
+        let clock = json!({ "setting": "Clock", "to": "12 h" });
+        let zone = json!({ "setting": "Time zone", "to": "Europe/Paris" });
+        let button = |sets: &[&serde_json::Value]| {
+            let views: Vec<serde_json::Value> = sets
+                .iter()
+                .map(|set| json!({ "view": set["setting"] }))
+                .collect();
+            told(json!({
+                "title": "Evenings", "button": "Set", "set": sets,
+                "subtitle": { "before": "A long line of words" },
+                "parts": views,
+            }))
+        };
+        let one = button(&[&sleep]);
+        assert!(one.contains("Sleep after can be any of"), "{one}");
+        assert!(
+            one.contains("5 min\u{201d}, \u{201c}20 min"),
+            "{one}"
+        );
+        assert!(!one.contains("long for a label"), "{one}");
+        [
+            button(&[&sleep, &clock]),
+            button(&[&zone]),
+            told(json!({ "options": [{ "setting": "Sleep after" }] })),
+        ]
+        .iter()
+        .for_each(|told| assert!(!told.contains("yes or no"), "{told}"));
     }
 
     #[test]

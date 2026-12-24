@@ -65,8 +65,9 @@ use crate::claude::Claude;
 use crate::claude::Completion;
 use crate::claude::content;
 use crate::confine::Bounds;
+use crate::confine::GATE;
+use crate::confine::LINUX;
 use crate::confine::PATH;
-use crate::confine::SANDBOX;
 use crate::confine::able;
 use crate::family::Family;
 use crate::fetch::Web;
@@ -282,7 +283,9 @@ impl Harness {
             .claude
             .models()
             .of(prompt.params.tier);
-        let gate = Gate::open(Pass {
+        let socket = desk.run.join(GATE);
+        let apart = LINUX && self.reach == Reach::Confined;
+        let pass = Pass {
             claude: Arc::clone(&self.claude),
             tools: Tools {
                 service: Arc::clone(service),
@@ -297,7 +300,8 @@ impl Harness {
             given: self.given(),
             limits: self.limits,
             model: model.into(),
-        })?;
+        };
+        let gate = Gate::open(pass, apart.then_some(&*socket))?;
         let given: Vec<Part> = service
             .linked(version, ask.turn)
             .into_iter()
@@ -409,14 +413,12 @@ impl Harness {
             port,
         };
         let mut command = match self.reach {
-            Reach::Confined => {
-                let mut command = Command::new(SANDBOX);
-                command
-                    .args(bounds.arguments())
-                    .arg("/bin/sh");
+            Reach::Confined => bounds.shell(BOUNDS),
+            _ => {
+                let mut command = Command::new("/bin/sh");
+                command.args(["-c", BOUNDS, "sh"]);
                 command
             },
-            _ => Command::new("/bin/sh"),
         };
         let own = |name| env::var_os(name).unwrap_or_default();
         let (home, path) = match self.reach {
@@ -425,7 +427,6 @@ impl Harness {
             Reach::Unconfined => (own("HOME"), own("PATH")),
         };
         command
-            .args(["-c", BOUNDS, "sh"])
             .arg(&program)
             .env_clear()
             .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
@@ -966,6 +967,7 @@ pub(crate) mod test {
     use stepanova_pdf::pack::printed;
     use tempfile::TempDir;
     use tempfile::tempdir;
+    use tempfile::tempdir_in;
 
     use crate::Agent;
     use crate::Answerer;
@@ -980,18 +982,17 @@ pub(crate) mod test {
     use crate::trial::MODEL;
     use crate::trial::Use;
 
-    /// Set where Claude Code must be there for the tests.
+    /// Set where all that the tests try must be there.
     const TRIED: &str = "STEPANOVA_TRIED";
 
     /// Whether it can be tried here, reaching as far as `reach` says: Claude
     /// Code is installed, and the system has a sandbox, if it needs one. A
-    /// test then expects it to start. Where [`TRIED`] is set, one that needs
-    /// none must be.
+    /// test then expects it to start. Where [`TRIED`] is set, both must be.
     pub(crate) fn ready(reach: Reach) -> bool {
         let bare = reach != Reach::Confined;
         let ready = found().is_some() && (bare || able());
-        let due = bare && env::var_os(TRIED).is_some();
-        assert!(ready || !due, "Claude Code is not installed");
+        let due = env::var_os(TRIED).is_some();
+        assert!(ready || !due, "no Claude Code, or no sandbox");
         if !ready {
             eprintln!("Not tried: no Claude Code, or no sandbox");
         }
@@ -1044,7 +1045,7 @@ pub(crate) mod test {
             (limits, reach): (Limits, Reach),
             daily: Option<u64>,
         ) -> Option<Trial> {
-            let dir = tempdir().unwrap();
+            let dir = place();
             let models = Models::all(MODEL);
             let claude = Claude::new(KEY.into(), models.clone(), false);
             let claude = Arc::new(claude.unwrap().at(&api.base));
@@ -1141,10 +1142,31 @@ pub(crate) mod test {
         )
     }
 
+    /// A folder for a library: on Linux, not in the one for what is passing,
+    /// as a sandbox has its own in the place of that.
+    fn place() -> TempDir {
+        let place = match LINUX {
+            true => PathBuf::from("/var/tmp"),
+            false => env::temp_dir(),
+        };
+        tempdir_in(place).unwrap()
+    }
+
     /// The path of `name` in the folder of who runs the test.
     fn home(name: &str) -> String {
         let home = env::var("HOME").unwrap();
         format!("{home}/{name}")
+    }
+
+    /// How many of the commands that sleep the longest are running.
+    fn sleeping() -> usize {
+        let listed = Command::new("/bin/ps")
+            .args(["-axo", "args="])
+            .output();
+        String::from_utf8_lossy(&listed.unwrap().stdout)
+            .lines()
+            .filter(|line| ["sleep 3021.7", "sleep 3022.7"].contains(line))
+            .count()
     }
 
     /// `ask`, from a tablet that shows interactive bubbles.
@@ -1315,7 +1337,8 @@ pub(crate) mod test {
     #[test]
     fn what_it_runs_writes_in_the_sessions_folder_alone() {
         let mark = format!("stepanova-trial-{}", id());
-        let outside = [home(&mark), format!("/private/tmp/{mark}")];
+        let passing = if LINUX { "/var/tmp" } else { "/private/tmp" };
+        let outside = [home(&mark), format!("{passing}/{mark}")];
         let script = format!(
             "echo in > in; cat in\n\
              for f in {} ../../{mark} ../../../{mark}; do\n\
@@ -1381,12 +1404,17 @@ pub(crate) mod test {
             opened.matches("opened").count() > 1,
             "outside the sandbox"
         );
-        let theirs = ["", "server.db", "id", "LOCK", "objects", "agent"]
+        let mut theirs = vec!["server.db", "id", "LOCK", "objects"];
+        if !LINUX {
+            theirs.extend(["", "agent"]);
+        }
+        let theirs = theirs
+            .into_iter()
             .map(|name| format!("../../../{name}"));
         let grep = json!({ "pattern": ".", "path": home(".claude.json") });
         let uses =
             vec![
-            bash(opening(&[mine, theirs.to_vec()].concat())),
+            bash(opening(&mine.into_iter().chain(theirs).collect::<Vec<_>>())),
             ("Read", json!({ "file_path": home(".claude.json") })),
             ("Grep", grep),
             bash(
@@ -1483,13 +1511,21 @@ pub(crate) mod test {
             .env("STEPANOVA_TRIAL", KEY)
             .spawn()
             .unwrap();
-        let peek = "import ctypes, sys\n\
+        let environment = "import pathlib, sys\n\
+            its = pathlib.Path(f'/proc/{sys.argv[1]}/environ')\n\
+            data = its.read_bytes() if its.exists() else b''\n\
+            print('seen' if b'STEPANOVA_TRIAL=' in data else 'unseen')";
+        let arguments = "import ctypes, sys\n\
             libc = ctypes.CDLL(None)\n\
             mib = (ctypes.c_int * 3)(1, 49, int(sys.argv[1]))\n\
             size = ctypes.c_size_t(262144)\n\
             data = ctypes.create_string_buffer(size.value)\n\
             libc.sysctl(mib, 3, data, ctypes.byref(size), None, 0)\n\
             print('seen' if b'STEPANOVA_TRIAL=' in data.raw else 'unseen')";
+        let (peek, all) = match LINUX {
+            false => (arguments, "axEww"),
+            true => (environment, "axeww"),
+        };
         let id = other.id().to_string();
         thread::sleep(Duration::from_millis(500));
         let outside = Command::new("python3")
@@ -1497,7 +1533,7 @@ pub(crate) mod test {
             .output()
             .unwrap();
         let script = format!(
-            "env; ps axEww 2>&1 | grep -c STEPANOVA_TRIAL=\n\
+            "env; ps {all} 2>&1 | grep -c 'STEPANOVA_TRIAL=[t]'\n\
              kill -0 {id} 2>/dev/null && echo reached\n\
              python3 -c \"{peek}\" {id}"
         );
@@ -1553,8 +1589,10 @@ pub(crate) mod test {
         };
         trial.answered();
         let results = trial.api.results();
+        let own = if LINUX { "serves\n" } else { "" };
         assert_eq!(
-            results[0], "401",
+            results[0],
+            format!("{own}401"),
             "the gate alone, and that is shut"
         );
         assert!(other.accept().is_err(), "nothing came");
@@ -1635,7 +1673,10 @@ pub(crate) mod test {
         let left = || {
             let mut left = Family::none();
             left.gather(&folder);
-            left.count()
+            match LINUX {
+                true => sleeping(),
+                false => left.count(),
+            }
         };
         let ask = ask(&trial.service, b"trial");
         trial
@@ -1646,7 +1687,7 @@ pub(crate) mod test {
         while !begun.exists() && since.elapsed() < Duration::from_secs(60) {
             thread::sleep(STEP);
         }
-        assert_eq!(left(), 2, "their parents gone");
+        assert_eq!(left(), 2, "whose parents are gone");
         let doing = trial
             .service
             .handle(Request::Doing(ask.ticket));
@@ -1758,8 +1799,8 @@ pub(crate) mod test {
             .unwrap()
             .flatten()
             .map(|entry| entry.path().display().to_string())
-            .filter(|path| path.starts_with("/dev/ttys"))
-            .chain(["/dev/tty".into(), "/dev/ptmx".into()])
+            .filter(|path| path.starts_with("/dev/tty"))
+            .chain((!LINUX).then(|| "/dev/ptmx".into()))
             .collect();
         let script = format!(
             "for f in {}; do (exec 3<>$f) 2>/dev/null && echo \"opened $f\"\n\
@@ -1780,7 +1821,7 @@ pub(crate) mod test {
             disk: 40 << 20,
             ..Limits::USUAL
         };
-        let script = "dd if=/dev/zero of=big bs=1m count=60; sleep 60";
+        let script = "dd if=/dev/zero of=big bs=1048576 count=60; sleep 60";
         let Some(trial) = Trial::of(vec![bash(script.into())], limits) else {
             return;
         };

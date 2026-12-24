@@ -95,11 +95,16 @@ impl Layout {
         }
     }
 
-    /// Where the characters of an EPUB's text that `span` is of are: the
-    /// room they take on each of their lines; none if they are not set.
+    /// Where the characters that `span` is of are: the room they take on each
+    /// of their lines, as it says itself of a PDF's pages; none if they are
+    /// not set.
     pub(crate) fn lines(&self, span: &Span) -> Vec<Rect> {
         let Some(edition) = &self.edition else {
-            return Vec::new();
+            return span
+                .quads
+                .iter()
+                .map(|(n, quad)| quad.moved(self.corner(*n as usize)))
+                .collect();
         };
         edition
             .spots(span)

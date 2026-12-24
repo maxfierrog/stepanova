@@ -5,14 +5,21 @@
 //! alike what the reader asks of a book: how large its pages are, what they
 //! say and where, and what they show.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use derive_more::From;
+use stepanova_core::geom::Point;
 use stepanova_core::geom::Rect;
 use stepanova_core::geom::Sp;
 use stepanova_core::hash::Hash;
 use stepanova_core::path::Heading;
 use stepanova_core::path::Span;
+use stepanova_core::path::latest;
+use stepanova_core::path::under;
+use stepanova_core::words::found;
+use stepanova_core::words::told;
+use stepanova_epub::text::Text;
 use stepanova_pdf::book::Bitmap;
 use stepanova_pdf::book::Book;
 use stepanova_pdf::book::Bytes;
@@ -33,6 +40,12 @@ use crate::reader::edition::bitmap;
 /* CONSTANTS */
 
 const BP: f32 = 65_536.0;
+
+/// The most places that a search of a book gives.
+pub(crate) const MOST: usize = 500;
+/// How much of the text before and after what was looked for is given with
+/// it, in characters.
+const AROUND: (usize, usize) = (60, 160);
 
 /* ENUMERATIONS */
 
@@ -63,7 +76,55 @@ pub(crate) enum Press<'a> {
     Pdf(Sheets<'a>),
 }
 
+/* API STRUCTURES */
+
+/// A place where a book says what was looked for in it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Said {
+    /// The characters of `told` that are what was looked for.
+    pub(crate) mark: Range<usize>,
+    /// What it says there and around it, on one line.
+    pub(crate) told: String,
+    /// What was looked for, as it is said there.
+    pub(crate) span: Span,
+    /// Which entry of the outline it comes under, if any.
+    pub(crate) under: Option<usize>,
+    /// Where it is said, as an outline has it: from which character of an
+    /// EPUB, or on which page of a PDF.
+    pub(crate) at: u32,
+}
+
 /* IMPLEMENTATIONS */
+
+impl Said {
+    /// The characters `chars` of `text`, `span` of the book, at place `at`,
+    /// `under` an entry of its outline.
+    fn new(
+        text: &[char],
+        chars: Range<usize>,
+        span: Span,
+        (at, under): (u32, Option<usize>),
+    ) -> Self {
+        let from = chars
+            .start
+            .saturating_sub(AROUND.0);
+        let to = text
+            .len()
+            .min(chars.end + AROUND.1);
+        let before = told(&text[from..chars.start]);
+        let before = before.trim_start();
+        let said = told(&text[chars.clone()]);
+        let start = before.chars().count();
+        let after = told(&text[chars.end..to]);
+        Self {
+            mark: start..start + said.chars().count(),
+            told: format!("{before}{said}{}", after.trim_end()),
+            under,
+            span,
+            at,
+        }
+    }
+}
 
 impl Source {
     /// The volume, unless it cannot be read.
@@ -148,6 +209,35 @@ impl Volume {
         match self {
             Volume::Epub(edition) => edition.layer(n).0,
             Volume::Pdf(book) => book.text(n).unwrap_or_default(),
+        }
+    }
+
+    /// The first places it says `sought`, in order, whatever its capitals
+    /// and accents.
+    pub(crate) fn says(&self, sought: &str) -> Vec<Said> {
+        match self {
+            Volume::Epub(edition) => {
+                let Text { plain, heads, .. } = edition.tome().text();
+                found(plain, sought)
+                    .into_iter()
+                    .take(MOST)
+                    .map(|chars| {
+                        let at = chars.start as u32;
+                        let span = edition.span(at..chars.end as u32);
+                        let under = under(heads, at);
+                        Said::new(plain, chars, span, (at, under))
+                    })
+                    .collect()
+            },
+            Volume::Pdf(book) => {
+                let starts = book.starts();
+                (0..book.count())
+                    .flat_map(|n| {
+                        spoken(&self.text(n), (n as u32, &starts), sought)
+                    })
+                    .take(MOST)
+                    .collect()
+            },
         }
     }
 
@@ -251,6 +341,36 @@ fn crossed(
         None,
     );
     Some(bitmap(&sheet, (x, y), shift))
+}
+
+/* Utilities for says */
+
+/// The places on page `n` of a PDF whose text is `layer`, the entries of
+/// whose outline lead to `starts`, that say `sought`.
+fn spoken(
+    layer: &Layer,
+    (n, starts): (u32, &[Option<(u32, Point)>]),
+    sought: &str,
+) -> Vec<Said> {
+    let places = found(&layer.text, sought);
+    if places.is_empty() {
+        return Vec::new();
+    }
+    let starts: Vec<Option<(u32, usize)>> = starts
+        .iter()
+        .map(|start| {
+            let (at, spot) = (*start)?;
+            Some((at, if at == n { layer.near(spot) } else { 0 }))
+        })
+        .collect();
+    places
+        .into_iter()
+        .filter_map(|chars| {
+            let under = latest(starts.iter().copied(), (n, chars.start));
+            let span = layer.span(n, chars.start, chars.end)?;
+            Some(Said::new(&layer.text, chars, span, (n, under)))
+        })
+        .collect()
 }
 
 #[cfg(test)]

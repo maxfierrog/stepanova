@@ -26,14 +26,13 @@ use stepanova_ui::list::Scroll;
 use stepanova_ui::scene::Look;
 use stepanova_ui::scene::Picture;
 use stepanova_ui::scene::Scene;
+use stepanova_ui::snippet::underlined;
 use stepanova_ui::token::BODY;
 use stepanova_ui::token::BODY_STRONG;
 use stepanova_ui::token::HEADING;
 use stepanova_ui::token::ICON_DEFAULT;
 use stepanova_ui::token::LINE_DEFAULT;
-use stepanova_ui::token::LINE_STRONG;
 use stepanova_ui::token::PAPER;
-use stepanova_ui::token::RADIUS_L;
 use stepanova_ui::token::RADIUS_S;
 use stepanova_ui::token::SMALL;
 use stepanova_ui::token::SMALL_STRONG;
@@ -47,7 +46,6 @@ use stepanova_ui::widget;
 use crate::library::about;
 use crate::library::content::Content;
 use crate::library::content::Hits;
-use crate::library::content::underlined;
 use crate::library::query::Field;
 use crate::library::query::Hit;
 use crate::library::query::Query;
@@ -349,50 +347,21 @@ impl Search {
 
     fn query_box(&self, scene: &mut Scene<Id>, area: Area) {
         let id = Id::Query;
-        let (x, y, _, _) = area.bounds().unwrap_or_default();
-        let (w, h) = area.size();
-        scene.push(id, area, Look::fill(PAPER, RADIUS_L));
-        scene.push(
-            id,
-            area,
-            Look::ring(LINE_STRONG, STROKE_DEFAULT, RADIUS_L),
-        );
-        scene.target(id, area);
-        let middle = y + h / 2;
-        let icon = Area::sized(x + 28, middle - 19, 38, 38);
-        scene.push(
-            id,
-            icon,
-            Look::Icon {
-                icon: Icon::Search,
-                color: ICON_DEFAULT,
-            },
-        );
-        let mut at = x + 28 + 38 + GAP;
+        let empty = self.query.is_empty();
+        let clear = (!empty).then_some(Id::Clear);
+        let room = widget::search(scene, id, area, clear);
+        let (mut at, top, right, bottom) = room.bounds().unwrap_or_default();
+        let middle = (top + bottom + 1) / 2;
         self.query
             .tokens
             .iter()
             .for_each(|token| {
                 at += chip(scene, id, (at, middle - CHIP / 2), token) + GAP;
             });
-        let empty = self.query.is_empty();
         let hint = if empty { "Search" } else { "" };
-        let line = Area::sized(at, middle - 21, x + w - 80 - at, 42);
+        let line = Area::sized(at, middle - 21, right + 1 - at, 42);
         let words = (self.query.text.as_str(), hint);
         widget::line(scene, id, line, words, HEADING, self.typing.up());
-        if !empty {
-            let clear = Area::sized(x + w - 20 - 40, middle - 20, 40, 40);
-            let clear_id = Id::Clear;
-            scene.push(
-                clear_id,
-                clear,
-                Look::Icon {
-                    icon: Icon::Close,
-                    color: ICON_DEFAULT,
-                },
-            );
-            scene.target(clear_id, clear.grow(12));
-        }
     }
 
     /// The recent searches, if there are any, under their heading, in
@@ -636,9 +605,8 @@ mod test {
     use stepanova_core::glyph::GlyphID;
     use stepanova_core::meta::Root;
     use stepanova_core::path::Selector;
-    use stepanova_core::wire::Hit;
-
     use stepanova_core::version::Stamp;
+    use stepanova_core::wire::Hit;
     use stepanova_ui::geom::Point;
 
     fn catalog() -> Vec<(DocID, Meta)> {

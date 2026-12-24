@@ -16,6 +16,7 @@ mod screen;
 mod canvas {
     pub(crate) mod buffer;
     pub(crate) mod desk;
+    pub(crate) mod finding;
     pub(crate) mod focus;
     pub(crate) mod layout;
     pub(crate) mod note;
@@ -77,6 +78,7 @@ mod os {
 mod overlay {
     pub(crate) mod destinations;
     pub(crate) mod editor;
+    pub(crate) mod finder;
     pub(crate) mod outline;
     pub(crate) mod versions;
     pub(crate) mod quick;

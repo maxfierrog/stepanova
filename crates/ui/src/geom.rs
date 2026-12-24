@@ -249,6 +249,25 @@ impl Area {
         Area { bounds }
     }
 
+    /// The four sides of an outline of it, `thick` pixels thick, inside it,
+    /// as far as they fall on `screen`.
+    pub fn sides(self, thick: i32, screen: Area) -> Vec<Area> {
+        let Some((x0, y0, x1, y1)) = self.bounds else {
+            return Vec::new();
+        };
+        let (w, h) = (x1 - x0 + 1, y1 - y0 + 1);
+        [
+            Area::sized(x0, y0, w, thick),
+            Area::sized(x0, y1 + 1 - thick, w, thick),
+            Area::sized(x0, y0, thick, h),
+            Area::sized(x1 + 1 - thick, y0, thick, h),
+        ]
+        .into_iter()
+        .map(|side| side.clip(screen))
+        .filter(|side| !side.empty())
+        .collect()
+    }
+
     /// The area moved by `(dx, dy)`.
     pub fn shift(self, dx: i32, dy: i32) -> Area {
         let bounds = self

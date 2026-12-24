@@ -141,8 +141,18 @@ impl Book {
 
     /// The outline, in reading order, or nothing if it cannot be read.
     pub fn outline(&self) -> Vec<Heading> {
-        catch_unwind(AssertUnwindSafe(|| outline::read(&self.pdf)))
-            .unwrap_or_default()
+        self.entries()
+            .into_iter()
+            .map(|(entry, _)| entry)
+            .collect()
+    }
+
+    /// The page each entry of the outline leads to, if any, and where on it.
+    pub fn starts(&self) -> Vec<Option<(u32, Point)>> {
+        self.entries()
+            .into_iter()
+            .map(|(entry, spot)| Some((entry.at?, spot)))
+            .collect()
     }
 
     /// The hash the store keeps the file under.
@@ -314,6 +324,16 @@ impl Press<'_> {
     }
 }
 
+/* Utilities for Book */
+
+impl Book {
+    /// The entries of the outline, or none if it cannot be read.
+    fn entries(&self) -> Vec<outline::Entry> {
+        catch_unwind(AssertUnwindSafe(|| outline::read(&self.pdf)))
+            .unwrap_or_default()
+    }
+}
+
 /// How wide and high `page` is.
 fn size(page: &Page<'_>) -> (Sp, Sp) {
     let (w, h) = page.render_dimensions();
@@ -321,7 +341,7 @@ fn size(page: &Page<'_>) -> (Sp, Sp) {
 }
 
 /// A length in points, in sp, rounded half away from zero.
-fn sp(points: f32) -> Sp {
+pub(crate) fn sp(points: f32) -> Sp {
     Sp((f64::from(points) * BP).round() as i64)
 }
 

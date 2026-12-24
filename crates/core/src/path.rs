@@ -125,17 +125,28 @@ pub struct Heading {
 /// Which of `entries` place `at` comes under, if any: the last that leads
 /// there or to a place before.
 pub fn under(entries: &[Heading], at: u32) -> Option<usize> {
-    let begun = |entry: &Heading| {
-        entry
-            .at
-            .is_some_and(|from| from <= at)
-    };
-    entries
-        .iter()
+    latest(
+        entries
+            .iter()
+            .map(|entry| entry.at),
+        at,
+    )
+}
+
+/// Which of `starts` is the last at `at` or before it, if any is; of those
+/// at one place, the last listed.
+pub fn latest<T, I>(starts: I, at: T) -> Option<usize>
+where
+    I: IntoIterator<Item = Option<T>>,
+    T: Ord,
+{
+    starts
+        .into_iter()
         .enumerate()
-        .filter(|(_, entry)| begun(entry))
-        .max_by_key(|(_, entry)| entry.at)
-        .map(|(n, _)| n)
+        .filter_map(|(n, start)| Some((start?, n)))
+        .filter(|(start, _)| *start <= at)
+        .max()
+        .map(|(_, n)| n)
 }
 
 impl Path {
@@ -304,14 +315,10 @@ mod test {
 
     #[test]
     fn a_place_is_under_the_last_entry_before_it_however_they_are_listed() {
-        let entry = |at| Heading {
-            title: String::new(),
-            at: Some(at),
-            depth: 0,
-        };
-        let entries = [0, 100, 5_000, 20].map(entry);
-        let found = [0, 50, 100, 6_000].map(|at| under(&entries, at));
-        assert_eq!(found, [Some(0), Some(3), Some(1), Some(2)]);
+        let starts = [Some(0), Some(100), Some(5_000), None, Some(20)];
+        let found = [0, 50, 100, 6_000].map(|at| latest(starts, at));
+        assert_eq!(found, [Some(0), Some(4), Some(1), Some(2)]);
+        assert_eq!(latest([Some(7), Some(7)], 7), Some(1), "the last");
     }
 
     #[test]

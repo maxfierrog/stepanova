@@ -15,6 +15,7 @@ pub mod paint;
 pub mod pixels;
 pub mod scene;
 pub mod snap;
+pub mod snippet;
 pub mod text;
 pub mod token;
 pub mod viewport;

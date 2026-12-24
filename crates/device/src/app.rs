@@ -762,6 +762,13 @@ impl App {
                     .bind(edition, self.size);
                 shown.filter(|_| self.view == View::Note)
             },
+            News::Found(doc, words, places) => {
+                let shown = self
+                    .desk
+                    .sheet
+                    .hear(doc, &words, places);
+                shown.filter(|_| self.view == View::Note)
+            },
             News::Filed(doc, meta) => {
                 self.desk.filed(doc, &meta);
                 if meta.home == Home::Wanted {
@@ -900,6 +907,7 @@ impl App {
             | News::Stuck(..)
             | News::Filed(..)
             | News::Older(..)
+            | News::Found(..)
             | News::Zoned(_)
             | News::Wifi(..)
             | News::Link(_)

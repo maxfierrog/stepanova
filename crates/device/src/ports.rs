@@ -65,6 +65,7 @@ use std::time::Duration;
 
 use crate::canvas::preview::jacket;
 use crate::canvas::trail::Trace;
+use crate::os::deep::deep;
 use crate::os::input::Event;
 use crate::os::input::Sample;
 use crate::os::log::say;
@@ -80,6 +81,8 @@ use crate::overlay::editor::Rearrangement;
 use crate::reader::edition::Edition;
 use crate::reader::edition::Spec;
 use crate::reader::tome::Tome;
+use crate::reader::volume::Said;
+use crate::reader::volume::Source;
 use crate::reader::worker::Done;
 use crate::reader::worker::Job;
 use crate::store::backup::Bond;
@@ -199,6 +202,8 @@ pub(crate) enum News {
     /// the first document it could not back up, if that is what it was, and
     /// why.
     Stuck(Option<DocID>, String),
+    /// Where a document's book says what was looked for in it, in order.
+    Found(DocID, String, Vec<Said>),
     /// What the server answered a query, or why it answered nothing, and
     /// the fingerprint of the certificate it showed, over TLS.
     Queried(Query, Result<Response, String>, Option<Hash>),
@@ -681,6 +686,30 @@ impl Ports {
             let _ =
                 reports.send(Report::News(News::Queried(query, answer, key)));
         });
+    }
+
+    /// Looks for `words` in the book of `doc`, opened from `source`, off the
+    /// app's thread, which hears where they are said ([`News::Found`]).
+    pub(crate) fn find(&self, doc: DocID, source: Source, words: String) {
+        let Some((reports, _)) = self.reports.clone() else {
+            return;
+        };
+        let look = move || {
+            let look = || {
+                source
+                    .open()
+                    .map(|book| book.says(&words))
+            };
+            let places = panic::catch_unwind(AssertUnwindSafe(look));
+            let places = places
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            let _ = reports.send(News::Found(doc, words, places).into());
+        };
+        if let Err(e) = deep(look) {
+            say!("cannot search a book: {e}");
+        }
     }
 
     /// Puts the tablet to sleep for as long as `asleep` holds, once what is

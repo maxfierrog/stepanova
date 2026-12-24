@@ -92,6 +92,14 @@ impl<'a> Pixels<'a> {
         (y0..=y1).for_each(|y| self.run(y, (x0, x1), Op::Set(value)));
     }
 
+    /// Darkens every pixel of `area` by `tint`, as a highlighter does.
+    pub fn shade(&mut self, area: Area, tint: u32) {
+        let Some((x0, y0, x1, y1)) = area.clip(self.frame).bounds() else {
+            return;
+        };
+        (y0..=y1).for_each(|y| self.run(y, (x0, x1), Op::Darken(tint)));
+    }
+
     /// Stamps discs from `a` to `b`, tapering between their radii, except
     /// inside `holes`. Returns the area the stamps may have changed.
     pub fn segment(&mut self, a: Dot, b: Dot, op: Op, holes: &[Area]) -> Area {

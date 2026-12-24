@@ -32,6 +32,7 @@ use stepanova_ui::bubble::applet::MANNERS;
 use stepanova_ui::bubble::applet::Things;
 use stepanova_ui::bubble::applet::lay;
 use stepanova_ui::bubble::applet::tapped;
+use stepanova_ui::bubble::card::INSET;
 use stepanova_ui::bubble::card::ROOM;
 use stepanova_ui::bubble::card::picture;
 use stepanova_ui::bubble::laid::Frame;
@@ -55,6 +56,9 @@ const LONG: f32 = 9.0;
 /// How much room is left under a part of a row, in ems, to make it look hung
 /// from what is above.
 const HUNG: f32 = 2.0;
+/// How much of the room under something, at least, is over it too, up to a
+/// line, for it not to lean on that.
+const LEAN: f32 = 0.7;
 /// How much of the room goes unused at one side to look out of balance.
 const BARE: f32 = 0.35;
 /// How many characters a label under a picture has at most to be read at a
@@ -215,6 +219,10 @@ impl Sheet {
             narrow(&pieces),
             edges(&pieces),
             apart(&pieces),
+            leaning(
+                &pieces,
+                (self.laid.height / self.em, INSET as f32 / self.em),
+            ),
             self.laid
                 .rows
                 .iter()
@@ -257,13 +265,19 @@ pub(crate) fn measured(applet: &Applet, sheets: &[Sheet]) -> String {
             format!("- {name}: {x:.1}, {y:.1}; {wide:.1} by {tall:.1}")
         })
         .collect();
-    let (wide, tall) = first.map_or((0.0, 0.0), |sheet| {
-        (ROOM / sheet.em, sheet.laid.height / sheet.em)
+    let (wide, tall, around) = first.map_or((0.0, 0.0, 0.0), |sheet| {
+        let em = sheet.em;
+        (
+            ROOM / em,
+            sheet.laid.height / em,
+            INSET as f32 / em,
+        )
     });
     format!(
         "Measured, in ems:\n{notes}\nWhere things are as it stands, from the \
          left and the top, and how wide and tall, in a room {wide:.1} by \
-         {tall:.1}:\n{}",
+         {tall:.1}, with {around:.1} free around it to the edge of the \
+         bubble:\n{}",
         places.join("\n")
     )
 }
@@ -293,6 +307,39 @@ fn narrow(pieces: &[Placed]) -> Vec<String> {
                  tall."
             )
         })
+        .collect()
+}
+
+/// How all that is under the last line across `pieces` leans on that, if it
+/// does: it has less room over it than under it, down to the edge, which is
+/// `around` below their foot, `tall` ems down.
+fn leaning(pieces: &[Placed], (tall, around): (f32, f32)) -> Vec<String> {
+    let line = pieces
+        .iter()
+        .filter(|((_, _, wide, tall), name)| name == "the line" && wide > tall)
+        .map(|((_, y, _, tall), _)| y + tall)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let under = || {
+        pieces
+            .iter()
+            .filter(|(frame, _)| frame.1 >= line)
+    };
+    let over = under()
+        .map(|(frame, _)| frame.1 - line)
+        .fold(f32::INFINITY, f32::min);
+    let foot = under()
+        .map(|(frame, _)| frame.1 + frame.3)
+        .fold(0.0, f32::max);
+    let below = tall - foot + around;
+    (over.is_finite() && over < LEAN * below)
+        .then(|| {
+            format!(
+                "What is under the line has {over:.1} free above it and \
+                 {below:.1} below it, to the edge of the bubble: it leans on \
+                 the line."
+            )
+        })
+        .into_iter()
         .collect()
 }
 
@@ -677,8 +724,20 @@ mod test {
             close.contains("The title and button are 1.3"),
             "{close}"
         );
-        let ruled = told(json!([{ "line": true }, two("Now", "Locked")]));
-        assert!(!ruled.contains("The title and button"), "{ruled}");
+        let ruled = |space: f32| {
+            let space = json!({ "space": space });
+            told(json!([{ "line": true }, space, two("Now", "Locked")]))
+        };
+        assert!(ruled(4.0).contains("Nothing to remark on"));
+        let leaning = ruled(1.5);
+        assert!(
+            leaning.contains("it leans on the line"),
+            "{leaning}"
+        );
+        assert!(
+            !leaning.contains("The title and button"),
+            "{leaning}"
+        );
         let plain = json!({ "row": [side("before"), side("after")] });
         let plain = told(json!([{ "space": 3.5 }, plain]));
         assert!(plain.contains("have no label each"), "{plain}");

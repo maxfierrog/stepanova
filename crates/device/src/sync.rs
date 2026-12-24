@@ -16,7 +16,6 @@
 //! midway, is tried again whole, ever more slowly, until it can; between
 //! passes, the thread pulls now and then.
 
-use std::any::Any;
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -38,7 +37,6 @@ use std::sync::mpsc::Receiver;
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::mpsc::Sender;
 use std::sync::mpsc::channel;
-use std::thread;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -303,7 +301,7 @@ impl Mirror {
     pub(crate) fn spawn(mut self) -> Sender<Command> {
         let (commands, inbox) = channel();
         self.inbox = Some(inbox);
-        if let Err(e) = deep(move || self.survive()) {
+        if let Err(e) = deep(move || self.run()) {
             say!("sync: not started: {e}");
         }
         commands
@@ -408,39 +406,8 @@ impl Backup {
 /* Utilities for Mirror */
 
 impl Mirror {
-    /// Runs the thread, and again, ever more slowly, after a pass that panics.
-    fn survive(&self) {
-        let mut wait = RETRY;
-        let mut since = Instant::now();
-        let run = || AssertUnwindSafe(|| self.run());
-        while let Err(panic) = panic::catch_unwind(run()) {
-            self.panicked(&*panic);
-            if since.elapsed() > LONGEST {
-                wait = RETRY;
-            }
-            thread::sleep(wait);
-            wait = (wait * 2).min(LONGEST);
-            since = Instant::now();
-        }
-    }
-
-    /// Says what a pass ended in, and has the next do all there is to do.
-    fn panicked(&self, panic: &(dyn Any + Send)) {
-        let why = panic
-            .downcast_ref::<&str>()
-            .map(|why| (*why).to_owned())
-            .or_else(|| {
-                panic
-                    .downcast_ref::<String>()
-                    .cloned()
-            })
-            .unwrap_or_default();
-        say!("sync: panicked: {why}");
-        self.busy
-            .store(false, Ordering::SeqCst);
-        self.late.set(Command::Sync);
-    }
-
+    /// Runs the thread: a pass whenever one is due or asked for. One that
+    /// failed is tried again, whole, ever more slowly.
     fn run(&self) {
         let Some(inbox) = &self.inbox else {
             return;
@@ -486,7 +453,7 @@ impl Mirror {
                 .fold(late, Command::max);
             self.busy
                 .store(true, Ordering::SeqCst);
-            let passed = self.pass(command, &mut pace);
+            let passed = caught(|| self.pass(command, &mut pace));
             self.busy
                 .store(false, Ordering::SeqCst);
             failed = match passed {
@@ -2146,6 +2113,18 @@ fn wait(
     }
 }
 
+/// What `work` comes to; if it panics, that it failed, the log saying why.
+fn caught<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
+    panic::catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|panic| {
+        let why = panic
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| panic.downcast_ref().copied());
+        say!("sync: panicked: {}", why.unwrap_or_default());
+        bail!("Stepanova failed as it synced.")
+    })
+}
+
 /// Whether `e` ends a pass, the work it had left kept for the next: the
 /// server lost, refusing the device, or out of room for anything; or the
 /// store gone.
@@ -2387,6 +2366,7 @@ mod test {
     use std::sync::atomic::AtomicBool;
     use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering;
+    use std::thread;
     use std::thread::JoinHandle;
     use std::time::Duration;
     use std::time::Instant;
@@ -3213,31 +3193,14 @@ mod test {
     }
 
     #[test]
-    fn after_a_pass_that_panicked_all_there_is_to_do_is_done() {
-        let dir = tempdir().unwrap();
-        let (service, base) = served(&dir.path().join("server"));
-        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
-        let (mut mirror, _heard) = hearing(&base, &tasks, device);
-        written(&tasks, "Sent before", letter(2));
-        passed(&mirror, Command::Sync).unwrap();
-        let (doc, _) = written(&tasks, "Notes", letter(1));
-        let (commands, inbox) = channel();
-        mirror.inbox = Some(inbox);
-        let idle = Command::Look;
-        mirror.late.set(idle);
-        commands.send(idle).unwrap();
-        drop(commands);
-        mirror
-            .busy
-            .store(true, Ordering::SeqCst);
-        mirror.panicked(&"out of range");
-        assert!(
-            !mirror.busy.load(Ordering::SeqCst),
-            "it may sleep"
-        );
-        assert!(held(&service, doc).is_none());
-        mirror.run();
-        assert!(held(&service, doc).is_some());
+    fn a_pass_that_panics_is_one_that_failed() {
+        let listed: [u8; 2] = [1, 2];
+        let failed = [
+            caught(|| Ok(listed[listed.len()])),
+            caught(|| panic!("said")),
+        ];
+        assert!(failed.iter().all(Result::is_err));
+        assert_eq!(caught(|| Ok(listed.len())).unwrap(), 2);
     }
 
     #[test]

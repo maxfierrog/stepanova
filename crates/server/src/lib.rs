@@ -91,6 +91,7 @@ use stepanova_core::codec::open;
 use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
+use stepanova_core::hash::NewsID;
 use stepanova_core::meta::Card;
 use stepanova_core::objects::Objects;
 use stepanova_core::objects::identity;
@@ -427,83 +428,88 @@ impl Service {
         locked(&self.db)
     }
 
+    /// Answers `request`, holding the tables only for what needs them: other
+    /// requests go on using them meanwhile. What is given the tables does not
+    /// ask for them again, or it would wait for itself.
     fn answer(self: &Arc<Self>, request: Request) -> Result<Response> {
-        match request {
-            Request::Pose {
-                behind,
-                device,
-                ask,
-            } => return self.ask(ask, Some(Asker { behind, device })),
-            Request::Search(text) => return self.search(&text),
-            Request::Ask(ask) => return self.ask(ask, None),
-            Request::Agent => return self.agent(),
-            _ => {},
-        }
-        let mut db = self.tables();
         Ok(match request {
-            Request::Hello(theirs) => Response::Hello(Hello {
-                heard: match theirs.heard {
-                    Some(heard) => db.named(heard)?.map(|_| heard),
-                    None => None,
-                },
-                tail: Some(db.tail()?),
-                ..self.hello()
-            }),
+            Request::Hello(theirs) => {
+                let db = self.tables();
+                Response::Hello(Hello {
+                    heard: match theirs.heard {
+                        Some(heard) => db.named(heard)?.map(|_| heard),
+                        None => None,
+                    },
+                    tail: Some(db.tail()?),
+                    ..self.hello()
+                })
+            },
             Request::Have(hashes) => Response::Missing(
                 hashes
                     .into_iter()
                     .filter(|hash| !self.objects.has(hash))
                     .collect(),
             ),
+            Request::Pose {
+                behind,
+                device,
+                ask,
+            } => self.ask(ask, Some(Asker { behind, device }))?,
             Request::Commit { base, head, doc } => {
                 let line = Line::Content(doc);
-                self.shift(&mut db, line, (base, Some(head)))?
+                self.shift(&mut self.tables(), line, (base, Some(head)))?
             },
             Request::Move { line, from, to } => {
-                self.shift(&mut db, line, (from, to))?
+                self.shift(&mut self.tables(), line, (from, to))?
             },
             Request::Versions { line, from } => {
-                Response::Versions(self.versions(&db, line, from)?)
+                Response::Versions(self.versions(&self.tables(), line, from)?)
             },
             Request::Feed(since, _) => {
-                let (items, next) = db.feed(since)?;
+                let (items, next) = self.tables().feed(since)?;
                 Response::Feed {
                     items: items.into(),
                     next,
                 }
             },
-            Request::News(after) => {
-                let since = match after {
-                    Some(name) => db.named(name)?,
-                    None => Some(0),
-                };
-                let Some(since) = since else {
-                    return Ok(Response::refused(Again::Later, FORGOTTEN));
-                };
-                let (mut items, _) = db.feed(since)?;
-                items.retain(|item| self.waits(&db, item));
-                Response::News {
-                    items: items.into(),
-                    last: db.last()?,
-                }
-            },
+            Request::News(after) => self.news(&self.tables(), after)?,
             Request::Delete(doc) => Response::Ack {
-                seq: db.delete(doc)?,
+                seq: self.tables().delete(doc)?,
             },
             Request::Card { fields, card, doc } => {
-                self.card(&mut db, doc, (card, fields))?
+                self.card(&mut self.tables(), doc, (card, fields))?
             },
-            Request::Mint { mint, doc } => self.mint(&mut db, doc, mint)?,
-            Request::Cancel(ticket) => self.cancel(&mut db, ticket)?,
-            Request::Search(_)
-            | Request::Pose { .. }
-            | Request::Agent
-            | Request::Ask(_) => unreachable!("done above"),
-            Request::Doing(ticket) => self.doing(&ticket),
-            Request::Tiers { since } => self.tiers(&db, since)?,
+            Request::Mint { mint, doc } => {
+                self.mint(&mut self.tables(), doc, mint)?
+            },
             Request::Pair { device, proof } => {
-                self.pair(&mut db, proof, device)?
+                self.pair(&mut self.tables(), proof, device)?
             },
+            Request::Cancel(ticket) => {
+                self.cancel(&mut self.tables(), ticket)?
+            },
+            Request::Tiers { since } => self.tiers(&self.tables(), since)?,
+            Request::Doing(ticket) => self.doing(&ticket),
+            Request::Search(text) => self.search(&text)?,
+            Request::Ask(ask) => self.ask(ask, None)?,
+            Request::Agent => self.agent()?,
+        })
+    }
+
+    /// The news after the item named `after`, or all of it.
+    fn news(&self, db: &Db, after: Option<NewsID>) -> Result<Response> {
+        let since = match after {
+            Some(name) => db.named(name)?,
+            None => Some(0),
+        };
+        let Some(since) = since else {
+            return Ok(Response::refused(Again::Later, FORGOTTEN));
+        };
+        let (mut items, _) = db.feed(since)?;
+        items.retain(|item| self.waits(db, item));
+        Ok(Response::News {
+            items: items.into(),
+            last: db.last()?,
         })
     }
 

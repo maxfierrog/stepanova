@@ -380,7 +380,9 @@ impl Tablet {
         self.mirror
             .pass(Command::Look, &mut Pace::default())
             .unwrap();
-        self.heard.try_iter().for_each(drop);
+        self.heard
+            .try_iter()
+            .for_each(drop);
     }
 
     /// Has the content of `doc` be on the server alone.
@@ -928,13 +930,14 @@ impl World {
             .into_keys()
             .collect();
         let doc = self.dice.pick(&docs);
-        match (self.dice.roll(27), doc) {
+        match (self.dice.roll(29), doc) {
             (0..=5, Some(doc)) => self.write(n, doc),
             (6..=8, Some(doc)) => self.retitle(n, doc),
             (9, Some(doc)) => self.delete(n, doc),
             (22..=23, Some(doc)) => self.mint(n, doc),
             (24..=25, _) => self.browse(n),
             (26, _) => self.stray(n),
+            (27..=28, Some(doc)) => self.borrow(n, doc),
             (10, _) => self.keep(n),
             (11, _) => self.restore(n),
             (12, _) => self.preserve(),
@@ -1012,6 +1015,33 @@ impl World {
     fn browse(&mut self, n: usize) {
         self.tablets[n].browse();
         self.note(n, "shows its library".into());
+    }
+
+    /// Has tablet `n` let go of the content of `doc`, if the server holds all
+    /// of it, and want it back once the other tablet wrote in it.
+    fn borrow(&mut self, n: usize, doc: DocID) {
+        let other = 1 - n;
+        let tasks = self.tablets[n].tasks.clone();
+        let cover = None;
+        let gone = |reply| Task::Unload { reply, cover, doc };
+        if !self.adrift.is_empty()
+            || ask(&tasks, gone)
+                .unwrap()
+                .is_none()
+        {
+            return;
+        }
+        made(&tasks, move |store| store.part(doc)).unwrap();
+        ask(&tasks, Task::Footprint).unwrap();
+        if self.tablets[other]
+            .docs()
+            .contains_key(&doc)
+        {
+            self.write(other, doc);
+            self.tablets[other].sync();
+        }
+        self.tablets[n].regain(doc);
+        self.note(n, format!("lets go of {doc}, and wants it back"));
     }
 
     /// Has tablet `n` lose its place in the server's news.

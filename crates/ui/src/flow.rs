@@ -1,20 +1,19 @@
 //! # Flow Module
 //!
 //! Rich text laid out at a width, as replies are set in the session design:
-//! each block below the one before, a heading nearer to what it is over than
-//! to what it is under, each paragraph broken into lines word by
-//! word, a word that would pass the width starting the next line. Words are
-//! shaped one by one in Literata; emphasis is italic, strong text heavier, code
-//! in JetBrains Mono. Headings are in Inter, as in the interface. A formula
-//! sits on the line, as far below the baseline as its depth, and is sized with
-//! the text: its figure is measured for text at 12 points; one set apart is
-//! centred, and if one is too wide for its room, all of them are set smaller,
-//! so that they stay of one size. List items hang from their markers, as far as
-//! the widest needs; quotes are indented, with a bar beside them; a table's
-//! cells share its width equally, the first lines of each row's on one
-//! baseline. Positions are in pixels, from the flow's top left. Each word knows
-//! its characters in the text's plain text, as highlights count them, and the
-//! band of its line.
+//! each block below the one before, a heading nearer to what it is over than to
+//! what it is under, each paragraph broken into lines word by word, a word that
+//! would pass the width starting the next line. Words are shaped one by one in
+//! Literata; emphasis is italic, strong text heavier, code in JetBrains Mono.
+//! Headings are bold, and larger the higher they rank. A formula sits on the
+//! line, as far below the baseline as its depth, and is sized with the text:
+//! its figure is measured for text at 12 points; one set apart is centred, and
+//! if one is too wide for its room, all of them are set smaller, so that they
+//! stay of one size. List items hang from their markers, as far as the widest
+//! needs; quotes are indented, with a bar beside them; a table's cells share
+//! its width equally, the first lines of each row's on one baseline. Positions
+//! are in pixels, from the flow's top left. Each word knows its characters in
+//! the text's plain text, as highlights count them, and the band of its line.
 
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
@@ -47,7 +46,7 @@ const MEASURE: f32 = 12.0 * 65_536.0;
 const GAP: f32 = 1.1;
 /// The gap above a heading and the one below it, in ems: it belongs to what
 /// it is over.
-const HEADED: (f32, f32) = (1.9, 0.7);
+const HEADED: (f32, f32) = (2.0, 0.7);
 /// What a figure has above it besides, in ems: a line of text has as much
 /// above its letters, so that the gaps look even.
 const BARE: f32 = 0.3;
@@ -69,7 +68,7 @@ const ITEMS: f32 = 0.6;
 /// The weight of strong text.
 const HEAVY: f32 = 650.0;
 /// The weight of headings.
-const HEADING: f32 = 500.0;
+const HEADING: f32 = 700.0;
 /// The weight of the rest.
 const REGULAR: f32 = 400.0;
 /// How many spaces wide a tab's gap is.
@@ -414,12 +413,12 @@ fn one(
     match block {
         Block::Heading { text, level } => {
             let scale = match level {
-                1 | 2 => 34.0 / 30.0,
-                _ => 1.0,
+                1 => 1.6,
+                2 => 1.35,
+                _ => 1.12,
             };
             let style = Style {
                 size: size * scale,
-                face: Face::Inter,
                 weight: HEADING,
                 ..body
             };
@@ -644,7 +643,7 @@ fn pieces(runs: &[Inline], style: Style, at: u32, room: f32) -> Vec<Piece> {
             },
             Inline::Strong(runs) => {
                 let heavy = Style {
-                    weight: HEAVY,
+                    weight: style.weight.max(HEAVY),
                     ..style
                 };
                 pieces(runs, heavy, at, room)
@@ -1266,6 +1265,33 @@ mod test {
             (above - below).abs() < 15.0,
             "{above} and {below}"
         );
+    }
+
+    #[test]
+    fn a_heading_is_larger_the_higher_it_ranks_and_never_thinned() {
+        let wide = |block: Block| {
+            flow(&[block], 1000.0, 30.0)
+                .marks
+                .iter()
+                .find_map(|mark| match mark {
+                    Mark::Text { path, .. } => Some(path.bounds().width()),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let heading = |level, text| Block::Heading { text, level };
+        let words = || vec![text("Momentum")];
+        let strong = || vec![Inline::Strong(words())];
+        let ranks: Vec<f32> = [1, 2, 3]
+            .into_iter()
+            .map(|level| wide(heading(level, words())))
+            .chain([wide(Block::Para(strong()))])
+            .collect();
+        assert!(
+            ranks.is_sorted_by(|a, b| *a > *b * 1.1),
+            "each stands out from the next: {ranks:?}"
+        );
+        assert_eq!(wide(heading(2, strong())), ranks[1]);
     }
 
     #[test]

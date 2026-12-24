@@ -11,14 +11,16 @@ use std::sync::Arc;
 use stepanova_core::epub::Setting;
 use stepanova_core::geom;
 use stepanova_core::glyph::GlyphID;
+use stepanova_core::hash::DocID;
 use stepanova_core::meta::Last;
 use stepanova_core::meta::Root;
+use stepanova_core::path::Path;
+use stepanova_core::path::Selector;
 use stepanova_core::path::Span;
 
 use crate::canvas::layout::Layout;
 use crate::canvas::pages::Pages;
 use crate::canvas::reading::Reading;
-use crate::ports::Part;
 use crate::ports::Ports;
 use crate::reader::edition::Edition;
 use crate::reader::edition::Spec;
@@ -141,13 +143,17 @@ impl Reading {
         Some(self.edition()?.span(at..at + 1))
     }
 
-    /// Place `at` as it stays, however the book is set: in an EPUB, a word or
-    /// so of it, and in a PDF, the page.
-    pub(crate) fn part(&self, at: u32) -> Part {
-        match self.edition() {
-            Some(edition) => Part::Passage(edition.span(at..at + 1)),
-            None => Part::Glyph(GlyphID::page(at)),
-        }
+    /// Place `at` of the book, which is `doc`, as it stays, however that is
+    /// set: in an EPUB, a word or so of it, and in a PDF, the page.
+    pub(crate) fn path(&self, doc: DocID, at: u32) -> Path {
+        let (kid, sel) = match self.edition() {
+            Some(edition) => {
+                let span = edition.span(at..at + 1);
+                (GlyphID::ROOT, Selector::Passage(span))
+            },
+            None => (GlyphID::page(at), Selector::Whole),
+        };
+        Path::new((doc, kid), sel)
     }
 
     /// Takes the start of `span`, which the person marked, as their place in

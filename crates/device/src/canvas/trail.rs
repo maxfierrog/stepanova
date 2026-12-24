@@ -70,7 +70,7 @@ impl Trail {
     /// Lets go of what was followed from `docs`, which are gone.
     pub(crate) fn forget(&mut self, docs: &[DocID]) {
         self.traces
-            .retain(|trace| !docs.contains(&trace.to.doc));
+            .retain(|trace| !docs.contains(&trace.to.path.doc));
     }
 
     /// Whether there is nowhere to go back to.

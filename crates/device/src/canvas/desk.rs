@@ -27,6 +27,8 @@ use stepanova_core::link::Key;
 use stepanova_core::link::Link;
 use stepanova_core::meta::Meta;
 use stepanova_core::meta::Root;
+use stepanova_core::path::Path;
+use stepanova_core::path::Selector;
 use stepanova_core::portal;
 use stepanova_core::portal::Form;
 use stepanova_core::portal::Origin;
@@ -95,7 +97,6 @@ use crate::ports::Goal;
 use crate::ports::Loaded;
 use crate::ports::Location;
 use crate::ports::Outcome;
-use crate::ports::Part;
 use crate::ports::Ports;
 use crate::ports::Visit;
 use crate::ui::geom::Area;
@@ -1658,10 +1659,11 @@ impl Desk {
             },
             (None, None) => title.clone(),
         };
+        let sel = read.map_or(Selector::Whole, Selector::Passage);
+        let at = (self.sheet.doc()?, GlyphID::ROOT);
         let to = Location {
             version: past.map(|past| past.head),
-            doc: self.sheet.doc()?,
-            part: read.map(Part::Passage),
+            path: Path::new(at, sel),
         };
         Some(Trace {
             name,
@@ -1697,7 +1699,7 @@ impl Desk {
             },
             Paper::Note(_) => trace.view,
         };
-        if trace.to.part.is_some() {
+        if let Selector::Passage(_) = trace.to.path.sel {
             let (now, page) = (self.sheet.note.view(), self.sheet.paging());
             self.sheet.look(view);
             if self.sheet.paging() != page {
@@ -1716,7 +1718,7 @@ impl Desk {
         ports: &Ports,
     ) -> bool {
         self.sheet
-            .stands(head, to.part.as_ref(), ports)
+            .stands(head, &to.path, ports)
     }
 
     /// Puts `version`, a version of the note and its checkpoint, on view,
@@ -1874,8 +1876,10 @@ pub(crate) mod test {
     use std::sync::mpsc::channel;
     use std::thread;
 
+    use stepanova_core::codec::bytes;
     use stepanova_core::codec::open;
     use stepanova_core::codec::seal;
+    use stepanova_core::codec::whole;
     use stepanova_core::color::Color;
     use stepanova_core::edit::Edit;
     use stepanova_core::geom::Sp;
@@ -1886,8 +1890,8 @@ pub(crate) mod test {
     use stepanova_core::glyph::Tree;
     use stepanova_core::hash::DocID;
     use stepanova_core::hash::Hash;
-    use stepanova_core::path::Path;
-    use stepanova_core::path::Selector;
+    use stepanova_core::path::Extractor;
+    use stepanova_core::path::Span;
     use stepanova_core::portal::Portal;
     use stepanova_core::session::Answer;
     use stepanova_core::session::Effort;
@@ -3121,6 +3125,15 @@ pub(crate) mod test {
         assert_eq!(desk.len(), 1, "undo brings it back");
     }
 
+    /// What `sel` takes of `kid` of some document.
+    fn at(kid: GlyphID, sel: Selector) -> Path {
+        Path::new((DocID::new([1; 16]), kid), sel)
+    }
+
+    fn framed(region: geom::Rect) -> Selector {
+        Selector::Shape(geom::Shape::Rect(region))
+    }
+
     #[test]
     fn a_region_brought_into_view_is_on_the_screen() {
         let mut desk = blank();
@@ -3130,7 +3143,7 @@ pub(crate) mod test {
             max: view.sp(Point::new(3200, 1000)),
         };
         desk.sheet
-            .bring(&Part::Region(GlyphID::ROOT, region), SIZE);
+            .bring(&at(GlyphID::ROOT, framed(region)), SIZE);
         let view = desk.sheet.note.view();
         let (from, to) = (view.px(region.min), view.px(region.max));
         assert!(
@@ -3147,7 +3160,7 @@ pub(crate) mod test {
             max: view.sp(Point::new(600, 400)),
         };
         desk.sheet
-            .bring(&Part::Region(GlyphID::ROOT, region), SIZE);
+            .bring(&at(GlyphID::ROOT, framed(region)), SIZE);
         let at = desk.sheet.note.view().px(near);
         assert_eq!(
             at.x, 400,
@@ -3158,16 +3171,21 @@ pub(crate) mod test {
     #[test]
     fn a_passage_of_a_pdf_brought_into_view_is_on_the_screen() {
         let text = "BT /F1 20 Tf 72 40 Td (the last line) Tj ET";
-        let bytes = pages(&[text; 3]);
-        let mut desk = opened(bytes.clone());
-        let book = Book::open(Bytes::new(bytes), Hash::of(b"pdf")).unwrap();
+        let file = pages(&[text; 3]);
+        let mut desk = opened(file.clone());
+        let book = Book::open(Bytes::new(file), Hash::of(b"pdf")).unwrap();
         let said = book
             .text(2)
             .unwrap()
             .spans(2, |_, _| true);
         let line = said[0].quads[0].1;
-        let part = Part::Passage(said[0].clone());
-        desk.sheet.bring(&part, SIZE);
+        let bare = Span {
+            quads: Vec::new(),
+            ..said[0].clone()
+        };
+        let path = at(GlyphID::page(2), Selector::Passage(bare));
+        let kept: Path = whole(&bytes(&path)).unwrap();
+        desk.sheet.bring(&kept, SIZE);
         let corner = desk
             .sheet
             .corner(GlyphID::page(2))
@@ -3178,6 +3196,39 @@ pub(crate) mod test {
             .view()
             .px(line.moved(corner).min);
         assert!((0..SIZE.0).contains(&at.x), "across: {at:?}");
+        assert!((0..SIZE.1).contains(&at.y), "down: {at:?}");
+    }
+
+    #[test]
+    fn a_passage_that_is_nowhere_leads_to_what_held_it() {
+        let mut desk = blank();
+        let ink = stroke(&desk);
+        desk.sheet.note.add(ink);
+        let kid = desk
+            .sheet
+            .note
+            .doc()
+            .kids(GlyphID::ROOT)[0];
+        let held = desk.sheet.extent(kid).unwrap();
+        let away = desk
+            .sheet
+            .note
+            .view()
+            .top(held.min.y, 9000);
+        desk.sheet.look(away);
+        let span = Span {
+            extractor: Extractor {
+                version: 1,
+                engine: 9,
+            },
+            quote: Default::default(),
+            quads: Vec::new(),
+            from: 0,
+            to: 4,
+        };
+        desk.sheet
+            .bring(&at(kid, Selector::Passage(span)), SIZE);
+        let at = desk.sheet.note.view().px(held.min);
         assert!((0..SIZE.1).contains(&at.y), "down: {at:?}");
     }
 

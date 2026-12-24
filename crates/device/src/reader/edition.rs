@@ -29,9 +29,9 @@ use stepanova_core::geom::Sp;
 use stepanova_core::hash::Hash;
 use stepanova_core::path::Extractor;
 use stepanova_core::path::Span;
+use stepanova_core::path::find;
 use stepanova_core::path::under;
 use stepanova_epub::plate;
-use stepanova_epub::text;
 use stepanova_epub::text::Case;
 use stepanova_epub::text::Lead;
 use stepanova_epub::text::READER;
@@ -372,7 +372,7 @@ impl Edition {
     pub(crate) fn find(&self, span: &Span) -> Range<u32> {
         let quote = span.quote.exact.as_str();
         let long = quote.chars().count() as u32;
-        match text::find(&self.tome.text().plain, span.from, quote) {
+        match find(&self.tome.text().plain, span.from, quote) {
             Some(at) if at != span.from => at..at + long,
             Some(_) | None => span.from..span.to,
         }

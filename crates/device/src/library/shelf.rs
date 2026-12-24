@@ -64,7 +64,6 @@ use crate::library::tags::Tags;
 use crate::os::device::volume;
 use crate::os::input::SLIP;
 use crate::ports::Arrival;
-use crate::ports::Location;
 use crate::ports::Outcome;
 use crate::ports::Ports;
 use crate::ports::Query;
@@ -468,10 +467,7 @@ impl Shelf {
             },
             Id::Search(id) => match self.search.tap(id) {
                 Some(Chosen::Doc(doc)) => Outcome::Open(doc.into(), None),
-                Some(Chosen::Place(path)) => {
-                    let to = Location::from(&path);
-                    Outcome::Open(to, None)
-                },
+                Some(Chosen::Place(path)) => Outcome::Open(path.into(), None),
                 Some(Chosen::Content(query)) => {
                     ports.query(Query::Search(query));
                     Outcome::Drawn(None)

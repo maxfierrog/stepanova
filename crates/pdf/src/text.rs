@@ -37,6 +37,7 @@ use stepanova_core::geom::Rect;
 use stepanova_core::geom::Sp;
 use stepanova_core::path::Extractor;
 use stepanova_core::path::Span;
+use stepanova_core::path::find;
 
 use std::collections::HashMap;
 use std::mem;
@@ -212,6 +213,16 @@ impl Layer {
             quads,
             ..Span::of(&self.text, chars, EXTRACTOR)
         })
+    }
+
+    /// The box around the first line of what `span` quotes, where the page
+    /// says it, nearest to where `span` has it, if it does.
+    pub fn first(&self, span: &Span) -> Option<Rect> {
+        let said = &span.quote.exact;
+        let from = find(&self.text, span.from, said)? as usize;
+        self.lines(from, from + said.chars().count())
+            .first()
+            .copied()
     }
 
     /// The box around each line's characters from `from` up to `to`.

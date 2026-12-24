@@ -138,6 +138,31 @@ pub fn under(entries: &[Heading], at: u32) -> Option<usize> {
         .map(|(n, _)| n)
 }
 
+impl Path {
+    /// What `sel` takes of glyph `kid`, the root of `doc` or a kid of it.
+    pub fn new((doc, kid): (DocID, GlyphID), sel: Selector) -> Path {
+        let chain = Some(kid)
+            .filter(|kid| *kid != GlyphID::ROOT)
+            .into_iter()
+            .collect();
+        Path { chain, sel, doc }
+    }
+
+    /// The glyph it means something of.
+    pub fn leaf(&self) -> GlyphID {
+        self.chain
+            .last()
+            .copied()
+            .unwrap_or(GlyphID::ROOT)
+    }
+}
+
+impl From<DocID> for Path {
+    fn from(doc: DocID) -> Self {
+        Self::new((doc, GlyphID::ROOT), Selector::Whole)
+    }
+}
+
 impl Span {
     /// The characters `chars` of `text`, as `extractor` read it, with their
     /// words and a few of those around them, all on one line; not where they
@@ -163,6 +188,36 @@ impl Span {
             to,
         }
     }
+}
+
+/// Where in `plain`, a book's characters, `quote` stands: at `from`, or else
+/// the nearest place to it, as when another reader numbered the characters,
+/// or read less of the book; if it says something, and stands anywhere.
+pub fn find(plain: &[char], from: u32, quote: &str) -> Option<u32> {
+    let blank = |c: char| if c.is_whitespace() { ' ' } else { c };
+    let sought: Vec<char> = quote.chars().map(blank).collect();
+    if sought.is_empty() {
+        return None;
+    }
+    let says = |held: &[char]| {
+        held.len() >= sought.len()
+            && held
+                .iter()
+                .zip(&sought)
+                .all(|(held, sought)| blank(*held) == *sought)
+    };
+    if plain
+        .get(from as usize..)
+        .is_some_and(says)
+    {
+        return Some(from);
+    }
+    plain
+        .windows(sought.len())
+        .enumerate()
+        .filter(|(_, held)| says(held))
+        .map(|(at, _)| at as u32)
+        .min_by_key(|at| at.abs_diff(from))
 }
 
 record!(Path { doc, chain, sel } ext);
@@ -257,6 +312,23 @@ mod test {
         let entries = [0, 100, 5_000, 20].map(entry);
         let found = [0, 50, 100, 6_000].map(|at| under(&entries, at));
         assert_eq!(found, [Some(0), Some(3), Some(1), Some(2)]);
+    }
+
+    #[test]
+    fn a_quote_is_found_where_it_is_counted_or_else_the_nearest() {
+        let plain: Vec<char> = "one two\none two"
+            .chars()
+            .collect();
+        assert_eq!(find(&plain, 8, "one"), Some(8));
+        assert_eq!(find(&plain, 9, "one two"), Some(8));
+        assert_eq!(find(&plain, 1, "one"), Some(0));
+        assert_eq!(
+            find(&plain, 90, "two one"),
+            Some(4),
+            "over a line"
+        );
+        assert_eq!(find(&plain, 0, "three"), None);
+        assert_eq!(find(&plain, 3, ""), None, "it quotes nothing");
     }
 
     #[test]

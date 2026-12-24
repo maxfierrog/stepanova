@@ -40,6 +40,7 @@ use stepanova_core::meta::Change;
 use stepanova_core::meta::Last;
 use stepanova_core::meta::Meta;
 use stepanova_core::meta::Root;
+use stepanova_core::path::Path;
 use stepanova_core::path::Selector;
 use stepanova_core::path::Span;
 use stepanova_core::portal::Origin;
@@ -89,7 +90,6 @@ use crate::ports::Loaded;
 use crate::ports::Location;
 use crate::ports::Minting;
 use crate::ports::Outcome;
-use crate::ports::Part;
 use crate::ports::Ports;
 use crate::ports::Written;
 use crate::reader::worker::Done;
@@ -668,16 +668,16 @@ impl Sheet {
         })
     }
 
-    /// Whether the working copy still has what version `head` has of `part`,
+    /// Whether the working copy still has what version `head` has at `path`,
     /// or of the whole note, to write on in its place: an EPUB's text is the
     /// same in all its versions.
     pub(super) fn stands(
         &mut self,
         head: Digest,
-        part: Option<&Part>,
+        path: &Path,
         ports: &Ports,
     ) -> bool {
-        if let Some(Part::Passage(_)) = part {
+        if let Selector::Passage(_) = path.sel {
             return true;
         }
         self.save(ports);
@@ -1045,8 +1045,8 @@ impl Sheet {
             Goal::Place(at) => self
                 .spot(at)
                 .filter(|to| {
-                    let seen = match &to.part {
-                        Some(Part::Passage(span)) => self.sees(span, size),
+                    let seen = match &to.path.sel {
+                        Selector::Passage(span) => self.sees(span, size),
                         _ => true,
                     };
                     !(self.focused(at) && seen)
@@ -1074,8 +1074,7 @@ impl Sheet {
                 .viewing
                 .past()
                 .map(|past| past.head),
-            part: Some(reading.part(at)),
-            doc: self.doc()?,
+            path: reading.path(self.doc()?, at),
         })
     }
 
@@ -1156,33 +1155,45 @@ impl Sheet {
             .offset(owner)
     }
 
+    /// Where the first line of `span` of the text of `page` is in the note's
+    /// space, if the page says that.
+    fn line(&self, page: GlyphID, span: &Span) -> Option<Rect> {
+        let volume = self
+            .beneath()
+            .book()?
+            .pages()
+            .book();
+        let text = volume.text(page.number()? as usize);
+        self.moved(page, &text.first(span)?)
+    }
+
     /// Where `region`, in the space of glyph `owner`, is in the note's.
     fn moved(&self, owner: GlyphID, region: &Rect) -> Option<Rect> {
         Some(region.moved(self.corner(owner)?))
     }
 
-    /// Scrolls the note so that `part` of it, or for a glyph with no place
-    /// of its own, what holds it, sits in the middle of a `size` screen, or
-    /// at its top if it is taller; sideways too, if it is not already across
-    /// the screen.
-    pub(crate) fn bring(&mut self, part: &Part, size: (i32, i32)) {
-        if self.seek(part, size) {
+    /// Scrolls the note so that what `path` takes of it, or for a glyph with
+    /// no place of its own, what holds it, sits in the middle of a `size`
+    /// screen, or at its top if it is taller; sideways too, if it is not
+    /// already across the screen. All of it stays as it is.
+    pub(crate) fn bring(&mut self, path: &Path, size: (i32, i32)) {
+        if self.seek(path, size) {
             return;
         }
-        let region = match part {
-            Part::Region(owner, region) => self.moved(*owner, region),
-            Part::Passage(span) => {
-                span.quads
-                    .first()
-                    .and_then(|(page, line)| {
-                        self.moved(GlyphID::page(*page), line)
-                    })
-            },
-            Part::Glyph(owner) => self
-                .shown()
+        let leaf = path.leaf();
+        let whole = || {
+            self.shown()
                 .doc()
-                .above(*owner)
-                .find_map(|id| self.extent(id)),
+                .above(leaf)
+                .find_map(|id| self.extent(id))
+        };
+        let region = match &path.sel {
+            Selector::Shape(shape) => self.moved(leaf, &shape.bounds()),
+            _ if leaf == GlyphID::ROOT => None,
+            Selector::Passage(span) => self
+                .line(leaf, span)
+                .or_else(whole),
+            Selector::Whole | Selector::Unknown { .. } => whole(),
         };
         let Some(region) = region else {
             return;
@@ -1781,12 +1792,9 @@ impl Region {
 /// of the document holding it.
 pub(super) fn reach(arrival: &Arrival) -> Outcome {
     let link = &arrival.link;
-    let to = Location {
-        part: Some(Part::Region(link.owner, link.frame)),
-        version: None,
-        doc: arrival.from,
-    };
-    Outcome::Open(to, None)
+    let frame = Selector::Shape(geom::Shape::Rect(link.frame));
+    let to = Path::new((arrival.from, link.owner), frame);
+    Outcome::Open(to.into(), None)
 }
 
 /// Ends question `asked` of a session not on the desk, `loaded` and filed as

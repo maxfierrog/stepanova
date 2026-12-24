@@ -767,7 +767,7 @@ impl App {
                 if meta.home == Home::Wanted {
                     self.awaited
                         .iter_mut()
-                        .filter(|awaited| awaited.to.doc == doc)
+                        .filter(|awaited| awaited.to.path.doc == doc)
                         .for_each(Awaited::again);
                 }
                 self.shelf.file(doc, *meta, None);
@@ -1319,7 +1319,7 @@ impl App {
             Outcome::Open(to, entry) => {
                 if let Some(meta) = entry {
                     self.shelf
-                        .file(to.doc, *meta, None);
+                        .file(to.path.doc, *meta, None);
                 }
                 self.open(to)
             },
@@ -2218,15 +2218,15 @@ impl App {
     /// alone, the reader stays where they are until it has come back.
     fn open(&mut self, to: Location) -> Damage {
         self.awaited = None;
-        if self.shelf.away(to.doc) {
+        if self.shelf.away(to.path.doc) {
             self.fetch(to);
             return None;
         }
-        let here = self.desk.doc() == Some(to.doc);
+        let here = self.desk.doc() == Some(to.path.doc);
         let damage = match (here, self.view) {
             (true, View::Note) => (self.area(), Class::Page),
             (true, _) => self.go(View::Note)?,
-            (false, _) => match self.load(to.doc) {
+            (false, _) => match self.load(to.path.doc) {
                 Some(damage) => damage,
                 None => return self.unread(to),
             },
@@ -2242,12 +2242,10 @@ impl App {
         let late = head.is_some() && version.is_none();
         self.desk
             .recall(version, self.size);
-        if let Some(part) = &to.part {
-            self.desk
-                .sheet
-                .bring(part, self.size);
-        }
-        if late && let Some(meta) = self.shelf.filed(to.doc) {
+        self.desk
+            .sheet
+            .bring(&to.path, self.size);
+        if late && let Some(meta) = self.shelf.filed(to.path.doc) {
             self.awaited = Some(Awaited::late(to, &meta.title));
         }
         Some(damage)
@@ -2256,7 +2254,7 @@ impl App {
     /// Says that the document of `to` does not read, if there is one: the
     /// reader stays where they are.
     fn unread(&mut self, to: Location) -> Damage {
-        let meta = self.shelf.filed(to.doc)?;
+        let meta = self.shelf.filed(to.path.doc)?;
         self.awaited = Some(Awaited::unread(to, &meta.title));
         None
     }
@@ -2275,10 +2273,10 @@ impl App {
     /// Has the document of `to` come back from the server, to go to `to`
     /// once it has.
     fn fetch(&mut self, to: Location) {
-        let Some(meta) = self.shelf.filed(to.doc) else {
+        let Some(meta) = self.shelf.filed(to.path.doc) else {
             return;
         };
-        let doc = to.doc;
+        let doc = to.path.doc;
         self.awaited = Some(Awaited::new(to, &meta.title));
         self.shelf
             .want(&[doc], true, &self.ports);
@@ -2290,7 +2288,7 @@ impl App {
         let doc = self
             .awaited
             .take()
-            .map(|awaited| awaited.to.doc)
+            .map(|awaited| awaited.to.path.doc)
             .filter(|doc| self.shelf.away(*doc));
         if let Some(doc) = doc {
             self.shelf
@@ -2351,11 +2349,9 @@ impl App {
         self.desk
             .ghost(origin, version, pages);
         let damage = self.go(View::Note);
-        if let Some(part) = &Location::from(origin).part {
-            self.desk
-                .sheet
-                .bring(part, self.size);
-        }
+        self.desk
+            .sheet
+            .bring(&origin.path, self.size);
         damage
     }
 
@@ -4111,8 +4107,7 @@ mod test {
         act(&mut app, swiped(Side::Left));
         let to = Location {
             version: Some(Hash::of(b"gone")),
-            part: None,
-            doc,
+            path: doc.into(),
         };
         app.follow(Outcome::Open(to, None));
         assert_eq!(

@@ -3,8 +3,6 @@
 
 use super::*;
 
-use crate::ports::Part as Place;
-
 /// How long the reader may take to say anything more.
 const QUIET: Duration = Duration::from_millis(300);
 
@@ -83,7 +81,7 @@ fn zoom(app: &mut App, at: Point) {
 /// Whether the line of the open book at place `at` is on the screen.
 fn sees(app: &App, at: u32) -> bool {
     let to = app.desk.sheet.spot(at).unwrap();
-    let Some(Place::Passage(span)) = to.part else {
+    let Selector::Passage(span) = to.path.sel else {
         panic!("a passage");
     };
     app.desk

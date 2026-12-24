@@ -77,12 +77,8 @@ impl Key {
         let mut sel = Writer::new();
         sel.put(&path.sel);
         Key {
-            leaf: path
-                .chain
-                .last()
-                .copied()
-                .unwrap_or(GlyphID::ROOT),
             sel: Hash::of(&sel.finish()),
+            leaf: path.leaf(),
             doc: path.doc,
         }
     }

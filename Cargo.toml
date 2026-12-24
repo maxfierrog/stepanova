@@ -79,3 +79,17 @@ opt-level = 2
 
 [profile.dev.package.kurbo]
 opt-level = 2
+
+[profile.dev.package.tiny-skia]
+opt-level = 2
+
+[profile.dev.package.tiny-skia-path]
+opt-level = 2
+
+[profile.dev.package.stepanova-draw]
+opt-level = 2
+
+# Long runs of what is tried at random: `cargo test --profile trial`.
+[profile.trial]
+inherits = "dev"
+opt-level = 1

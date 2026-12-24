@@ -463,7 +463,7 @@ impl Life {
     /// to do or to be answered, and checks what came of it all.
     fn settle(&mut self) {
         until(|| {
-            let done = [0, 1].map(|n| {
+            let done = [0, 1, 0].map(|n| {
                 let (synced, answers) = self.heard(n);
                 let tasks = &self.world.tablets[n].tasks;
                 let waits = made(tasks, |store| {
@@ -473,9 +473,8 @@ impl Life {
                 let none = waits == Some(false) && answers == 0;
                 none && synced
             });
-            (done == [true; 2]).then_some(())
+            (done == [true; 3]).then_some(())
         });
-        self.heard(0);
         self.check();
         [0, 1]
             .into_iter()

@@ -519,6 +519,7 @@ impl Person {
         let ids = self.app.scene.ids();
         let states: Vec<(GlyphID, (u16, u16))> = ids
             .into_iter()
+            .filter(|id| self.app.scene.find(*id).is_some())
             .filter_map(|id| match id {
                 Id::Canvas(desk::Id::State(bubble, choice)) => {
                     Some((bubble, choice))

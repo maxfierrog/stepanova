@@ -311,6 +311,7 @@ impl Tags {
                 widget::boxed(scene, id, area, LINE_STRONG);
                 scene.push(id, area.grow(-15), Look::Icon { icon, color });
                 scene.target(id, area);
+                scene.run(id);
             });
         let says = format!("{} / {count}", at + 1);
         let look = Look::label(&says, BODY, TEXT_SECONDARY, Align::Center);

@@ -221,7 +221,8 @@ impl Search {
             .as_mut()
             .filter(|content| !query.is_empty() && content.query == query);
         if let Some(content) = asked {
-            return content.drag((dy, RESULT), catalog, list);
+            let kept = self.query.narrowed(catalog);
+            return content.drag((dy, RESULT), &kept, list);
         }
         let last = last(self.titled(catalog).len(), list);
         self.scroll
@@ -273,7 +274,9 @@ impl Search {
             });
         match (self.query.is_empty(), asked) {
             (true, _) => self.recents(scene, list),
-            (false, Some(content)) => content.view(scene, list, catalog),
+            (false, Some(content)) => {
+                content.view(scene, list, &self.query.narrowed(catalog));
+            },
             (false, None) => self.results(scene, list, catalog, minis),
         }
         self.typing
@@ -709,6 +712,28 @@ mod test {
         assert_eq!(
             search.tap(Id::Hit(0)),
             Some(Chosen::Place(hit.path))
+        );
+    }
+
+    #[test]
+    fn a_search_of_content_keeps_to_what_its_tokens_say() {
+        let catalog = catalog();
+        let mut search = Search::default();
+        search.link(true);
+        search.tap(Id::Content);
+        typed(&mut search, "title:reading outer");
+        let asked = search.tap(Id::Key(Key::Action));
+        assert_eq!(asked, Some(Chosen::Content("outer".into())));
+        let hits = vec![hit(catalog[0].0), hit(catalog[1].0)];
+        assert!(search.found("outer", Ok(hits)));
+        let scene = drawn(&mut search, &catalog);
+        assert!(
+            scene.find(Id::Hit(1)).is_some(),
+            "in Reading notes"
+        );
+        assert!(
+            scene.find(Id::Hit(0)).is_none(),
+            "not in Probability and Measure"
         );
     }
 

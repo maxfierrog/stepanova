@@ -294,9 +294,10 @@ impl Sheet {
         }
     }
 
-    /// Ends an eraser contact, closing its undo step.
-    pub(super) fn lift(&mut self) {
-        self.note.lift();
+    /// Ends an eraser contact, closing its undo step. Returns the area to
+    /// repaint.
+    pub(super) fn lift(&mut self) -> Area {
+        self.note.lift()
     }
 
     /// Scrolls the card over the note, if it scrolls, after a drag of `dy`
@@ -557,11 +558,11 @@ impl Sheet {
         state: JobState,
         ports: &Ports,
     ) -> Option<(Area, Class)> {
-        let doc = self.note.doc();
-        let edit = session::settle(doc, asked, state.ended()?)?;
+        let ended = state.ended()?;
+        let settle = |doc: &Doc| session::settle(doc, asked, ended);
         let area = match asked.routine() {
-            true => self.note.deliver(&edit)?,
-            false => self.note.apply(&edit)?,
+            true => self.note.deliver(settle)?,
+            false => self.note.apply(settle)?,
         };
         self.save(ports);
         Some((area, Class::Ui))
@@ -692,8 +693,9 @@ impl Sheet {
     /// Takes back the session's question waiting for its answer, its turn
     /// open to writing again.
     pub(super) fn retract(&mut self, ports: &Ports) -> Option<(Area, Class)> {
-        let (_, edit) = session::withdraw(self.note.doc())?;
-        let area = self.note.apply(&edit)?;
+        let area = self
+            .note
+            .apply(|doc| session::withdraw(doc).map(|(_, edit)| edit))?;
         self.save(ports);
         ports.retract();
         Some((area, Class::Ui))

@@ -97,6 +97,7 @@ pub(crate) struct Scene<I> {
     nodes: Vec<Node<I>>,
     holes: Vec<Area>,
     pads: Vec<Area>,
+    runs: Vec<I>,
 }
 
 /* IMPLEMENTATIONS */
@@ -166,6 +167,7 @@ impl<I: Copy + Eq + Hash> Scene<I> {
             nodes: Vec::new(),
             holes: Vec::new(),
             pads: Vec::new(),
+            runs: Vec::new(),
         }
     }
 
@@ -187,6 +189,18 @@ impl<I: Copy + Eq + Hash> Scene<I> {
         self.targets.push((id, area));
     }
 
+    /// Has every tap on widget `id` count, however soon after another, as on
+    /// a key or the way to a list's next page: on any other, two made by one
+    /// movement are one.
+    pub(crate) fn run(&mut self, id: I) {
+        self.runs.push(id);
+    }
+
+    /// Whether every tap on widget `id` counts.
+    pub(crate) fn runs(&self, id: I) -> bool {
+        self.runs.contains(&id)
+    }
+
     /// Adds all that `draw` does, on a scene whose widgets are some of these.
     pub(crate) fn nest<J>(&mut self, draw: impl FnOnce(&mut Scene<J>))
     where
@@ -205,6 +219,8 @@ impl<I: Copy + Eq + Hash> Scene<I> {
             .targets
             .into_iter()
             .for_each(|(id, area)| self.target(id.into(), area));
+        self.runs
+            .extend(scene.runs.into_iter().map(I::from));
         self.holes.extend(scene.holes);
         self.pads.extend(scene.pads);
     }

@@ -220,8 +220,9 @@ impl Note {
         self.look(self.view);
     }
 
-    /// Looks at the note from `view`.
+    /// Looks at the note from `view`, once an eraser contact has ended.
     pub(crate) fn look(&mut self, view: Viewport) {
+        self.lift();
         self.view = view;
         let (inks, images) = split(
             self.order()
@@ -285,8 +286,8 @@ impl Note {
     /// writing. Returns the area to repaint, which is empty unless the
     /// stroke must settle from its wet look; nothing if it was refused.
     pub(crate) fn add(&mut self, stroke: Stroke) -> Option<Area> {
+        let lifted = self.lift();
         let settles = ink::settles(stroke.paint);
-        let id = GlyphID(self.doc.next());
         let first = stroke.spots().next().map(|s| s.at);
         let framed = self
             .layout
@@ -296,13 +297,13 @@ impl Note {
             Some((frame, offset)) => (frame, stroke.moved(-offset)),
             None => (GlyphID::ROOT, stroke),
         };
-        let edit = Edit::insert(
-            parent,
-            self.doc.kids(parent).len() as u32,
-            Tree::leaf(id, Body::Stroke(stroke)),
-        );
-        let area = self.record(edit)?;
-        Some(if settles { area } else { Area::default() })
+        let area = self.record(|note| {
+            let id = GlyphID(note.doc.next());
+            let at = note.doc.kids(parent).len() as u32;
+            let tree = Tree::leaf(id, Body::Stroke(stroke));
+            Some(Edit::insert(parent, at, tree))
+        })?;
+        Some(if settles { area.join(lifted) } else { lifted })
     }
 
     /// Makes stroke `id` `shape`, drawn in document space, in the frame the
@@ -319,7 +320,7 @@ impl Note {
         };
         let (_, offset) = self.top(id);
         let body = Body::Stroke(shape.moved(-offset));
-        self.record(Edit::Set { id, body })
+        self.record(|_| Some(Edit::Set { id, body }))
     }
 
     /// Draws `stroke` as the cutoff of the session turn under its start,
@@ -340,38 +341,38 @@ impl Note {
             .collect();
         let (width, _) = layout.size(turn)?;
         let line = line(points, width)?;
-        let edit = session::cutoff(&self.doc, turn, &line, params)?;
-        self.record(edit)
+        self.record(|note| session::cutoff(&note.doc, turn, &line, params))
     }
 
     /// Cuts the last turn of the session under all it holds, to ask it with
     /// `params`, in one step of the history. Returns the area to repaint;
     /// nothing if it asks nothing.
     pub(crate) fn close(&mut self, params: Params) -> Option<Area> {
-        let edit = session::close(&self.doc, params)?;
-        self.record(edit)
+        self.record(|note| session::close(&note.doc, params))
     }
 
     /// Adds highlights, each on its glyph (a PDF's page, or an answer
     /// whose text it marks), as one step of the history. Returns the area
     /// to repaint, where they settle from the wet stroke that made them.
     pub(crate) fn mark(&mut self, marks: Vec<(GlyphID, Highlight)>) -> Area {
-        let first = self.doc.next();
-        let mut added: BTreeMap<GlyphID, u32> = BTreeMap::new();
-        let inserts = marks
-            .into_iter()
-            .zip(0..)
-            .map(|((parent, mark), n)| {
+        self.record(|note| {
+            let first = note.doc.next();
+            let mut added: BTreeMap<GlyphID, u32> = BTreeMap::new();
+            let insert = |((parent, mark), n)| {
                 let before = added.entry(parent).or_insert(0);
-                let at = self.doc.kids(parent).len() as u32 + *before;
+                let at = note.doc.kids(parent).len() as u32 + *before;
                 *before += 1;
                 let tree =
                     Tree::leaf(GlyphID(first + n), Body::Highlight(mark));
                 Edit::insert(parent, at, tree)
-            })
-            .collect();
-        self.record(Edit::Batch(inserts))
-            .unwrap_or_default()
+            };
+            let inserts = marks
+                .into_iter()
+                .zip(0..)
+                .map(insert);
+            Some(Edit::Batch(inserts.collect()))
+        })
+        .unwrap_or_default()
     }
 
     /// What a selection drawn as `shape`, in document space, takes from:
@@ -528,8 +529,7 @@ impl Note {
     /// Makes portal `id` a link, if `linked`, or a copy, as one undo step.
     /// Returns the area to repaint; nothing if it may not become that.
     pub(crate) fn relink(&mut self, id: GlyphID, linked: bool) -> Option<Area> {
-        let edit = capture::relink(&self.doc, id, linked)?;
-        self.record(edit)
+        self.record(|note| capture::relink(&note.doc, id, linked))
     }
 
     /// The glyphs `shape`, drawn in document space, covers on what it takes
@@ -556,9 +556,12 @@ impl Note {
             },
             None => (GlyphID::ROOT, place),
         };
-        let end = self.doc.kids(frame).len() as u32;
-        let edit = capture::paste(&self.doc, frame, end, entry, place);
-        self.record(edit)
+        self.record(|note| {
+            let end = note.doc.kids(frame).len() as u32;
+            Some(capture::paste(
+                &note.doc, frame, end, entry, place,
+            ))
+        })
     }
 
     /// Removes the glyphs `ids` in one undo step, if there are any. Returns
@@ -571,7 +574,7 @@ impl Note {
             .iter()
             .map(|id| Edit::Remove { id: *id })
             .collect();
-        self.record(Edit::Batch(gone))
+        self.record(|_| Some(Edit::Batch(gone)))
             .unwrap_or_default()
     }
 
@@ -579,40 +582,7 @@ impl Note {
     /// backward, or to the front or the back, as one undo step. Returns the
     /// area to repaint.
     pub(crate) fn restack(&mut self, id: GlyphID, act: Act) -> Area {
-        let Some(parent) = self.doc.up(id) else {
-            return Area::default();
-        };
-        let kids = self.doc.kids(parent);
-        let (Some(at), Some(last)) = (
-            kids.iter()
-                .position(|kid| *kid == id),
-            kids.len().checked_sub(1),
-        ) else {
-            return Area::default();
-        };
-        let to = match act {
-            Act::Raise => (at + 1).min(last),
-            Act::Lower => at.saturating_sub(1),
-            Act::Top => last,
-            Act::Bottom => 0,
-            Act::Unlink
-            | Act::Relink
-            | Act::Delete
-            | Act::Copy
-            | Act::Link
-            | Act::Menu => at,
-        };
-        let Some(tree) = self.doc.tree_of(id) else {
-            return Area::default();
-        };
-        if to == at {
-            return Area::default();
-        }
-        let edits = vec![
-            Edit::Remove { id },
-            Edit::insert(parent, to as u32, tree),
-        ];
-        self.record(Edit::Batch(edits))
+        self.record(|note| note.restacked(id, act))
             .unwrap_or_default()
     }
 
@@ -681,12 +651,17 @@ impl Note {
     }
 
     /// Ends an eraser contact: what is left of the strokes it cut takes
-    /// their place, and what it erases next is a new undo step.
-    pub(crate) fn lift(&mut self) {
+    /// their place, and what it erases next is a new undo step. Returns the
+    /// area to repaint: a part of a highlight may lie on less than the whole
+    /// did, and then under more ink.
+    pub(crate) fn lift(&mut self) -> Area {
         let cuts = mem::take(&mut self.cuts);
-        cuts.into_iter()
-            .for_each(|(id, left)| self.part(id, left));
+        let area = cuts
+            .into_iter()
+            .map(|(id, left)| self.part(id, left))
+            .fold(Area::default(), Area::join);
         self.rubbing = false;
+        area
     }
 
     /// Reverts the latest edit. Returns the area to repaint.
@@ -717,12 +692,16 @@ impl Note {
         area
     }
 
-    /// Applies `edit`, made outside the writing, as an answer placed or a
-    /// question sent: journaled, but no step of the history, which it
-    /// walls. Returns the area to repaint; nothing if it was refused.
-    pub(crate) fn apply(&mut self, edit: &Edit) -> Option<Area> {
+    /// Applies the edit `make` makes of the document outside the writing, as
+    /// an answer placed or a question sent: journaled, but no step of the
+    /// history, which it walls. Returns the area to repaint; nothing if it
+    /// makes none, or that was refused.
+    pub(crate) fn apply(
+        &mut self,
+        make: impl FnOnce(&Doc) -> Option<Edit>,
+    ) -> Option<Area> {
         self.lift();
-        let (area, _) = self.run(edit)?;
+        let (area, _) = self.run(&make(&self.doc)?)?;
         self.wall();
         Some(area)
     }
@@ -734,13 +713,14 @@ impl Note {
         self.run(edit);
     }
 
-    /// Applies `edit`, which puts something above the turn being written in:
-    /// journaled, and no step of the history, of which what was done can
-    /// still be undone. Returns the area to repaint; nothing if it was
-    /// refused.
-    pub(crate) fn deliver(&mut self, edit: &Edit) -> Option<Area> {
+    /// As [`Note::apply`], of an edit that puts something above the turn
+    /// being written in: what was done can still be undone.
+    pub(crate) fn deliver(
+        &mut self,
+        make: impl FnOnce(&Doc) -> Option<Edit>,
+    ) -> Option<Area> {
         self.lift();
-        let (area, _) = self.run(edit)?;
+        let (area, _) = self.run(&make(&self.doc)?)?;
         self.undone.clear();
         Some(area)
     }
@@ -857,14 +837,49 @@ impl Note {
 /* Utilities for Note */
 
 impl Note {
-    /// Applies `edit` as one step of the history: the area to repaint;
-    /// nothing if the note refuses it.
-    pub(super) fn record(&mut self, edit: Edit) -> Option<Area> {
-        self.lift();
+    /// Applies the edit `make` makes of the note, once an eraser contact has
+    /// ended, as one step of the history: the area to repaint; nothing if it
+    /// makes none, or the note refuses it.
+    pub(super) fn record(
+        &mut self,
+        make: impl FnOnce(&Self) -> Option<Edit>,
+    ) -> Option<Area> {
+        let lifted = self.lift();
+        let edit = make(self)?;
         let (area, inverse) = self.run(&edit)?;
         self.done.push(inverse);
         self.undone.clear();
-        Some(area)
+        Some(lifted.join(area))
+    }
+
+    /// The edit that moves glyph `id` as [`Note::restack`] says, if that
+    /// moves it.
+    fn restacked(&self, id: GlyphID, act: Act) -> Option<Edit> {
+        let parent = self.doc.up(id)?;
+        let kids = self.doc.kids(parent);
+        let at = kids
+            .iter()
+            .position(|kid| *kid == id)?;
+        let last = kids.len() - 1;
+        let to = match act {
+            Act::Raise => (at + 1).min(last),
+            Act::Lower => at.saturating_sub(1),
+            Act::Top => last,
+            Act::Bottom => 0,
+            Act::Unlink
+            | Act::Relink
+            | Act::Delete
+            | Act::Copy
+            | Act::Link
+            | Act::Menu => at,
+        };
+        let tree = self.doc.tree_of(id)?;
+        (to != at).then(|| {
+            Edit::Batch(vec![
+                Edit::Remove { id },
+                Edit::insert(parent, to as u32, tree),
+            ])
+        })
     }
 
     /// Erases the ink among `ids` that may be, as part of this contact's
@@ -953,18 +968,20 @@ impl Note {
             .collect();
         let shown = Shape::joined(&shapes, stroke.paint);
         self.cuts.insert(id, left);
+        let area = shown.bounds;
         self.shapes
             .insert(id, shown)
-            .map_or(Area::default(), |shape| shape.bounds)
+            .map_or(area, |shape| shape.bounds.join(area))
     }
 
     /// Puts what is `left` of stroke `id` in its place, in its layer, as
     /// part of this eraser contact's undo step. The longest piece stays the
-    /// stroke it was, for what links to it.
-    fn part(&mut self, id: GlyphID, left: Vec<Vec<Spot>>) {
+    /// stroke it was, for what links to it. Returns the area to repaint.
+    fn part(&mut self, id: GlyphID, left: Vec<Vec<Spot>>) -> Area {
         let Some(Body::Stroke(stroke)) = self.doc.body(id) else {
-            return;
+            return Area::default();
         };
+        let moves = stroke.paint.under();
         let parent = self
             .doc
             .up(id)
@@ -1009,14 +1026,87 @@ impl Note {
                 .collect(),
             None => vec![Edit::Remove { id }],
         };
-        self.rubbed(&Edit::Batch(edits));
+        let area = self.rubbed(&Edit::Batch(edits));
+        if moves { area } else { Area::default() }
     }
 
+    /// Applies `edit`. Returns the area to repaint, with that of every
+    /// highlight which lies on something else now, and what takes the edit
+    /// back; nothing if the note refuses it.
     fn run(&mut self, edit: &Edit) -> Option<(Area, Edit)> {
+        let before = self
+            .pastes(edit)
+            .then(|| self.beds());
         let inverse = self.doc.apply(edit).ok()?;
         self.edits += 1;
         self.log.push(edit.clone());
-        Some((self.sync(edit), inverse))
+        let area = self.sync(edit);
+        let Some(before) = before else {
+            return Some((area, inverse));
+        };
+        let moved = self
+            .beds()
+            .into_iter()
+            .filter(|(id, bed)| {
+                before
+                    .get(id)
+                    .is_some_and(|was| was != bed)
+            })
+            .filter_map(|(id, _)| self.cover(id))
+            .fold(area, Area::join);
+        Some((moved, inverse))
+    }
+
+    /// Whether `edit` changes what is pasted, or what that holds: no other
+    /// edit moves a highlight from one thing to another.
+    fn pastes(&self, edit: &Edit) -> bool {
+        let pasted =
+            |body: &Body| matches!(body, Body::Portal(_) | Body::Raster(_));
+        let within = |id| {
+            self.doc
+                .body(self.top(id).0)
+                .is_some_and(pasted)
+        };
+        match edit {
+            Edit::Insert { parent, tree, .. } => {
+                pasted(&tree.body) || within(*parent)
+            },
+            Edit::Remove { id } | Edit::Set { id, .. } => within(*id),
+            Edit::Batch(edits) => edits
+                .iter()
+                .any(|edit| self.pastes(edit)),
+        }
+    }
+
+    /// Which of what is pasted each loose highlight lies on, if on any.
+    fn beds(&self) -> HashMap<GlyphID, Option<GlyphID>> {
+        let tops: HashSet<GlyphID> = self.tops().into_iter().collect();
+        let mut bed = None;
+        self.stacked(&self.tops(), &|id| self.cover(id))
+            .into_iter()
+            .filter(|id| tops.contains(id))
+            .filter_map(|id| match self.doc.body(id)? {
+                Body::Portal(_) | Body::Raster(_) => {
+                    bed = Some(id);
+                    None
+                },
+                _ => Some((id, bed)),
+            })
+            .collect()
+    }
+
+    /// The area of the panel glyph `id` itself covers, if it shows.
+    fn cover(&self, id: GlyphID) -> Option<Area> {
+        let shape = self
+            .shapes
+            .get(&id)
+            .map(|shape| shape.bounds);
+        let sunk = || {
+            self.sunk
+                .iter()
+                .find(|sunk| sunk.id == id)
+        };
+        shape.or_else(|| sunk().map(|sunk| sunk.area))
     }
 
     /// Every glyph that may be a stroke, in layer order, with the origin of
@@ -1139,11 +1229,19 @@ impl Note {
                     }
                     here
                 });
-                let sunk = self
+                let (put, sunk): (Vec<Sunk>, Vec<Sunk>) = self
                     .sunk
                     .iter()
                     .filter(|placed| self.doc.body(placed.id).is_some())
                     .cloned()
+                    .partition(|placed| self.top(placed.id).0 == *id);
+                let area = put
+                    .iter()
+                    .map(|placed| placed.area)
+                    .fold(area, Area::join);
+                let sunk = put
+                    .into_iter()
+                    .chain(sunk)
                     .collect();
                 area.join(self.fit(sunk))
             },
@@ -1428,6 +1526,8 @@ fn rounded(rect: geom::Rect) -> Vec<geom::Point> {
 
 #[cfg(test)]
 mod test {
+    mod hand;
+
     use super::*;
 
     use tiny_skia::Transform;
@@ -1473,11 +1573,8 @@ mod test {
         let doc = session::new(Sp(1 << 24));
         let mut note = Note::open(doc, None);
         let ink = Body::Stroke(line(black(), (10, 10), (90, 40)));
-        note.record(Edit::insert(
-            GlyphID(1),
-            0,
-            Tree::leaf(GlyphID(2), ink),
-        ));
+        let ink = Tree::leaf(GlyphID(2), ink);
+        note.record(|_| Some(Edit::insert(GlyphID(1), 0, ink)));
         assert_eq!(note.done.len(), 1);
         let cut = Cut {
             line: vec![
@@ -1875,43 +1972,33 @@ mod test {
     }
 
     #[test]
-    fn undo_and_redo_restore_the_document_exactly() {
+    fn a_highlight_on_a_piece_is_painted_anew_once_that_shrinks() {
         let mut note = Note::default();
-        let empty = seal(&note.doc().tree());
-        note.add(line(black(), (0, 0), (100, 0)));
-        note.add(line(black(), (0, 50), (100, 50)));
-        let both = seal(&note.doc().tree());
-        note.erase(Point::new(50, 0), REACH, &[]);
-        assert_eq!(note.len(), 1);
-        assert!(
-            note.undo()
-                .contains(Point::new(50, 0))
+        note.add(line(black(), (10, 10), (40, 10)));
+        note.add(line(black(), (210, 110), (240, 110)));
+        let shape = geom::Shape::Rect(geom::Rect {
+            min: note.view().sp(Point::new(0, 0)),
+            max: note
+                .view()
+                .sp(Point::new(260, 130)),
+        });
+        let (owner, kids) = note.chosen(&shape);
+        let entry = capture::capture(
+            note.doc(),
+            (owner, None),
+            (&shape, &kids),
+            &source("Note"),
+            false,
         );
-        assert_eq!(seal(&note.doc().tree()), both);
-        note.undo();
-        note.undo();
-        assert_eq!(seal(&note.doc().tree()), empty);
-        note.redo();
-        note.redo();
-        note.redo();
-        assert_eq!(note.len(), 1);
-        assert!(note.redo().empty());
-    }
-
-    #[test]
-    fn every_applied_edit_is_logged_and_replays() {
-        let mut note = Note::default();
-        note.add(line(black(), (0, 0), (100, 0)));
-        note.erase(Point::new(50, 0), REACH, &[]);
-        note.undo();
-        let edits = note.drain();
-        assert_eq!(edits.len(), 3);
-        assert!(note.drain().is_empty());
-        let mut replay = Doc::new(Body::Canvas);
-        edits
-            .iter()
-            .for_each(|e| drop(replay.apply(e).unwrap()));
-        assert_eq!(seal(&replay.tree()), seal(&note.doc().tree()));
+        note.add(line(black(), (200, 230), (200, 270)));
+        let to = note.view().sp(Point::new(60, 190));
+        note.paste(&entry.unwrap(), Place::new(1, 1, to).unwrap())
+            .unwrap();
+        let yellow = Mark::highlight(Width::Medium, Color::Yellow);
+        note.add(line(yellow, (180, 250), (220, 250)));
+        let area = note.erase(Point::new(285, 300), REACH, &[]);
+        assert!(!area.empty(), "a stroke of the piece is gone");
+        assert!(area.contains(Point::new(200, 250)));
     }
 
     #[test]
@@ -2052,9 +2139,13 @@ mod test {
         );
         let overlap = |note: &Note| painted(note)[160 * 400 + 175] & 0xff;
         assert_eq!(overlap(&note), 128, "b, pasted last, is on top");
-        note.restack(b, Act::Bottom);
+        let both = Point::new(175, 160);
+        assert!(
+            note.restack(b, Act::Bottom)
+                .contains(both)
+        );
         assert_eq!(overlap(&note), 0, "a now covers b");
-        note.undo();
+        assert!(note.undo().contains(both), "and is painted anew");
         assert_eq!(overlap(&note), 128, "undo puts b back on top");
     }
 

@@ -16,7 +16,6 @@
 //! midway, is tried again whole, ever more slowly, until it can; between
 //! passes, the thread pulls now and then.
 
-use std::any::Any;
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -38,7 +37,6 @@ use std::sync::mpsc::Receiver;
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::mpsc::Sender;
 use std::sync::mpsc::channel;
-use std::thread;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -206,7 +204,8 @@ pub(crate) struct Backup {
 
 /// What a pass leaves behind: of all that failed, the first document and why,
 /// as a person reads it; whether trying any of it again may do; and whether
-/// what changed elsewhere of a document waits for that to be closed.
+/// some of the news waits, to be read again: for its document to be closed,
+/// or as it could not be taken in.
 #[derive(Debug, Default)]
 struct Left {
     why: Option<(Option<DocID>, String)>,
@@ -214,12 +213,12 @@ struct Left {
     waits: bool,
 }
 
-/// What a pull has yet to take in, by document, and the first failure of
-/// what it did that has it pulled again; nothing, outside of one.
-#[derive(Default)]
-struct Rest {
-    docs: BTreeMap<DocID, Latest>,
-    late: Option<Error>,
+/// A pass as it goes: what the news it reads has yet to say, by document;
+/// when each question is next asked; and what it leaves behind.
+struct Pass<'a> {
+    news: BTreeMap<DocID, Latest>,
+    pace: &'a mut Pace,
+    left: Left,
 }
 
 /// The sync thread's lines: to the server, to the store, and to the app, and
@@ -302,7 +301,7 @@ impl Mirror {
     pub(crate) fn spawn(mut self) -> Sender<Command> {
         let (commands, inbox) = channel();
         self.inbox = Some(inbox);
-        if let Err(e) = deep(move || self.survive()) {
+        if let Err(e) = deep(move || self.run()) {
             say!("sync: not started: {e}");
         }
         commands
@@ -407,39 +406,8 @@ impl Backup {
 /* Utilities for Mirror */
 
 impl Mirror {
-    /// Runs the thread, and again, ever more slowly, after a pass that panics.
-    fn survive(&self) {
-        let mut wait = RETRY;
-        let mut since = Instant::now();
-        let run = || AssertUnwindSafe(|| self.run());
-        while let Err(panic) = panic::catch_unwind(run()) {
-            self.panicked(&*panic);
-            if since.elapsed() > LONGEST {
-                wait = RETRY;
-            }
-            thread::sleep(wait);
-            wait = (wait * 2).min(LONGEST);
-            since = Instant::now();
-        }
-    }
-
-    /// Says what a pass ended in, and has the next do all there is to do.
-    fn panicked(&self, panic: &(dyn Any + Send)) {
-        let why = panic
-            .downcast_ref::<&str>()
-            .map(|why| (*why).to_owned())
-            .or_else(|| {
-                panic
-                    .downcast_ref::<String>()
-                    .cloned()
-            })
-            .unwrap_or_default();
-        say!("sync: panicked: {why}");
-        self.busy
-            .store(false, Ordering::SeqCst);
-        self.late.set(Command::Sync);
-    }
-
+    /// Runs the thread: a pass whenever one is due or asked for. One that
+    /// failed is tried again, whole, ever more slowly.
     fn run(&self) {
         let Some(inbox) = &self.inbox else {
             return;
@@ -485,7 +453,7 @@ impl Mirror {
                 .fold(late, Command::max);
             self.busy
                 .store(true, Ordering::SeqCst);
-            let passed = self.pass(command, &mut pace);
+            let passed = caught(|| self.pass(command, &mut pace));
             self.busy
                 .store(false, Ordering::SeqCst);
             failed = match passed {
@@ -510,39 +478,33 @@ impl Mirror {
         }
     }
 
-    /// One pass over the server, in phases: a hello; what the server has yet to
-    /// take, but for deletions; the documents the store wants back; the
-    /// questions it lists that `pace` says are due, taken back, then asked;
-    /// then the deletions; a pull; and what that has the store want or ask.
-    /// Only the documents and the questions, if `command` is but to look,
-    /// unless the device starts over with the server. What the server refuses
-    /// for good, and lists of questions that cannot be read, are logged and
-    /// passed over; what it cannot do for now is to be tried again, each
-    /// document on its own. Once done, it says what is stuck, or, if the store
-    /// owes the server nothing, that all is synced, with the server's identity;
-    /// if anything is owed still, or changed meanwhile, it says neither. Fails,
-    /// for the whole pass to be tried again, if the server or the store cannot
-    /// be reached or understood, or stops answering midway.
+    /// One pass over the server: a hello; what a person waits for, as
+    /// [`Mirror::tend`] says; and, unless `command` is but to look and the
+    /// device goes on with the server, all that the server has yet to take,
+    /// then all that is news there, one thing at a time, and after each what a
+    /// person waits for by then. What the server refuses for good, and lists
+    /// of questions that cannot be read, are logged and passed over; what it
+    /// cannot do for now is to be tried again, each document on its own. Once
+    /// done, it says what is stuck, or, if the store owes the server nothing,
+    /// that all is synced, with the server's identity; if anything is owed
+    /// still, or changed meanwhile, it says neither. Fails, for the whole pass
+    /// to be tried again, if the server or the store cannot be reached or
+    /// understood, or stops answering midway.
     fn pass(&self, command: Command, pace: &mut Pace) -> Result<Left> {
         let (theirs, anew) = self.begin()?;
-        let whole = anew || command == Command::Sync;
-        let mut left = Left::default();
-        let mut rest = Rest::default();
-        if whole {
-            for owed in self.pushed()? {
-                self.settle(owed, &mut left)?;
-                let called = self.called().is_some();
-                self.tend(called, &mut rest, pace, &mut left)?;
+        let mut pass = Pass::new(pace);
+        self.tend(true, &mut pass)?;
+        if anew || command == Command::Sync {
+            for owed in self.owed()? {
+                self.settle(owed, &mut pass.left)?;
+                self.tend(self.called().is_some(), &mut pass)?;
             }
-        }
-        self.tend(true, &mut rest, pace, &mut left)?;
-        if whole {
-            self.deleted(&mut left)?;
-            let pulled = self.pull(pace, &mut left);
-            left.noted(None, pulled)?;
+            let pulled = self.pull(&mut pass);
+            pass.left.noted(None, pulled)?;
             tolerate(self.strays(), "versions linked")?;
-            self.tend(true, &mut rest, pace, &mut left)?;
+            self.tend(true, &mut pass)?;
         }
+        let left = pass.left;
         self.tell(match left.why.clone() {
             Some((doc, why)) => News::Stuck(doc, why),
             None if left.waits || self.owes()? => News::Rested,
@@ -625,22 +587,14 @@ impl Mirror {
         self.need(why, |store| Ok(store.trail()))
     }
 
-    /// All that the server has yet to take.
+    /// All that the server has yet to take, with a version of how the tablet
+    /// is set now.
     fn owed(&self) -> Result<Vec<Owed>> {
         let why = "The store cannot say what it owes.";
-        self.need(why, |store| Ok(store.owed()))
-    }
-
-    /// The same, but for deletions, with a version of how the tablet is set
-    /// now.
-    fn pushed(&self) -> Result<Vec<Owed>> {
-        let why = "The store cannot say what it owes.";
-        let mut owed = self.need(why, |store| {
+        self.need(why, |store| {
             store.recorded();
             Ok(store.owed())
-        })?;
-        owed.retain(|owed| !matches!(owed, Owed::Deletion(_)));
-        Ok(owed)
+        })
     }
 
     /// Whether there is any, or will be once the settings are left alone.
@@ -701,28 +655,22 @@ impl Mirror {
         }
     }
 
-    /// Sends the server all it has yet to take, but for deletions, as far as
-    /// it takes it, noting in `left` what it does not. What `rest` has of a
-    /// document goes in before it is pushed: after, it would be older than
-    /// what the server then holds, and undo a change just sent.
-    fn sent(&self, rest: &mut Rest, left: &mut Left) -> Result<()> {
-        self.pushed()?
-            .into_iter()
-            .try_for_each(|owed| {
-                let doc = owed.doc();
-                let known = doc.and_then(|doc| rest.docs.remove_entry(&doc));
-                known.map_or(Ok(()), |known| self.admit(known, rest, left))?;
-                self.settle(owed, left)
-            })
-    }
-
-    /// Tells the server of the deletions it has yet to take, as
-    /// [`Mirror::sent`] does of the rest.
-    fn deleted(&self, left: &mut Left) -> Result<()> {
+    /// Sends the server all it has yet to take, as far as it takes it, in the
+    /// middle of `pass`. What that has yet to take in of a document goes in
+    /// before it is pushed: after, it would be older than what the server then
+    /// holds, and undo a change just sent. Deletions wait for the next pass:
+    /// what comes back of one is read from the start of the news, which a pull
+    /// that then ends would say was read.
+    fn sent(&self, pass: &mut Pass<'_>) -> Result<()> {
         self.owed()?
             .into_iter()
-            .filter(|owed| matches!(owed, Owed::Deletion(_)))
-            .try_for_each(|owed| self.settle(owed, left))
+            .filter(|owed| !matches!(owed, Owed::Deletion(_)))
+            .try_for_each(|owed| {
+                let doc = owed.doc();
+                let known = doc.and_then(|doc| pass.news.remove_entry(&doc));
+                known.map_or(Ok(()), |known| self.admit(known, pass))?;
+                self.settle(owed, &mut pass.left)
+            })
     }
 
     /// Sends the server what is `owed`, noting in `left` why it cannot take
@@ -739,18 +687,13 @@ impl Mirror {
     /// Does what a person waits for: fetches the documents the store wants
     /// back, and sees to those unloaded, if the app `called` for that; and
     /// asks the questions due, as [`Mirror::questions`] says.
-    fn tend(
-        &self,
-        called: bool,
-        rest: &mut Rest,
-        pace: &mut Pace,
-        left: &mut Left,
-    ) -> Result<()> {
+    fn tend(&self, called: bool, pass: &mut Pass<'_>) -> Result<()> {
         if called {
-            self.fetches(left)?;
-            tolerate(self.audit(left), "documents unloaded")?;
+            self.fetches(&mut pass.left)?;
+            let audited = self.audit(&mut pass.left);
+            tolerate(audited, "documents unloaded")?;
         }
-        tolerate(self.questions(rest, pace, left), "questions").map(drop)
+        tolerate(self.questions(pass), "questions").map(drop)
     }
 
     /// Has the store know the version that the server is at of each document
@@ -863,45 +806,46 @@ impl Mirror {
     }
 
     /// Takes back every question the store lists to take back, then asks every
-    /// other question it lists, as [`Mirror::asked`] does: those `pace` says
+    /// other question it lists, as [`Mirror::asked`] does: those the pace says
     /// are due. Before one is asked the first time, all the store owes the
-    /// server is sent, once what a pull has in `rest` of that went in, for the
-    /// agent to read what was last written, and it is not asked if it was taken
-    /// back by then. What fails is logged and tried again when due; a question
-    /// the server refuses for good is reported failed, saying why.
-    fn questions(
-        &self,
-        rest: &mut Rest,
-        pace: &mut Pace,
-        left: &mut Left,
-    ) -> Result<()> {
+    /// server is sent, for the agent to read what was last written, and it is
+    /// not asked if it was taken back by then. What fails is logged and tried
+    /// again when due; a question the server refuses for good is reported
+    /// failed, saying why.
+    fn questions(&self, pass: &mut Pass<'_>) -> Result<()> {
         let list = || {
             let why = "The store cannot list its questions.";
             self.need(why, |store| store.questions())
         };
         let mut listed = list()?;
-        let due = pace.take(&listed.tickets(), Instant::now());
+        let due = pass
+            .pace
+            .take(&listed.tickets(), Instant::now());
         listed
             .cancelling
             .iter()
             .filter(|ticket| due.contains(&(**ticket, true)))
             .try_for_each(|ticket| {
                 let cancelled = self.cancel(*ticket);
-                pace.asked((*ticket, true), Instant::now(), false);
+                pass.pace
+                    .asked((*ticket, true), Instant::now(), false);
                 tolerate(cancelled, format_args!("cancel {ticket}")).map(drop)
             })?;
         let fresh: Vec<Asked> = listed
             .asking
             .iter()
             .filter(|asked| !asked.routine())
-            .filter(|asked| pace.fresh(&(asked.ticket, false)))
+            .filter(|asked| {
+                pass.pace
+                    .fresh(&(asked.ticket, false))
+            })
             .copied()
             .collect();
         if !fresh.is_empty() {
             fresh
                 .into_iter()
                 .for_each(|asked| self.tell(News::Backing(asked, true)));
-            self.sent(rest, left)?;
+            self.sent(pass)?;
             listed = list()?;
         }
         listed
@@ -916,7 +860,8 @@ impl Mirror {
             .try_for_each(|asked| {
                 let working = self.asked(*asked);
                 let busy = matches!(working, Ok(true));
-                pace.asked((asked.ticket, false), Instant::now(), busy);
+                pass.pace
+                    .asked((asked.ticket, false), Instant::now(), busy);
                 let told = working
                     .map(drop)
                     .inspect_err(|e| self.refused(*asked, e));
@@ -1146,7 +1091,7 @@ impl Mirror {
             say!("sync: {doc} was written elsewhere too, and both are kept");
             self.spare(doc, latest)?;
         }
-        self.need(UNKEPT, move |store| store.join(doc, latest))
+        self.believe(move |store| store.join(doc, latest))
     }
 
     /// The tree of checkpoint `head`, if the store holds that.
@@ -1354,9 +1299,7 @@ impl Mirror {
                     .into_iter()
                     .map(|hash| self.remote.get(hash))
                     .collect::<Result<Vec<_>>>()?;
-                self.need(UNKEPT, move |store| {
-                    store.rejoin(latest, &objects)
-                })?;
+                self.believe(move |store| store.rejoin(latest, &objects))?;
                 match self.parcel()? {
                     Some(parcel) => parcel,
                     None => return Ok(()),
@@ -1421,62 +1364,53 @@ impl Mirror {
     /// device took in, as [`Mirror::changed`] does, then records the last
     /// item as taken in; or fails, for all of it to be pulled again, as it
     /// is by the next pull if some of it waits.
-    fn pull(&self, pace: &mut Pace, left: &mut Left) -> Result<()> {
+    fn pull(&self, pass: &mut Pass<'_>) -> Result<()> {
         let read = self.trail()?.read;
         let (items, last) = self.news(read)?;
         let Some(last) = last.filter(|last| Some(*last) != read) else {
             return Ok(());
         };
-        self.need(UNKEPT, move |store| store.hear(last))?;
-        self.changed(items, pace, left)?;
-        if !left.waits {
+        self.believe(|_| Ok(()))?;
+        self.changed(items, pass)?;
+        if !pass.left.waits {
             self.keep(move |store| store.read(last));
         }
         Ok(())
     }
 
     /// Takes in `items`, what changed on the server: each document on its
-    /// own, noting in `left` the first that cannot be had whole, and why;
-    /// and after each, does what a person waits for. Fails at once if the
-    /// server is lost midway or refuses the device; and, once the others are
-    /// taken, if the server cannot send one for now, the store cannot take
-    /// one, or an item does not read: each is then to be tried again, the
-    /// last by a build that reads it.
-    fn changed(
-        &self,
-        items: Items,
-        pace: &mut Pace,
-        left: &mut Left,
-    ) -> Result<()> {
+    /// own, noting what cannot be had whole, and why; and after each, does
+    /// what a person waits for. An item that does not read waits for a build
+    /// that reads it. Fails only if the server or the store is lost.
+    fn changed(&self, items: Items, pass: &mut Pass<'_>) -> Result<()> {
         let Items { items, unread } = items;
         let ran = ran(&items, self.device);
-        let docs = latest(items);
-        let mut rest = Rest { late: None, docs };
-        while let Some(next) = rest.docs.pop_first() {
-            self.admit(next, &mut rest, left)?;
-            self.aside(&mut rest, pace, left)?;
+        pass.news = latest(items);
+        while let Some(next) = pass.news.pop_first() {
+            self.admit(next, pass)?;
+            self.aside(pass)?;
         }
         ran.into_iter()
             .try_for_each(|asked| {
                 self.need(UNKEPT, move |store| store.ran(asked))
             })?;
-        let unread = (unread > 0).then(|| anyhow!(NEWER));
-        match rest.late.or(unread) {
-            Some(e) => Err(e),
-            None => Ok(()),
+        match unread {
+            0 => Ok(()),
+            _ => pass
+                .left
+                .waiting(None, anyhow!(NEWER)),
         }
     }
 
-    /// Takes in what changed of a document, as [`Mirror::changed`] says, and
-    /// sends what the device has besides, as it may follow that only now;
-    /// noting in `rest` a failure that has it pulled again. Fails itself
-    /// only if the server or the store is lost.
+    /// Takes in what changed of a document, and sends what the device has
+    /// besides, as it may follow that only now. Fails only if the server or
+    /// the store is lost.
     fn admit(
         &self,
         (doc, latest): (DocID, Latest),
-        rest: &mut Rest,
-        left: &mut Left,
+        pass: &mut Pass<'_>,
     ) -> Result<()> {
+        let left = &mut pass.left;
         let before = left
             .why
             .take_if(|(of, _)| *of == Some(doc));
@@ -1486,40 +1420,30 @@ impl Mirror {
             false => self.take(doc, latest, left),
         };
         match taken {
-            Err(e) if fatal(&e) => return Err(e),
-            Err(e) => {
-                say!("sync: pull {doc}: {e:#}");
-                left.missed(doc, Some(told(&e)));
-                rest.late.get_or_insert(e);
-            },
             Ok(None) => {
                 let gone = deleted && self.names(doc)?.is_none();
                 left.why = before
                     .filter(|_| !gone)
                     .or(left.why.take());
+                Ok(())
             },
             Ok(meta) => {
                 self.filed(doc, meta);
-                return self.settle(Owed::Doc(doc), left);
+                self.settle(Owed::Doc(doc), left)
             },
+            Err(e) => left.waiting(Some(doc), e),
         }
-        Ok(())
     }
 
     /// Does, in the middle of a pull, what a person waits for, as
     /// [`Mirror::tend`] says; and first sends what changed, if the app asked
     /// for that since it was last looked.
-    fn aside(
-        &self,
-        rest: &mut Rest,
-        pace: &mut Pace,
-        left: &mut Left,
-    ) -> Result<()> {
+    fn aside(&self, pass: &mut Pass<'_>) -> Result<()> {
         let called = self.called();
         if called == Some(Command::Sync) {
-            self.sent(rest, left)?;
+            self.sent(pass)?;
         }
-        self.tend(called.is_some(), rest, pace, left)
+        self.tend(called.is_some(), pass)
     }
 
     /// What the app asked for since it was last looked what it did. If that
@@ -1979,13 +1903,19 @@ impl Mirror {
         })
     }
 
-    /// Has the store keep by `act` the last of what was fetched. Once: it
-    /// makes room as it goes, and what it moved into place is not staged for
-    /// a second try.
+    /// Has the store keep by `act` the last of what was fetched, once it
+    /// knows how far the server's news went, as [`Mirror::believe`] does.
+    /// Once: it makes room as it goes, and what it moved into place is not
+    /// staged for a second try.
     fn fetched<T: Send + 'static>(
         &self,
         act: impl FnOnce(&mut Store) -> Result<T> + Send + 'static,
     ) -> Result<T> {
+        let heard = self.remote.heard();
+        let act = move |store: &mut Store| {
+            store.roomy(|store| store.hear(heard))?;
+            act(store)
+        };
         self.once(move |store| store.fetched(act))?
             .ok_or_else(|| anyhow!(UNKEPT))
     }
@@ -2000,20 +1930,18 @@ impl Mirror {
             .ok_or_else(|| anyhow!(why))
     }
 
-    /// Has the store do `act`, which records what the server just took, once
-    /// it knows the last item of the server's news by then. By that item a
-    /// server put back to an earlier state is noticed: it may not hold what
-    /// it took. While none is known, as of a server that never had any,
-    /// each pass compares everything.
+    /// Has the store do `act`, which records what the server just took or
+    /// said it holds, once it knows the last item of the server's news by
+    /// then. By that item a server put back to an earlier state is noticed:
+    /// it may not hold that any more. While none is known, as of a server
+    /// that never had any, each pass compares everything.
     fn believe(
         &self,
         act: impl Fn(&mut Store) -> Result<()> + Send + 'static,
     ) -> Result<()> {
         let heard = self.remote.heard();
         self.need(UNKEPT, move |store| {
-            heard
-                .into_iter()
-                .try_for_each(|heard| store.hear(heard))?;
+            store.hear(heard)?;
             act(store)
         })
     }
@@ -2065,6 +1993,24 @@ impl Left {
         self.why
             .get_or_insert_with(|| (doc, told(&e)));
         Ok(())
+    }
+
+    /// The same of news of `doc`, if of any, that could not be taken in, as
+    /// `e` says: it is to be read again.
+    fn waiting(&mut self, doc: Option<DocID>, e: Error) -> Result<()> {
+        self.waits = true;
+        self.noted(doc, Err(e))
+    }
+}
+
+impl<'a> Pass<'a> {
+    /// One that begins, asking questions as `pace` has them.
+    fn new(pace: &'a mut Pace) -> Self {
+        Self {
+            news: BTreeMap::new(),
+            left: Left::default(),
+            pace,
+        }
     }
 }
 
@@ -2165,6 +2111,18 @@ fn wait(
         (true, false) => backoff,
         (false, _) => next,
     }
+}
+
+/// What `work` comes to; if it panics, that it failed, the log saying why.
+fn caught<T>(work: impl FnOnce() -> Result<T>) -> Result<T> {
+    panic::catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|panic| {
+        let why = panic
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| panic.downcast_ref().copied());
+        say!("sync: panicked: {}", why.unwrap_or_default());
+        bail!("Stepanova failed as it synced.")
+    })
 }
 
 /// Whether `e` ends a pass, the work it had left kept for the next: the
@@ -2408,6 +2366,7 @@ mod test {
     use std::sync::atomic::AtomicBool;
     use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering;
+    use std::thread;
     use std::thread::JoinHandle;
     use std::time::Duration;
     use std::time::Instant;
@@ -3234,31 +3193,14 @@ mod test {
     }
 
     #[test]
-    fn after_a_pass_that_panicked_all_there_is_to_do_is_done() {
-        let dir = tempdir().unwrap();
-        let (service, base) = served(&dir.path().join("server"));
-        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
-        let (mut mirror, _heard) = hearing(&base, &tasks, device);
-        written(&tasks, "Sent before", letter(2));
-        passed(&mirror, Command::Sync).unwrap();
-        let (doc, _) = written(&tasks, "Notes", letter(1));
-        let (commands, inbox) = channel();
-        mirror.inbox = Some(inbox);
-        let idle = Command::Look;
-        mirror.late.set(idle);
-        commands.send(idle).unwrap();
-        drop(commands);
-        mirror
-            .busy
-            .store(true, Ordering::SeqCst);
-        mirror.panicked(&"out of range");
-        assert!(
-            !mirror.busy.load(Ordering::SeqCst),
-            "it may sleep"
-        );
-        assert!(held(&service, doc).is_none());
-        mirror.run();
-        assert!(held(&service, doc).is_some());
+    fn a_pass_that_panics_is_one_that_failed() {
+        let listed: [u8; 2] = [1, 2];
+        let failed = [
+            caught(|| Ok(listed[listed.len()])),
+            caught(|| panic!("said")),
+        ];
+        assert!(failed.iter().all(Result::is_err));
+        assert_eq!(caught(|| Ok(listed.len())).unwrap(), 2);
     }
 
     #[test]
@@ -4772,9 +4714,8 @@ mod test {
             .send(Command::Sync)
             .unwrap();
         heard.try_iter().for_each(drop);
-        let mut left = Left::default();
         mirror
-            .changed(items.into(), &mut Pace::default(), &mut left)
+            .changed(items.into(), &mut Pass::new(&mut Pace::default()))
             .unwrap();
         let card = |doc| carded(&service, doc).map(|card| card.title);
         assert_eq!(card(first).as_deref(), Some("Old"));
@@ -4808,9 +4749,8 @@ mod test {
         let came = || {
             heard.try_iter().for_each(drop);
             let news = Items::from(fed(&service));
-            let mut left = Left::default();
             mirror
-                .changed(news, &mut Pace::default(), &mut left)
+                .changed(news, &mut Pass::new(&mut Pace::default()))
                 .unwrap();
             heard.try_iter().any(
                 |told| matches!(told, Report::News(News::Landed(at, Ok(()))) if at == doc),
@@ -4851,8 +4791,7 @@ mod test {
         mirror
             .changed(
                 fed(&service).into(),
-                &mut Pace::default(),
-                &mut Left::default(),
+                &mut Pass::new(&mut Pace::default()),
             )
             .unwrap();
         let here = made(&tasks, move |store| {
@@ -4897,9 +4836,12 @@ mod test {
             items: fed(&service),
             unread: 1,
         };
-        let failed =
-            mirror.changed(items, &mut Pace::default(), &mut Left::default());
-        assert!(failed.is_err(), "so the news is read again");
+        let mut pace = Pace::default();
+        let mut pass = Pass::new(&mut pace);
+        mirror
+            .changed(items, &mut pass)
+            .unwrap();
+        assert!(pass.left.waits, "so the news is read again");
         load(&tasks, doc);
     }
 

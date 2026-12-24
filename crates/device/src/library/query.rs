@@ -13,6 +13,7 @@
 
 use std::ops::Range;
 
+use stepanova_core::hash::DocID;
 use stepanova_core::meta::Meta;
 use stepanova_core::meta::Root;
 use stepanova_core::words::folded;
@@ -170,6 +171,23 @@ impl Query {
             self.tokens.pop();
         }
         self.open = false;
+    }
+
+    /// The documents of `catalog` that all its tokens narrow to.
+    pub(crate) fn narrowed<'a>(
+        &self,
+        catalog: &'a [(DocID, Meta)],
+    ) -> Vec<(DocID, &'a Meta)> {
+        let kept = |meta: &Meta| {
+            self.tokens
+                .iter()
+                .all(|t| narrows(t, meta))
+        };
+        catalog
+            .iter()
+            .filter(|(_, meta)| kept(meta))
+            .map(|(doc, meta)| (*doc, meta))
+            .collect()
     }
 
     /// How `meta` matches, if it does: every token narrows to it, and

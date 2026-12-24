@@ -856,7 +856,10 @@ impl Desk {
         let seq = self.sheet.entry.seq;
         let doc = self.sheet.note.doc();
         let (asked, edit) = session::send(doc, id, head, seq + 1)?;
-        let area = self.sheet.note.apply(&edit)?;
+        let area = self
+            .sheet
+            .note
+            .apply(|_| Some(edit))?;
         self.sheet.save(ports);
         ports.snapshot();
         self.hear((asked.doc, asked.turn), None);
@@ -1364,9 +1367,9 @@ impl Desk {
     }
 
     /// Ends an eraser contact, as [`Sheet::lift`] does.
-    pub(crate) fn lift(&mut self) {
+    pub(crate) fn lift(&mut self) -> (Area, Class) {
         self.rubbed = None;
-        self.sheet.lift();
+        (self.sheet.lift(), Class::Mark)
     }
 
     /// As [`Sheet::due`].
@@ -3532,7 +3535,7 @@ pub(crate) mod test {
         let sent = session::send(doc, id, version, 3).unwrap();
         desk.sheet
             .note
-            .apply(&sent.1)
+            .apply(|_| Some(sent.1))
             .unwrap();
         assert_eq!(
             offered(&desk),
@@ -4001,7 +4004,7 @@ pub(crate) mod test {
         let (_, sending) = session::send(doc, id, version, 3).unwrap();
         desk.sheet
             .note
-            .apply(&sending)
+            .apply(|_| Some(sending))
             .unwrap();
         desk.sheet
             .fork(&ports)

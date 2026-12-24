@@ -382,6 +382,9 @@ fn feet(
         .chain(newer)
         .fold(x, |x, (from, label)| {
             let id = Id::From(from);
+            if from > skip {
+                scene.run(id);
+            }
             x + widget::button(scene, id, (x, floor + 24), label) + 16
         })
 }

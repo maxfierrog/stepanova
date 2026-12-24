@@ -540,6 +540,7 @@ pub(crate) fn pager<I>(
         scene.push(id, area, Look::Icon { color, icon });
         if live {
             scene.target(id, area.grow(12));
+            scene.run(id);
         }
     });
 }

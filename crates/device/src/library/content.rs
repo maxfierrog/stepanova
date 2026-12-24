@@ -88,7 +88,7 @@ impl Content {
         &self,
         scene: &mut Scene<Id>,
         list: Area,
-        catalog: &[(DocID, Meta)],
+        catalog: &[(DocID, &Meta)],
     ) {
         let (x, y, right, bottom) = list.bounds().unwrap_or_default();
         let header = Id::Heading;
@@ -136,7 +136,7 @@ impl Content {
     pub(crate) fn drag(
         &mut self,
         drag: (i32, i32),
-        catalog: &[(DocID, Meta)],
+        catalog: &[(DocID, &Meta)],
         list: Area,
     ) -> bool {
         let Some(Ok(hits)) = &self.hits else {
@@ -205,7 +205,10 @@ fn height(found: usize) -> i32 {
 
 /// The documents `hits` are in, of those `catalog` holds, in the order of
 /// their best match, each with the numbers of its matches.
-fn groups(hits: &[Hit], catalog: &[(DocID, Meta)]) -> Vec<(DocID, Vec<usize>)> {
+fn groups(
+    hits: &[Hit],
+    catalog: &[(DocID, &Meta)],
+) -> Vec<(DocID, Vec<usize>)> {
     let held = |doc: &DocID| {
         catalog
             .iter()
@@ -424,11 +427,9 @@ mod test {
             .clone()
             .flat_map(|doc| [hit(doc), hit(doc), hit(doc)])
             .collect();
-        let catalog: Vec<(DocID, Meta)> = docs
-            .map(|doc| {
-                let meta = Meta::new(format!("Document {doc}"), Stamp(0));
-                (DocID::new([doc; 16]), meta)
-            })
+        let meta = Meta::new("Document".into(), Stamp(0));
+        let catalog: Vec<(DocID, &Meta)> = docs
+            .map(|doc| (DocID::new([doc; 16]), &meta))
             .collect();
         let mut content = Content {
             hits: Some(Ok(hits)),
@@ -480,13 +481,8 @@ mod test {
             },
         };
         let hits = [hit(2), hit(1), hit(2), hit(3)];
-        let held = |doc: u8| {
-            (
-                DocID::new([doc; 16]),
-                Meta::new("Held".into(), Stamp(0)),
-            )
-        };
-        let catalog = [held(1), held(2)];
+        let meta = Meta::new("Held".into(), Stamp(0));
+        let catalog = [1, 2].map(|doc| (DocID::new([doc; 16]), &meta));
         let groups = groups(&hits, &catalog);
         let docs: Vec<DocID> = groups
             .iter()

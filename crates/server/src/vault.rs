@@ -204,18 +204,21 @@ impl Vault {
             .try_for_each(|own| {
                 fs::set_permissions(own, Permissions::from_mode(0o700))
             })?;
-        let held = Held::read(&dir).filter(|held| held.place == place);
+        let held = Held::read(&dir);
         let kept = fs::read_to_string(dir.join(FOLDER).join("key")).ok();
         let fresh = !dir.join(TABLES).is_file();
         let given = key.is_some();
+        let known = held
+            .as_ref()
+            .is_some_and(|held| held.at(place));
         let mut vault = Self {
             key: match key.or(kept) {
                 Some(key) => key.trim().to_owned(),
                 None => made()?,
             },
-            held: match held.clone() {
-                None => Held::new(place)?,
-                Some(held) => held,
+            held: Held {
+                turn: held.map_or_else(Turn::first, |held| Ok(held.turn))?,
+                place: place.to_owned(),
             },
             library: DeviceID::new([0; 16]),
             place: place.to_owned(),
@@ -228,7 +231,7 @@ impl Vault {
         };
         vault.usable()?;
         let there = match vault.copies(LIBRARY) {
-            Ok(None) if held.is_some() && !fresh => Err(vault.gone()),
+            Ok(None) if known && !fresh => Err(vault.gone()),
             Ok(None) if given => bail!(
                 "There is no vault at {}. Leave out {KEY} to begin one.",
                 shown(place)
@@ -236,7 +239,7 @@ impl Vault {
             copies => copies,
         };
         let last = match there {
-            Err(e) if held.is_some() && !fresh => {
+            Err(e) if known && !fresh => {
                 log(format_args!("the vault: {e:#}"));
                 vault.library = identity(&vault.dir.join("id"))?;
                 return Ok(vault);
@@ -654,14 +657,11 @@ impl Vault {
 }
 
 impl Held {
-    /// What a server that never had a vault at `place` begins with: the
-    /// first turn.
-    fn new(place: &str) -> Result<Self> {
-        let keeper = DeviceID::new(random()?).to_string();
-        Ok(Self {
-            place: place.to_owned(),
-            turn: Turn { number: 1, keeper },
-        })
+    /// Whether the vault is at `place`, however that is written.
+    fn at(&self, place: &str) -> bool {
+        let [own, given] =
+            [&self.place, place].map(|place| place.trim_end_matches('/'));
+        own == given
     }
 
     /// What the server of the library in `dir` knows its vault by, if it has
@@ -686,6 +686,14 @@ impl Held {
             "place": self.place,
         })
         .to_string()
+    }
+}
+
+impl Turn {
+    /// What a server that never had a vault begins with.
+    fn first() -> Result<Self> {
+        let keeper = DeviceID::new(random()?).to_string();
+        Ok(Self { number: 1, keeper })
     }
 }
 
@@ -774,6 +782,9 @@ fn made() -> Result<String> {
 }
 
 #[cfg(test)]
+mod trial;
+
+#[cfg(test)]
 mod test {
     use super::*;
 
@@ -791,7 +802,7 @@ mod test {
 
     /// Whether restic is here to be tried, as it must be where the tests are
     /// to leave nothing out.
-    fn ready() -> bool {
+    pub(super) fn ready() -> bool {
         let ready = Command::new(PROGRAM)
             .arg("version")
             .stdout(Stdio::null())
@@ -806,14 +817,14 @@ mod test {
     }
 
     /// Folders for servers, and the place of a vault, all under one.
-    struct Trial(TempDir);
+    pub(super) struct Trial(TempDir);
 
     impl Trial {
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             Trial(tempdir().unwrap())
         }
 
-        fn at(&self, name: &str) -> PathBuf {
+        pub(super) fn at(&self, name: &str) -> PathBuf {
             self.0.path().join(name)
         }
 
@@ -1025,6 +1036,32 @@ mod test {
             Copy::read(&told, LIBRARY).unwrap()
         };
         assert!(copy(7, "2030-01-01T00:00:00Z") < copy(8, "2026-12-23T00:00Z"));
+    }
+
+    #[test]
+    fn a_vault_named_another_way_knows_whose_turn_it_is() {
+        if !ready() {
+            return;
+        }
+        let trial = Trial::new();
+        let (service, mut vault) = trial.server("first", None);
+        vault.look(&service).unwrap();
+        let key = trial.key("first");
+        drop(trial.server("second", Some(&key)));
+        let place = format!("{}/", trial.at("place").display());
+        let again = Vault::open(&trial.at("second"), &place, None);
+        assert_eq!(
+            again.unwrap().held.turn.number,
+            2,
+            "its own still"
+        );
+        fs::rename(trial.at("place"), trial.at("away")).unwrap();
+        let gone = Vault::open(&trial.at("second"), &place, None);
+        assert!(gone.is_ok(), "to go on once it is back");
+        assert!(
+            !trial.at("place").exists(),
+            "nor is another begun"
+        );
     }
 
     #[test]

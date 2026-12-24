@@ -321,7 +321,8 @@ impl Serve {
         let key = env::var(vault::KEY).ok();
         let vault = Vault::open(&self.dir, place, key)?;
         let dir = self.dir.display();
-        println!("stepanova-server: vault at {place}");
+        let shown = vault::shown(place);
+        println!("stepanova-server: vault at {shown}");
         println!("stepanova-server: keep what \"recovery --dir {dir}\" prints");
         Ok(Some(vault))
     }

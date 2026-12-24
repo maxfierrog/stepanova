@@ -2,15 +2,17 @@
 # vault, and MathJax. See docs/hosting.md.
 FROM rust:1-trixie AS build
 WORKDIR /src
-COPY . .
+COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY crates crates
 RUN cargo build --release --locked -p stepanova-server
 
 FROM debian:trixie-slim
+COPY docker/package.json docker/package-lock.json /usr/local/lib/stepanova/
 RUN apt-get update \
     && apt-get install -y --no-install-recommends bubblewrap ca-certificates \
         libssl3t64 nodejs npm procps python3 rclone restic socat \
-    && npm install -g @anthropic-ai/claude-code@2.1.354 \
-    && npm install --prefix /opt/mathjax mathjax-full@3.2.1 \
+    && npm ci --prefix /usr/local/lib/stepanova \
+    && ln -s /usr/local/lib/stepanova/node_modules/.bin/claude /usr/local/bin/ \
     && apt-get purge -y npm && apt-get autoremove -y \
     && rm -rf /var/lib/apt/lists/* /root/.npm \
     && useradd --uid 1000 --create-home stepanova \
@@ -21,4 +23,4 @@ VOLUME /library
 EXPOSE 7830
 STOPSIGNAL SIGTERM
 ENTRYPOINT ["stepanova-server"]
-CMD ["serve", "--dir=/library", "--address=0.0.0.0:7830", "--mathjax=/opt/mathjax"]
+CMD ["serve", "--dir=/library", "--address=0.0.0.0:7830", "--mathjax=/usr/local/lib/stepanova"]

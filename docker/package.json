@@ -1,0 +1,10 @@
+{
+  "name": "stepanova-image",
+  "private": true,
+  "description": "What the server's image has from npm",
+  "license": "AGPL-3.0-or-later",
+  "dependencies": {
+    "@anthropic-ai/claude-code": "2.1.354",
+    "mathjax-full": "3.2.1"
+  }
+}

@@ -133,6 +133,8 @@ const GRACE: Duration = Duration::from_secs(3);
 const PROMPT: Duration = Duration::from_secs(20);
 /// The most memory a question's processes may use, in bytes.
 const MEMORY: u64 = 6 << 30;
+/// What a Linux disk has for each file or folder it can have.
+const SHARE: u64 = 16 << 10;
 /// What a shell bounds each process to before it starts the program: the
 /// seconds of work, and the size of a file it writes, in blocks of 512
 /// bytes.
@@ -889,7 +891,9 @@ fn thinned(folder: &Path, doc: DocID) -> io::Result<()> {
         .try_for_each(|(_, session)| removed(&session))
 }
 
-/// How much of the disk what `folder` holds takes, in bytes; links are not
+/// How much of the disk what `folder` holds may take, in bytes: of a file
+/// that claims more than was written, all it claims, and for each file and
+/// folder its share of those that a disk can have at all. Links are not
 /// followed.
 fn size(folder: &Path) -> u64 {
     fs::read_dir(folder)
@@ -898,9 +902,12 @@ fn size(folder: &Path) -> u64 {
         .flatten()
         .map(|entry| match entry.metadata() {
             Ok(found) if found.is_dir() => size(&entry.path()),
-            Ok(found) => found.blocks() * 512,
+            Ok(found) => found
+                .len()
+                .max(found.blocks() * 512),
             Err(_) => 0,
         })
+        .map(|held| held + SHARE)
         .sum()
 }
 

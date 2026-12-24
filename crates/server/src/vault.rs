@@ -9,6 +9,10 @@
 //! the place reads nothing. A place is any that restic knows: a folder, a
 //! bucket, another machine, or, through rclone, a drive with a company.
 //!
+//! What the agent left is copied by itself, after all else, and may fail at
+//! that: a command it ran can leave what no other system takes, and the
+//! library waits for none of it.
+//!
 //! One server keeps a library at a time. Each that starts from the vault
 //! takes the turn after the last one's, and a copy says in whose turn it was
 //! made: a server that finds a copy of a later turn than its own ends, and
@@ -16,10 +20,13 @@
 
 use std::fs;
 use std::fs::DirBuilder;
+use std::fs::Permissions;
 use std::future::pending;
 use std::io::ErrorKind;
 use std::io::Read;
+use std::iter;
 use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::path::PathBuf;
@@ -36,6 +43,7 @@ use std::time::Duration;
 use std::time::Instant;
 
 use anyhow::Context;
+use anyhow::Error;
 use anyhow::Result;
 use anyhow::anyhow;
 use anyhow::bail;
@@ -76,10 +84,16 @@ const LEAST: (u64, u64) = (0, 18);
 const FOLDER: &str = "vault";
 /// The tables as they are copied: at one moment, unlike those in use.
 const COPY: &str = "vault/server.db";
-/// What is copied besides, if it is there; of what the agent's sessions
-/// left, a file that cannot be read is passed over.
+/// What is copied besides, if it is there, and what the agent's sessions
+/// left, which is copied by itself.
 const KEPT: [&str; 4] = ["objects", "tls.key", "tls.der", "id"];
 const AGENT: &str = "agent";
+/// The tags of the two kinds of copies, with whose library they are of.
+const LIBRARY: &str = "library";
+const WORK: &str = "work";
+/// Which copies are kept, and built, each on the last of its own: those of
+/// one server's turn that hold the same things.
+const GROUP: &str = "--group-by=host,paths";
 /// The folders of the agent's jobs under way, which end with them.
 const RUNS: &str = "agent/*/run-*";
 
@@ -96,8 +110,10 @@ const REFUSED: i32 = 12;
 const OFTEN: Duration = Duration::from_secs(5 * 60);
 const HOURLY: Duration = Duration::from_secs(60 * 60);
 const DAILY: Duration = Duration::from_secs(24 * 60 * 60);
-/// How long a look may take, and anything else.
+/// How long a look may take, a copy of what the agent left, which goes on
+/// from there the next time, and anything else.
 const SOON: Duration = Duration::from_secs(30);
+const SPELL: Duration = Duration::from_secs(4 * 60);
 const LONG: Duration = Duration::from_secs(6 * 60 * 60);
 /// How long restic has to end once told to.
 const GRACE: Duration = Duration::from_secs(10);
@@ -114,6 +130,8 @@ pub struct Vault {
     watch: Option<Watch>,
     /// The tables' state that was last copied.
     seen: Option<i64>,
+    /// The last copy that was seen in the vault.
+    known: Option<Copy>,
     looked: Instant,
     tidied: Instant,
     library: DeviceID,
@@ -148,10 +166,12 @@ struct Turn {
     keeper: String,
 }
 
-/// A copy in the vault, the one made last ordered last.
+/// A copy in the vault, the one made last ordered last: by its number, as a
+/// clock may have been wrong.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Copy {
     turn: Turn,
+    number: u64,
     time: String,
     library: String,
     id: String,
@@ -171,13 +191,19 @@ impl Vault {
     /// is given, or by the one it was last. Where `dir` holds no library, the
     /// one in the vault is brought there, and this server takes its turn; if
     /// there is none in the vault either, one begins in both. An error if
-    /// another server took the library over since.
+    /// another server took the library over since. A vault that was there
+    /// and is gone is not begun anew: a disk may not be there yet.
     pub fn open(dir: &Path, place: &str, key: Option<String>) -> Result<Self> {
         DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(dir.join(FOLDER))?;
         let dir = dir.canonicalize()?;
+        [dir.clone(), dir.join(FOLDER)]
+            .iter()
+            .try_for_each(|own| {
+                fs::set_permissions(own, Permissions::from_mode(0o700))
+            })?;
         let held = Held::read(&dir).filter(|held| held.place == place);
         let kept = fs::read_to_string(dir.join(FOLDER).join("key")).ok();
         let fresh = !dir.join(TABLES).is_file();
@@ -196,18 +222,24 @@ impl Vault {
             looked: Instant::now(),
             tidied: Instant::now(),
             watch: None,
+            known: None,
             seen: None,
             dir,
         };
         vault.usable()?;
-        let last = match vault.copies() {
+        let there = match vault.copies(LIBRARY) {
+            Ok(None) if held.is_some() && !fresh => Err(vault.gone()),
+            Ok(None) if given => bail!(
+                "There is no vault at {}. Leave out {KEY} to begin one.",
+                shown(place)
+            ),
+            copies => copies,
+        };
+        let last = match there {
             Err(e) if held.is_some() && !fresh => {
                 log(format_args!("the vault: {e:#}"));
                 vault.library = identity(&vault.dir.join("id"))?;
                 return Ok(vault);
-            },
-            Ok(None) if given && fresh => {
-                bail!("There is no vault at {place}.")
             },
             copies => copies?.map(|mut copies| copies.pop()),
         };
@@ -259,6 +291,20 @@ impl Keeping {
     }
 }
 
+/// The vault's `place` as it may be told: without the password that one can
+/// be written with.
+pub fn shown(place: &str) -> String {
+    let parts = place
+        .split_once("//")
+        .and_then(|(kind, rest)| Some((kind, rest.split_once('@')?)));
+    match parts {
+        Some((kind, (who, rest))) if !who.contains('/') => {
+            format!("{kind}//***@{rest}")
+        },
+        _ => place.to_owned(),
+    }
+}
+
 /// What a server elsewhere starts from the vault of the library in `dir`
 /// with: the place, and the key.
 pub fn recovery(dir: &Path) -> Result<(String, String)> {
@@ -298,9 +344,9 @@ impl Vault {
         true
     }
 
-    /// Copies what changed since the last copy, if anything did, and tells
-    /// `service` that the vault has all it holds; whether the library is
-    /// still this server's.
+    /// Copies what changed since the last copy, if anything did, or if that
+    /// copy is lost, and tells `service` that the vault has all it holds;
+    /// whether the library is still this server's.
     fn look(&mut self, service: &Service) -> Result<bool> {
         let watch = match self.watch.take() {
             None => Watch::over(&self.dir.join(TABLES))?,
@@ -308,24 +354,31 @@ impl Vault {
         };
         let watch = self.watch.insert(watch);
         let state = watch.state()?;
-        let changed = self.seen != Some(state);
-        if changed {
+        let mut due = self.seen != Some(state);
+        if due {
             watch.copy(&self.dir.join(COPY))?;
         }
-        if changed || self.looked.elapsed() > HOURLY {
-            let copies = self.copies()?.with_context(|| {
-                format!("There is no vault at {} any more.", self.place)
-            })?;
-            if !self.leads(copies.last())? {
+        if due || self.looked.elapsed() > HOURLY {
+            let last = self.last()?;
+            if !self.leads(last.as_ref())? {
                 return Ok(false);
             }
+            if last < self.known {
+                log("the vault lost copies it had: making another");
+                due = true;
+            }
+            self.known = last.max(self.known.take());
             self.looked = Instant::now();
         }
-        if changed {
+        if due {
             self.save()?;
+            self.known = self.last()?;
             self.seen = Some(state);
         }
         service.vaulted(now());
+        if due {
+            self.spare()?;
+        }
         if self.tidied.elapsed() > DAILY {
             self.tidied = Instant::now();
             self.tidy()?;
@@ -342,81 +395,116 @@ impl Vault {
         ensure!(
             last.library == self.library.to_string(),
             "The vault at {} is another library's.",
-            self.place
+            shown(&self.place)
         );
         Ok(last.turn <= self.held.turn)
     }
 
-    /// Makes a copy, the tables' own being in place.
+    /// Makes a copy of the library, the tables' own being in place.
     fn save(&self) -> Result<()> {
+        let number = self
+            .known
+            .as_ref()
+            .map_or(0, |copy| copy.number);
+        let there = |name: &&str| self.dir.join(name).exists();
+        let names: Vec<&str> = iter::once(COPY)
+            .chain(KEPT)
+            .filter(there)
+            .collect();
+        self.copy(LIBRARY, number + 1, &names, LONG)?
+            .well()
+    }
+
+    /// Makes a copy of what the agent's sessions left, if they did. A file
+    /// that cannot be read is passed over.
+    fn spare(&self) -> Result<()> {
+        if !self.dir.join(AGENT).exists() {
+            return Ok(());
+        }
+        let ran = self
+            .copy(WORK, 0, &[AGENT], SPELL)
+            .context("What the agent left is not all copied")?;
+        match ran.code {
+            PARTLY => Ok(()),
+            _ => ran.well(),
+        }
+    }
+
+    /// Makes copy `number` of a `kind`, of all that has one of `names`, in
+    /// no longer than `limit`.
+    fn copy(
+        &self,
+        kind: &str,
+        number: u64,
+        names: &[&str],
+        limit: Duration,
+    ) -> Result<Ran> {
         let tags = format!(
-            "library={},turn={}",
+            "{kind}={},turn={},number={number}",
             self.library, self.held.turn.number
         );
         let head = [
             "backup",
             "--json",
             "--skip-if-unchanged",
-            "--group-by=host",
+            GROUP,
             "--exclude",
             RUNS,
             "--host",
             &self.held.turn.keeper,
             "--tag",
             &tags,
-            COPY,
         ];
-        let there = |name: &&str| self.dir.join(name).exists();
-        let names = KEPT.into_iter().chain([AGENT]);
-        let line: Vec<&str> = head
-            .into_iter()
-            .chain(names.filter(there))
-            .collect();
-        let ran = self.run(&line, LONG)?;
-        match ran.code == PARTLY && self.spared(&ran.complaint) {
-            true => Ok(()),
-            false => ran.well(),
-        }
+        self.run(&[&head, names].concat(), limit)
     }
 
-    /// Whether all that restic passed over, by its `complaint`, is the
-    /// agent's.
-    fn spared(&self, complaint: &str) -> bool {
-        let agent = self.dir.join(AGENT);
-        complaint
-            .lines()
-            .filter_map(|line| serde_json::from_str(line).ok())
-            .filter(|said: &Value| said["message_type"] == "error")
-            .all(|said| {
-                said["item"]
-                    .as_str()
-                    .is_some_and(|item| Path::new(item).starts_with(&agent))
-            })
-    }
-
-    /// Brings the library in `copy` here, for this server to keep: the
-    /// tables come to their place last, once the vault has the copy that
-    /// says so, so that a server that gets no further starts over.
+    /// Brings the library in `copy` here, for this server to keep, with as
+    /// much of what the agent left as can be: the tables come to their place
+    /// last, once the vault has the copy that says so, so that a server that
+    /// gets no further starts over.
     fn bring(&mut self, copy: &Copy) -> Result<()> {
         log(format_args!(
             "starting from the vault, as of {}",
             copy.time
         ));
+        self.restore(copy)?;
+        self.held.turn.number = copy.turn.number + 1;
+        self.library = identity(&self.dir.join("id"))?;
+        let work = self
+            .copies(WORK)?
+            .and_then(|mut copies| copies.pop());
+        if let Some(Err(e)) = work.map(|work| self.restore(&work)) {
+            log(format_args!(
+                "not all the agent left is back: {e:#}"
+            ));
+        }
+        self.known = Some(copy.clone());
+        self.save()?;
+        self.kept()?;
+        fs::rename(self.dir.join(COPY), self.dir.join(TABLES))?;
+        Ok(())
+    }
+
+    /// Writes all that `copy` holds here.
+    fn restore(&self, copy: &Copy) -> Result<()> {
         let dir = self.dir.to_string_lossy();
         let line = [
             "restore",
             &copy.id,
             "--exclude-xattr=*",
+            "--sparse",
             "--target",
             &dir,
         ];
-        self.run(&line, LONG)?.well()?;
-        self.held.turn.number = copy.turn.number + 1;
-        self.library = identity(&self.dir.join("id"))?;
-        self.save()?;
-        self.kept()?;
-        fs::rename(self.dir.join(COPY), self.dir.join(TABLES))?;
-        Ok(())
+        self.run(&line, LONG)?.well()
+    }
+
+    /// Why nothing is copied to a vault that was there.
+    fn gone(&self) -> Error {
+        anyhow!(
+            "There is no vault at {} any more.",
+            shown(&self.place)
+        )
     }
 
     /// Removes what no copy worth keeping needs, and looks whether some of
@@ -425,7 +513,7 @@ impl Vault {
         let thin = [
             "forget",
             "--prune",
-            "--group-by=host",
+            GROUP,
             "--keep-last=3",
             "--keep-within-hourly=2d",
             "--keep-within-daily=2m",
@@ -436,9 +524,17 @@ impl Vault {
             .well()
     }
 
-    /// The copies in the vault, the last one last; nothing if there is no
-    /// vault. A lock left by a restic that was cut short is lifted.
-    fn copies(&self) -> Result<Option<Vec<Copy>>> {
+    /// The last copy of the library in the vault, if it has one.
+    fn last(&self) -> Result<Option<Copy>> {
+        let copies = self.copies(LIBRARY)?;
+        copies
+            .map(|mut copies| copies.pop())
+            .ok_or_else(|| self.gone())
+    }
+
+    /// The copies of a `kind` in the vault, the last one last; nothing if
+    /// there is no vault. A lock left by a restic that was cut short is lifted.
+    fn copies(&self, kind: &str) -> Result<Option<Vec<Copy>>> {
         let line = ["snapshots", "--json"];
         let mut ran = self.run(&line, SOON)?;
         if ran.code == BUSY {
@@ -455,7 +551,7 @@ impl Vault {
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(Copy::read)
+            .filter_map(|told| Copy::read(told, kind))
             .collect();
         copies.sort();
         Ok(Some(copies))
@@ -542,7 +638,8 @@ impl Vault {
         let what = line.first().unwrap_or(&"");
         Ok(Ran {
             said: done.with_context(|| {
-                format!("{} did not answer in time ({what})", self.place)
+                let place = shown(&self.place);
+                format!("{place} did not answer in time ({what})")
             })?,
             complaint: complaint
                 .recv_timeout(GRACE)
@@ -589,8 +686,8 @@ impl Held {
 }
 
 impl Copy {
-    /// The copy restic lists as `told`, if a server made it.
-    fn read(told: &Value) -> Option<Self> {
+    /// The copy restic lists as `told`, if a server made it, of a `kind`.
+    fn read(told: &Value, kind: &str) -> Option<Self> {
         let tag = |name: &str| {
             told["tags"]
                 .as_array()?
@@ -600,7 +697,8 @@ impl Copy {
         };
         Some(Self {
             time: told["time"].as_str()?.to_owned(),
-            library: tag("library")?.to_owned(),
+            number: tag("number")?.parse().ok()?,
+            library: tag(kind)?.to_owned(),
             id: told["id"].as_str()?.to_owned(),
             turn: Turn {
                 keeper: told["hostname"]
@@ -674,8 +772,8 @@ mod test {
     use super::*;
 
     use std::env;
-    use std::fs::Permissions;
-    use std::os::unix::fs::PermissionsExt;
+    use std::fs::File;
+    use std::os::unix::fs::MetadataExt;
 
     use stepanova_core::hash::Hash;
     use tempfile::TempDir;
@@ -798,11 +896,8 @@ mod test {
         vault.look(&service).unwrap();
         vault.look(&service).unwrap();
         let count = |vault: &Vault| {
-            vault
-                .copies()
-                .unwrap()
-                .unwrap()
-                .len()
+            let copies = vault.copies(LIBRARY).unwrap();
+            copies.unwrap().len()
         };
         assert_eq!(count(&vault), 1);
         let mut db = Db::held(&trial.at("server")).unwrap();
@@ -823,9 +918,9 @@ mod test {
         let none = trial.open("server", Some("a key"));
         assert!(none.is_err(), "no vault to start from");
         assert!(!trial.at("place").exists());
-
         let (service, mut vault) = trial.server("server", None);
         vault.look(&service).unwrap();
+        drop(Service::open(&trial.at("old")).unwrap());
         let wrong = trial.open("other", Some("a wrong key"));
         assert!(wrong.is_err_and(|e| e.to_string().contains(KEY)));
         assert!(
@@ -841,14 +936,120 @@ mod test {
             .pair(DEVICE, Hash::of(b"token"))
             .unwrap();
         assert!(vault.look(&service).is_err());
+        drop(vault);
+        let mut vault = trial.open("server", None).unwrap();
+        assert!(vault.look(&service).is_err());
+        assert!(
+            trial
+                .open("old", Some("..."))
+                .is_err(),
+            "no key to guess"
+        );
         assert!(
             !trial.at("place").exists(),
-            "as when a disk is unplugged"
+            "as when a disk is unplugged, or not there yet"
         );
         fs::rename(trial.at("away"), trial.at("place")).unwrap();
         assert!(
             vault.look(&service).unwrap(),
             "it goes on from there"
+        );
+    }
+
+    #[test]
+    fn a_vault_that_lost_its_copies_is_given_another() {
+        if !ready() {
+            return;
+        }
+        let trial = Trial::new();
+        let (service, mut vault) = trial.server("server", None);
+        vault.look(&service).unwrap();
+        fs::read_dir(trial.at("place/snapshots"))
+            .unwrap()
+            .flatten()
+            .for_each(|copy| fs::remove_file(copy.path()).unwrap());
+        vault.looked = Instant::now()
+            .checked_sub(2 * HOURLY)
+            .unwrap();
+        assert!(vault.look(&service).unwrap());
+        assert!(vault.last().unwrap().is_some());
+    }
+
+    #[test]
+    fn the_last_copy_is_the_one_made_last_whatever_the_clock_said() {
+        let copy = |number: u64, time: &str| {
+            let tags = ["library=l", "turn=2", &format!("number={number}")];
+            let told = json!({
+                "hostname": "a",
+                "id": time,
+                "tags": tags,
+                "time": time,
+            });
+            Copy::read(&told, LIBRARY).unwrap()
+        };
+        assert!(copy(7, "2030-01-01T00:00:00Z") < copy(8, "2026-12-23T00:00Z"));
+    }
+
+    #[test]
+    fn a_place_is_told_without_its_password() {
+        let told = [
+            (
+                "rest:https://me:secret@host/x",
+                "rest:https://***@host/x",
+            ),
+            ("s3:https://host/a@b", "s3:https://host/a@b"),
+            ("sftp:me@host:/x", "sftp:me@host:/x"),
+            ("/mnt/x", "/mnt/x"),
+        ];
+        told.into_iter()
+            .for_each(|(place, says)| assert_eq!(shown(place), says));
+    }
+
+    #[test]
+    fn nothing_the_agent_left_keeps_a_server_from_starting() {
+        if !ready() {
+            return;
+        }
+        let trial = Trial::new();
+        let (first, mut vault) = trial.server("first", None);
+        let bytes = b"what a page holds";
+        let hash = Hash::of(bytes);
+        first.put(hash, bytes).unwrap();
+        let work = trial
+            .at("first")
+            .canonicalize()
+            .unwrap()
+            .join("agent/session/work");
+        let long = 960 - work.as_os_str().len();
+        let deep = iter::repeat_n("d".repeat(40), long / 41)
+            .fold(work.clone(), |path, name| path.join(name));
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(deep.join("f"), "x").unwrap();
+        let claims = File::create(work.join("claims")).unwrap();
+        claims.set_len(64 << 20).unwrap();
+        let held = claims.metadata().unwrap().blocks();
+        vault.look(&first).unwrap();
+
+        let key = trial.key("first");
+        let name = "second".repeat(20);
+        fs::create_dir(trial.at(&name)).unwrap();
+        let open = Permissions::from_mode(0o755);
+        fs::set_permissions(trial.at(&name), open).unwrap();
+        let (second, _) = trial.server(&name, Some(&key));
+        assert_eq!(second.get(hash).unwrap(), bytes);
+        let found = |path: &str| {
+            let path = trial.at(&name).join(path);
+            fs::metadata(path).unwrap()
+        };
+        let holds = found("agent/session/work/claims").blocks();
+        assert!(
+            holds <= held,
+            "no more than before: {holds}, {held}"
+        );
+        assert_eq!(
+            found("").mode() & 0o777,
+            0o700,
+            "its owner's alone"
         );
     }
 

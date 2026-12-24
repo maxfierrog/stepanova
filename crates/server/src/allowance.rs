@@ -51,28 +51,18 @@ pub(crate) struct Allowance {
 impl Allowance {
     /// Counts a document of `bytes` bytes filed, unless it is one too many.
     pub(crate) fn files(&self, bytes: usize) -> Result<()> {
-        if self
-            .filed
-            .fetch_add(1, Ordering::Relaxed)
-            >= FILED
-        {
-            bail!("One question adds at most {FILED} documents.");
-        }
-        let stored = self
-            .stored
-            .fetch_add(bytes, Ordering::Relaxed);
-        if stored.saturating_add(bytes) > STORED {
+        if !takes(&self.stored, bytes, STORED) {
             bail!("One question adds at most {} MB.", STORED >> 20);
+        }
+        if !takes(&self.filed, 1, FILED) {
+            bail!("One question adds at most {FILED} documents.");
         }
         Ok(())
     }
 
     /// Counts a document described, unless it is one too many.
     pub(crate) fn describes(&self) -> Result<()> {
-        let described = self
-            .described
-            .fetch_add(1, Ordering::Relaxed);
-        if described >= DESCRIBED {
+        if !takes(&self.described, 1, DESCRIBED) {
             bail!("One question describes at most {DESCRIBED} documents.");
         }
         Ok(())
@@ -90,11 +80,7 @@ impl Allowance {
                  page or a document gave it: read what names it first."
             );
         }
-        if self
-            .read
-            .fetch_add(1, Ordering::Relaxed)
-            >= READ
-        {
+        if !takes(&self.read, 1, READ) {
             bail!(
                 "One question reads at most {READ} addresses: answer from \
                  what you have."
@@ -139,6 +125,18 @@ impl Allowance {
         let met = locked(&self.met);
         met.contains(past.unwrap_or(url))
     }
+}
+
+/// Counts `more` as `taken`, unless that would be more than `most`.
+fn takes(taken: &AtomicUsize, more: usize, most: usize) -> bool {
+    let sum = |taken: usize| {
+        taken
+            .checked_add(more)
+            .filter(|sum| *sum <= most)
+    };
+    taken
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, sum)
+        .is_ok()
 }
 
 #[cfg(test)]
@@ -200,5 +198,13 @@ mod test {
         assert_eq!(done(&|| allowance.files(1)), FILED);
         let heavy = Allowance::default();
         assert_eq!(done(&|| heavy.files(STORED / 2)), 2);
+        let heavy = Allowance::default();
+        assert!(heavy.files(STORED - 1).is_ok());
+        assert_eq!(done(&|| heavy.files(2)), 0);
+        assert_eq!(
+            done(&|| heavy.files(0)),
+            FILED - 1,
+            "what was refused counts for nothing"
+        );
     }
 }

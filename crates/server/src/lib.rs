@@ -20,6 +20,7 @@ mod bubble;
 pub mod claude;
 pub mod confine;
 mod db;
+mod eye;
 mod family;
 mod fetch;
 #[cfg(target_os = "linux")]
@@ -450,11 +451,32 @@ impl Service {
                     .filter(|hash| !self.objects.has(hash))
                     .collect(),
             ),
+            Request::Seek {
+                behind,
+                device,
+                ask,
+            } => {
+                let shows = true;
+                let asker = Asker {
+                    behind,
+                    device,
+                    shows,
+                };
+                self.ask(ask, Some(asker))?
+            },
             Request::Pose {
                 behind,
                 device,
                 ask,
-            } => self.ask(ask, Some(Asker { behind, device }))?,
+            } => {
+                let shows = false;
+                let asker = Asker {
+                    behind,
+                    device,
+                    shows,
+                };
+                self.ask(ask, Some(asker))?
+            },
             Request::Commit { base, head, doc } => {
                 let line = Line::Content(doc);
                 self.shift(&mut self.tables(), line, (base, Some(head)))?

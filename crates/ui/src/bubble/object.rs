@@ -2,9 +2,10 @@
 //!
 //! What an interactive bubble can change, drawn as the thing itself: pages of
 //! the library as they are divided, a screen with its panels, a line of text
-//! as large as it is set, the clock, a tablet as it is held, a week with the
-//! days of a job. Each stands by itself, and stands out if it is so. Sizes
-//! are in ems of the bubble's text.
+//! as large as it is set, the clock, a tablet as it is held, the hours of a
+//! job over a day, and its days in a week, a month or a row. Each stands by
+//! itself, with no outline but its own, and stands out if it is so. Sizes are
+//! in ems of the bubble's text.
 
 use stepanova_core::applet::Told;
 use stepanova_core::applet::Value;
@@ -22,7 +23,10 @@ use stepanova_core::profile::Open;
 use stepanova_core::profile::Size;
 use stepanova_core::richtext::Block;
 use stepanova_core::richtext::Inline;
+use stepanova_core::routine::Days;
+use stepanova_core::routine::LAST;
 use stepanova_core::routine::Routine;
+use stepanova_core::routine::begun;
 use stepanova_core::routine::hour;
 use stepanova_core::shelves::Page;
 use stepanova_core::shelves::SCREEN;
@@ -39,7 +43,6 @@ use crate::bubble::laid::REGULAR;
 use crate::bubble::laid::inner;
 use crate::bubble::laid::span;
 use crate::flow::em;
-use crate::flow::flow;
 use crate::icon::Icon;
 use crate::scene::Align;
 use crate::scene::Look;
@@ -48,6 +51,7 @@ use crate::token::LINE_SUBTLE;
 use crate::token::PAPER;
 use crate::token::STROKE_DEFAULT;
 use crate::token::TEXT_DISABLED;
+use crate::token::TEXT_SECONDARY;
 use crate::token::Type;
 
 /* CONSTANTS */
@@ -75,16 +79,17 @@ const CELL: f32 = 1.55;
 const THIN: f32 = 0.6;
 const ICON: f32 = 0.72;
 const KEEP: f32 = 0.6;
-/// The gap around a text in its box, and what it says.
-const WITHIN: f32 = 1.2;
+/// What a text says that shows how large text is.
 const SAMPLE: &str = "Light bends as it enters water, and bends back as it \
                       leaves.";
-/// The time a clock shows, how large, and how wide and tall that is.
+/// The time a clock shows, and how large.
 const TIME: u16 = 16 * 60 + 30;
 const DIGITS: f32 = 1.9;
-const FACE: (f32, f32) = (13.0, 5.0);
 /// A tablet, as it stands upright.
 const TABLET: (f32, f32) = (5.4, 7.2);
+/// More room than anything needs, and more lines.
+const WIDE: f32 = 1e6;
+const PLENTY: usize = usize::MAX;
 /// The pages of a document, how many, how large, and which it was left at.
 const PAGES: usize = 5;
 const SHEET: (f32, f32) = (2.7, 3.6);
@@ -93,9 +98,28 @@ const LEFT: usize = 3;
 const DAY: f32 = 2.0;
 const DAYS: [&str; 7] = ["M", "T", "W", "T", "F", "S", "S"];
 const CLOSE: f32 = 0.45;
-/// The size of the hours of a job, and how many show so large.
+/// The disc of a date in a month, and the gap to the next, and what its last
+/// day is called, how many dates wide.
+const DATE: f32 = 1.75;
+const TIGHT: f32 = 0.3;
+const FINAL: (&str, usize) = ("last day", 3);
+/// The dot of a day in a row of them, the gap to the next, how many there are,
+/// and up to how many days lie between two for that to show it.
+const SPECK: f32 = 0.8;
+const SPREAD: f32 = 0.55;
+const RUN: usize = 15;
+const STRIDE: u16 = 7;
+/// The size of what says most of when a job runs, and the gap to the rest.
 const HOURS: f32 = 1.5;
-const FEW: usize = 3;
+const UNDER: f32 = 0.2;
+/// What is said of a job that does not run, before when it would.
+const PAUSED: &str = "Paused";
+/// The bar of an hour in a day, across and down, and the gap to the next.
+const BAR: (f32, f32) = (0.55, 1.2);
+const NARROW: f32 = 0.35;
+/// How many hours of a day there are, and every how many are named.
+const HOURLY: usize = 24;
+const QUARTER: usize = 6;
 
 /* TYPE ALIASES */
 
@@ -106,16 +130,13 @@ type Line<'a> = (f32, f32, Vec<(f32, &'a Shelves, (f32, f32))>);
 /* API STRUCTURES */
 
 /// How the tablet is set that shows a bubble: which hand its person writes
-/// with, how it tells hours, and how many pixels an em has; and whether what
-/// it shows is `bare`, in a box already, so that nothing has one of its own.
+/// with, how it tells hours, and how many pixels an em has.
 #[derive(Clone, Copy, Debug)]
 pub struct Kit {
     /// How it tells hours.
     pub clock: Clock,
     /// Which hand its person writes with.
     pub hand: Side,
-    /// Whether nothing is to have a box of its own.
-    pub bare: bool,
     /// How many pixels an em has.
     pub em: f32,
 }
@@ -132,17 +153,8 @@ pub struct Object {
 /* IMPLEMENTATIONS */
 
 impl Object {
-    /// Puts an outline around all of it, if it is to have one.
-    fn edge(&mut self, lit: Lit, kit: Kit) {
-        let frame = self.frame();
-        if !kit.bare {
-            self.laid
-                .put(lit.edge(CORNER * kit.em), frame);
-        }
-    }
-
     /// Nothing yet, `wide` and `tall`.
-    fn sized(wide: f32, tall: f32) -> Object {
+    pub fn sized(wide: f32, tall: f32) -> Object {
         let laid = Laid {
             height: tall,
             ..Laid::default()
@@ -170,17 +182,10 @@ impl Object {
             })
             .collect();
         let gap = APART * em;
-        let whole: f32 = leaves
-            .iter()
-            .map(|(_, size)| size.0 * em)
-            .sum();
-        let gaps = leaves.len().saturating_sub(1) as f32 * gap;
-        let scale = ((room - gaps) / whole).clamp(LEAST, 1.0);
-        let own = em * scale;
         let mut lines: Vec<Line> = Vec::new();
         leaves
             .into_iter()
-            .map(|(shelves, (wide, tall))| (shelves, (wide * own, tall * own)))
+            .map(|(shelves, (wide, tall))| (shelves, (wide * em, tall * em)))
             .for_each(|(shelves, size)| match lines.last_mut() {
                 Some(line) if line.0 + gap + size.0 <= room + 1.0 => {
                     line.2
@@ -203,8 +208,8 @@ impl Object {
                     .for_each(|(x, shelves, (w, h))| {
                         let frame = (left + x, top + (tall - h) / 2.0, w, h);
                         let laid = &mut object.laid;
-                        laid.put(lit.edge(CORNER * own), frame);
-                        shelve(laid, shelves, frame, (lit, own));
+                        laid.put(lit.edge(CORNER * em), frame);
+                        shelve(laid, shelves, frame, (lit, em));
                     });
                 top + tall + gap
             });
@@ -309,49 +314,27 @@ impl Object {
     }
 
     /// A text as large as answers set to `size` are, `wide` pixels wide.
-    fn sample(size: Size, lit: Lit, (wide, kit): (f32, Kit)) -> Object {
-        let pad = if kit.bare { 0.0 } else { WITHIN * kit.em };
+    fn sample(size: Size, lit: Lit, wide: f32) -> Object {
         let text = [Block::Para(vec![Inline::Text(SAMPLE.into())])];
-        let room = wide - 2.0 * pad;
-        let tall = Size::ALL
-            .map(|size| flow(&text, room, em(size)).height)
-            .into_iter()
-            .fold(0.0, f32::max);
-        let mut object = Object::sized(wide, tall + 2.0 * pad);
-        object.edge(lit, kit);
-        let own = flow(&text, room, em(size)).height;
-        let top = pad + (tall - own) / 2.0;
-        object
-            .laid
-            .text(&text, (lit, em(size)), (pad, top, room));
+        let mut object = Object::sized(wide, 0.0);
+        let room = (0.0, 0.0, wide);
+        let laid = &mut object.laid;
+        laid.height = laid.text(&text, (lit, em(size)), room);
         object
     }
 
     /// The time as `clock` tells it.
-    fn clock(clock: Clock, lit: Lit, kit: Kit) -> Object {
-        let em = kit.em;
-        let mut object = Object::sized(FACE.0 * em, FACE.1 * em);
-        let frame = object.frame();
-        let hand = lit.hand(DIGITS * em, Align::Center);
-        object.edge(lit, kit);
-        object
-            .laid
-            .line(&hour(TIME, clock), hand, frame);
-        object
+    fn clock(clock: Clock, lit: Lit, em: f32) -> Object {
+        Object::large(&hour(TIME, clock), lit, (WIDE, DIGITS * em))
     }
 
-    /// `word` in a box.
-    pub fn word(word: &str, lit: Lit, (room, kit): (f32, Kit)) -> Object {
-        let em = kit.em;
-        let hand = lit.hand(em, Align::Center);
-        let own = span(word, lit.kind(em)) + 2.0 * WITHIN * em;
-        let wide = own.max(FACE.0 * em).min(room);
-        let mut object = Object::sized(wide, 3.2 * em);
-        let within = inner(object.frame(), 0.5 * em);
-        object.edge(lit, kit);
-        object
-            .laid
-            .line(word, hand, within);
+    /// `word` on a line, `size` pixels large, or as wide as `room` has it.
+    pub fn large(word: &str, lit: Lit, (room, size): (f32, f32)) -> Object {
+        let hand = lit.hand(size, Align::Start);
+        let own = span(word, hand.0) + 1.0;
+        let mut object = Object::sized(own.min(room), 1.3 * size);
+        let frame = object.frame();
+        object.laid.line(word, hand, frame);
         object
     }
 
@@ -427,121 +410,227 @@ impl Object {
         object
     }
 
-    /// The week, the days `routine` runs on filled.
-    fn week(routine: &Routine, lit: Lit, em: f32) -> Object {
+    /// The days `days` are, as they repeat: in a week, in a month, or in a
+    /// row of days, or, if too many lie between two for that, in words.
+    pub fn days(days: Days, lit: Lit, (room, em): (f32, f32)) -> Object {
+        let object = match days {
+            Days::Week(set) => Object::week(set, lit, em),
+            Days::Month(set) => Object::month(set, lit, em),
+            Days::Every(step, _) if step <= STRIDE => {
+                Object::row(step, lit, em)
+            },
+            Days::Every(..) => {
+                Object::large(&begun(&days.told()), lit, (room, HOURS * em))
+            },
+        };
+        match object.wide > room {
+            true => {
+                Object::days(days, lit, (room * 1.01, em * room / object.wide))
+            },
+            false => object,
+        }
+    }
+
+    /// The week, those of its days filled that `set` has.
+    fn week(set: u16, lit: Lit, em: f32) -> Object {
         let (side, step) = (DAY * em, (DAY + CLOSE) * em);
         let whole = DAYS.len() as f32 * step - CLOSE * em;
         let mut object = Object::sized(whole, side);
-        let size = FINE * em;
         DAYS.iter()
             .enumerate()
             .for_each(|(n, day)| {
                 let frame = (n as f32 * step, 0.0, side, side);
-                let on = routine.days >> n & 1 == 1;
-                let hand = match (on, lit) {
-                    (true, Lit::Is) => {
-                        let disc = Look::Disc { color: lit.line() };
-                        object.laid.put(disc, frame);
-                        (lit.kind(size), ICON_INVERSE, Align::Center)
-                    },
-                    (true, _) => {
-                        let edge = lit.edge(side / 2.0);
-                        object.laid.put(edge, frame);
-                        lit.hand(size, Align::Center)
-                    },
-                    (false, _) => {
-                        let kind = Type::new(size, REGULAR);
-                        (kind, TEXT_DISABLED, Align::Center)
-                    },
-                };
-                object.laid.line(day, hand, frame);
+                let on = set >> n & 1 == 1;
+                object.disc(day, (on, lit), (frame, FINE * em));
             });
         object
     }
 
-    /// The hours `routine` runs at, in a room `room` wide, and by which model
-    /// if `asks` says so, kept to `align`.
-    pub fn hours(
+    /// The dates of a month, those filled that `set` has, and after them its
+    /// last day, if it has that.
+    fn month(set: u32, lit: Lit, em: f32) -> Object {
+        let (side, step) = (DATE * em, (DATE + TIGHT) * em);
+        let row = DAYS.len();
+        let size = FINE * FINE * em;
+        let at = |n: usize| ((n % row) as f32 * step, (n / row) as f32 * step);
+        let (wide, tall) = (at(row - 1).0 + side, at(30).1 + side);
+        let mut object = Object::sized(wide, tall);
+        (0..31).for_each(|n| {
+            let (x, y) = at(n);
+            let on = set >> n & 1 == 1;
+            let date = (n + 1).to_string();
+            object.disc(&date, (on, lit), ((x, y, side, side), size));
+        });
+        if set & LAST != 0 {
+            let (words, count) = FINAL;
+            let (x, y) = at(31);
+            let own = at(count - 1).0 + side;
+            object.disc(words, (true, lit), ((x, y, own, side), size));
+        }
+        object
+    }
+
+    /// A row of days, every `step`th of them filled.
+    fn row(step: u16, lit: Lit, em: f32) -> Object {
+        let (side, next) = (SPECK * em, (SPECK + SPREAD) * em);
+        let mut object = Object::sized(RUN as f32 * next - SPREAD * em, side);
+        (0..RUN).for_each(|n| {
+            let frame = (n as f32 * next, 0.0, side, side);
+            let on = n.is_multiple_of(usize::from(step.max(1)));
+            let look = match on {
+                true => Look::Disc { color: lit.line() },
+                false => Look::ring(LINE_SUBTLE, STROKE_DEFAULT, side / 2.0),
+            };
+            object.laid.put(look, frame);
+        });
+        object
+    }
+
+    /// Draws a day called `words` in `frame`, its letters `size` pixels:
+    /// filled if it is `on`.
+    pub fn disc(
+        &mut self,
+        words: &str,
+        (on, lit): (bool, Lit),
+        (frame, size): (Frame, f32),
+    ) {
+        let round = frame.3 / 2.0;
+        let hand = match (on, lit) {
+            (true, Lit::Is) => {
+                self.laid
+                    .put(Look::fill(lit.line(), round), frame);
+                (lit.kind(size), ICON_INVERSE, Align::Center)
+            },
+            (true, _) => {
+                self.laid
+                    .put(lit.edge(round), frame);
+                lit.hand(size, Align::Center)
+            },
+            (false, _) => {
+                let kind = Type::new(size, REGULAR);
+                (kind, TEXT_DISABLED, Align::Center)
+            },
+        };
+        self.laid.line(words, hand, frame);
+    }
+
+    /// The hours of a day, those filled in which one of `minutes` is, some of
+    /// them named as `clock` tells them.
+    fn day(minutes: &[u16], lit: Lit, (clock, em): (Clock, f32)) -> Object {
+        let (wide, tall) = (BAR.0 * em, BAR.1 * em);
+        let step = wide + NARROW * em;
+        let size = FINE * FINE * em;
+        let foot = tall + 0.25 * em;
+        let mut object = Object::sized(
+            HOURLY as f32 * step - NARROW * em,
+            foot + LINE * size,
+        );
+        (0..HOURLY).for_each(|n| {
+            let x = n as f32 * step;
+            let on = minutes
+                .iter()
+                .any(|minute| usize::from(minute / 60) == n);
+            match on {
+                true => object.laid.put(
+                    Look::fill(lit.line(), 0.12 * em),
+                    (x, 0.0, wide, tall),
+                ),
+                false => object.laid.put(
+                    Look::fill(LINE_SUBTLE, 0.0),
+                    (x, tall - STROKE_DEFAULT, wide, STROKE_DEFAULT),
+                ),
+            }
+            if n.is_multiple_of(QUARTER) {
+                let kind = Type::new(size, REGULAR);
+                let hand = (kind, TEXT_SECONDARY, Align::Start);
+                let named = hour(n as u16 * 60, clock);
+                let room = QUARTER as f32 * step;
+                object
+                    .laid
+                    .line(&named, hand, (x, foot, room, LINE * size));
+            }
+        });
+        object
+    }
+
+    /// When `routine` runs, kept to `align` in a room `room` wide: large what
+    /// says most of it, and the rest small under that.
+    pub fn time(
         routine: &Routine,
-        (lit, align, asks): (Lit, Align, Option<String>),
+        (lit, align): (Lit, Align),
         (room, kit): (f32, Kit),
     ) -> Object {
         let em = kit.em;
-        let hours: Vec<String> = routine
-            .times
-            .iter()
-            .map(|time| hour(*time, kit.clock))
-            .collect();
-        let size = if hours.len() > FEW { em } else { HOURS * em };
-        let words = hours.join(", ");
-        let mut object = Object::sized(room, 0.0);
-        let hand = lit.hand(size, align);
-        let laid = &mut object.laid;
-        let foot = laid.say(&words, (hand, usize::MAX), (0.0, 0.0, room));
+        let (head, rest) = routine.pace(kit.clock);
+        let paused = routine
+            .on
+            .is_none()
+            .then_some(PAUSED);
+        let rest = paused
+            .into_iter()
+            .chain((!rest.is_empty()).then_some(&*rest))
+            .collect::<Vec<&str>>()
+            .join(" \u{b7} ");
+        let hand = lit.hand(HOURS * em, align);
         let kind = Type::new(FINE * em, REGULAR);
-        let small = (kind, lit.tone(), align);
-        object.laid.height = asks
-            .map(|asks| laid.say(&asks, (small, 1), (0.0, foot, room)))
-            .unwrap_or(foot);
+        let longest = span(&head, hand.0).max(span(&rest, kind));
+        let mut object = Object::sized((longest + 1.0).min(room), 0.0);
+        let wide = object.wide;
+        let laid = &mut object.laid;
+        let foot = laid.write(&head, (hand, PLENTY, 1.3), (0.0, 0.0, wide));
+        let quiet = (kind, lit.tone(), align);
+        laid.height = match rest.is_empty() {
+            true => foot,
+            false => {
+                let under = (0.0, foot + UNDER * em, wide);
+                laid.say(&rest, (quiet, PLENTY), under)
+            },
+        };
         object
     }
 
-    /// The hours of `routine` over its week, in the middle of a room `room`
-    /// wide, and as small as that has them.
-    fn column(
+    /// The hours `routine` runs at in a day, in a room `room` wide.
+    pub fn hours(
         routine: &Routine,
-        (lit, asks): (Lit, Option<String>),
+        lit: Lit,
         (room, kit): (f32, Kit),
     ) -> Object {
-        let whole = Object::week(routine, lit, kit.em).wide;
+        let whole = HOURLY as f32 * (BAR.0 + NARROW) * kit.em;
         let em = kit.em * (room / whole).min(1.0);
-        let week = Object::week(routine, lit, em);
-        let how = (lit, Align::Center, asks);
-        let mut object = Object::hours(routine, how, (room, Kit { em, ..kit }));
-        let top = object.laid.height + 0.6 * em;
-        let left = (room - week.wide) / 2.0;
-        object.laid.height = top + week.laid.height;
-        object
-            .laid
-            .add(week.laid, (left, top));
-        object
-    }
-
-    /// The hours of `routine` over its week, in a box in a room `room` wide.
-    pub fn schedule(
-        routine: &Routine,
-        how: (Lit, Option<String>),
-        (room, kit): (f32, Kit),
-    ) -> Object {
-        let (lit, em) = (how.0, kit.em);
-        let pad = if kit.bare { 0.0 } else { WITHIN * em };
-        let within = Object::week(routine, lit, em)
-            .wide
-            .min(room - 2.0 * pad);
-        let own = Object::column(routine, how, (within, kit));
-        let tall = own.laid.height + 1.7 * pad;
-        let mut object = Object::sized(within + 2.0 * pad, tall);
-        object.edge(lit, kit);
-        object
-            .laid
-            .add(own.laid, (pad, pad * 0.7));
-        object
+        Object::day(&routine.hours.minutes(), lit, (kit.clock, em))
     }
 }
 
 /// State `n` of what `told` is of, drawn in a room `room` wide, and as small
-/// as that has it: nothing if it is of something that is only told in words.
+/// as its states need for the largest of them to have room, so that one can
+/// be compared to another: nothing if it is of something that is only told in
+/// words.
 pub fn object(
     told: &Told,
     n: usize,
     (lit, room, kit): (Lit, f32, Kit),
 ) -> Option<Object> {
-    let whole = drawn(told, n, (lit, room, kit))?;
-    if whole.wide <= room {
-        return Some(whole);
-    }
-    let em = kit.em * room / whole.wide;
+    let scale = (0..told.states.len())
+        .filter_map(|n| scale(told, n, (lit, room, kit)))
+        .fold(1.0, f32::min);
+    let em = kit.em * scale;
     drawn(told, n, (lit, room, Kit { em, ..kit }))
+}
+
+/// How much smaller than `kit` has it state `n` of what `told` is of has to be
+/// for a room `room` wide: pages stand in one line if they do not become too
+/// small for that.
+fn scale(
+    told: &Told,
+    n: usize,
+    (lit, room, kit): (Lit, f32, Kit),
+) -> Option<f32> {
+    let (free, least) = match told.pages() {
+        Some(_) => (f32::INFINITY, LEAST),
+        None => (room, 0.0),
+    };
+    let whole = drawn(told, n, (lit, free, kit))?;
+    Some((room / whole.wide).clamp(least, 1.0))
 }
 
 /// As [`object`], as large as `kit` has it.
@@ -568,57 +657,23 @@ fn drawn(
         Piece::Thumbs(open) | Piece::Open(open) => {
             Object::opened(*open, lit, em)
         },
-        Piece::Answers(size) => Object::sample(*size, lit, (room, kit)),
+        Piece::Answers(size) => Object::sample(*size, lit, room),
         Piece::Locked(turns) => Object::tablet(*turns, lit, em),
-        Piece::Clock(clock) => Object::clock(*clock, lit, kit),
+        Piece::Clock(clock) => Object::clock(*clock, lit, em),
         Piece::Hand(hand) => {
             let kit = Kit { hand: *hand, ..kit };
             Object::screen(&standard(Root::Canvas), lit, (kit, PANE * 0.8))
         },
         Piece::Routine(_, Some(routine)) => {
-            Object::schedule(routine, (lit, None), (room, kit))
+            Object::time(routine, (lit, Align::Center), (room, kit))
         },
         Piece::Zone(_) => {
             let place = piece.told();
             let place = place.rsplit('/').next()?;
-            Object::word(place, lit, (room, kit))
+            Object::large(place, lit, (room, HOURS * em))
         },
         _ => return None,
     })
-}
-
-/// The hours of `routine` at the left of a room `room` wide, and its week at
-/// the right, or below them if that is too narrow for both, by which model if
-/// `asks` says so.
-pub fn across(
-    routine: &Routine,
-    (lit, asks): (Lit, Option<String>),
-    (room, kit): (f32, Kit),
-) -> Object {
-    let week = Object::week(routine, lit, kit.em);
-    let rest = room - week.wide - kit.em;
-    if rest < week.wide / 2.0 {
-        return Object::column(routine, (lit, asks), (room, kit));
-    }
-    let how = (lit, Align::Start, asks);
-    let hours = Object::hours(routine, how, (rest, kit));
-    let tall = hours
-        .laid
-        .height
-        .max(week.laid.height);
-    let mut object = Object::sized(room, tall);
-    let middle = |own: f32| (tall - own) / 2.0;
-    let (down, below) = (
-        middle(hours.laid.height),
-        middle(week.laid.height),
-    );
-    object
-        .laid
-        .add(hours.laid, (0.0, down));
-    object
-        .laid
-        .add(week.laid, (room - week.wide, below));
-    object
 }
 
 /// Draws a part of a page in `frame`, `em` pixels to the em.

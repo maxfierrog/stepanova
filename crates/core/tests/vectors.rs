@@ -14,6 +14,13 @@ use std::collections::BTreeSet;
 use std::fmt::Debug;
 use std::iter;
 
+use stepanova_core::applet::Facet;
+use stepanova_core::applet::Group;
+use stepanova_core::applet::Label;
+use stepanova_core::applet::Part;
+use stepanova_core::applet::Place;
+use stepanova_core::applet::Sight;
+use stepanova_core::applet::View;
 use stepanova_core::codec::Decode;
 use stepanova_core::codec::Encode;
 use stepanova_core::codec::Object;
@@ -31,6 +38,9 @@ use stepanova_core::meta::Card;
 use stepanova_core::meta::Meta;
 use stepanova_core::portal::Buffer;
 use stepanova_core::profile::Profile;
+use stepanova_core::routine::Days;
+use stepanova_core::routine::Hours;
+use stepanova_core::routine::LAST;
 use stepanova_core::version::Head;
 use stepanova_core::version::Refs;
 use stepanova_core::version::Stamp;
@@ -41,7 +51,7 @@ use stepanova_core::wire::Response;
 /* CONSTANTS */
 
 /// The revision these samples were written at.
-const PINNED: u32 = 31;
+const PINNED: u32 = 32;
 
 /// Each sample's name, encoding in hex and BLAKE3 hash, one per line.
 const VECTORS: &str = include_str!("vectors.txt");
@@ -128,6 +138,46 @@ fn changed<T: Object>(of: &str, change: impl FnOnce(&mut T)) -> Vec<u8> {
     seal(&value)
 }
 
+/// Parts of every kind a bubble is composed of.
+fn composed() -> [Part; 2] {
+    let view = |facet: Option<Facet>, sight: Sight| {
+        Part::Shows(View {
+            which: vec![0],
+            words: false,
+            lines: 4,
+            facet,
+            sight,
+        })
+    };
+    let label = Part::Label(Label {
+        words: "Until now".into(),
+        strong: false,
+        quiet: true,
+        size: 90,
+    });
+    let group = Group {
+        parts: vec![
+            view(Some(Facet::Time), Sight::Both),
+            Part::Space(250),
+            Part::Line,
+            view(None, Sight::State(1)),
+        ],
+        place: Some(Place::Middle),
+        along: Some(Place::End),
+        widths: vec![0, 1, 1, 2],
+        of: Some(1),
+        across: true,
+        boxed: true,
+        size: 120,
+        gap: 300,
+        pad: 100,
+    };
+    [
+        Part::Each(vec![Vec::new(), vec![label]]),
+        Part::Group(group),
+    ]
+}
+
 /// The samples made of older ones, by name.
 fn added() -> Vec<(&'static str, Vec<u8>)> {
     vec![
@@ -143,6 +193,41 @@ fn added() -> Vec<(&'static str, Vec<u8>)> {
             changed("response hello", |message| {
                 if let Message::Response(Response::Hello(hello), _) = message {
                     hello.vaulted = Some(9);
+                }
+            }),
+        ),
+        (
+            "request seek",
+            changed("request pose", |message| {
+                if let Message::Request(request) = message
+                    && let Request::Pose {
+                        behind,
+                        device,
+                        ask,
+                    } = request.clone()
+                {
+                    *request = Request::Seek {
+                        behind,
+                        device,
+                        ask,
+                    };
+                }
+            }),
+        ),
+        (
+            "routine profile 2",
+            changed("routine profile", |profile: &mut Profile| {
+                let routine = &mut profile.routines[0];
+                routine.zone = "America/New_York".into();
+                routine.hours = Hours::Every(45, 585, 1_020);
+                routine.days = Days::Month(LAST | 1);
+            }),
+        ),
+        (
+            "composed tree",
+            changed("configuring tree", |tree: &mut Tree| {
+                if let Body::Applet(applet) = &mut tree.body {
+                    applet.parts.extend(composed());
                 }
             }),
         ),

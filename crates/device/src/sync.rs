@@ -124,8 +124,9 @@ use crate::store::history::Past;
 const IMPOSTOR: &str = "What answers there is not the code's server.";
 /// Why what this build cannot decode, whose bytes were as named, is left.
 const NEWER: &str = "A newer version of the app wrote it.";
-/// The oldest protocol this build speaks: the first whose news has names.
-const LEAST: u16 = 8;
+/// The oldest protocol this build speaks: the first whose answers have the
+/// interactive bubbles it shows.
+const LEAST: u16 = 9;
 /// Why what the store has no room for, or cannot write, is not had.
 const UNKEPT: &str = "The tablet could not store it.";
 /// Why a document the store cannot read whole is not backed up.
@@ -896,7 +897,7 @@ impl Mirror {
         if !asked.routine() && !self.backed(asked)? {
             return Ok(false);
         }
-        let state = match self.remote.ask(Request::Pose {
+        let state = match self.remote.ask(Request::Seek {
             device: self.device,
             behind: self.need(UNREAD, |store| Ok(store.pushes()))?,
             ask: asked,
@@ -2388,6 +2389,8 @@ mod test {
     use stepanova_core::portal::Buffer;
     use stepanova_core::profile::Profile;
     use stepanova_core::routine::DAILY;
+    use stepanova_core::routine::Days;
+    use stepanova_core::routine::Hours;
     use stepanova_core::routine::Routine;
     use stepanova_core::session;
     use stepanova_core::session::Effort;
@@ -2966,10 +2969,11 @@ mod test {
         passed(&mirror, Command::Sync).unwrap();
         let routine = |session, on| Routine {
             params: Params::default(),
-            times: vec![0, 720],
+            hours: Hours::At(vec![0, 720]),
+            zone: String::new(),
             title: "News".into(),
             words: "News?".into(),
-            days: DAILY,
+            days: Days::Week(DAILY),
             on: Some(on),
             session,
             id: 1,
@@ -3957,7 +3961,7 @@ mod test {
                     items: Vec::new().into(),
                     last: None,
                 },
-                Request::Pose { .. } => {
+                Request::Seek { .. } => {
                     let _ = posed.send(());
                     Response::Job(JobState::Failed("No.".into()))
                 },
@@ -4027,7 +4031,7 @@ mod test {
                     items: Vec::new().into(),
                     last: None,
                 },
-                Request::Pose { behind, .. } => {
+                Request::Seek { behind, .. } => {
                     let _ = named.send(behind);
                     Response::Job(JobState::Failed("No.".into()))
                 },

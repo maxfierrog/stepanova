@@ -56,7 +56,7 @@ use crate::version::Mint;
 /// The protocols this build speaks, oldest to newest. The newest is bumped
 /// with each new request, response, item or refusal; a side sends one only
 /// if the protocol both speak has it.
-pub const PROTOCOL: (u16, u16) = (3, 8);
+pub const PROTOCOL: (u16, u16) = (3, 9);
 /// The states of a job, as they are written: one that left interactive
 /// bubbles is another, which only a device that can show them is told.
 const RUNNING: u64 = 0;
@@ -162,9 +162,20 @@ pub enum Request {
     /// sent from carries the model parameters. Asked again, the answer is
     /// where its job is.
     Ask(Asked),
-    /// Asks as [`Request::Ask`] does, from a device that shows interactive
-    /// bubbles, and whose configuration they may be of. Protocol 8.
+    /// Asks as [`Request::Ask`] does, from a device that reads interactive
+    /// bubbles only as they were before protocol 9, which no server makes any
+    /// more: the answer to it has none. Protocol 8.
     Pose {
+        /// The documents it has changes to that it could not send.
+        behind: Vec<DocID>,
+        /// The device.
+        device: DeviceID,
+        /// The question.
+        ask: Asked,
+    },
+    /// Asks as [`Request::Ask`] does, from a device that shows interactive
+    /// bubbles, and whose configuration they may be of. Protocol 9.
+    Seek {
         /// The documents it has changes to that it could not send.
         behind: Vec<DocID>,
         /// The device.
@@ -644,6 +655,7 @@ tagged!(Request {
     18 => Move { line, from, to },
     19 => Versions { line, from },
     20 => Pose { device, ask, behind },
+    21 => Seek { device, ask, behind },
 });
 
 tagged!(Response {
@@ -781,6 +793,7 @@ impl Request {
             | Request::Move { .. }
             | Request::News(_) => 7,
             Request::Pose { .. } => 8,
+            Request::Seek { .. } => 9,
         }
     }
 }

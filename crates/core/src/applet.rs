@@ -18,12 +18,13 @@
 //!
 //! How a thing looks that a control changes, in any of its states, is the
 //! device's to know: a view is a window on that, and draws what is so to stand
-//! out from what is not. Where views stand, and what beside them, is the
-//! applet's: it has them in groups, across or down, within one another, as it
-//! likes. The device has no arrangement of its own but what it makes of these
-//! same parts, for what a control changes and no part shows: that always
-//! shows. Views, groups and swaps are of the states of the first control; an
-//! applet is made with one.
+//! out from what is not. Where views stand, what beside them, how large each
+//! is and how much is left free around it is the applet's: it has them in
+//! groups, across or down, within one another, and says every measure. The
+//! device adds nothing to that and moves nothing. Views, groups and swaps are
+//! of the states of the first control; an applet is made with one. Those of
+//! older servers have no groups, and what they change is told in words under
+//! the control.
 
 use crate::codec::Decode;
 use crate::codec::Encode;
@@ -58,16 +59,21 @@ pub const UNDO: &str = "Undo";
 /// The kind an applet is written as.
 pub(crate) const KIND: u64 = 13;
 /// How deep parts nest at most.
-pub const DEPTH: u8 = 8;
+pub const DEPTH: u8 = 12;
+/// What measures of a group and of words are counted in: hundredths of the
+/// size of the text around them.
+pub const EM: u16 = 100;
 
 const TEXT: u64 = 0;
 const CONTROL: u64 = 1;
 const ROW: u64 = 2;
 const WHILE: u64 = 3;
 const EACH: u64 = 4;
-const CAPTION: u64 = 5;
+const LABEL: u64 = 5;
 const SHOWS: u64 = 6;
 const GROUP: u64 = 7;
+const SPACE: u64 = 8;
+const LINE: u64 = 9;
 
 /* TYPE ALIASES */
 
@@ -91,13 +97,16 @@ pub enum Part {
     Group(Group),
     /// Things the first control changes, as the device shows them.
     Shows(View),
-    /// Words in the type of the interface, small, that say more of what
-    /// stands above.
-    Caption(String),
+    /// Words in the type of the interface.
+    Label(Label),
     /// Rich text.
     Text(Vec<Block>),
-    /// Parts side by side.
+    /// Parts side by side, as older servers set them.
     Row(Vec<Part>),
+    /// How much is left free here, in place of the gap there would be.
+    Space(u16),
+    /// A fine line across its room, or down it, between parts side by side.
+    Line,
 }
 
 /// Which way of a thing a view is of.
@@ -105,13 +114,24 @@ pub enum Part {
 pub enum Sight {
     /// How this state has it.
     State(u16),
-    /// All that suits it, as the device arranges it by itself.
-    #[default]
-    Usual,
-    /// How it is and how it would be, in one drawing, if it has one.
+    /// How it is and how it would be, in one.
     Both,
     /// How it is, whatever that is.
+    #[default]
     Now,
+}
+
+/// What of a scheduled job a view is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Facet {
+    /// The hours it runs at, as a picture of a day.
+    Hours,
+    /// What it asks, and by which model.
+    Words,
+    /// When it runs, in words.
+    Time,
+    /// The days it runs on, as a picture.
+    Days,
 }
 
 /// Where parts keep to in the room there is.
@@ -143,8 +163,8 @@ pub enum Look {
     Button,
     /// An option each.
     Choice,
-    /// The stops of a track.
-    Slider,
+    /// The steps of one thing, in their order.
+    Steps,
     /// A switch, off in the first state and on in the second.
     Switch,
     /// A box, ticked in the second state.
@@ -175,24 +195,48 @@ pub struct Control {
     pub look: Look,
 }
 
-/// Parts arranged: down, each as wide as there is room, or across.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// Parts arranged: down, or across. Its measures are in hundredths of the
+/// size of its text, [`EM`].
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Group {
     /// The parts.
     pub parts: Vec<Part>,
-    /// How much of the width each takes if they stand across, next to the
-    /// others; alike if this is not one for each.
-    pub shares: Vec<u16>,
+    /// How much of the room each takes if they stand across, next to the
+    /// others, or 0 for as much as what it holds; alike if this is not one
+    /// for each.
+    pub widths: Vec<u16>,
     /// The state of the first control they are of, if they are of one: they
     /// stand out while that holds, and are pale while not.
     pub of: Option<u16>,
     /// What they keep to, those down to a side, and those across to a height;
-    /// what suits each if this does not say.
+    /// if this does not say, those down to what the group around them does,
+    /// and those across to the top, boxes being as tall as the tallest.
     pub place: Option<Place>,
+    /// Where those across stand if they leave room beside them.
+    pub along: Option<Place>,
+    /// How large what it holds is, next to what is around it.
+    pub size: u16,
+    /// How far each is from the next.
+    pub gap: u16,
+    /// How far they keep from the edges of the group.
+    pub pad: u16,
     /// Whether they stand side by side, and not one below the other.
     pub across: bool,
     /// Whether an outline is around them.
     pub boxed: bool,
+}
+
+/// Words in the type of the interface.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Label {
+    /// What they say.
+    pub words: String,
+    /// How large they are, next to the text around them, in hundredths.
+    pub size: u16,
+    /// Whether they are heavier than text.
+    pub strong: bool,
+    /// Whether they are grey.
+    pub quiet: bool,
 }
 
 /// A window on things the first control changes.
@@ -200,8 +244,12 @@ pub struct Group {
 pub struct View {
     /// Their places in what its states say.
     pub which: Vec<u16>,
+    /// What of a job it is of; all of it, if this does not say.
+    pub facet: Option<Facet>,
     /// Which way of them it shows.
     pub sight: Sight,
+    /// How many lines of what a job asks it shows, or 0 for all of it.
+    pub lines: u16,
     /// Whether it says that in a sentence, and does not draw it.
     pub words: bool,
 }
@@ -238,6 +286,24 @@ pub struct Told {
 }
 
 /* IMPLEMENTATIONS */
+
+impl Default for Group {
+    /// Nothing, as large as what is around it, its parts an em apart.
+    fn default() -> Self {
+        Group {
+            widths: Vec::new(),
+            parts: Vec::new(),
+            across: false,
+            boxed: false,
+            along: None,
+            place: None,
+            of: None,
+            size: EM,
+            gap: EM,
+            pad: 0,
+        }
+    }
+}
 
 impl Applet {
     /// Its controls, each by its number: in the order they are written, also
@@ -594,6 +660,7 @@ impl Value {
             (Value::Entry(one, is), Value::Entry(two, then)) => {
                 one == two && is.same(then)
             },
+            (Value::Config(one), Value::Config(two)) => one.same(two),
             _ => self == other,
         }
     }
@@ -693,13 +760,32 @@ tagged!(Look {
     1 => Switch,
     2 => Check,
     3 => Choice,
-    4 => Slider,
+    4 => Steps,
 });
 
-record!(View { which, sight, words } ext);
+record!(View {
+    which,
+    sight,
+    words,
+    facet,
+    lines
+} ext);
+
+record!(Label {
+    words,
+    size,
+    strong,
+    quiet
+} ext);
+
+tagged!(Facet {
+    0 => Hours,
+    1 => Days,
+    2 => Words,
+    3 => Time,
+});
 
 tagged!(Sight {
-    0 => Usual,
     1 => Both,
     2 => Now,
     3 => State(n),
@@ -714,9 +800,13 @@ tagged!(Place {
 impl Encode for Group {
     fn encode(&self, w: &mut Writer) {
         w.put(&self.parts);
-        w.put(&self.shares);
+        w.put(&self.widths);
         w.put(&self.of);
         w.put(&self.place);
+        w.put(&self.along);
+        w.put(&self.size);
+        w.put(&self.gap);
+        w.put(&self.pad);
         w.put(&self.across);
         w.put(&self.boxed);
         w.ext();
@@ -755,10 +845,15 @@ impl Encode for Part {
                 w.uint(GROUP);
                 w.put(group);
             },
-            Part::Caption(words) => {
-                w.uint(CAPTION);
-                w.put(words);
+            Part::Label(label) => {
+                w.uint(LABEL);
+                w.put(label);
             },
+            Part::Space(free) => {
+                w.uint(SPACE);
+                w.put(free);
+            },
+            Part::Line => w.uint(LINE),
         }
     }
 }
@@ -781,14 +876,20 @@ fn part(r: &mut Reader<'_>, depth: u8) -> Result<Part> {
         EACH => Part::Each(r.list(within)?),
         ROW => Part::Row(within(r)?),
         TEXT => Part::Text(r.get()?),
-        CAPTION => Part::Caption(r.get()?),
+        LABEL => Part::Label(r.get()?),
+        SPACE => Part::Space(r.get()?),
+        LINE => Part::Line,
         SHOWS => Part::Shows(r.get()?),
         GROUP => {
             let group = Group {
                 parts: within(r)?,
-                shares: r.get()?,
+                widths: r.get()?,
                 of: r.get()?,
                 place: r.get()?,
+                along: r.get()?,
+                size: r.get()?,
+                gap: r.get()?,
+                pad: r.get()?,
                 across: r.get()?,
                 boxed: r.get()?,
             };
@@ -827,6 +928,8 @@ pub(crate) mod test {
     use crate::richtext::Figure;
     use crate::richtext::Inline;
     use crate::routine::DAILY;
+    use crate::routine::Days;
+    use crate::routine::Hours;
     use crate::routine::Routine;
     use crate::session::Params;
     use crate::shelves::Filter;
@@ -900,27 +1003,47 @@ pub(crate) mod test {
                     vec![Part::Text(vec![Block::Math(figure)])],
                 ),
                 Part::Control(control(Look::Button, vec![own(0), own(1)])),
-                Part::Control(control(Look::Slider, vec![own(0), own(1)])),
+                Part::Control(control(Look::Steps, vec![own(0), own(1)])),
                 Part::Each(vec![
-                    vec![Part::Caption("Small".into())],
+                    vec![
+                        Part::Label(Label {
+                            words: "Small".into(),
+                            strong: true,
+                            quiet: true,
+                            size: 90,
+                        }),
+                        Part::Space(250),
+                        Part::Line,
+                    ],
                     vec![Part::Shows(View::default())],
                     Vec::new(),
                 ]),
                 Part::Group(Group {
-                    parts: [Sight::State(1), Sight::Both, Sight::Now]
-                        .map(|sight| {
-                            Part::Shows(View {
-                                which: vec![0, 2],
-                                words: true,
-                                sight,
-                            })
+                    parts: [
+                        (Sight::State(1), None),
+                        (Sight::Both, Some(Facet::Days)),
+                        (Sight::Now, Some(Facet::Words)),
+                        (Sight::Now, Some(Facet::Time)),
+                    ]
+                    .map(|(sight, facet)| {
+                        Part::Shows(View {
+                            which: vec![0, 2],
+                            words: true,
+                            lines: 5,
+                            facet,
+                            sight,
                         })
-                        .into(),
+                    })
+                    .into(),
+                    along: Some(Place::Middle),
                     place: Some(Place::End),
-                    shares: vec![2, 1, 1],
+                    widths: vec![2, 0, 1],
                     across: true,
                     boxed: true,
                     of: Some(1),
+                    size: 150,
+                    gap: 160,
+                    pad: 110,
                 }),
             ],
             own: vec![0],
@@ -1310,8 +1433,9 @@ pub(crate) mod test {
             params: Params::default(),
             words: "What is new?".into(),
             title: "News".into(),
-            times: vec![420],
-            days: DAILY,
+            hours: Hours::At(vec![420]),
+            days: Days::Week(DAILY),
+            zone: "Europe/Oslo".into(),
             id: 7,
         };
         let is = Value::Config(Piece::Routine(7, Some(routine)));
@@ -1325,8 +1449,9 @@ pub(crate) mod test {
             };
             control.told(&now)[0].says[0].clone()
         };
-        assert_eq!(told(Clock::Full).unwrap(), "Every day, 07:00");
-        assert_eq!(told(Clock::Half).unwrap(), "Every day, 7:00 AM");
+        let by = |hour| format!("Every day at {hour}, Oslo time");
+        assert_eq!(told(Clock::Full).unwrap(), by("07:00"));
+        assert_eq!(told(Clock::Half).unwrap(), by("7:00 AM"));
     }
 
     #[test]

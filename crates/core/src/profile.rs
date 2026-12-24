@@ -342,6 +342,12 @@ impl Decode for Profile {
             clock,
         };
         let lone: Option<Shelves> = ext.take(SHELVES);
+        let zone = ext.text(ZONE);
+        let routines: Vec<Routine> = ext.pull(ROUTINES);
+        let routines = routines
+            .into_iter()
+            .map(|routine| routine.settled(&zone))
+            .collect();
         let lone = lone.map(|shelves| vec![Page::Upright(shelves)]);
         Ok(Profile {
             pages: ext
@@ -350,9 +356,9 @@ impl Decode for Profile {
                 .unwrap_or_default(),
             knows: u16::from_le_bytes(ext.pull(KNOWS)),
             spent: u16::from_le_bytes(ext.pull(SPENT)),
-            zone: ext.text(ZONE),
+            zone,
             presets: ext.pull(PRESETS),
-            routines: ext.pull(ROUTINES),
+            routines,
             layouts: ext.pull(LAYOUTS),
             uses: ext.pull(USES),
             settings,

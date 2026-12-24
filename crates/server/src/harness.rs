@@ -1429,7 +1429,7 @@ pub(crate) mod test {
 
     /// `ask`, from a tablet that shows interactive bubbles.
     fn posed(ask: Asked) -> Request {
-        Request::Pose {
+        Request::Seek {
             behind: Vec::new(),
             device: DEVICE,
             ask,
@@ -1441,13 +1441,15 @@ pub(crate) mod test {
         let set = json!([{ "setting": "clock", "to": "12 h" }]);
         let bubble = json!({
             "title": "Clock", "button": "12 hours", "set": set,
+            "parts": [{ "view": "clock" }],
         });
         let uses = || vec![("mcp__library__bubble", bubble.clone())];
         let Some(trial) = Trial::of(uses(), Limits::USUAL) else {
             return;
         };
         set_so(&trial.service, &Profile::default());
-        let ask = ask(&trial.service, b"trial");
+        let asks = |trial: &Trial| ask(&trial.service, b"trial");
+        let ask = asks(&trial);
         let ended = trial.ended(posed(ask), ask.ticket);
         let JobState::Done(answer) = ended else {
             panic!("an answer: {ended:?}");
@@ -1457,6 +1459,10 @@ pub(crate) mod test {
             results[0].contains("\"12 hours\": not pressed"),
             "{results:?}"
         );
+        let looked = results[0]
+            .matches("(Some(\"image\"))")
+            .count();
+        assert_eq!(looked, 2, "before the tap and after: {results:?}");
         let [applet] = &answer.applets[..] else {
             panic!("a bubble: {answer:?}");
         };
@@ -1471,11 +1477,26 @@ pub(crate) mod test {
             0,
             "none for a tablet that would not know what it is"
         );
-        let older = Trial::of(uses(), Limits::USUAL).unwrap();
-        set_so(&older.service, &Profile::default());
-        assert!(older.answered().applets.is_empty());
-        let results = older.api.results();
-        assert!(!results[0].contains("not pressed"), "{results:?}");
+        let pose = Request::Pose {
+            behind: Vec::new(),
+            device: DEVICE,
+            ask,
+        };
+        assert_eq!(again(pose.clone()), 0, "nor one of older bubbles");
+        [Request::Ask(ask), pose]
+            .into_iter()
+            .for_each(|request| {
+                let older = Trial::of(uses(), Limits::USUAL).unwrap();
+                set_so(&older.service, &Profile::default());
+                assert_eq!(asks(&older), ask, "the same question");
+                let JobState::Done(answer) = older.ended(request, ask.ticket)
+                else {
+                    panic!("an answer");
+                };
+                assert!(answer.applets.is_empty());
+                let results = older.api.results();
+                assert!(!results[0].contains("not pressed"), "{results:?}");
+            });
     }
 
     #[test]

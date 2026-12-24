@@ -27,7 +27,7 @@ use crate::hash::NewsID;
 /// older build would not keep, so stores can tell old bytes and older
 /// builds refuse what they would misread. `docs/format.md` lists what each
 /// adds.
-pub const REVISION: u32 = 31;
+pub const REVISION: u32 = 32;
 
 const CRITICAL: u16 = 1;
 /// How much memory the lists of what is read may take: this much, and as many

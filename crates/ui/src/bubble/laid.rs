@@ -46,6 +46,9 @@ pub type Frame = (f32, f32, f32, f32);
 /// Room to set something in: its left and top, and how wide it is.
 pub type Room = (f32, f32, f32);
 
+/// A part of a bubble as it stands: the room its ink takes, and what it is.
+pub type Piece = (Frame, String);
+
 /// How words are set: their type, their grey, and the side they keep to.
 pub type Hand = (Type, u8, Align);
 
@@ -79,6 +82,10 @@ pub enum Item {
 pub struct Laid {
     /// Where a tap chooses which state.
     pub spots: Vec<(Frame, Choice)>,
+    /// Its rows, each as the parts side by side in it.
+    pub rows: Vec<Vec<Piece>>,
+    /// Its parts, from the first on, for whoever measures them.
+    pub pieces: Vec<Piece>,
     /// What it shows.
     pub items: Vec<Item>,
     /// How tall it is.
@@ -141,7 +148,9 @@ impl Item {
     /// where these do, and not its room.
     fn ends(&self) -> (f32, f32) {
         let (look, (x, _, wide, _)) = match self {
-            Item::Text(flow, _, (x, _)) => return (*x, x + flow.reach()),
+            Item::Text(flow, _, (x, _)) => {
+                return (x + flow.start(), x + flow.reach());
+            },
             Item::Look(look, frame) => (look, *frame),
         };
         let Look::Label {
@@ -223,9 +232,19 @@ impl Laid {
         &mut self,
         words: &str,
         (hand, most): (Hand, usize),
+        room: Room,
+    ) -> f32 {
+        self.write(words, (hand, most, LINE), room)
+    }
+
+    /// The same, each line `line` times as tall as the words are large.
+    pub fn write(
+        &mut self,
+        words: &str,
+        (hand, most, line): (Hand, usize, f32),
         (x, y, wide): Room,
     ) -> f32 {
-        let tall = LINE * hand.0.size;
+        let tall = line * hand.0.size;
         let lines = wrap(words, hand.0, wide as i32, most);
         (0..)
             .zip(&lines)
@@ -281,6 +300,27 @@ impl Laid {
             .into_iter()
             .map(|(frame, choice)| (moved(frame), choice));
         self.spots.extend(spots);
+        let shift = |pieces: Vec<Piece>| {
+            pieces
+                .into_iter()
+                .map(|(frame, name)| (moved(frame), name))
+                .collect::<Vec<Piece>>()
+        };
+        self.pieces
+            .extend(shift(laid.pieces));
+        self.rows
+            .extend(laid.rows.into_iter().map(shift));
+    }
+
+    /// Adds `laid`, all of which is the part called `name`, in the same way.
+    pub fn piece(&mut self, laid: Laid, name: String, at: (f32, f32)) {
+        let from = laid.start();
+        let wide = (laid.reach() - from).max(0.0);
+        let frame = (at.0 + from, at.1, wide, laid.height);
+        if !laid.items.is_empty() {
+            self.pieces.push((frame, name));
+        }
+        self.add(laid, at);
     }
 }
 

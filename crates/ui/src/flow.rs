@@ -20,6 +20,7 @@ use stepanova_core::profile::Size;
 use stepanova_core::richtext::Block;
 use stepanova_core::richtext::Figure;
 use stepanova_core::richtext::Inline;
+use stepanova_draw::drawing::Drawing;
 use tiny_skia::Path;
 use tiny_skia::Rect;
 use tiny_skia::Transform;
@@ -29,6 +30,9 @@ use std::mem;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
+use crate::bubble::laid::Frame;
+use crate::scene::Look;
+use crate::scene::Plate;
 use crate::text::Face;
 use crate::text::Line;
 use crate::token::LINE_SUBTLE;
@@ -42,7 +46,7 @@ const GAP: f32 = 0.8;
 /// The distance between baselines, in ems.
 const LEADING: f32 = 1.5;
 /// How far quotes are indented, in ems.
-const INDENT: f32 = 1.4;
+pub const INDENT: f32 = 1.4;
 /// How far list items hang from their markers at the least, in ems.
 const HANG: f32 = 0.9;
 /// The gap between a number and its list item, in ems.
@@ -165,6 +169,19 @@ struct Style {
 /* IMPLEMENTATIONS */
 
 impl Flow {
+    /// How far from the left it begins: where the first of its figures is, or
+    /// at the left if it has words.
+    pub fn start(&self) -> f32 {
+        self.marks
+            .iter()
+            .map(|mark| match mark {
+                Mark::Figure { area, .. } => area.x(),
+                Mark::Text { .. } | Mark::Bar { .. } => 0.0,
+            })
+            .reduce(f32::min)
+            .unwrap_or_default()
+    }
+
     /// How far to the right its marks go.
     pub fn reach(&self) -> f32 {
         self.marks
@@ -209,6 +226,42 @@ impl Lead {
 }
 
 impl Mark {
+    /// How it is drawn `scale` times as large, its drawing being what
+    /// `figure` has of it, and where that stands in the flow: nothing if there
+    /// is no drawing.
+    pub fn look(
+        &self,
+        scale: f32,
+        figure: impl Fn(Hash) -> Option<Arc<Drawing>>,
+    ) -> Option<(Look, Frame)> {
+        let (look, area) = match self {
+            Mark::Text { path, at, tone, .. } => {
+                let bounds = path.bounds();
+                let look = Look::Path {
+                    path: Arc::clone(path),
+                    color: *tone,
+                    scale,
+                };
+                let frame = (at.0, at.1, bounds.width(), bounds.height());
+                return Some((look, frame));
+            },
+            Mark::Figure { area, object } => {
+                let drawing = figure(*object)?;
+                let (wide, tall) = drawing.size;
+                let fits = (area.width() / wide.max(1.0))
+                    .min(area.height() / tall.max(1.0));
+                let look = Look::Plate {
+                    plate: Plate(drawing),
+                    scale: scale * fits,
+                };
+                (look, area)
+            },
+            Mark::Bar { area, tone } => (Look::fill(*tone, 0.0), area),
+        };
+        let frame = (area.x(), area.y(), area.width(), area.height());
+        Some((look, frame))
+    }
+
     /// The word as a run of its own, if it leads to a document.
     fn lead(&self) -> Option<Lead> {
         let Mark::Text {

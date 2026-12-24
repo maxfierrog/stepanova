@@ -35,8 +35,9 @@ fn jobs(app: &mut App, count: u16) {
             title: format!("News {id}"),
             params: Params::default(),
             words: "News?".into(),
-            times: vec![420],
-            days: DAILY,
+            hours: Hours::At(vec![420]),
+            zone: String::new(),
+            days: Days::Week(DAILY),
             session,
             id,
         };

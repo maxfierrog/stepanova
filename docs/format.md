@@ -206,7 +206,7 @@ as they are, unsealed.
 
 ## Revision
 
-`codec::REVISION` is 31. It is bumped by every change to any encoder, and
+`codec::REVISION` is 32. It is bumped by every change to any encoder, and
 by every new reference to stored objects that an older build would not
 keep. The store's `FORMAT` line carries it.
 
@@ -267,8 +267,11 @@ keep. The store's `FORMAT` line carries it.
 |          | answers have a context (`Turn`)                             |
 | 31       | the model and the effort of new questions, each a setting   |
 |          | of its own in a bubble (`Piece` 14, 15, in place of 6)      |
+| 32       | scheduled jobs at any interval, by the clock of a place     |
+|          | (`Profile` `ROUTINES`); how a bubble is composed (`Part` 4  |
+|          | to 9)                                                       |
 
-The device store opens revisions 1 to 30 unchanged (`READS` in
+The device store opens revisions 1 to 31 unchanged (`READS` in
 `crates/device/src/store/docs.rs`).
 
 ## Geometry
@@ -509,35 +512,50 @@ figure's object, so sweeps keep them.
 | --- | --------- | ----------------------------------------------------- |
 | 0   | `Text`    | `[Block]`                                             |
 | 1   | `Control` | look `uint`: 0 button, 1 switch, 2 box to tick, 3     |
-|     |           | choice, 4 slider; label `str`; `[State]`; `ext`       |
+|     |           | choice, 4 steps; label `str`; `[State]`; `ext`        |
 | 2   | `Row`     | `[Part]`, side by side: written by older servers      |
 | 3   | `While`   | `[Value]`, then `[Part]` shown while all are so       |
 | 4   | `Each`    | `[[Part]]`, for each state of the first control what  |
 |     |           | shows, in one place, while it holds                   |
-| 5   | `Caption` | `str`                                                 |
+| 5   | `Label`   | `Label`                                               |
 | 6   | `Shows`   | `View`                                                |
 | 7   | `Group`   | `Group`                                               |
+| 8   | `Space`   | how much is left free `uint16`, in place of the gap   |
+| 9   | `Line`    | none: a fine line across a column, or down a row      |
 
 A `View` is things the first control changes, drawn or told by the device:
-their places in its states `[uint16]`; a `Sight`; and whether it is in words
-`bool`. A `Sight` is 0, as the device lays it out by itself; 1, how it is and
-how it would be, in one drawing; 2, how it is; or 3 and a state `uint16`, how
-that has it. The device draws by itself whatever a tap would change and no
-`View` shows.
+their places in its states `[uint16]`; a `Sight`; whether it is in words
+`bool`; which side of a job it is of, if of one: a `bool`, then 0, its hours
+in a day, 1, its days, 2, what it asks and by which model, or 3, when it runs,
+in words; and how many lines of what it asks show `uint16`, 0 being all. A
+`Sight` is 1, how it is and how it would be, in one drawing; 2, how it is; or
+3 and a state `uint16`, how that has it. The device adds nothing to what a
+bubble has: that all a tap would change shows is for the server to see to.
+Only under the control of a bubble without any `View`, as older servers left
+them, it tells that in a sentence.
+
+A `Label` is words in the type of the interface: `str`; their size `uint16`,
+in hundredths of that of the text around them, as all measures here are;
+whether they are heavy `bool`; and whether they are grey `bool`.
 
 | `Group` | Encoding      | Notes                                            |
 | ------- | ------------- | ------------------------------------------------ |
 | parts   | `[Part]`      |                                                  |
-| shares  | `[uint16]`    | of the width, if across; alike if not one each   |
+| widths  | `[uint16]`    | if across, next to one another, or 0 for as wide |
+|         |               | as what it holds; alike if not one each          |
 | of      | `uint16`      | the state it is of: pale while that is not so    |
-| place   | `Place`       | 0 start, 1 middle, 2 end                         |
+| place   | `Place`       | what the parts keep to: 0 start, 1 middle, 2 end |
+| along   | `Place`       | where a row stands that leaves room beside it    |
+| size    | `uint16`      | of all it holds, next to what is around it       |
+| gap     | `uint16`      | from each part to the next                       |
+| pad     | `uint16`      | from the edges to the parts                      |
 | across  | `bool`        | side by side                                     |
 | boxed   | `bool`        | in an outline                                    |
 
-A `bool` stands before `of` and `place`, and they follow if it is true. An
-`ext` ends a `View` and a `Group`.
+A `bool` stands before `of`, `place` and `along`, and they follow if it is
+true. An `ext` ends a `View`, a `Label` and a `Group`.
 
-Parts nest at most 8 deep. A `State` is a label `str`, a `[Value]`, all that
+Parts nest at most 12 deep. A `State` is a label `str`, a `[Value]`, all that
 is so in it, and an `ext`; the states of a control say how the same things are,
 in the same order. Controls are numbered from 0 in the order they are written,
 those within other parts and those not shown too.
@@ -1026,11 +1044,19 @@ is made or taken away, which reads as 0.
 
 `ROUTINES` holds what the agent is asked at set times, written only when there
 is some: a `uint` count, then for each a `core::routine::Routine`: its id
-(`uint16`, never a preset's); its title and its words (`str`); the days it runs
-on (`uint16`, Monday the lowest bit); the minutes of the day it runs at, by the
-clock of `ZONE` (`[uint16]`); the session its answers go to (`raw 16`); tier
-and effort, as in `Cut`; and whether it is on (`bool`) and, if so, the device
-it runs for (`raw 16`).
+(`uint16`, never a preset's); its title and its words (`str`); the days of the
+week it runs on (`uint16`, Monday the lowest bit); the minutes of the day it
+runs at (`[uint16]`); the session its answers go to (`raw 16`); tier and
+effort, as in `Cut`; flags (`uint`): 1, it is on, 2, it says more; if it is on,
+the device it runs for (`raw 16`); and if it says more, its days, its hours,
+the name of the time zone whose clock it goes by, "America/New_York" (`str`),
+and an `ext`. Days are 0 and a set of days of the week, as above (`uint16`); 1
+and a set of dates (`uint32`, the 1st the lowest bit, bit 31 the last day of
+the month); or 2, every so many days (`uint16`) from a day counted since 1970
+(`uint32`). Hours are 0 and minutes of the day, as above; or 1, every so many
+minutes from one minute of the day to another (`uint16` each). A job that says
+more has nothing in the days and minutes before that, and one that says no
+more goes by the clock of `ZONE`, which it keeps from then on.
 
 `PAGES` is the library's pages in order, written unless the person left the
 library as it was, one section, "All documents": a `uint` count, then for
@@ -1192,16 +1218,16 @@ The store writes a sealed value only after the sealed bytes open again.
 ### FORMAT
 
 One line: `stepanova-store`, the layout generation (1), the codec
-revision, `blake3`, and a newline. At revision 31:
+revision, `blake3`, and a newline. At revision 32:
 
 ```
-stepanova-store 1 31 blake3
+stepanova-store 1 32 blake3
 ```
 
 | `FORMAT` when the store opens            | Result                       |
 | ---------------------------------------- | ---------------------------- |
 | the line for `REVISION`                  | opens                        |
-| the line for a revision in `READS`, 1-30 | rewritten for 31, then opens |
+| the line for a revision in `READS`, 1-31 | rewritten for 32, then opens |
 | missing                                  | written, then opens          |
 | anything else, or unreadable             | the store is refused         |
 
@@ -1417,8 +1443,10 @@ asked for, up to two starts in all (`TRIES` in `crates/server/src/jobs.rs`);
 then it fails.
 
 A run of a scheduled job is a job too, its ticket the BLAKE3 hash that
-`Routine::ticket` makes of the device, the routine's id and the time it was
-due, so that none runs twice. The server starts it by itself, up to three times
+`Routine::ticket` makes of the device, the routine's id, the time it was due
+and the zone whose clock that is by, so that none runs twice; a run done under
+the ticket without the zone, as it was before revision 32
+(`Routine::former`), is done. The server starts it by itself, up to three times
 (`crates/server/src/routines.rs`), and once it is done tells the news of it
 (`Ran`), under the first 16 bytes of its ticket in place of a document. If it
 fails each time, its answer says why.
@@ -1548,6 +1576,7 @@ of their own. Every tag below is a `uint`; any other is `Range`.
 | 19  | `Versions` | `Line`, has from `bool`, from `hash` if has      |
 | 20  | `Pose`   | device `raw 16`, then as `Ask`, then a count and   |
 |     |          | the documents not sent, each `raw 16`              |
+| 21  | `Seek`   | as `Pose`                                          |
 
 In `Commit`, base is a `hash` present only if has base. In `Card`, fields
 holds card field bits.
@@ -1578,12 +1607,14 @@ days since 1970 (UTC). `Search` asks for the glyphs whose text holds
 every word of the query as a word begins, whatever its case and accents,
 best first, at most 50.
 
-`Pose` is `Ask` from a device that shows interactive bubbles, and says which
+`Seek` is `Ask` from a device that shows interactive bubbles, and says which
 it is: the answer may leave some, made for how that device was last set, as
 its line of versions says. It also names the documents the device has changes
 to that it could not send before it asked, for the agent to know that what the
-server holds of them is not the latest. Either may ask for what the other started; `Ask` is
-answered without them. It is protocol 8.
+server holds of them is not the latest. It is protocol 9. `Pose`, protocol 8,
+says the same of a device that shows drawings, but reads bubbles only as they
+were before parts could be composed: it is answered without any, as `Ask` is.
+Each may ask for what another started.
 
 `Doing` asks what is being done for the job under `ticket`, to show while
 it runs. `Agent` asks what answers questions, what it may do, and what it
@@ -1768,8 +1799,8 @@ pushes every document. It does so too if it was told of none. A server says
 its feed's last sequence (tag 4) for devices that speak no protocol newer than
 6, which compare it with their own.
 
-`wire::PROTOCOL` is (3, 8), and the device speaks none older than 8 (`LEAST` in
-`crates/device/src/sync.rs`), the first that answers with interactive bubbles.
+`wire::PROTOCOL` is (3, 9), and the device speaks none older than 9 (`LEAST` in
+`crates/device/src/sync.rs`), the first that answers with the bubbles it shows.
 Its newest protocol is bumped with each new request, response, item or refusal,
 and a side sends one only if the protocol both speak has it. Protocol 6 added
 no message but the `Work` in a `Card`, which older builds drop: a device that

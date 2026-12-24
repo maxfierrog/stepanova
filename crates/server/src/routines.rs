@@ -1,21 +1,22 @@
 //! # Routines Module
 //!
 //! What the agent is asked at set times. A few times a minute the server looks
-//! at how each tablet is set. A run is due once the tablet's clock reached a
-//! time of a routine that is on for it, if the routine said so by then, which
-//! the versions of the tablet's settings tell. Of the runs missed, as when the
-//! server was off, the latest alone is made up for. Each has a ticket made of
-//! the routine and the time on the tablet's clock, so none runs twice. A few
-//! run at once, and one in each session, which reads what those before it said,
-//! though the tablet has yet to fetch it. One that fails is tried again until
-//! the next is due, a few times at most, unless it would only fail again, and
-//! then what is delivered is why. None runs once half of the day's tokens are
-//! spent, or for a tablet long gone. The answer waits under its ticket, and the
-//! news tells the tablet of it, which puts it in the session: only the tablet
-//! writes there.
+//! at how each tablet is set. A run is due once the clock of the place that a
+//! routine goes by, which is on for the tablet, reached a time of it, if the
+//! routine said so by then, which the versions of the tablet's settings tell.
+//! Of the runs missed, as when the server was off, the latest alone is made up
+//! for. Each has a ticket made of the routine and the time on that clock, so
+//! none runs twice. A few run at once, and one in each session, which reads
+//! what those before it said, though the tablet has yet to fetch it. One that
+//! fails is tried again until the next is due, a few times at most, unless it
+//! would only fail again, and then what is delivered is why. None runs once
+//! half of the day's tokens are spent, or for a tablet long gone. The answer
+//! waits under its ticket, and the news tells the tablet of it, which puts it
+//! in the session: only the tablet writes there.
 
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
+use std::iter;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -36,6 +37,8 @@ use stepanova_core::hash::Hash;
 use stepanova_core::profile::Clock;
 use stepanova_core::profile::Profile;
 use stepanova_core::routine::DAYS;
+use stepanova_core::routine::MONTHS;
+use stepanova_core::routine::MOST;
 use stepanova_core::routine::Routine;
 use stepanova_core::routine::hour;
 use stepanova_core::session;
@@ -84,21 +87,6 @@ const LATE: i64 = 7 * SECONDS;
 /// The seconds of a day.
 const SECONDS: i64 = 86_400;
 
-const MONTHS: [&str; 12] = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-];
-
 /* API STRUCTURES */
 
 /// Keeps the time for the routines of every tablet.
@@ -113,13 +101,20 @@ pub struct Keeper {
 
 /* STRUCTURES */
 
-/// The routines a tablet has on, each with since when it says what it does,
-/// as version `head` of how the tablet is set has them.
+/// The routines a tablet has on, as version `head` of how it is set has them,
+/// and how it counts hours.
 struct Agenda {
-    routines: Vec<(Routine, i64)>,
-    zone: TimeZone,
+    routines: Vec<Timed>,
     clock: Clock,
     head: Hash,
+}
+
+/// A routine, the time zone it goes by, and since when it runs as it does, in
+/// seconds since 1970.
+struct Timed {
+    routine: Routine,
+    zone: TimeZone,
+    since: i64,
 }
 
 /// A run under way.
@@ -135,7 +130,7 @@ struct Run {
 
 /// A time a routine is to run at.
 struct Moment {
-    /// It, on the tablet's clock.
+    /// It, on the clock the routine goes by.
     local: DateTime,
     /// The day, counted since 1970 on that clock, and the minute of it.
     of: (i64, u16),
@@ -148,12 +143,15 @@ struct Moment {
 pub(crate) struct Due {
     pub(crate) routine: Routine,
     pub(crate) device: DeviceID,
-    /// The day, on the tablet's clock: "Wednesday 23 December".
+    /// The day, on the clock the routine goes by: "Wednesday 23 December".
     pub(crate) day: String,
-    /// The time of day, as the tablet tells it: "07:00".
+    /// The time of day, as the tablet tells it, and whose: "07:00, New York
+    /// time".
     pub(crate) time: String,
     pub(crate) year: i32,
     pub(crate) ticket: Hash,
+    /// The ticket it had before the clock a routine goes by was part of one.
+    former: Hash,
     /// When it was begun, in seconds since 1970, and how many seconds after
     /// it failed it is tried again, if it is.
     begun: (i64, Option<i64>),
@@ -339,23 +337,23 @@ impl Service {
     /// has it, read `now`.
     fn agenda(&self, device: DeviceID, head: Hash, now: i64) -> Result<Agenda> {
         let profile: Profile = self.says(head)?;
-        let zone = match zoned(&profile.zone) {
-            Some(zone) => TimeZone::from_posix_tz(&zone)?,
-            None => TimeZone::local().unwrap_or_else(|_| TimeZone::utc()),
-        };
         let routines = profile
             .routines
             .into_iter()
             .filter(|routine| routine.on == Some(device))
             .map(|routine| {
-                let since = self.since(head, &routine)?;
-                Ok((routine, since.min(now)))
+                Ok(Timed {
+                    since: self
+                        .since(head, &routine)?
+                        .min(now),
+                    zone: clock(&routine.zone)?,
+                    routine,
+                })
             })
             .collect::<Result<_>>()?;
         Ok(Agenda {
             clock: profile.settings.clock,
             routines,
-            zone,
             head,
         })
     }
@@ -385,10 +383,13 @@ impl Service {
     /// Whether what is `due` is still to be answered, and can be.
     fn wants(&self, due: &Due) -> Result<bool> {
         let db = self.tables();
-        let open = match self.settled(&db, &due.ticket)? {
-            None | Some(JobState::Failed(_)) => self.day(&db)? < SHARE,
-            Some(_) => false,
+        let done = |ticket: &Hash| {
+            let state = self.settled(&db, ticket)?;
+            anyhow::Ok(!matches!(state, None | Some(JobState::Failed(_))))
         };
+        let open = !done(&due.ticket)?
+            && !done(&due.former)?
+            && self.day(&db)? < SHARE;
         Ok(
             open && self.agent.is_some()
                 && !self.ending.load(Ordering::Relaxed),
@@ -422,6 +423,7 @@ impl Service {
         let asker = Asker {
             behind: Vec::new(),
             device: due.device,
+            shows: true,
         };
         let most = RESTS.len() as u64 + 1;
         let begun = self.begin(&mut self.tables(), (ask, Some(asker)), most)?;
@@ -513,35 +515,31 @@ impl Agenda {
     fn due(&self, device: DeviceID, now: i64) -> Vec<Due> {
         self.routines
             .iter()
-            .filter_map(|(routine, since)| {
-                let moment = self.latest(routine, now)?;
-                let next = self
-                    .moments(routine, near(moment.at))
-                    .map(|next| next.at)
-                    .filter(|at| *at > moment.at)
-                    .min();
-                let local = moment.local;
-                let day = local.week_day() as usize;
-                let month = usize::from(local.month()) - 1;
-                (moment.at >= *since).then(|| Due {
+            .filter_map(|timed| {
+                let Moment { local, of, at } = timed.latest(now)?;
+                let routine = &timed.routine;
+                let week = usize::from(local.week_day());
+                let minutes =
+                    u16::from(local.hour()) * 60 + u16::from(local.minute());
+                let time = iter::once(hour(minutes, self.clock))
+                    .chain(routine.by())
+                    .collect::<Vec<String>>();
+                (at >= timed.since).then(|| Due {
                     day: format!(
                         "{} {} {}",
-                        DAYS[(day + 6) % 7],
+                        DAYS[(week + 6) % 7],
                         local.month_day(),
-                        MONTHS[month]
+                        MONTHS[usize::from(local.month()) - 1]
                     ),
-                    time: hour(
-                        u16::from(local.hour()) * 60
-                            + u16::from(local.minute()),
-                        self.clock,
-                    ),
-                    ticket: routine.ticket(device, moment.of),
-                    next: next.unwrap_or(i64::MAX),
+                    next: timed.next(at).unwrap_or(i64::MAX),
+                    former: routine.former(device, of),
+                    ticket: routine.ticket(device, of),
                     routine: routine.clone(),
                     year: local.year(),
-                    at: moment.at,
+                    time: time.join(", "),
                     begun: (now, None),
                     device,
+                    at,
                 })
             })
             .collect()
@@ -553,12 +551,17 @@ impl Agenda {
         let mut runs: Vec<(i64, Hash)> = self
             .routines
             .iter()
-            .filter(|(routine, _)| routine.session == due.routine.session)
-            .flat_map(|(routine, _)| {
-                self.moments(routine, near(due.at))
-                    .map(|moment| {
-                        let ticket = routine.ticket(due.device, moment.of);
-                        (moment.at, ticket)
+            .filter(|timed| timed.routine.session == due.routine.session)
+            .flat_map(|timed| {
+                near(due.at)
+                    .flat_map(|day| timed.on(day))
+                    .flat_map(|moment| {
+                        let (routine, of) = (&timed.routine, moment.of);
+                        [
+                            routine.former(due.device, of),
+                            routine.ticket(due.device, of),
+                        ]
+                        .map(|ticket| (moment.at, ticket))
                     })
             })
             .filter(|(at, ticket)| {
@@ -570,40 +573,54 @@ impl Agenda {
             .map(|(_, ticket)| ticket)
             .collect()
     }
+}
 
-    /// The last time by `now` that `routine` is to run at, within a week.
-    fn latest(&self, routine: &Routine, now: i64) -> Option<Moment> {
-        self.moments(routine, near(now))
-            .filter(|moment| (now - LATE..=now).contains(&moment.at))
-            .min_by_key(|moment| Reverse(moment.at))
+impl Timed {
+    /// The last time by `now` that it is to run at, within a week.
+    fn latest(&self, now: i64) -> Option<Moment> {
+        near(now)
+            .rev()
+            .find_map(|day| {
+                self.on(day)
+                    .filter(|moment| moment.at <= now)
+                    .max_by_key(|moment| (moment.at, Reverse(moment.of)))
+            })
+            .filter(|moment| moment.at >= now - LATE)
     }
 
-    /// The times `routine` is to run at on `days`, counted since 1970 on the
-    /// tablet's clock.
-    fn moments(
-        &self,
-        routine: &Routine,
-        days: RangeInclusive<i64>,
-    ) -> impl Iterator<Item = Moment> {
-        days.filter(|day| routine.days >> (day + 3).rem_euclid(7) & 1 == 1)
-            .flat_map(|day| {
-                routine
-                    .times
-                    .iter()
-                    .map(move |minute| (day, *minute))
-            })
-            .filter_map(|of| {
-                let local = self.moment(of)?;
+    /// The first time after `at` that it is to run at, both in seconds since
+    /// 1970.
+    fn next(&self, at: i64) -> Option<i64> {
+        let first = *near(at).start();
+        (first..=first + 2 * 8 + i64::from(MOST)).find_map(|day| {
+            self.on(day)
+                .map(|moment| moment.at)
+                .filter(|next| *next > at)
+                .min()
+        })
+    }
+
+    /// The times it is to run at on `day`, counted since 1970 on the clock it
+    /// goes by.
+    fn on(&self, day: i64) -> impl Iterator<Item = Moment> {
+        let minutes = match self.routine.days.has(day) {
+            true => self.routine.hours.minutes(),
+            false => Vec::new(),
+        };
+        minutes
+            .into_iter()
+            .filter_map(move |minute| {
+                let local = self.moment((day, minute))?;
                 Some(Moment {
                     at: local.unix_time(),
+                    of: (day, minute),
                     local,
-                    of,
                 })
             })
     }
 
-    /// Minute `minute` of day `day`, counted since 1970, on the tablet's
-    /// clock: the first of two, and the first after one the clock skips.
+    /// Minute `minute` of day `day`, counted since 1970, on the clock it goes
+    /// by: the first of two, and the first after one the clock skips.
     fn moment(&self, (day, minute): (i64, u16)) -> Option<DateTime> {
         let date = UtcDateTime::from_timespec(day * SECONDS, 0).ok()?;
         let found = DateTime::find(
@@ -664,8 +681,8 @@ impl Due {
 
     /// What stands above the answer, in Markdown.
     pub(crate) fn heading(&self) -> String {
-        let Routine { title, times, .. } = &self.routine;
-        let at = match times.len() {
+        let Routine { title, hours, .. } = &self.routine;
+        let at = match hours.minutes().len() {
             0 | 1 => String::new(),
             _ => format!(", {}", self.time),
         };
@@ -678,6 +695,30 @@ impl Due {
 fn near(at: i64) -> RangeInclusive<i64> {
     let day = at.div_euclid(SECONDS);
     day - 8..=day + 8
+}
+
+/// The time zone called `name`, or, if there is none so called, this
+/// computer's.
+fn clock(name: &str) -> Result<TimeZone> {
+    Ok(match zoned(name) {
+        Some(name) => TimeZone::from_posix_tz(&name)?,
+        None => TimeZone::local().unwrap_or_else(|_| TimeZone::utc()),
+    })
+}
+
+/// The day it is in time zone `zone` at `now`, counted since 1970, `now` in
+/// seconds since then.
+pub(crate) fn today(zone: &str, now: i64) -> i64 {
+    let ahead = clock(zone)
+        .ok()
+        .and_then(|zone| {
+            let kind = zone
+                .find_local_time_type(now)
+                .ok()?;
+            Some(kind.ut_offset())
+        })
+        .unwrap_or_default();
+    (now + i64::from(ahead)).div_euclid(SECONDS)
 }
 
 /// Now, in seconds since 1970.
@@ -701,6 +742,9 @@ mod test {
     use stepanova_core::geom::Sp;
     use stepanova_core::glyph::Body;
     use stepanova_core::routine::DAILY;
+    use stepanova_core::routine::Days;
+    use stepanova_core::routine::Hours;
+    use stepanova_core::routine::LAST;
     use stepanova_core::routine::WORK;
     use stepanova_core::session::Params;
     use stepanova_core::session::Tier;
@@ -735,20 +779,25 @@ mod test {
     fn routine(days: u16, times: &[u16]) -> Routine {
         Routine {
             words: "What is new in rivers?".into(),
+            hours: Hours::At(times.to_vec()),
+            zone: "America/New_York".into(),
             params: Params::default(),
-            times: times.to_vec(),
             title: "Rivers".into(),
             on: Some(DEVICE),
+            days: Days::Week(days),
             session: SESSION,
             id: 1,
-            days,
         }
     }
 
     fn agenda(routine: Routine, since: i64) -> Agenda {
+        let timed = Timed {
+            zone: clock(&routine.zone).unwrap(),
+            routine,
+            since,
+        };
         Agenda {
-            zone: TimeZone::from_posix_tz("America/New_York").unwrap(),
-            routines: vec![(routine, since)],
+            routines: vec![timed],
             head: Hash::of(b"head"),
             clock: Clock::Full,
         }
@@ -757,10 +806,11 @@ mod test {
     /// When the latest run by `now` was due, and on which day.
     fn latest(routine: Routine, now: i64) -> Option<(String, i64)> {
         let agenda = agenda(routine.clone(), i64::MIN);
-        let moment = agenda.latest(&routine, now)?;
+        let moment = agenda.routines[0].latest(now)?;
         let due = agenda.due(DEVICE, now).pop()?;
         assert_eq!(due.ticket, routine.ticket(DEVICE, moment.of));
-        Some((format!("{} {}", due.day, due.time), moment.at))
+        let time = due.time.split(',').next()?;
+        Some((format!("{} {time}", due.day), moment.at))
     }
 
     #[test]
@@ -809,7 +859,7 @@ mod test {
             .unwrap();
         assert_eq!(
             due.heading(),
-            "## Rivers\n\nMonday 9 March, 1:00 AM\n\n"
+            "## Rivers\n\nMonday 9 March, 1:00 AM, New York time\n\n"
         );
     }
 
@@ -847,6 +897,56 @@ mod test {
             due(MONDAY - 3_599),
             [],
             "agreed a second after it"
+        );
+    }
+
+    #[test]
+    fn a_run_goes_by_the_clock_of_its_place_and_by_any_interval() {
+        let (hour, day) = (3_600, 86_400);
+        let seven = || routine(DAILY, &[7 * 60]);
+        let paris = Routine {
+            zone: "Europe/Paris".into(),
+            ..seven()
+        };
+        let six = MONDAY - 6 * hour;
+        assert_eq!(
+            latest(paris, MONDAY).unwrap().1,
+            six,
+            "wherever it is"
+        );
+        let monday = MONDAY.div_euclid(day) as u32;
+        let at = |days: Days, hours: Hours, now: i64| {
+            let routine = Routine {
+                hours,
+                days,
+                ..seven()
+            };
+            let timed = agenda(routine, i64::MIN)
+                .routines
+                .remove(0);
+            let latest = timed.latest(now)?;
+            Some((latest.at, timed.next(latest.at)?))
+        };
+        let round = Hours::Every(20, 0, 1_439);
+        let every = at(Days::Week(DAILY), round, MONDAY + 1_300);
+        assert_eq!(every, Some((MONDAY + 1_200, MONDAY + 2_400)));
+        let work = Hours::Every(60, 9 * 60, 17 * 60);
+        let rests = at(Days::Week(WORK), work, MONDAY).unwrap();
+        assert_eq!(rests.1, MONDAY + hour, "from nine");
+        let friday = MONDAY - 3 * day + 10 * hour;
+        assert_eq!(rests.0, friday, "to five");
+        let noon = || Hours::At(vec![12 * 60]);
+        let third = at(Days::Every(3, monday - 3), noon(), MONDAY);
+        let ran = MONDAY - 3 * day + 5 * hour;
+        assert_eq!(third, Some((ran, MONDAY + 4 * hour)));
+        let yearly = at(Days::Every(366, monday - 1), noon(), MONDAY).unwrap();
+        assert_eq!(yearly.1 - yearly.0, 366 * day + hour, "in winter");
+        let last = at(Days::Month(LAST), noon(), MONDAY + 23 * day).unwrap();
+        assert_eq!(last.0, MONDAY + 22 * day + 4 * hour, "31 March");
+        assert_eq!(last.1 - last.0, 30 * day);
+        assert_eq!(
+            today("Asia/Tokyo", MONDAY + 4 * hour),
+            i64::from(monday) + 1
         );
     }
 
@@ -892,7 +992,7 @@ mod test {
                 _ => None,
             })
             .map(|ask| {
-                let pose = Request::Pose {
+                let pose = Request::Seek {
                     behind: Vec::new(),
                     device: DEVICE,
                     ask,
@@ -1029,6 +1129,57 @@ mod test {
     }
 
     #[test]
+    fn a_job_moved_to_another_clock_runs_by_that_at_once() {
+        let (hour, seven) = (3_600, routine(DAILY, &[7 * 60]));
+        let by = |zone: &str| Routine {
+            zone: zone.into(),
+            ..seven.clone()
+        };
+        let (answerer, asked) = counting(|_| Some("It rose."));
+        let (_dir, service) = agreed(answerer, MONDAY - 12 * hour);
+        let mut keeper = Keeper::new(Arc::clone(&service));
+        let mut runs = |now: i64| {
+            look(&mut keeper, now);
+            locked(&asked).len()
+        };
+        let paris = vec![by("Europe/Paris")];
+        turned(&service, paris, MONDAY - 12 * hour);
+        assert_eq!(runs(MONDAY - 3 * hour), 1, "after seven in Paris");
+        let york = vec![by("America/New_York")];
+        turned(&service, york, MONDAY - 3 * hour);
+        assert_eq!(runs(MONDAY - 2 * hour), 1, "before seven there");
+        assert_eq!(
+            runs(MONDAY),
+            2,
+            "after seven there, on the same day"
+        );
+    }
+
+    #[test]
+    fn a_run_from_before_jobs_kept_to_a_clock_is_not_done_again() {
+        let paris = Routine {
+            zone: "Europe/Paris".into(),
+            ..routine(DAILY, &[7 * 60])
+        };
+        let due = agenda(paris, MONDAY - SECONDS).due(DEVICE, MONDAY);
+        let (_dir, service) = agreed(counting(|_| None).0, MONDAY);
+        assert_ne!(due[0].ticket, due[0].former);
+        assert!(service.wants(&due[0]).unwrap());
+        let failed = JobState::Failed(String::new());
+        [(failed, true), (JobState::Cancelled, false)]
+            .into_iter()
+            .for_each(|(state, wanted)| {
+                let mut db = service.tables();
+                db.start(due[0].former, SESSION)
+                    .unwrap();
+                db.ended(&due[0].former, &state, None)
+                    .unwrap();
+                drop(db);
+                assert_eq!(service.wants(&due[0]).unwrap(), wanted);
+            });
+    }
+
+    #[test]
     fn a_run_that_fails_is_tried_again_and_then_says_why() {
         let (answerer, asked) = counting(|n| (n == 1).then_some("It fell."));
         let (_dir, service) = agreed(answerer, 0);
@@ -1072,7 +1223,7 @@ mod test {
         let told = ran(&service).remove(0).1;
         assert_eq!(
             done(&told),
-            "## Rivers\n\nMonday 9 March, 07:00\n\nOverloaded."
+            "## Rivers\n\nMonday 9 March, 07:00, New York time\n\nOverloaded."
         );
         assert_eq!(locked(&asked).len(), 2);
     }

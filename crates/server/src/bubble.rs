@@ -3,14 +3,14 @@
 //! The interactive bubbles the agent leaves under an answer, as it writes them
 //! with its tool: each says what it is for, makes one change by one button and
 //! takes it back, or offers a few ways one thing can be, or only holds back a
-//! part of what it says. What else it shows is the agent's to design, of a few
-//! general pieces: words, views of what is changed, in any of its ways, and
-//! rows, columns and swaps to arrange them in. What a view shows is the
-//! tablet's to draw; where it stands is not. The agent says what is to be; what
-//! is now, and so what taking it back is, the server fills in from what the
-//! tablet and the library last said, never the agent. A change of nothing is
-//! refused, and so is one of what is not there. If no part shows what a tap
-//! would bring, the tablet does, under the title.
+//! part of what it says. What else it shows is the agent's to compose, of a
+//! few general pieces: words, views of what is changed, in any of its ways,
+//! space and lines, and rows, columns and swaps to arrange them in. What a view
+//! shows is the tablet's to draw; where it stands, and how large, is not. The
+//! agent says what is to be; what is now, and so what taking it back is, the
+//! server fills in from what the tablet and the library last said, never the
+//! agent. A change of nothing is refused, and so is one of what is not there,
+//! and a bubble that does not show what a tap would bring.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -24,7 +24,10 @@ use serde_json::Value as Json;
 use stepanova_core::applet::Applet;
 use stepanova_core::applet::Control;
 use stepanova_core::applet::DEPTH;
+use stepanova_core::applet::EM;
+use stepanova_core::applet::Facet;
 use stepanova_core::applet::Group;
+use stepanova_core::applet::Label;
 use stepanova_core::applet::Look;
 use stepanova_core::applet::Now;
 use stepanova_core::applet::Part;
@@ -45,6 +48,7 @@ use stepanova_core::meta::Card;
 use stepanova_core::profile::Clock;
 use stepanova_core::profile::Profile;
 use stepanova_core::version::Line;
+use stepanova_ui::bubble::applet::unshown;
 
 use crate::Service;
 use crate::jobs::Job;
@@ -66,21 +70,19 @@ use crate::work::flat;
 /// What sets something of a document names it by, and what may go with that.
 const NAMES: [Kind; 2] = [("doc", &TAKES), ("docs", &TAKES)];
 /// The most parts one has, the most states a control has, the most things a
-/// control changes, the most characters of a label or a title, how many times
-/// as wide as another a column may be, and the most of what is quoted back to
-/// the agent.
+/// control changes, the most characters of a label or a title, and the most
+/// of what is quoted back to the agent.
 const PARTS: usize = 80;
 const STATES: usize = 50;
 const THINGS: usize = 1_000;
 const LABEL: usize = 80;
-const SHARE: u64 = 20;
 const QUOTE: usize = 120;
 /// The controls, by what each is called to the agent.
 const LOOKS: [(&str, Look); 5] = [
     ("button", Look::Button),
     ("switch", Look::Switch),
     ("choice", Look::Choice),
-    ("slider", Look::Slider),
+    ("steps", Look::Steps),
     ("check", Look::Check),
 ];
 /// Which way of what a bubble changes a view shows, beside its states, by
@@ -92,15 +94,58 @@ const PLACES: [(&str, Place); 3] = [
     ("start", Place::Start),
     ("end", Place::End),
 ];
-/// What each kind of part says.
-const SAYS: [Kind; 6] = [
-    ("text", &[]),
-    ("caption", &[]),
-    ("when", &["align"]),
-    ("view", &["as", "in"]),
-    ("column", &["align", "box", "of"]),
-    ("row", &["widths", "align", "box", "of"]),
+/// What a view is of, of a job, by what the agent calls each.
+const FACETS: [(&str, Facet); 4] = [
+    ("prompt", Facet::Words),
+    ("time", Facet::Time),
+    ("hours", Facet::Hours),
+    ("days", Facet::Days),
 ];
+/// What each kind of part says.
+const SAYS: [Kind; 8] = [
+    ("text", &["align", "size", "pad", "box", "of"]),
+    ("when", &["align", "size", "pad", "box", "of"]),
+    (
+        "column",
+        &["align", "size", "gap", "pad", "box", "of"],
+    ),
+    (
+        "view",
+        &[
+            "lines", "only", "as", "in", "align", "size", "pad", "box", "of",
+        ],
+    ),
+    (
+        "label",
+        &[
+            "weight", "tone", "align", "size", "pad", "box", "of",
+        ],
+    ),
+    (
+        "row",
+        &[
+            "widths", "justify", "align", "size", "gap", "pad", "box", "of",
+        ],
+    ),
+    ("space", &[]),
+    ("line", &[]),
+];
+/// The ways to say what parts keep to, by the plainer word for each.
+const ALIKE: [(&str, &str); 6] = [
+    ("center", "middle"),
+    ("centre", "middle"),
+    ("left", "start"),
+    ("right", "end"),
+    ("top", "start"),
+    ("bottom", "end"),
+];
+/// How large words or parts may be next to those around them, how far apart
+/// parts may be, and how wide next to one another, all in ems.
+const SIZES: (f64, f64) = (0.6, 3.0);
+const GAPS: (f64, f64) = (0.0, 12.0);
+const WIDTHS: (f64, f64) = (0.1, 20.0);
+/// The size of a label that does not say.
+const SMALL: u16 = 90;
 /// What an option says.
 const OPTION: [Kind; 1] = [("label", &["set"])];
 /// What the states of a button are called, where a bubble has parts for
@@ -183,6 +228,7 @@ impl Service {
                 .collect(),
             own: composer.own,
         };
+        self.shown(&applet, asker.0)?;
         let held: Applet = whole(&bytes(&applet))
             .context("Its parts nest deeper than a bubble holds.")?;
         if held != applet {
@@ -191,6 +237,44 @@ impl Service {
         self.tables()
             .spend(asker.0, given(&applet))?;
         Ok(applet)
+    }
+
+    /// Fails if `applet` does not show all that a tap on it would bring on
+    /// tablet `device`, or has it too small to read: the person is to see what
+    /// they agree to.
+    fn shown(&self, applet: &Applet, device: DeviceID) -> Result<()> {
+        let least = applet
+            .parts
+            .iter()
+            .map(|part| smallest(part, 1.0))
+            .fold(1.0, f64::min);
+        if least < SIZES.0 - 0.001 {
+            bail!(
+                "Sizes within sizes multiply, and some of it comes to \
+                 {least:.2} of the size of an answer: too small to read. Keep \
+                 all of it at {} or more.",
+                SIZES.0
+            );
+        }
+        let missing = unshown(applet, &self.things(applet, device));
+        let missing: Vec<String> = missing
+            .iter()
+            .map(|(told, facet)| match facet {
+                Some(facet) => {
+                    format!("{}, its {}", told.name, word(&FACETS, facet))
+                },
+                None => told.name.clone(),
+            })
+            .collect();
+        if !missing.is_empty() {
+            bail!(
+                "A tap would change what the bubble does not show, and the \
+                 user is to see what they agree to. Add a view of each, or \
+                 leave the change out: {}.",
+                missing.join("; ")
+            );
+        }
+        Ok(())
     }
 
     /// How tablet `device` was last set, if it has told.
@@ -267,78 +351,130 @@ impl Composer<'_> {
             return self.text(text);
         }
         let given = &fits(given, &SAYS)?;
-        if let Some(text) = said(given, "text") {
-            return self.text(text);
-        }
-        if let Some(words) = said(given, "caption") {
-            return Ok(Part::Caption(flat(words)));
-        }
-        if let Some(states) = given.get("when") {
-            let each = self.each(states, deep)?;
-            let Some(place) = aligned(given)? else {
-                return Ok(each);
-            };
-            return Ok(Part::Group(Group {
-                place: Some(place),
-                parts: vec![each],
-                ..Group::default()
-            }));
-        }
-        if given.get("view").is_some() {
-            return self.view(given).map(Part::Shows);
-        }
-        if given.get("row").is_some() || given.get("column").is_some() {
+        let has = |word: &str| given.get(word).is_some();
+        if has("row") || has("column") {
             return self
                 .group(given, deep)
                 .map(Part::Group);
         }
-        bail!(
-            "A part is Markdown, a list of parts, or a text, caption, view, \
-             row, column or when: {}",
-            clipped(&given.to_string(), QUOTE)
-        );
+        if let Some(space) = measure(given, "space", GAPS)? {
+            return Ok(Part::Space(space));
+        }
+        if given["line"] == true {
+            return Ok(Part::Line);
+        }
+        if let Some(words) = said(given, "label") {
+            return self.label(words, given);
+        }
+        let own = if let Some(text) = said(given, "text") {
+            self.text(text)?
+        } else if let Some(states) = given.get("when") {
+            self.each(states, deep + 1)?
+        } else if has("view") {
+            self.view(given).map(Part::Shows)?
+        } else {
+            bail!(
+                "A part is Markdown, a list of parts, or a text, label, view, \
+                 row, column, when, space or line: {}",
+                clipped(&given.to_string(), QUOTE)
+            );
+        };
+        self.set(own, given)
+    }
+
+    /// `part` as `given` has it set, if that says more than what it is.
+    fn set(&self, part: Part, given: &Json) -> Result<Part> {
+        let group = self.styled(given, vec![part])?;
+        let plain = Group {
+            parts: group.parts.clone(),
+            ..Group::default()
+        };
+        Ok(match group == plain {
+            true => group
+                .parts
+                .into_iter()
+                .next()
+                .context("One part.")?,
+            false => Part::Group(group),
+        })
+    }
+
+    /// `parts` one below the other, as `given` has them set.
+    fn styled(&self, given: &Json, parts: Vec<Part>) -> Result<Group> {
+        let usual = Group::default();
+        Ok(Group {
+            size: measure(given, "size", SIZES)?.unwrap_or(usual.size),
+            gap: measure(given, "gap", GAPS)?.unwrap_or(usual.gap),
+            pad: measure(given, "pad", GAPS)?.unwrap_or(usual.pad),
+            boxed: given["box"].as_bool() == Some(true),
+            place: aligned(given, "align")?,
+            of: given
+                .get("of")
+                .map(|name| self.side(name))
+                .transpose()?,
+            parts,
+            ..usual
+        })
+    }
+
+    /// `words` in the type of the interface, as `given` has them set: small
+    /// and grey if it does not say.
+    fn label(&self, words: &str, given: &Json) -> Result<Part> {
+        let strong = match said(given, "weight") {
+            None | Some("regular") => false,
+            Some("strong" | "bold") => true,
+            Some(other) => {
+                bail!("weight is \"regular\" or \"strong\": {other:?}")
+            },
+        };
+        let quiet = match said(given, "tone") {
+            None => !strong,
+            Some("quiet" | "grey" | "gray") => true,
+            Some("dark" | "black") => false,
+            Some(other) => {
+                bail!("tone is \"quiet\" or \"dark\": {other:?}")
+            },
+        };
+        let label = Label {
+            size: measure(given, "size", SIZES)?.unwrap_or(SMALL),
+            words: labelled(words)?,
+            strong,
+            quiet,
+        };
+        let mut rest = given.clone();
+        if let Some(rest) = rest.as_object_mut() {
+            rest.remove("size");
+        }
+        self.set(Part::Label(label), &rest)
     }
 
     /// Parts side by side, or one below the other, as `given` arranges them.
     fn group(&mut self, given: &Json, deep: u8) -> Result<Group> {
         let across = given.get("row").is_some();
         let listed = if across { &given["row"] } else { &given["column"] };
-        let shares = given["widths"]
+        let parts = self.all(listed, deep + 1)?;
+        let widths = given["widths"]
             .as_array()
             .into_iter()
             .flatten()
-            .map(|share| {
-                share
-                    .as_u64()
-                    .filter(|share| (1..=SHARE).contains(share))
-                    .and_then(|share| u16::try_from(share).ok())
-                    .with_context(|| {
-                        format!("widths are whole numbers from 1 to {SHARE}.")
-                    })
+            .map(|wide| match wide.as_str().map(str::trim) {
+                Some("fit") => Ok(0),
+                _ => counted(wide, WIDTHS)
+                    .context("widths are numbers from 0.1 to 20, or \"fit\"."),
             })
             .collect::<Result<Vec<u16>>>()?;
-        let place = aligned(given)?;
-        let of = given
-            .get("of")
-            .map(|name| self.side(name))
-            .transpose()?;
-        let group = Group {
-            parts: self.all(listed, deep + 1)?,
-            boxed: given["box"].as_bool() == Some(true),
-            across,
-            shares,
-            place,
-            of,
-        };
-        if !matches!(group.shares.len(), 0)
-            && group.shares.len() != group.parts.len()
-        {
+        if !widths.is_empty() && widths.len() != parts.len() {
             bail!(
-                "widths needs one number for each of the {} parts of the row.",
-                group.parts.len()
+                "widths needs one for each of the {} parts of the row.",
+                parts.len()
             );
         }
-        Ok(group)
+        Ok(Group {
+            along: aligned(given, "justify")?,
+            across,
+            widths,
+            ..self.styled(given, parts)?
+        })
     }
 
     /// The state of the control that `name` is what it is called.
@@ -398,7 +534,7 @@ impl Composer<'_> {
     /// A view of what the control changes, of that which `given` names.
     fn view(&self, given: &Json) -> Result<View> {
         let sight = match &given["as"] {
-            Json::Null => Sight::Usual,
+            Json::Null => Sight::Now,
             name => match self.side(name) {
                 Ok(state) => Sight::State(state),
                 Err(_) => {
@@ -414,46 +550,98 @@ impl Composer<'_> {
             Some("words") => true,
             Some(other) => bail!("in is \"words\" or \"picture\": {other:?}"),
         };
-        let says: Vec<&Value> = self
-            .control
-            .iter()
-            .filter_map(|control| control.states.first())
-            .flat_map(|state| &state.says)
-            .collect();
-        let changed = (0..)
-            .zip(&says)
-            .filter(|(_, value)| !matches!(value, Value::Own(..)));
         let named: Vec<&str> = given["view"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(Json::as_str)
             .collect();
-        let which: Vec<u16> = changed
-            .filter(|(_, value)| {
-                named
-                    .iter()
-                    .any(|name| *name == ALL || means(name, value))
+        let things = self.things();
+        let of: Vec<&(u16, Vec<&Value>)> = things
+            .iter()
+            .filter(|(_, ways)| {
+                named.iter().any(|name| {
+                    *name == ALL
+                        || ways
+                            .iter()
+                            .any(|way| means(name, way))
+                })
             })
-            .map(|(at, _)| at)
             .collect();
-        if which.is_empty() {
-            let names: BTreeSet<String> = says
+        let names = |of: &[&(u16, Vec<&Value>)]| -> Vec<String> {
+            let names: BTreeSet<String> = of
                 .iter()
-                .map(|value| value.name())
-                .filter(|name| !name.is_empty())
+                .filter_map(|(_, ways)| {
+                    ways.iter()
+                        .map(|way| way.name())
+                        .max_by_key(String::len)
+                })
                 .collect();
-            let names: Vec<String> = names.into_iter().collect();
+            names.into_iter().collect()
+        };
+        if of.is_empty() {
             bail!(
                 "view names nothing that is changed here: {}",
-                names.join(", ")
+                names(&things.iter().collect::<Vec<_>>()).join(", ")
             );
         }
+        let docs = of
+            .iter()
+            .all(|(_, ways)| ways[0].doc().is_some());
+        if of.len() > 1 && !docs {
+            bail!(
+                "A view shows one thing, or documents. Give each its own, \
+                 where it stands best: {}",
+                names(&of).join(", ")
+            );
+        }
+        let facet = said(given, "only")
+            .map(|only| meant(&FACETS, only))
+            .transpose()?;
+        if facet.is_some()
+            && !of
+                .iter()
+                .any(|(_, ways)| asks(ways[0]))
+        {
+            bail!("only is of a view of a scheduled job.");
+        }
+        let lines = match &given["lines"] {
+            Json::Null => 0,
+            lines => lines
+                .as_u64()
+                .and_then(|lines| u16::try_from(lines).ok())
+                .filter(|lines| *lines > 0)
+                .context("lines is how many of the prompt show, from 1 on.")?,
+        };
         Ok(View {
+            which: of
+                .iter()
+                .map(|(at, _)| *at)
+                .collect(),
+            facet,
+            lines,
             sight,
             words,
-            which,
         })
+    }
+
+    /// What the control changes that is not the bubble's own, each by its
+    /// place, in each of its ways.
+    fn things(&self) -> Vec<(u16, Vec<&Value>)> {
+        let Some(control) = &self.control else {
+            return Vec::new();
+        };
+        let ways = |at: usize| -> Vec<&Value> {
+            control
+                .states
+                .iter()
+                .filter_map(|state| state.says.get(at))
+                .collect()
+        };
+        (0..control.states[0].says.len())
+            .filter_map(|at| Some((u16::try_from(at).ok()?, ways(at))))
+            .filter(|(_, ways)| !matches!(ways[0], Value::Own(..)))
+            .collect()
     }
 
     /// The control `given` describes: a button, or, if it has options, a
@@ -486,8 +674,8 @@ impl Composer<'_> {
                 bail!("Give a button or options, and not both.")
             },
             (Some(options), None) => {
-                let steps = given["slider"].as_bool() == Some(true);
-                let look = if steps { Look::Slider } else { Look::Choice };
+                let steps = given["steps"].as_bool() == Some(true);
+                let look = if steps { Look::Steps } else { Look::Choice };
                 (look, options)
             },
             (None, None) => bail!(
@@ -812,14 +1000,14 @@ fn labelled(label: &str) -> Result<String> {
 }
 
 /// Whether `name`, as the agent wrote it, means what `value` is of: what
-/// Settings or the library calls that, or a word of it, or the document.
+/// Settings or the library calls that, or some of it, or the document.
 fn means(name: &str, value: &Value) -> bool {
     let name = name.trim().to_lowercase();
-    let called = value.name().to_lowercase();
-    called == name
-        || called
-            .split(' ')
-            .any(|word| word == name)
+    name.chars().count() >= 3
+        && value
+            .name()
+            .to_lowercase()
+            .contains(&name)
         || value.doc().is_some() && identified(&name).ok() == value.doc()
 }
 
@@ -832,11 +1020,53 @@ fn items(set: &Json) -> &[Json] {
     }
 }
 
-/// What `given` says its parts keep to, if it does.
-fn aligned(given: &Json) -> Result<Option<Place>> {
-    said(given, "align")
-        .map(|place| meant(&PLACES, place))
+/// What `given` says under `word` its parts keep to, if it does.
+fn aligned(given: &Json, word: &str) -> Result<Option<Place>> {
+    said(given, word)
+        .map(|place| {
+            let plain = ALIKE
+                .iter()
+                .find(|(other, _)| *other == place);
+            meant(&PLACES, plain.map_or(place, |(_, plain)| *plain))
+        })
         .transpose()
+}
+
+/// How small the smallest of `part` is, what is around it being `size`.
+fn smallest(part: &Part, size: f64) -> f64 {
+    let own = match part {
+        Part::Group(group) => size * f64::from(group.size) / f64::from(EM),
+        _ => size,
+    };
+    part.parts()
+        .into_iter()
+        .map(|part| smallest(part, own))
+        .fold(own, f64::min)
+}
+
+/// What `given` says under `word`, a number of ems from `least` to `most`, in
+/// hundredths of one, if it does.
+fn measure(
+    given: &Json,
+    word: &str,
+    (least, most): (f64, f64),
+) -> Result<Option<u16>> {
+    given
+        .get(word)
+        .map(|number| {
+            counted(number, (least, most)).with_context(|| {
+                format!("{word} is a number from {least} to {most}.")
+            })
+        })
+        .transpose()
+}
+
+/// `number`, from `least` to `most`, in hundredths.
+fn counted(number: &Json, (least, most): (f64, f64)) -> Option<u16> {
+    number
+        .as_f64()
+        .filter(|number| (least..=most).contains(number))
+        .map(|number| (number * f64::from(EM)).round() as u16)
 }
 
 /// The documents `item` names, by their ids or links to them.
@@ -992,6 +1222,7 @@ pub(crate) mod test {
     fn the_agent_is_told_every_part_there_is() {
         assert!(spells("bubble", &SAYS) && spells("bubble", &OPTION));
         assert!(tells("bubble", &SIGHTS) && names("bubble", &PLACES));
+        assert!(names("bubble", &FACETS));
         assert!(tells("bubble", &SIDES.map(|side| (side, ()))));
         assert!(!tells("bubble", &[("lever", Look::Button)]));
     }
@@ -1001,7 +1232,7 @@ pub(crate) mod test {
 
     /// A server that knows how [`DEVICE`] is set, and holds two documents,
     /// the first tagged "Rivers".
-    fn served() -> (TempDir, Arc<Service>, [DocID; 2]) {
+    pub(crate) fn served() -> (TempDir, Arc<Service>, [DocID; 2]) {
         let dir = tempdir().unwrap();
         let service = Service::open(dir.path()).unwrap();
         let docs = [("On Rivers", "Rivers"), ("On Lakes", "Lakes")].map(
@@ -1056,11 +1287,33 @@ pub(crate) mod test {
         assert!(matches!(taken, Response::Ack { .. }), "{taken:?}");
     }
 
-    /// The bubble `args` describe, called "Trial" if they do not say, or why
-    /// there is none.
+    /// A view of each thing that `sets` set.
+    fn viewed(sets: &[&Json]) -> Json {
+        let of = |item: &Json| match item {
+            item if item["doc"].is_string() => item["doc"].clone(),
+            item if !item["docs"].is_null() => item["docs"].clone(),
+            item if item["setting"].is_string() => item["setting"].clone(),
+            item if item["job"].is_string() => item["job"].clone(),
+            item => ["preset", "pages", "panels"]
+                .into_iter()
+                .find(|word| !item[word].is_null())
+                .unwrap_or_default()
+                .into(),
+        };
+        sets.iter()
+            .flat_map(|set| items(set))
+            .map(|item| json!({ "view": of(item), "as": "both" }))
+            .collect()
+    }
+
+    /// The bubble `args` describe, called "Trial", and with a view of each
+    /// thing it sets, if they do not say, or why there is none.
     fn made(service: &Service, mut args: Json) -> Result<Applet, String> {
         if args["title"].is_null() {
             args["title"] = "Trial".into();
+        }
+        if args["parts"].is_null() && !args["set"].is_null() {
+            args["parts"] = viewed(&[&args["set"]]);
         }
         service
             .composed(&args, (DEVICE, SESSION), &Job::begun(None))
@@ -1111,13 +1364,15 @@ pub(crate) mod test {
             "parts": [
                 { "view": ["Clock"], "in": "words" },
                 "Two of them.",
-                { "row": [{ "caption": "One" }, [{ "text": "Two" }]],
-                  "widths": ["1", 3], "align": "end" },
+                { "row": [{ "label": "One" }, [{ "text": "Two" }]],
+                  "widths": ["fit", 3], "align": "bottom", "gap": 2.5,
+                  "justify": "center" },
+                { "space": "2" }, { "line": true },
                 { "when": { "after": "They stand together." },
                   "align": "middle" },
                 { "column": [{ "view": "tag", "as": "after" }],
                   "of": "after", "box": true, "align": "middle" },
-                { "view": "all", "as": "both" },
+                { "view": "water", "as": "both", "size": 1.2 },
             ],
         });
         let applet = made(&service, args).unwrap();
@@ -1126,9 +1381,11 @@ pub(crate) mod test {
             Part::Shows(clock),
             Part::Text(_),
             Part::Group(row),
+            Part::Space(200),
+            Part::Line,
             Part::Group(swap),
             Part::Group(then),
-            Part::Shows(all),
+            Part::Group(large),
         ] = &applet.parts[..]
         else {
             panic!("the button first, then as written: {applet:?}");
@@ -1137,10 +1394,17 @@ pub(crate) mod test {
         assert_eq!(control.label, "Water on one shelf");
         assert_eq!(labels(control), ["Untag", "Tag"]);
         assert_eq!(clock.which[..], [2], "of three things the last");
-        assert!(clock.words && clock.sight == Sight::Usual);
-        assert_eq!(row.parts[0], Part::Caption("One".into()));
+        assert!(clock.words && clock.sight == Sight::Now);
+        let one = Label {
+            words: "One".into(),
+            strong: false,
+            quiet: true,
+            size: 90,
+        };
+        assert_eq!(row.parts[0], Part::Label(one));
         assert!(row.across && row.place == Some(Place::End));
-        assert_eq!(row.shares, [1, 3]);
+        assert_eq!((row.gap, row.along), (250, Some(Place::Middle)));
+        assert_eq!(row.widths, [0, 300]);
         assert!(
             matches!(&row.parts[1], Part::Group(down) if !down.across),
             "a list in a row is a column"
@@ -1158,13 +1422,18 @@ pub(crate) mod test {
             sight: Sight::State(1),
             which: vec![0, 1],
             words: false,
+            facet: None,
+            lines: 0,
         };
         assert_eq!(
             then.parts,
             [Part::Shows(view)],
             "both documents, by a word for what is set of them"
         );
-        assert_eq!((all.sight, all.which.len()), (Sight::Both, 3));
+        let [Part::Shows(all)] = &large.parts[..] else {
+            panic!("a view, larger: {large:?}");
+        };
+        assert_eq!((all.sight, large.size), (Sight::Both, 120));
         let told = told(&applet, &|value| service.now(value, Some(DEVICE)));
         assert!(
             told.starts_with(
@@ -1178,7 +1447,8 @@ pub(crate) mod test {
     fn a_button_says_what_was_and_what_is_to_be() {
         let (_dir, service, [rivers, lakes]) = served();
         let args = json!({
-            "parts": ["Set in $x$ **bold**."],
+            "parts": ["Set in $x$ **bold**.", { "view": "text" },
+                      { "view": ["tag", "title"] }],
             "button": "Large text, tagged", "set": [
                 { "setting": "text of answers", "to": "large" },
                 { "setting": "clock", "to": "24 h" },
@@ -1189,7 +1459,8 @@ pub(crate) mod test {
             ],
         });
         let applet = made(&service, args).unwrap();
-        let [Part::Control(button), Part::Text(_)] = &applet.parts[..] else {
+        let [Part::Control(button), Part::Text(_), ..] = &applet.parts[..]
+        else {
             panic!("a button and words: {applet:?}");
         };
         assert_eq!(labels(button), ["Undo", "Large text, tagged"]);
@@ -1275,12 +1546,12 @@ pub(crate) mod test {
         let shown = told(&applet.put(&on), &|_| None);
         assert!(shown.ends_with(": pressed"), "{shown}");
         let cases = json!({
-            "options": ["Even", "Odd"], "start": "Odd", "slider": true,
+            "options": ["Even", "Odd"], "start": "Odd", "steps": true,
             "parts": [{ "when": { "Even": "n = 2k", "Odd": "n = 2k + 1" } }],
         });
         let applet = made(&service, cases).unwrap();
         assert_eq!(applet.own, [1], "at the second");
-        assert_eq!(applet.controls()[0].look, Look::Slider);
+        assert_eq!(applet.controls()[0].look, Look::Steps);
     }
 
     #[test]
@@ -1289,7 +1560,7 @@ pub(crate) mod test {
         let id = rivers.to_string();
         let set = |set: Json| json!({ "button": "Do", "set": set });
         let with = |parts: Json| json!({ "button": "More", "parts": parts });
-        let nested = (0..10).fold(
+        let nested = (0..DEPTH).fold(
             json!({ "text": "Deep." }),
             |part, _| json!({ "row": [part] }),
         );
@@ -1313,6 +1584,12 @@ pub(crate) mod test {
             (with(json!([])), "at least one"),
             (with(json!([{ "form": "Name" }])), "A part is"),
             (with(json!([nested])), "nest deeper"),
+            (
+                with(json!([{
+                    "row": [{ "text": "Tiny.", "size": 0.7 }], "size": 0.7
+                }])),
+                "too small to read",
+            ),
             (with(json!(many)), "at most"),
             (
                 with(json!([{ "view": "all" }])),
@@ -1347,7 +1624,37 @@ pub(crate) mod test {
             ),
             (
                 with(json!([{ "row": ["Y"], "widths": [0] }])),
-                "from 1 to 20",
+                "from 0.1 to 20",
+            ),
+            (
+                with(json!([{ "text": "Y", "size": 9 }])),
+                "size is a number from 0.6 to 3",
+            ),
+            (
+                with(json!([{ "label": "Y", "tone": "loud" }])),
+                "\"quiet\" or \"dark\"",
+            ),
+            (
+                json!({ "button": "Do", "set": tagged,
+                        "parts": [{ "view": "all", "only": "days" }] }),
+                "of a scheduled job",
+            ),
+            (
+                json!({ "button": "Do", "set": tagged, "parts": ["Y"] }),
+                "does not show",
+            ),
+            (
+                json!({ "button": "Do", "set": tagged,
+                        "parts": [{ "view": "all", "as": "before" }] }),
+                "does not show",
+            ),
+            (
+                json!({
+                    "button": "Do", "parts": [{ "view": "all" }],
+                    "set": [{ "setting": "clock", "to": "12 h" },
+                            { "setting": "text of answers", "to": "small" }],
+                }),
+                "Give each its own",
             ),
             (
                 set(json!([{ "doc": id, "tag": "rivers" }])),
@@ -1366,8 +1673,8 @@ pub(crate) mod test {
                 "nothing of a document",
             ),
             (
-                with(json!([{ "text": "Words.", "name": "it" }])),
-                "\"name\" does not go with \"text\", nor does anything",
+                with(json!([{ "space": 1, "name": "it" }])),
+                "\"name\" does not go with \"space\", nor does anything",
             ),
             (
                 set(json!([{ "doc": none, "tag": "New" }])),
@@ -1424,7 +1731,7 @@ pub(crate) mod test {
         };
         assert_eq!(
             routine.when(Clock::Full),
-            "Mondays and Thursdays, 07:00 and 18:30"
+            "Mondays and Thursdays at 07:00 and 18:30"
         );
         assert_eq!(
             (routine.on, routine.session),
@@ -1437,7 +1744,7 @@ pub(crate) mod test {
         set_so(&service, &profile);
         let told = settings::told(&profile, DEVICE, &[]);
         let line = format!(
-            "- \"Rivers\", on: Mondays and Thursdays, 07:00 and 18:30, fast · \
+            "- \"Rivers\", on: Mondays and Thursdays at 07:00 and 18:30, fast · \
              medium, answered in the session {SESSION}, asked: \"What is new \
              in rivers?\""
         );
@@ -1603,9 +1910,9 @@ pub(crate) mod test {
         };
         assert_eq!(ids(&first), [1, 2, 3]);
         let args = json!({ "title": "News", "button": "Add",
-            "set": offer("Seas") });
+            "set": offer("Seas"), "parts": [{ "view": "Seas" }] });
         let job = Job::begun(None);
-        job.leave(first);
+        job.leave(first, None).unwrap();
         let second = service
             .composed(&args, (DEVICE, SESSION), &job)
             .unwrap();

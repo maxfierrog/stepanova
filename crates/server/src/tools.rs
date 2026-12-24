@@ -50,6 +50,7 @@ use crate::agent::Part;
 use crate::allowance::Allowance;
 use crate::bubble::told;
 use crate::claude::content;
+use crate::eye::measured;
 use crate::fetch::Fetched;
 use crate::fetch::Web;
 use crate::fetch::all;
@@ -179,7 +180,7 @@ impl Tools {
     /// The tools, as the protocol lists them: those for interactive bubbles
     /// only if the tablet that waits shows them.
     fn offered(&self) -> Value {
-        let shown = self.job.device().is_some();
+        let shown = self.job.bubbles().is_some();
         let tools: Vec<&Value> = listed()
             .filter(|tool| {
                 let name = tool["name"].as_str();
@@ -577,11 +578,21 @@ impl Tools {
             .collect())
     }
 
-    /// Leaves an interactive bubble under the answer.
+    /// Leaves an interactive bubble under the answer, in the place of another
+    /// if it says so, and shows it as the tablet will; or takes one away.
     fn bubble(&self, args: &Value) -> Result<Vec<Part>> {
         self.job
             .does("Making something to tap");
         let device = self.waits()?;
+        let number = |name: &str| {
+            args[name]
+                .as_u64()
+                .map(|n| n as usize)
+        };
+        if let Some(n) = number("drop") {
+            self.job.takes_back(n)?;
+            return Ok(vec![Part::Text(format!("Bubble {n} is gone."))]);
+        }
         let applet =
             self.service
                 .composed(args, (device, self.ask.doc), &self.job)?;
@@ -590,13 +601,39 @@ impl Tools {
                 .now(value, Some(device))
         };
         let told = told(&applet, &now);
-        if !self.job.leave(applet) {
-            bail!("The answer has as many bubbles as it may.");
-        }
-        Ok(vec![Part::Text(format!(
-            "It is left under your answer. What a tap would bring shows there, \
-             so the answer need not say it. It has:\n{told}"
-        ))])
+        let things = self
+            .service
+            .things(&applet, device);
+        let sheets = self
+            .service
+            .sheets(&applet, &things)?;
+        let measured = measured(&applet, &sheets);
+        let n = self
+            .job
+            .leave(applet, number("replaces"))?;
+        let first = Part::Text(format!(
+            "Bubble {n} stands under your answer. It has:\n{told}\nIt looks \
+             so on the tablet, to the pixel."
+        ));
+        let last = Part::Text(format!(
+            "{measured}\n\nThis is a draft until you have looked at it. See \
+             it as someone else's work: where does the eye go first, and is \
+             that what matters most? Is each thing plainly apart from the \
+             next, and close to what it belongs to? Does the empty space \
+             look meant? Is there a word, a line or a picture it can do \
+             without? Name what is weakest, and give the whole bubble again \
+             with \"replaces\": {n}, until you would change nothing."
+        ));
+        let pictures = sheets
+            .into_iter()
+            .flat_map(|sheet| {
+                let name = Part::Text(format!("{}:", sheet.name));
+                [name, Part::Image(sheet.picture)]
+            });
+        Ok(iter::once(first)
+            .chain(pictures)
+            .chain([last])
+            .collect())
     }
 
     /// Tells how the tablet is set.
@@ -617,7 +654,7 @@ impl Tools {
     /// The tablet that waits for the answer, if it shows bubbles.
     fn waits(&self) -> Result<DeviceID> {
         self.job
-            .device()
+            .bubbles()
             .context("The tablet cannot show an interactive bubble yet.")
     }
 
@@ -824,8 +861,8 @@ fn shaped(shapes: &Value, given: &Value) -> Result<Value> {
 }
 
 /// `said` in `shape`, if it can be: a number, a truth or a list written as
-/// text is what it says, a number where text goes its digits, and one thing
-/// where a list goes a list of it.
+/// text is what it says, also where any shape will do, a number where text
+/// goes its digits, and one thing where a list goes a list of it.
 fn cast(shape: &Value, said: &Value) -> Option<Value> {
     let read = said
         .as_str()
@@ -850,6 +887,7 @@ fn cast(shape: &Value, said: &Value) -> Option<Value> {
                 .map(|item| cast(&shape["items"], item))
                 .collect()
         },
+        _ if read.is_array() || read.is_object() => Some(read.clone()),
         _ => Some(said.clone()),
     }
 }
@@ -1043,6 +1081,7 @@ pub(crate) mod test {
         Asker {
             device: DeviceID::new([4; 16]),
             behind: behind.to_vec(),
+            shows: true,
         }
     }
 
@@ -1397,8 +1436,8 @@ pub(crate) mod test {
     }
 
     /// The words of a bubble that may be said in more than one shape.
-    const ANY: [&str; 7] = [
-        "days", "panels", "set", "sideways", "start", "to", "upright",
+    const ANY: [&str; 8] = [
+        "sideways", "upright", "panels", "start", "times", "days", "set", "to",
     ];
 
     /// As [`tells`], with all that goes with each of `kinds`, each in a shape

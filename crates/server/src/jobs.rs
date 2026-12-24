@@ -26,6 +26,7 @@ use std::time::Instant;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
+use anyhow::Context;
 use anyhow::Result;
 use anyhow::anyhow;
 use anyhow::bail;
@@ -105,23 +106,26 @@ pub(crate) const SPENT: &str =
 
 /* API STRUCTURES */
 
-/// A tablet that waits for an answer, and shows interactive bubbles.
+/// A tablet that waits for an answer, and shows drawings.
 #[derive(Clone, Debug)]
 pub struct Asker {
     /// The documents it has changes to that it could not send.
     pub behind: Vec<DocID>,
     /// Which it is.
     pub device: DeviceID,
+    /// Whether it shows interactive bubbles as they are made now.
+    pub shows: bool,
 }
 
 /// A job running: what takes it back, when it began, the step it is on,
 /// with whether the agent named one itself, the tablet that waits for it, if
-/// that shows interactive bubbles, those left so far, and the drawings made.
+/// that shows drawings, the bubbles left so far, and the drawings made.
 pub struct Job {
     step: Mutex<(String, bool)>,
     asker: Option<Asker>,
     sketches: Mutex<Vec<Sketch>>,
-    left: Mutex<Vec<Applet>>,
+    /// The bubbles left, each by its number, or none where one was taken away.
+    left: Mutex<Vec<Option<Applet>>>,
     stop: AtomicBool,
     since: Instant,
 }
@@ -136,7 +140,7 @@ pub(crate) struct Begun {
 /* IMPLEMENTATIONS */
 
 impl Job {
-    /// One that begins now, for `asker`, if that shows interactive bubbles.
+    /// One that begins now, for `asker`, if that shows drawings.
     pub fn begun(asker: Option<Asker>) -> Self {
         Job {
             step: Mutex::new(("Thinking".into(), false)),
@@ -148,10 +152,18 @@ impl Job {
         }
     }
 
-    /// The tablet that waits for it, if that shows interactive bubbles.
+    /// The tablet that waits for it, if that shows drawings.
     pub fn device(&self) -> Option<DeviceID> {
         self.asker
             .as_ref()
+            .map(|asker| asker.device)
+    }
+
+    /// The same, if it shows interactive bubbles too.
+    pub fn bubbles(&self) -> Option<DeviceID> {
+        self.asker
+            .as_ref()
+            .filter(|asker| asker.shows)
             .map(|asker| asker.device)
     }
 
@@ -162,12 +174,25 @@ impl Job {
             .map_or(&[], |asker| &asker.behind)
     }
 
-    /// Leaves `applet` under its answer, unless that has as many as it may.
-    pub fn leave(&self, applet: Applet) -> bool {
+    /// Leaves `applet` under its answer, in the place of the one of the number
+    /// `of`, if it says one, and else after the others: its own number, from
+    /// 1. Fails if there is none of that number, or no room.
+    pub fn leave(&self, applet: Applet, of: Option<usize>) -> Result<usize> {
         let mut left = locked(&self.left);
-        let room = left.len() < BUBBLES;
-        left.extend(room.then_some(applet));
-        room
+        match of {
+            Some(of) => *slot(&mut left, of)? = Some(applet),
+            None if left.iter().flatten().count() < BUBBLES => {
+                left.push(Some(applet));
+            },
+            None => bail!("The answer has as many bubbles as it may."),
+        }
+        Ok(of.unwrap_or(left.len()))
+    }
+
+    /// Takes away the bubble of the number `of`. Fails if there is none.
+    pub fn takes_back(&self, of: usize) -> Result<()> {
+        *slot(&mut locked(&self.left), of)? = None;
+        Ok(())
     }
 
     /// Keeps `sketch` for its answer, unless it has as many as it may: its
@@ -195,7 +220,11 @@ impl Job {
 
     /// The interactive bubbles left under its answer.
     pub fn left(&self) -> Vec<Applet> {
-        locked(&self.left).clone()
+        locked(&self.left)
+            .iter()
+            .flatten()
+            .cloned()
+            .collect()
     }
 
     /// What is set once it is taken back.
@@ -239,14 +268,16 @@ impl Service {
     /// without the tables, which other requests go on using meanwhile; they are
     /// checked again before the job is recorded, in case the same question came
     /// twice. The question is drawn, and answered, on the job's own thread, for
-    /// `asker`, if that shows interactive bubbles: the answer to any other has
-    /// none.
+    /// `asker`, if that shows drawings: the answer to one that shows no
+    /// interactive bubbles has none.
     pub(crate) fn ask(
         self: &Arc<Self>,
         ask: Asked,
         asker: Option<Asker>,
     ) -> Result<Response> {
-        let shows = asker.is_some();
+        let shows = asker
+            .as_ref()
+            .is_some_and(|asker| asker.shows);
         let state = self.asked(ask, asker)?;
         Ok(match (state, shows) {
             (Response::Job(JobState::Done(answer)), false) => {
@@ -686,6 +717,25 @@ impl Service {
         }
         Ok(Some(Doc::from(tree, checkpoint.next)?))
     }
+}
+
+/// The place in `left` of the bubble of the number `of`, if there is one.
+fn slot(left: &mut [Option<Applet>], of: usize) -> Result<&mut Option<Applet>> {
+    let known: Vec<String> = (1..)
+        .zip(&*left)
+        .filter(|(_, applet)| applet.is_some())
+        .map(|(n, _): (usize, _)| n.to_string())
+        .collect();
+    of.checked_sub(1)
+        .and_then(|at| left.get_mut(at))
+        .filter(|applet| applet.is_some())
+        .with_context(|| match known.is_empty() {
+            true => "There is no bubble under your answer yet.".to_owned(),
+            false => format!(
+                "There is no bubble {of} under your answer, only {}.",
+                known.join(", ")
+            ),
+        })
 }
 
 /// Today, in days since 1970 (UTC).
@@ -1253,7 +1303,7 @@ pub(crate) mod test {
         let code = &answer.reply.blocks[1];
         assert!(matches!(code, Block::Code { .. }), "{code:?}");
         let ask = ask(&service, b"a tablet");
-        service.handle(Request::Pose {
+        service.handle(Request::Seek {
             device: DeviceID::new([4; 16]),
             behind: Vec::new(),
             ask,

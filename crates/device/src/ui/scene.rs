@@ -96,6 +96,7 @@ pub(crate) struct Scene<I> {
     parts: HashMap<I, u32>,
     nodes: Vec<Node<I>>,
     holes: Vec<Area>,
+    pads: Vec<Area>,
 }
 
 /* IMPLEMENTATIONS */
@@ -164,6 +165,7 @@ impl<I: Copy + Eq + Hash> Scene<I> {
             parts: HashMap::new(),
             nodes: Vec::new(),
             holes: Vec::new(),
+            pads: Vec::new(),
         }
     }
 
@@ -204,11 +206,19 @@ impl<I: Copy + Eq + Hash> Scene<I> {
             .into_iter()
             .for_each(|(id, area)| self.target(id.into(), area));
         self.holes.extend(scene.holes);
+        self.pads.extend(scene.pads);
     }
 
     /// Marks `area` as chrome, where the pen taps instead of inking.
     pub(crate) fn hole(&mut self, area: Area) {
         self.holes.push(area);
+    }
+
+    /// Marks `area` as a control on the page itself, which ink may lie on:
+    /// there the pen taps, but its eraser erases.
+    pub(crate) fn pad(&mut self, area: Area) {
+        self.holes.push(area);
+        self.pads.push(area);
     }
 
     /// The widget a tap at `p` lands on, if any.
@@ -257,9 +267,14 @@ impl<I: Copy + Eq + Hash> Scene<I> {
         &self.nodes
     }
 
-    /// The chrome areas.
+    /// Where the pen taps, in paint order.
     pub(crate) fn holes(&self) -> &[Area] {
         &self.holes
+    }
+
+    /// Those of the holes that are controls on the page itself.
+    pub(crate) fn pads(&self) -> &[Area] {
+        &self.pads
     }
 
     /// The areas that differ between `old` and this scene: where a node

@@ -499,11 +499,18 @@ proptest! {
         let since = after(&made, &changed);
         let now = |value: &Value| of(&since, value);
         let let_be = control.moves(from, &now);
-        let known = |value: &Value| {
-            states
-                .iter()
-                .any(|state| state.says.contains(value))
+        let paged = |value: &Value| {
+            matches!(value, Value::Config(Piece::Pages(_)))
         };
+        let so = |says: &Value| {
+            let own = matches!(says, Value::Own(..));
+            let is = of(&since, says);
+            own || paged(says) || is.is_some_and(|is| is.same(says))
+        };
+        let holds = states
+            .iter()
+            .any(|state| state.says.iter().all(so));
+        prop_assert!(let_be.is_empty() || holds, "all of it, or nothing");
         let pages = |value: &Value| match value {
             Value::Config(Piece::Pages(pages)) => pages.clone(),
             _ => Vec::new(),
@@ -518,15 +525,12 @@ proptest! {
             pages.retain(|page| !theirs.iter().any(|one| one.kin(page)));
             pages
         };
-        let_be.iter().for_each(|value| {
-            let is = of(&since, value).unwrap();
-            let own = matches!(is, Value::Own(..));
-            let shelves = matches!(is, Value::Config(Piece::Pages(_)));
-            let beside = shelves && others(&is) == others(value);
-            assert!(
-                own || known(&is) || beside,
-                "changed since, and let be: {is:?}"
-            );
-        });
+        let_be
+            .iter()
+            .filter(|value| paged(value))
+            .for_each(|value| {
+                let is = of(&since, value).unwrap();
+                assert_eq!(others(&is), others(value), "let be");
+            });
     }
 }

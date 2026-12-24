@@ -4,11 +4,11 @@
 //! a control do of the library's pages. Each has things of its own, that not
 //! all of the lists have, among those they all share. What the thing is now
 //! may have changed since they were written: it is still as one of them if
-//! it has what is that one's own and nothing that is only the others'. To
-//! make it as another is to put that one's own in the place of those, and
+//! it has all that is that one's own and nothing that is only the others'.
+//! To make it as another is to put that one's own in the place of those, and
 //! to leave alone all that none of them brought. A thing of theirs that was
-//! itself changed since is known by what makes it `kin` to what it was, and
-//! stays as it was changed.
+//! itself changed since is known by what makes it `kin` to what it was: if
+//! it is one they do not share, what the thing is now is as none of them.
 
 /* TYPE ALIASES */
 
@@ -81,32 +81,41 @@ impl<'a, T: Clone + PartialEq> Graft<'a, T> {
             .collect()
     }
 
-    /// Whether `now` is as each of the lists: those it has all of, or, if
-    /// there is none, those it has some of.
+    /// Whether `now` is as each of the lists: it has all that is that one's
+    /// own, nothing that is only the others', and none of these changed.
     pub fn stands(&self, now: &[T]) -> Vec<bool> {
-        let now = self.known(now);
-        let has = |thing: &&T| now.contains(thing);
-        let clear = |n: usize| {
-            !now.iter()
-                .any(|thing| self.only_others(n, thing))
+        let changed = self.changed(now);
+        (0..self.lists.len())
+            .map(|n| {
+                let mut own = self.own(n).into_iter();
+                let others = |thing: &T| self.only_others(n, thing);
+                !changed
+                    && own.all(|thing| now.contains(thing))
+                    && !now.iter().any(others)
+            })
+            .collect()
+    }
+
+    /// Whether `now` has a thing that not all of the lists have, changed: one
+    /// that none of them has, kin to some of those, of which it has none.
+    fn changed(&self, now: &[T]) -> bool {
+        let own = || {
+            self.own
+                .iter()
+                .flatten()
+                .map(|(_, one)| *one)
         };
-        let of = |all: bool| -> Vec<bool> {
-            (0..self.lists.len())
-                .map(|n| {
-                    let own = self.own(n);
-                    let held = match all || own.is_empty() {
-                        true => own.iter().all(has),
-                        false => own.iter().any(has),
-                    };
-                    held && clear(n)
-                })
-                .collect()
-        };
-        let whole = of(true);
-        match whole.contains(&true) {
-            true => whole,
-            false => of(false),
-        }
+        now.iter()
+            .filter(|thing| {
+                !self
+                    .lists
+                    .iter()
+                    .any(|list| list.contains(thing))
+            })
+            .any(|thing| {
+                let kin = || own().filter(|one| (self.kin)(one, thing));
+                kin().next().is_some() && !kin().any(|one| now.contains(one))
+            })
     }
 
     /// `now` made as list `to` is: its own things put where those of the
@@ -327,13 +336,19 @@ mod test {
             (
                 &["abc", "XY"],
                 "Xx",
-                [false, true],
+                [false, false],
                 ["abcx", "XYx"],
             ),
             (&["a", "aN"], "N", [false, true], ["a", "N"]),
             (&["abc", "c"], "c", [false, true], ["abc", "c"]),
-            (&["a", "a1"], "a2", [false, true], ["a", "a2"]),
-            (&["a1", "a"], "a2", [true, false], ["a2", "a"]),
+            (&["a", "a1"], "a2", [false, false], ["a", "a2"]),
+            (&["a1", "a"], "a2", [false, false], ["a2", "a"]),
+            (
+                &["a1", "a2"],
+                "a13",
+                [true, false],
+                ["a13", "a23"],
+            ),
             (&["1b", "1"], "2x", [false, true], ["2bx", "2x"]),
             (
                 &["a1", "a2"],

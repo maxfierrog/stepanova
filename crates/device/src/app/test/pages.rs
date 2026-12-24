@@ -1,5 +1,5 @@
 //! Pages of the library that bubbles add: each once, as many as there may
-//! be, and known again however they were changed since.
+//! be, and let be once they were changed since.
 
 use super::*;
 
@@ -63,7 +63,7 @@ fn a_page_there_is_no_room_for_is_not_offered() {
 }
 
 #[test]
-fn a_page_resized_since_is_taken_back_and_not_added_again() {
+fn a_page_resized_since_is_let_be_and_not_added_again() {
     let halves = |share| {
         Page::Upright(Shelves::Split(Box::new(Split {
             second: tagged("Lakes"),
@@ -76,12 +76,21 @@ fn a_page_resized_since_is_taken_back_and_not_added_again() {
     choose(&mut app, bubble, 1);
     assert_eq!(count(&app), 2);
     let resized = vec![Page::default(), halves(700)];
-    app.reset(vec![Piece::Pages(resized)]);
+    app.reset(vec![Piece::Pages(resized.clone())]);
     app.step([]);
     app.tapped = None;
+    let states = [0, 1].map(|to| desk::Id::State(bubble, (0, to)));
+    assert!(
+        !states
+            .into_iter()
+            .any(|id| shows(&app, id))
+    );
+    assert_eq!(app.settings.profile.pages, resized);
+    app.reset(vec![Piece::Pages(vec![
+        Page::default(),
+        halves(500),
+    ])]);
+    app.step([]);
     choose(&mut app, bubble, 0);
     assert_eq!(app.settings.profile.pages, [Page::default()]);
-    app.tapped = None;
-    choose(&mut app, bubble, 1);
-    assert_eq!(count(&app), 2, "and is added anew");
 }

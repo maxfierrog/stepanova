@@ -579,7 +579,9 @@ a tag and whether it has it; 10 `Created`; 11 `Hidden`; 12 `Locked`; 13 `Last`.
 Any other tag of any of these is `Range`. (`core::config`, `core::entry`.)
 
 What a value is of is read where it is as the bubble is shown or used; the
-bubble holds nothing of it but what its states say.
+bubble holds nothing of it but what its states say. A control does something
+only while all it is of is as one of its states says, its library pages each
+taken by itself.
 
 ### Stroke
 

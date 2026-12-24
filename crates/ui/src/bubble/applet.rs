@@ -12,7 +12,7 @@
 //! agent's, which could mislead: a part may be a view of it. What no part of
 //! an older bubble shows of that is told in words under its control. Options
 //! to choose from are drawn too, where what they make can be. A thing changed
-//! since is told as such, and a control whose things all were does nothing.
+//! since is told as such, and its control is greyed and does nothing.
 //! Positions are in the pixels of the answers' layout, from the bubble's text
 //! corner; the session scales them with the view.
 

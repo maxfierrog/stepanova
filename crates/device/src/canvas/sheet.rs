@@ -53,7 +53,6 @@ use stepanova_core::version;
 use stepanova_core::version::Bump;
 use stepanova_core::wire::JobState;
 
-use std::iter;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -1179,16 +1178,11 @@ impl Sheet {
                         self.moved(GlyphID::page(*page), line)
                     })
             },
-            Part::Glyph(owner) => {
-                let doc = self.shown().doc();
-                let up = |id: &GlyphID| {
-                    (*id != GlyphID::ROOT)
-                        .then(|| doc.up(*id))
-                        .flatten()
-                };
-                iter::successors(Some(*owner), up)
-                    .find_map(|id| self.extent(id))
-            },
+            Part::Glyph(owner) => self
+                .shown()
+                .doc()
+                .above(*owner)
+                .find_map(|id| self.extent(id)),
         };
         let Some(region) = region else {
             return;

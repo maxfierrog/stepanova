@@ -585,6 +585,15 @@ impl Doc {
             .map(|node| node.up)
     }
 
+    /// Glyph `id`, and each glyph that holds the one before, up to the root.
+    pub fn above(&self, id: GlyphID) -> impl Iterator<Item = GlyphID> {
+        iter::successors(Some(id), |at| {
+            (*at != GlyphID::ROOT)
+                .then(|| self.up(*at))
+                .flatten()
+        })
+    }
+
     /// The bounds of glyph `id` in the space of what holds it: of a stroke,
     /// its ink; of a copy or a link, its frame where it sits; of a
     /// highlight, its text's boxes. Nothing for the rest.
@@ -642,13 +651,7 @@ impl Doc {
 
     /// How many glyphs hold glyph `id`, one in another, up to the root.
     fn depth(&self, id: GlyphID) -> usize {
-        iter::successors(Some(id), |at| {
-            (*at != GlyphID::ROOT)
-                .then(|| self.up(*at))
-                .flatten()
-        })
-        .skip(1)
-        .count()
+        self.above(id).skip(1).count()
     }
 
     /// The id the next new glyph takes.
@@ -819,27 +822,18 @@ impl Doc {
     /// snap, or is an opaque glyph or in one: frozen, so nothing in it
     /// changes.
     pub fn frozen(&self, id: GlyphID) -> bool {
-        let mut at = id;
-        loop {
-            let Some(node) = self.nodes.get(&at) else {
-                return false;
-            };
-            let linked = node.body == Body::Snap
-                && matches!(
-                    self.nodes.get(&node.up).map(|up| &up.body),
-                    Some(Body::Portal(portal)) if portal.linked
-                );
-            let sent = at != id
-                && matches!(&node.body, Body::Turn(turn) if turn.frozen());
-            let opaque = matches!(node.body, Body::Opaque(_));
-            if linked || ((opaque || sent) && !self.lax) {
-                return true;
-            }
-            if at == GlyphID::ROOT {
-                return false;
-            }
-            at = node.up;
-        }
+        let up = |at| self.body(self.up(at)?);
+        self.above(id)
+            .any(|at| match self.body(at) {
+                Some(Body::Snap) => {
+                    matches!(up(at), Some(Body::Portal(p)) if p.linked)
+                },
+                Some(Body::Turn(turn)) => {
+                    at != id && turn.frozen() && !self.lax
+                },
+                Some(Body::Opaque(_)) => !self.lax,
+                _ => false,
+            })
     }
 
     fn remove(&mut self, id: GlyphID) -> Outcome<Edit> {

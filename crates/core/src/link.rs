@@ -7,7 +7,6 @@
 //! source, the glyph the region lies in, and a digest of what it selects.
 
 use std::cmp::Reverse;
-use std::iter;
 
 use crate::codec::Decode;
 use crate::codec::Encode;
@@ -171,12 +170,7 @@ fn framed(doc: &Doc, id: GlyphID, portal: &Portal) -> Option<Link> {
 
 /// The page or the turn of `doc` that glyph `id` is on, or else the root.
 fn owner(doc: &Doc, id: GlyphID) -> GlyphID {
-    let up = |below: &GlyphID| {
-        (*below != GlyphID::ROOT)
-            .then(|| doc.up(*below))
-            .flatten()
-    };
-    iter::successors(Some(id), up)
+    doc.above(id)
         .find(|at| matches!(doc.body(*at), Some(Body::Page | Body::Turn(_))))
         .unwrap_or(GlyphID::ROOT)
 }
@@ -184,15 +178,11 @@ fn owner(doc: &Doc, id: GlyphID) -> GlyphID {
 /// Point `at`, in the space of glyph `id` of `doc`, in the space of the
 /// root: moved by the place of the glyph and of each one above it.
 fn lifted(doc: &Doc, id: GlyphID, at: Point) -> Point {
-    let up = |below: &GlyphID| {
-        (*below != GlyphID::ROOT)
-            .then(|| doc.up(*below))
-            .flatten()
-    };
-    iter::successors(Some(id), up).fold(at, |at, glyph| {
-        doc.place(glyph)
-            .map_or(at, |place| place.apply(at))
-    })
+    doc.above(id)
+        .fold(at, |at, glyph| {
+            doc.place(glyph)
+                .map_or(at, |place| place.apply(at))
+        })
 }
 
 #[cfg(test)]

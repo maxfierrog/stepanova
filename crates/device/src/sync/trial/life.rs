@@ -14,9 +14,12 @@ use std::sync::atomic::AtomicBool;
 use stepanova_core::geom::Sp;
 use stepanova_core::hash::DeviceID;
 use stepanova_core::meta::Home;
+use stepanova_core::profile::Clock;
 use stepanova_core::routine::DAILY;
+use stepanova_core::routine::DAY;
 use stepanova_core::routine::Days;
 use stepanova_core::routine::Hours;
+use stepanova_core::routine::LAST;
 use stepanova_core::routine::Routine;
 use stepanova_core::session;
 use stepanova_core::session::Asked;
@@ -278,29 +281,49 @@ impl Life {
             .for_each(|task| tasks.send(task).unwrap());
     }
 
-    /// Has a job answer in `doc` once a day.
+    /// One of the ways to time a job: its hours, its days, and where it
+    /// keeps to the clock of, if not to the tablet's.
+    fn timing(&mut self) -> (Hours, Days, String) {
+        let day = (self.now / 86_400) as u32;
+        let dice = &mut self.world.dice;
+        let minute = dice.roll(1440) as u16;
+        let hours = match dice.roll(3) {
+            0 => Hours::Every(20 + minute / 2, minute / 3, DAY - 1),
+            _ => Hours::At(vec![minute]),
+        };
+        let days = match dice.roll(5) {
+            0 => Days::Month(LAST | (1 + dice.roll(1 << 30)) as u32),
+            1 => Days::Week(1 + dice.roll(127) as u16),
+            2 => Days::Every(2, day),
+            _ => Days::Week(DAILY),
+        };
+        let zone = dice.pick(&["", ZONES[0], ZONES[2]]);
+        (hours, days, zone.unwrap_or_default().into())
+    }
+
+    /// Has a job answer in `doc`.
     fn plan(&mut self, n: usize, doc: DocID) {
         self.ids += 1;
         let device: DeviceID = self.world.tablets[n].mirror.device;
-        let minute = self.world.dice.roll(1440) as u16;
+        let (hours, days, zone) = self.timing();
         let routine = Routine {
             words: format!("What is new, {}?", self.ids),
             title: format!("Job {}", self.ids),
             params: Params::default(),
             on: Some(device),
-            hours: Hours::At(vec![minute]),
-            zone: String::new(),
             id: self.ids,
             session: doc,
-            days: Days::Week(DAILY),
+            hours,
+            days,
+            zone,
         };
-        let id = routine.id;
+        let (id, when) = (routine.id, routine.when(Clock::Full));
         self.profiles[n]
             .routines
             .push(routine);
         self.set(n);
         self.world
-            .note(n, format!("has job {id} at {minute} in {doc}"));
+            .note(n, format!("has job {id} in {doc}: {when}"));
     }
 
     /// Changes one of the jobs of tablet `n`: when it runs, whether it does,
@@ -312,12 +335,19 @@ impl Life {
         };
         let device = self.world.tablets[n].mirror.device;
         let what = self.world.dice.roll(4);
-        let minute = self.world.dice.roll(1440) as u16;
+        let (hours, days, zone) = self.timing();
         let routines = &mut self.profiles[n].routines;
         let id = routines[at].id;
         match what {
             0 => drop(routines.remove(at)),
-            1 => routines[at].hours = Hours::At(vec![minute]),
+            1 => {
+                routines[at] = Routine {
+                    hours,
+                    days,
+                    zone,
+                    ..routines[at].clone()
+                }
+            },
             2 => {
                 let on = &mut routines[at].on;
                 *on = on.is_none().then_some(device);
@@ -326,7 +356,7 @@ impl Life {
         }
         self.set(n);
         self.world
-            .note(n, format!("changes job {id}: {what} {minute}"));
+            .note(n, format!("changes job {id}: {what}"));
     }
 
     fn travel(&mut self, n: usize) {

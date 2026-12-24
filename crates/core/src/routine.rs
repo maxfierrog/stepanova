@@ -691,6 +691,61 @@ mod test {
     }
 
     #[test]
+    fn the_most_of_when_it_runs_is_told_first_and_the_rest_after() {
+        let every = Hours::Every;
+        let daily = Days::Week(DAILY);
+        let work = Days::Week(WORK);
+        let four = Hours::At(vec![420, 540, 720, 1110]);
+        let seven = || Hours::At(vec![420]);
+        [
+            (
+                work,
+                every(45, 585, 1020),
+                [
+                    "Every 45 minutes",
+                    "Weekdays, 09:45 to 17:00, New York time",
+                ],
+            ),
+            (
+                daily,
+                every(360, 60, DAY - 1),
+                ["Every 6 hours", "From 01:00, New York time"],
+            ),
+            (
+                daily,
+                every(20, 0, DAY - 1),
+                ["Every 20 minutes", ""],
+            ),
+            (
+                work,
+                seven(),
+                ["Weekdays at 07:00", "New York time"],
+            ),
+            (
+                work,
+                four,
+                [
+                    "Weekdays",
+                    "07:00, 09:00, 12:00, 18:30, New York time",
+                ],
+            ),
+            (
+                Days::Every(2, MONDAY as u32),
+                seven(),
+                [
+                    "Every other day at 07:00",
+                    "From 9 March, New York time",
+                ],
+            ),
+        ]
+        .into_iter()
+        .for_each(|(days, hours, told)| {
+            let (head, rest) = routine(days, hours).pace(Clock::Full);
+            assert_eq!([head, rest], told);
+        });
+    }
+
+    #[test]
     fn one_that_says_only_what_it_always_could_is_written_as_it_was() {
         let plain = Routine {
             on: Some(DeviceID::new([3; 16])),

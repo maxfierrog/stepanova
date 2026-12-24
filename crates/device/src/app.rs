@@ -46,6 +46,7 @@ use crate::canvas::applet::MANNERS;
 use crate::canvas::applet::Things;
 use crate::canvas::desk;
 use crate::canvas::desk::Desk;
+use crate::canvas::desk::Held;
 use crate::canvas::panels;
 use crate::canvas::paper::Paper;
 use crate::canvas::selection::Act;
@@ -222,7 +223,6 @@ enum View {
 
 /// The app's state.
 pub(crate) struct App {
-    grip: Option<Grip>,
     worn: Option<u16>,
     outlined: bool,
     flash: bool,
@@ -264,15 +264,6 @@ pub(crate) struct App {
     turn: Facing,
     view: View,
     desk: Desk,
-}
-
-/// A panel a finger holds by its grip, by its edge, and whether the finger
-/// has moved.
-#[derive(Clone, Copy)]
-struct Grip {
-    edge: Edge,
-    moved: bool,
-    at: Point,
 }
 
 /// The device facts the interface shows, as last read.
@@ -333,7 +324,6 @@ impl App {
             outlined: false,
             flash: false,
             worn: None,
-            grip: None,
             quick: false,
             online: false,
             after: None,
@@ -1150,7 +1140,10 @@ impl App {
     /// sections, or else the page on view, unless it is coming in from a
     /// side of the screen.
     fn dragging(&mut self, from: Point, to: Point) -> Damage {
-        let held = self.grip.map(|grip| grip.edge);
+        let held = self
+            .desk
+            .held
+            .map(|held| held.edge);
         if let Some(edge) = held.or_else(|| self.gripped(from)) {
             return self.hold(edge, (from, to), true);
         }
@@ -1192,9 +1185,12 @@ impl App {
         (from, at): (Point, Point),
         moved: bool,
     ) -> Damage {
-        self.grip = Some(Grip { edge, moved, at });
-        self.desk
-            .carry(Some((edge, moved.then_some((from, at)))));
+        self.desk.held = Some(Held {
+            edge,
+            moved,
+            from,
+            at,
+        });
         let frame = self.desk.framed(edge, self.size)?;
         if moved {
             let area = frame.shift(at.x - from.x, at.y - from.y);
@@ -1205,11 +1201,10 @@ impl App {
 
     /// Lets go of the panel in hand, if there is one: which, and all shows
     /// again as it is, without a trace of what moved.
-    fn loosen(&mut self) -> Option<Grip> {
-        self.desk.carry(None);
-        let grip = self.grip.take()?;
+    fn loosen(&mut self) -> Option<Held> {
+        let held = self.desk.held.take()?;
         self.flash = true;
-        Some(grip)
+        Some(held)
     }
 
     /// The fingers lifted without a gesture: a panel held and never moved
@@ -1217,12 +1212,12 @@ impl App {
     /// tapped.
     fn release(&mut self) -> Damage {
         self.clear();
-        let grip = self.loosen()?;
-        match (grip.moved, self.desk.editing()) {
+        let held = self.loosen()?;
+        match (held.moved, self.desk.editing()) {
             (true, _) => None,
             (false, true) => {
                 self.scene = self.view();
-                self.tap(grip.at)
+                self.tap(held.at)
             },
             (false, false) => self.edit(),
         }
@@ -1255,7 +1250,7 @@ impl App {
     /// to repaint.
     fn dock(&mut self, from: Point, to: Point) -> Option<Damage> {
         self.clear();
-        let held = self.loosen().map(|grip| grip.edge);
+        let held = self.loosen().map(|held| held.edge);
         let edge = held.or_else(|| self.gripped(from))?;
         let Some(panels) = self
             .desk
@@ -3754,7 +3749,7 @@ mod test {
             Event::Dragging { from, to: from }.into(),
         );
         act(&mut app, Event::Fingers(0).into());
-        assert!(app.grip.is_none());
+        assert!(app.desk.held.is_none());
         assert!(shows(&app, panels::Id::Tool(Tool::Pen)));
     }
 

@@ -139,7 +139,6 @@ pub(crate) struct Desk {
     unsaved: BTreeMap<DocID, String>,
     editor: Option<Editor>,
     things: Things,
-    carried: Option<Carried>,
     rubbed: Option<geom::Point>,
     panels: Vec<Panel>,
     heard: BTreeMap<DocID, Heard>,
@@ -150,13 +149,22 @@ pub(crate) struct Desk {
     asks: Params,
     size: Size,
     online: bool,
+    /// The panel in hand: while one is, panels show only their places, that
+    /// one where it would dock.
+    pub(crate) held: Option<Held>,
     pub(crate) sheet: Sheet,
     kit: Kit,
 }
 
-/// The panel in hand: the edge it is docked to, and the points of the
-/// screen the finger took hold of it at and is at, once it moved.
-pub(crate) type Carried = (Edge, Option<(Point, Point)>);
+/// The panel in hand: the edge it is docked to, the points of the screen the
+/// finger took hold of it at and is at, and whether it moved.
+#[derive(Clone, Copy)]
+pub(crate) struct Held {
+    pub(crate) edge: Edge,
+    pub(crate) moved: bool,
+    pub(crate) from: Point,
+    pub(crate) at: Point,
+}
 
 /* ENUMERATIONS */
 
@@ -221,7 +229,7 @@ impl Desk {
             heard: BTreeMap::new(),
             panels: panels::arranged(Root::Canvas),
             editor: None,
-            carried: None,
+            held: None,
             rubbed: None,
             buffer: Buffer::default(),
             recent: Vec::new(),
@@ -1014,7 +1022,7 @@ impl Desk {
             scene.push(outside, screen, Look::fill(PAPER, 0.0));
             scene.hole(screen);
             scene.target(outside, screen);
-            if self.carried.is_some() {
+            if self.held.is_some() {
                 self.places(scene, size);
                 return;
             }
@@ -1059,7 +1067,7 @@ impl Desk {
                 .filter_map(Area::bounds)
                 .for_each(|bounds| again(scene, bounds));
         }
-        match self.carried {
+        match self.held {
             Some(_) => self.places(scene, size),
             None => {
                 scene.nest(|scene| panels::view(scene, size, kit, &state));
@@ -1534,12 +1542,6 @@ impl Desk {
             })
     }
 
-    /// Has a panel in hand, or none: while one is, panels show only their
-    /// places, the one in hand where it would dock.
-    pub(crate) fn carry(&mut self, carried: Option<Carried>) {
-        self.carried = carried;
-    }
-
     /// Opens the panel on `from`, about to be docked where `to` is nearest
     /// on a `size` screen, and the one there, if either is shut and they are
     /// not the same.
@@ -1553,8 +1555,11 @@ impl Desk {
     /// The places of the panels on a `size` screen, with the one in hand.
     fn places(&self, scene: &mut Scene<Id>, size: (i32, i32)) {
         let moved = self
-            .carried
-            .and_then(|(edge, path)| self.docked(edge, path?, size));
+            .held
+            .filter(|held| held.moved)
+            .and_then(|held| {
+                self.docked(held.edge, (held.from, held.at), size)
+            });
         let panels = moved
             .as_deref()
             .unwrap_or(&self.panels);

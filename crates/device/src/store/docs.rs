@@ -141,12 +141,11 @@ pub(crate) type Act = Box<dyn FnOnce(&mut Store) -> Result<()> + Send>;
 
 /// What the app asks of the store.
 pub(crate) enum Task {
-    /// Writes a new document holding `tree`, handing out ids from `next`,
-    /// and its catalog entry, of the kind the tree's root is.
+    /// Writes a new document as `written`, and its catalog entry, of the kind
+    /// its root is.
     Create {
-        tree: Tree,
+        written: Written,
         meta: Meta,
-        next: u64,
         doc: DocID,
     },
     /// Has a document whose content is on the server alone come back once
@@ -164,23 +163,16 @@ pub(crate) enum Task {
     /// Answers on the reply with the documents that may be unloaded, and the
     /// bytes each would free.
     Spare(Reply<Vec<(DocID, u64)>>),
-    /// Writes a new document holding `tree`, handing out ids from `next`,
-    /// and its catalog entry, answering on `reply` once it is written, or
-    /// with nothing if it could not be.
+    /// Writes a new document as `written`, and its catalog entry, answering
+    /// on `reply` once it is, or with nothing if it could not be.
     Fork {
+        written: Written,
         reply: Reply<()>,
         meta: Meta,
-        tree: Tree,
-        next: u64,
         doc: DocID,
     },
-    /// Takes a checkpoint of a document at journal record `seq`.
-    Checkpoint {
-        tree: Tree,
-        doc: DocID,
-        next: u64,
-        seq: u64,
-    },
+    /// Takes a checkpoint of a document as `written`.
+    Checkpoint { written: Written, doc: DocID },
     /// Appends edit number `seq` to a document's journal.
     Journal { edit: Edit, doc: DocID, seq: u64 },
     /// Loads a document as of every earlier task, answering on `reply`: it
@@ -195,14 +187,11 @@ pub(crate) enum Task {
     /// Changes a document's catalog entry as `changes` say, field by field;
     /// its versions only [`Task::Mint`] adds to.
     Entry { doc: DocID, changes: Vec<Change> },
-    /// Checkpoints a document as it stands, at journal record `seq`, and
-    /// answers on `reply` with that checkpoint, or nothing if it could not
-    /// be written.
+    /// Checkpoints a document as `written`, and answers on `reply` with that
+    /// checkpoint, or nothing if it could not be.
     Stamp {
         reply: Reply<Hash>,
-        tree: Tree,
-        next: u64,
-        seq: u64,
+        written: Written,
         doc: DocID,
     },
     /// Checkpoints a document as it stands, mints that checkpoint, and
@@ -301,15 +290,22 @@ pub(crate) struct Loaded {
     pub(crate) seq: u64,
 }
 
-/// A version to mint: the document as it stands, at journal record `seq`,
-/// its digest, and what to call the version.
-pub(crate) struct Minting {
-    pub(crate) message: String,
-    pub(crate) print: Print,
+/// All a document holds as of journal record `seq`, handing out ids from
+/// `next`.
+#[derive(Clone)]
+pub(crate) struct Written {
     pub(crate) tree: Tree,
-    pub(crate) bump: Bump,
     pub(crate) next: u64,
     pub(crate) seq: u64,
+}
+
+/// A version to mint: the document as `written`, its digest, and what to call
+/// the version.
+pub(crate) struct Minting {
+    pub(crate) written: Written,
+    pub(crate) message: String,
+    pub(crate) print: Print,
+    pub(crate) bump: Bump,
 }
 
 /// The store. `guards` is what sweeps leave alone though nothing on the disk
@@ -355,6 +351,17 @@ pub(crate) struct Store {
 pub(crate) struct Reply<T>(Sender<Option<T>>);
 
 /* IMPLEMENTATIONS */
+
+impl Written {
+    /// `doc` as it stands at journal record `seq`.
+    pub(crate) fn of(doc: &Doc, seq: u64) -> Self {
+        Self {
+            tree: doc.tree(),
+            next: doc.next(),
+            seq,
+        }
+    }
+}
 
 impl<T> Reply<T> {
     /// Answers with what `result` holds, or nothing, handing back its
@@ -700,21 +707,7 @@ impl Store {
 
     pub(super) fn task(&mut self, task: Task) {
         let outcome = match task {
-            Task::Checkpoint {
-                tree,
-                doc,
-                next,
-                seq,
-            } => {
-                let entry = None;
-                let unsaved = Unsaved {
-                    entry,
-                    tree,
-                    next,
-                    seq,
-                };
-                self.save(doc, unsaved)
-            },
+            Task::Checkpoint { written, doc } => self.save(doc, written, None),
             Task::Journal { edit, doc, seq } => self.journal(doc, seq, &edit),
             Task::Load { reply, opens, doc } => {
                 let loaded = self.load(doc).and_then(|loaded| {
@@ -734,32 +727,17 @@ impl Store {
                 self.unrecalled(doc);
                 Ok(())
             },
-            Task::Create {
-                tree,
-                meta,
-                next,
-                doc,
-            } => {
-                let unsaved = Unsaved {
-                    entry: Some(meta),
-                    seq: 0,
-                    tree,
-                    next,
-                };
+            Task::Create { written, meta, doc } => {
                 self.shown.insert(doc);
-                self.save(doc, unsaved)
+                self.save(doc, written, Some(meta))
             },
             Task::Fork {
+                written,
                 reply,
                 meta,
-                tree,
-                next,
                 doc,
             } => {
-                let fork = |store: &mut Self| {
-                    store.fork(doc, &meta, tree.clone(), next)
-                };
-                reply.send(self.roomy(fork))
+                reply.send(self.roomy(|store| store.make(doc, &meta, &written)))
             },
             Task::Unload { reply, cover, doc } => {
                 let cover = cover.as_deref();
@@ -782,19 +760,11 @@ impl Store {
             },
             Task::Stamp {
                 reply,
-                tree,
-                next,
-                seq,
+                written,
                 doc,
             } => {
-                let unsaved = Unsaved {
-                    entry: None,
-                    tree,
-                    next,
-                    seq,
-                };
                 let stamped = self
-                    .save(doc, unsaved)
+                    .save(doc, written, None)
                     .and_then(|()| Ok(self.refs(doc)?.head));
                 reply.send(stamped)
             },
@@ -955,20 +925,12 @@ impl Store {
             bail!("Nothing changed in {doc} since its latest version.");
         }
         let Minting {
+            written,
             message,
             print,
-            tree,
             bump,
-            next,
-            seq,
         } = minting;
-        let unsaved = Unsaved {
-            entry: None,
-            tree,
-            next,
-            seq,
-        };
-        self.save(doc, unsaved)?;
+        self.save(doc, written, None)?;
         let head = self.refs(doc)?.head;
         let last = meta
             .mints
@@ -993,15 +955,15 @@ impl Store {
         self.found((doc, 0), meta, &Doc::new(root))
     }
 
-    fn fork(
+    /// Writes document `doc` as `written`, and its entry `meta`.
+    pub(super) fn make(
         &mut self,
         doc: DocID,
         meta: &Meta,
-        tree: Tree,
-        next: u64,
+        written: &Written,
     ) -> Result<()> {
-        let content = Doc::from(tree, next)?;
-        self.found((doc, 0), meta, &content)
+        let content = Doc::from(written.tree.clone(), written.next)?;
+        self.found((doc, written.seq), meta, &content)
     }
 
     /// The document checkpoint `head` names.
@@ -1206,10 +1168,9 @@ impl Store {
     pub(super) fn checkpoint(
         &mut self,
         doc: DocID,
-        seq: u64,
-        tree: &Tree,
-        next: u64,
+        written: &Written,
     ) -> Result<()> {
+        let (tree, next, seq) = (&written.tree, written.next, written.seq);
         let dir = self.dir(doc);
         let refs = self.refs(doc)?;
         self.here(doc)?;
@@ -1866,9 +1827,8 @@ pub(crate) mod test {
     /// What makes `doc`, a blank note.
     fn created(doc: DocID) -> Task {
         Task::Create {
-            tree: Tree::leaf(GlyphID::ROOT, Body::Canvas),
+            written: Written::of(&Doc::new(Body::Canvas), 0),
             meta: meta(),
-            next: 1,
             doc,
         }
     }
@@ -1882,10 +1842,8 @@ pub(crate) mod test {
 
     fn checkpoint(doc: DocID, live: &Doc, seq: u64) -> Task {
         Task::Checkpoint {
-            tree: live.tree(),
-            next: live.next(),
+            written: Written::of(live, seq),
             doc,
-            seq,
         }
     }
 
@@ -1956,8 +1914,7 @@ pub(crate) mod test {
         );
         live.apply(&ink).unwrap();
         store.task(Task::Create {
-            tree: live.tree(),
-            next: live.next(),
+            written: Written::of(&live, 0),
             meta: meta(),
             doc,
         });
@@ -2412,8 +2369,7 @@ pub(crate) mod test {
             "kept by the sweep"
         );
         let answer = ask(&tasks, |reply| Task::Fork {
-            tree: version.tree(),
-            next: version.next(),
+            written: Written::of(&version, 0),
             meta: meta(),
             doc: copy,
             reply,
@@ -2436,21 +2392,19 @@ pub(crate) mod test {
         let mut heads = Vec::new();
         (1..=3u64).for_each(|seq| {
             wrote(&mut live, seq as i32 * 40);
-            let (tree, next) = (live.tree(), live.next());
+            let written = Written::of(&live, seq);
             match seq {
                 1 => {
                     let minting = Minting {
                         print: digest(&live, GlyphID::ROOT).unwrap(),
                         message: "First".into(),
                         bump: Bump::Minor,
-                        next,
-                        tree,
-                        seq,
+                        written,
                     };
                     store.mint(doc, minting).unwrap();
                 },
                 _ => store
-                    .checkpoint(doc, seq, &tree, next)
+                    .checkpoint(doc, &written)
                     .unwrap(),
             }
             heads.push(store.refs(doc).unwrap().head);
@@ -2615,9 +2569,7 @@ pub(crate) mod test {
             print: digest(live, GlyphID::ROOT).unwrap(),
             message: message.into(),
             bump: Bump::Minor,
-            next: live.next(),
-            tree: live.tree(),
-            seq,
+            written: Written::of(live, seq),
         };
         ask(tasks, |reply| Task::Mint {
             minting,
@@ -3411,7 +3363,7 @@ pub(crate) mod test {
         let folder = store.dir(doc);
         let mode = |m| fs::set_permissions(&folder, Permissions::from_mode(m));
         mode(0o555).unwrap();
-        let cut = store.checkpoint(doc, 1, &live.tree(), live.next());
+        let cut = store.checkpoint(doc, &Written::of(&live, 1));
         mode(0o755).unwrap();
         assert!(cut.is_err(), "its refs cannot be written");
         drop(store);
@@ -3537,7 +3489,7 @@ pub(crate) mod test {
             "nothing written"
         );
         store
-            .checkpoint(doc, 2, &live.tree(), live.next())
+            .checkpoint(doc, &Written::of(&live, 2))
             .unwrap();
         let why = "the device could not write it".to_owned();
         let heard: Vec<_> = heard
@@ -3646,8 +3598,7 @@ pub(crate) mod test {
         let mut live = Doc::new(Body::Canvas);
         jam(&dir, true);
         store.task(Task::Create {
-            tree: live.tree(),
-            next: live.next(),
+            written: Written::of(&live, 0),
             meta: meta(),
             doc,
         });
@@ -3787,7 +3738,7 @@ pub(crate) mod test {
         let mut live = loaded.doc;
         live.apply(&next).unwrap();
         store
-            .checkpoint(doc, 2, &live.tree(), live.next())
+            .checkpoint(doc, &Written::of(&live, 2))
             .unwrap();
         let after = wrote(&mut live, 250);
         assert!(
@@ -3812,9 +3763,11 @@ pub(crate) mod test {
             kids: vec![deep],
             ..Tree::leaf(GlyphID::ROOT, Body::Canvas)
         };
+        let (next, seq) = (82, 1);
+        let written = Written { tree, next, seq };
         assert!(
             store
-                .checkpoint(doc, 1, &tree, 82)
+                .checkpoint(doc, &written)
                 .is_err()
         );
         let after = store.load(doc).unwrap();
@@ -3823,7 +3776,7 @@ pub(crate) mod test {
         let head = Head {
             tree: store
                 .objects
-                .put(&seal(&tree))
+                .put(&seal(&written.tree))
                 .unwrap(),
             parent: Some(refs.head),
             device: store.device,
@@ -3855,10 +3808,9 @@ pub(crate) mod test {
         let mut store = Store::open(dir.path()).unwrap();
         let empty = store.footprint().unwrap();
         store.task(Task::Create {
+            written: Written::of(&Doc::new(Body::Canvas), 0),
             meta: meta(),
-            tree: Tree::leaf(GlyphID::ROOT, Body::Canvas),
             doc: fresh(),
-            next: 1,
         });
         let file = vec![7; 10_000];
         store.objects.put(&file).unwrap();
@@ -3904,9 +3856,8 @@ pub(crate) mod test {
             ..meta()
         };
         store.task(Task::Create {
+            written: Written::of(&Doc::new(Body::Canvas), 0),
             meta: again,
-            tree: Tree::leaf(GlyphID::ROOT, Body::Canvas),
-            next: 1,
             doc,
         });
         let entry = fs::read(store.dir(doc).join("meta")).unwrap();

@@ -136,8 +136,7 @@ impl Life {
         let doc = fresh();
         let create = Task::Create {
             meta: Meta::new(title, clock::stamp()),
-            tree: live.tree(),
-            next: live.next(),
+            written: Written::of(&live, 0),
             doc,
         };
         let tasks = &self.world.tablets[n].tasks;
@@ -170,9 +169,7 @@ impl Life {
             })
             .count();
         let written = Task::Checkpoint {
-            seq: seq + made as u64,
-            tree: live.tree(),
-            next: live.next(),
+            written: Written::of(&live, seq + made as u64),
             doc,
         };
         if made > 0 {
@@ -218,9 +215,7 @@ impl Life {
                 },
                 Turn::Ask(Stage::Cut(_)) => {
                     let version = ask(&tasks, |reply| Task::Stamp {
-                        tree: live.tree(),
-                        next: live.next(),
-                        seq: seq - 1,
+                        written: Written::of(live, seq - 1),
                         reply,
                         doc,
                     });

@@ -1915,6 +1915,7 @@ pub(crate) mod test {
     use crate::reader::worker::Job;
     use crate::store::docs::Loaded;
     use crate::store::docs::Task;
+    use crate::store::docs::Written;
     use crate::store::docs::test::Stocked;
     use crate::sync::Command;
     use crate::ui::ink::Ink;
@@ -2358,7 +2359,7 @@ pub(crate) mod test {
             ..Meta::new("Measure".into(), Stamp(0))
         };
         let id = DocID::new([3; 16]);
-        ports.create(id, meta.clone(), (doc.tree(), doc.next()));
+        ports.create(id, meta.clone(), &doc);
         let loaded = ports.load(id).unwrap();
         let mut desk = Desk::new(Params::default());
         let paper = Paper::Book(Box::new(Reading::new(book)));
@@ -2605,7 +2606,7 @@ pub(crate) mod test {
             ..Meta::new("Alchemy".into(), Stamp(0))
         };
         let id = DocID::new([5; 16]);
-        ports.create(id, meta.clone(), (doc.tree(), doc.next()));
+        ports.create(id, meta.clone(), &doc);
         let loaded = ports.load(id).unwrap();
         let mut desk = Desk::new(Params::default());
         let paper = Paper::of(&loaded.doc, Size::Medium, &ports).unwrap();
@@ -3199,7 +3200,10 @@ pub(crate) mod test {
         let left = desk.leave(&ports, SIZE, Some(Open::First));
         assert!(matches!(
             tasks.try_recv(),
-            Ok(Task::Checkpoint { seq: 1, .. })
+            Ok(Task::Checkpoint {
+                written: Written { seq: 1, .. },
+                ..
+            })
         ));
         assert!(left.is_some_and(|(_, _, picture)| picture.is_some()));
         desk.leave(&ports, SIZE, Some(Open::First));
@@ -3225,12 +3229,10 @@ pub(crate) mod test {
         );
         assert_eq!(desk.arrange(), None, "once");
         desk.sheet.save(&ports);
-        let Ok(Task::Create {
-            tree, meta, next, ..
-        }) = tasks.try_recv()
-        else {
+        let Ok(Task::Create { written, meta, .. }) = tasks.try_recv() else {
             panic!("a session created");
         };
+        let Written { tree, next, .. } = written;
         assert_eq!(meta.root, Root::Session);
         let turns = desk.sheet.entry.meta.count;
         assert_eq!(turns, Some(1), "the question being written");
@@ -3711,13 +3713,13 @@ pub(crate) mod test {
         thread::spawn(move || {
             tasks.iter().for_each(|task| {
                 let tree = match task {
-                    Task::Stamp { reply, tree, .. } => {
+                    Task::Stamp { reply, written, .. } => {
                         let _ = reply.send(Ok(Digest::of(b"v")));
-                        tree
+                        written.tree
                     },
-                    Task::Fork { reply, tree, .. } => {
+                    Task::Fork { reply, written, .. } => {
                         let _ = reply.send(Ok(()));
-                        tree
+                        written.tree
                     },
                     _ => return,
                 };
@@ -4173,7 +4175,13 @@ pub(crate) mod test {
         let sent: Vec<Task> = tasks.try_iter().collect();
         assert!(matches!(sent[0], Task::Create { .. }));
         assert!(matches!(sent[1], Task::Journal { seq: 1, .. }));
-        assert!(matches!(sent[2], Task::Checkpoint { seq: 1, .. }));
+        assert!(matches!(
+            sent[2],
+            Task::Checkpoint {
+                written: Written { seq: 1, .. },
+                ..
+            }
+        ));
         assert_eq!(sent.len(), 3);
     }
 

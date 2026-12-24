@@ -4260,7 +4260,7 @@ mod test {
         meta.work.tags = vec!["Plans".into(), "Template".into()];
         meta.hidden = true;
         app.ports
-            .fork(doc, meta.clone(), content.tree(), content.next())
+            .fork(doc, meta.clone(), &content)
             .unwrap();
         app.shelf.file(doc, meta, None);
         act(&mut app, swiped(Side::Right));
@@ -4734,7 +4734,7 @@ mod test {
             ..Meta::new("A Book".into(), Stamp(0))
         };
         app.ports
-            .fork(book, meta.clone(), content.tree(), content.next())
+            .fork(book, meta.clone(), &content)
             .unwrap();
         let set = |app: &mut App| {
             let set = heard
@@ -6750,7 +6750,7 @@ mod test {
             ..Meta::new("A Book".into(), Stamp(0))
         };
         app.ports
-            .fork(book, meta.clone(), content.tree(), content.next())
+            .fork(book, meta.clone(), &content)
             .unwrap();
         let set = |app: &mut App| {
             let set = heard

@@ -84,6 +84,7 @@ use crate::ports::Reach;
 use crate::ports::Report;
 use crate::store::docs::Minting;
 use crate::store::docs::Task;
+use crate::store::docs::Written;
 use crate::store::docs::tell;
 use crate::store::docs::test::taken;
 use crate::store::entries::Names;
@@ -479,15 +480,12 @@ impl Tablet {
     /// `message` of it.
     fn mint(&self, doc: DocID, message: &str) {
         let Loaded { doc: held, seq, .. } = load(&self.tasks, doc);
-        let tree = held.tree();
-        let held = media(&tree.body).expect("a file");
+        let file = media(&held.tree().body).expect("a file");
         let minting = Minting {
-            print: Print::new(*held.bytes()),
+            written: Written::of(&held, seq),
+            print: Print::new(*file.bytes()),
             message: message.into(),
             bump: Bump::Minor,
-            next: 2,
-            tree,
-            seq,
         };
         let reply = |reply| Task::Mint {
             reply,
@@ -513,10 +511,8 @@ impl Tablet {
         let seq = load(&self.tasks, doc).seq + 1;
         self.tasks
             .send(Task::Checkpoint {
-                tree: held.tree(),
-                next: held.next(),
+                written: Written::of(&held, seq),
                 doc,
-                seq,
             })
             .unwrap();
         self.shut(doc);
@@ -1693,15 +1689,9 @@ fn what_was_only_journaled_as_the_tablet_stopped_is_sent() {
     let Pair { tablets, _dir, .. } = Pair::new();
     let [one, two] = tablets;
     let doc = fresh();
-    let tree = Tree::leaf(GlyphID::ROOT, Body::Canvas);
+    let written = Written::of(&Doc::new(Body::Canvas), 0);
     let meta = Meta::new("Diary".into(), Stamp(1));
-    let next = 1;
-    let make = Task::Create {
-        tree,
-        meta,
-        next,
-        doc,
-    };
+    let make = Task::Create { written, meta, doc };
     one.tasks.send(make).unwrap();
     assert!(one.synced() && two.synced());
     let edit = Edit::insert(

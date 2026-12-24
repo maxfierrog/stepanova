@@ -92,6 +92,7 @@ use crate::ports::Minting;
 use crate::ports::Outcome;
 use crate::ports::Part;
 use crate::ports::Ports;
+use crate::ports::Written;
 use crate::reader::worker::Done;
 use crate::ui::geom::Area;
 use crate::ui::geom::Point;
@@ -796,9 +797,7 @@ impl Sheet {
             return;
         }
         let minting = Minting {
-            tree: content.tree(),
-            next: content.next(),
-            seq: self.entry.seq,
+            written: Written::of(content, self.entry.seq),
             message,
             print,
             bump,
@@ -818,7 +817,7 @@ impl Sheet {
         let source = (&self.entry.meta, self.shown().doc());
         let (meta, content) = copied(source)?;
         let doc = fresh();
-        ports.fork(doc, meta.clone(), content.tree(), content.next())?;
+        ports.fork(doc, meta.clone(), &content)?;
         Some((doc, meta))
     }
 
@@ -1645,8 +1644,7 @@ impl Entry {
             return doc;
         }
         let doc = fresh();
-        let blank = (self.blank.tree(), self.blank.next());
-        ports.create(doc, self.meta.clone(), blank);
+        ports.create(doc, self.meta.clone(), &self.blank);
         self.doc = Some(doc);
         doc
     }

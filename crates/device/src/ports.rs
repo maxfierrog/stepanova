@@ -18,7 +18,6 @@ use stepanova_core::geom::Rect;
 use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Stroke;
-use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
@@ -104,6 +103,7 @@ use crate::ui::viewport::Viewport;
 
 pub(crate) use crate::store::docs::Loaded;
 pub(crate) use crate::store::docs::Minting;
+pub(crate) use crate::store::docs::Written;
 
 /* CONSTANTS */
 
@@ -507,30 +507,16 @@ impl Ports {
         self.keep(Task::Journal { edit, doc, seq });
     }
 
-    /// Writes a new, empty note `doc`, filed as `meta`.
-    pub(crate) fn create(
-        &self,
-        doc: DocID,
-        meta: Meta,
-        (tree, next): (Tree, u64),
-    ) {
-        self.keep(Task::Create {
-            tree,
-            meta,
-            next,
-            doc,
-        });
+    /// Writes a new note `doc` holding `content`, filed as `meta`.
+    pub(crate) fn create(&self, doc: DocID, meta: Meta, content: &Doc) {
+        let written = Written::of(content, 0);
+        self.keep(Task::Create { written, meta, doc });
     }
 
     /// Checkpoints `doc` as `content` stands at journal record `seq`.
     pub(crate) fn checkpoint(&self, doc: DocID, content: &Doc, seq: u64) {
-        let (tree, next) = (content.tree(), content.next());
-        self.keep(Task::Checkpoint {
-            tree,
-            next,
-            seq,
-            doc,
-        });
+        let written = Written::of(content, seq);
+        self.keep(Task::Checkpoint { written, doc });
         self.back(Command::Sync);
     }
 
@@ -891,12 +877,10 @@ impl Ports {
         content: &Doc,
         seq: u64,
     ) -> Option<Hash> {
-        let (tree, next) = (content.tree(), content.next());
+        let written = Written::of(content, seq);
         let head = self.ask(|reply| Task::Stamp {
+            written,
             reply,
-            tree,
-            next,
-            seq,
             doc,
         })?;
         self.back(Command::Sync);
@@ -919,20 +903,18 @@ impl Ports {
         Some(mints)
     }
 
-    /// Writes a new document `doc`, filed as `meta`, holding `tree` and
-    /// handing out ids from `next`; nothing if it could not be written.
+    /// Writes a new document `doc` holding `content`, filed as `meta`;
+    /// nothing if it could not be written.
     pub(crate) fn fork(
         &self,
         doc: DocID,
         meta: Meta,
-        tree: Tree,
-        next: u64,
+        content: &Doc,
     ) -> Option<()> {
         self.ask(|reply| Task::Fork {
+            written: Written::of(content, 0),
             reply,
             meta,
-            tree,
-            next,
             doc,
         })?;
         self.back(Command::Sync);

@@ -2417,6 +2417,7 @@ mod test {
     use crate::ports::Loaded;
     use crate::store::docs::Minting;
     use crate::store::docs::Reply;
+    use crate::store::docs::Written;
     use crate::store::docs::tell;
 
     /// A server on a free loopback port, and its address.
@@ -2445,15 +2446,14 @@ mod test {
 
     /// Checkpoints `doc` as record `seq`, its tree naming file `png`.
     fn draw(store: &Sender<Task>, doc: DocID, (seq, png): (u64, Hash)) {
-        let tree = holding(png);
-        let next = seq + 1;
-        let checkpoint = Task::Checkpoint {
-            tree,
-            next,
+        let written = Written {
+            tree: holding(png),
+            next: seq + 1,
             seq,
-            doc,
         };
-        store.send(checkpoint).unwrap();
+        store
+            .send(Task::Checkpoint { written, doc })
+            .unwrap();
     }
 
     /// A book of file `media`, its pages blank.
@@ -2542,9 +2542,8 @@ mod test {
         let meta = Meta::new(title.into(), Stamp(1));
         store
             .send(Task::Create {
+                written: Written::of(&Doc::new(Body::Canvas), 0),
                 meta,
-                tree: Tree::leaf(GlyphID::ROOT, Body::Canvas),
-                next: 1,
                 doc,
             })
             .unwrap();
@@ -2586,12 +2585,14 @@ mod test {
         n: u8,
     ) -> Vec<Mint> {
         let minting = Minting {
+            written: Written {
+                tree: holding(png),
+                seq: 1 + u64::from(n),
+                next: 3,
+            },
             print: Print::new([n; 32]),
             message: format!("Version {n}"),
-            tree: holding(png),
             bump: Bump::Minor,
-            seq: 1 + u64::from(n),
-            next: 3,
         };
         ask(store, |reply| Task::Mint {
             reply,
@@ -2658,8 +2659,7 @@ mod test {
         store
             .send(Task::Create {
                 meta: Meta::new("Session".into(), Stamp(1)),
-                tree: live.tree(),
-                next: live.next(),
+                written: Written::of(&live, 0),
                 doc,
             })
             .unwrap();
@@ -2680,12 +2680,9 @@ mod test {
         store
             .send(Task::Journal { edit, doc, seq })
             .unwrap();
-        let (tree, next) = (live.tree(), live.next());
         ask(store, |reply| Task::Stamp {
+            written: Written::of(live, seq),
             reply,
-            tree,
-            next,
-            seq,
             doc,
         })
         .unwrap()
@@ -3075,12 +3072,9 @@ mod test {
         let (asked, live) = asking(&tasks);
         let doc = asked.doc;
         let stamp = |seq| {
-            let (tree, next) = (live.tree(), live.next());
             ask(&tasks, |reply| Task::Stamp {
+                written: Written::of(&live, seq),
                 reply,
-                tree,
-                next,
-                seq,
                 doc,
             })
             .unwrap()
@@ -3230,12 +3224,9 @@ mod test {
         let (_keeper, one, first) = kept(&dir.path().join("one"));
         let (asked, live) = asking(&one);
         let doc = asked.doc;
-        let (tree, next) = (live.tree(), live.next());
         ask(&one, |reply| Task::Stamp {
+            written: Written::of(&live, 2),
             reply,
-            tree,
-            next,
-            seq: 2,
             doc,
         })
         .unwrap()

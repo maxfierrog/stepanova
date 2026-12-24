@@ -120,7 +120,7 @@ impl Person {
                 ..Meta::new(format!("{root:?}"), Stamp(0))
             };
             ports
-                .fork(doc, meta.clone(), content.tree(), content.next())
+                .fork(doc, meta.clone(), &content)
                 .unwrap();
             (doc, meta)
         });

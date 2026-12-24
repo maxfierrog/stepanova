@@ -178,17 +178,14 @@ fn filled(root: &Path) {
     let edited = fresh();
     let begun = Task::Create {
         meta: Meta::new("Edited since".into(), Stamp(1)),
-        tree: note.tree(),
+        written: Written::of(&note, 0),
         doc: edited,
-        next: 1,
     };
     one.tasks.send(begun).unwrap();
     inked(&one, (edited, 1), &mut note);
     let written = Task::Checkpoint {
-        tree: note.tree(),
-        next: note.next(),
+        written: Written::of(&note, 1),
         doc: edited,
-        seq: 1,
     };
     one.tasks.send(written).unwrap();
     let briefed = novel(&one);
@@ -249,12 +246,8 @@ fn novel(tablet: &Tablet) -> DocID {
         if meta.hidden {
             meta.work.tags = vec!["Template".into()];
         }
-        let task = Task::Create {
-            next: held.next(),
-            tree: held.tree(),
-            meta,
-            doc,
-        };
+        let written = Written::of(held, 0);
+        let task = Task::Create { written, meta, doc };
         tablet.tasks.send(task).unwrap();
     };
     let paper = Backdrop {

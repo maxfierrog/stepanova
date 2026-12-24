@@ -26,7 +26,7 @@ fn book(pages: &[&str]) -> (Stocked, App, Receiver<Report>) {
         ..Meta::new("A Book".into(), Stamp(0))
     };
     app.ports
-        .fork(doc, meta.clone(), content.tree(), content.next())
+        .fork(doc, meta.clone(), &content)
         .unwrap();
     app.follow(Outcome::Open(doc.into(), Some(Box::new(meta))));
     app.frame(Vec::new());

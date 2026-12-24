@@ -509,13 +509,19 @@ figure's object, so sweeps keep them.
 | --- | --------- | ----------------------------------------------------- |
 | 0   | `Text`    | `[Block]`                                             |
 | 1   | `Control` | look `uint`: 0 button, 1 switch, 2 box to tick, 3     |
-|     |           | choice, 4 slider; label `str`; `[State]`; `ext`       |
+|     |           | choice, 4 slider, 5 filled button, 6 options one      |
+|     |           | below the other; label `str`; `[State]`; `ext`        |
 | 2   | `Row`     | `[Part]`, side by side                                |
 | 3   | `While`   | `[Value]`, then `[Part]` shown while all are so       |
+| 4   | `Card`    | `[Part]`, in a box                                    |
+| 5   | `Words`   | `uint`: 0 title, 1 caption; `str`                     |
+| 6   | `Rule`    | nothing: a line across                                |
+| 7   | `Tells`   | `uint16`: which control's changes are told here       |
 
 Parts nest at most 8 deep. A `State` is a label `str`, a `[Value]`, all that
 is so in it, and an `ext`; the states of a control say how the same things are,
-in the same order.
+in the same order. Controls are numbered from 0 in the order they are written,
+those within other parts and those not shown too.
 
 | Tag | `Value`  | Fields after the tag                                   |
 | --- | -------- | ------------------------------------------------------ |

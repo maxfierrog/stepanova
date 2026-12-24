@@ -486,6 +486,11 @@ impl Piece {
                     some(n.max(gone.count()), "document")
                 )
             },
+            (Piece::Routine(_, Some(was)), Piece::Routine(_, Some(is)))
+                if was.words != is.words =>
+            {
+                "New prompt".into()
+            },
             (Piece::Routine(..), _) => "Changed".into(),
             _ => "Rearranged".into(),
         }
@@ -531,18 +536,56 @@ impl Piece {
         }
     }
 
+    /// The pages each of `pieces` has that not all of them do, or all it has
+    /// if they differ only as wholes; nothing if they are of something else.
+    pub fn pages(pieces: &[&Piece]) -> Option<Vec<Vec<Page>>> {
+        let pages = paged(pieces)?;
+        let whole = pages
+            .iter()
+            .map(|pages| pages.to_vec())
+            .collect();
+        let count = pages.len();
+        let own = Graft::new(pages, Page::kin).map(|graft| {
+            (0..count)
+                .map(|n| {
+                    graft
+                        .own(n)
+                        .into_iter()
+                        .cloned()
+                        .collect()
+                })
+                .collect()
+        });
+        Some(own.unwrap_or(whole))
+    }
+
+    /// The panels each of `pieces` has, none where they are not there; nothing
+    /// if they are of something else, or have the same items on each.
+    pub fn docked(pieces: &[&Piece]) -> Option<Vec<Vec<Docked>>> {
+        let all = pieces
+            .iter()
+            .map(|piece| match piece {
+                Piece::Preset(_, None) => Some(Vec::new()),
+                piece => piece.panels(),
+            })
+            .collect::<Option<Vec<Vec<Docked>>>>()?;
+        let items = |panels: &Vec<Docked>| -> Vec<Vec<u16>> {
+            panels
+                .iter()
+                .map(|panel| panel.items.clone())
+                .collect()
+        };
+        let first = items(all.first()?);
+        all.iter()
+            .any(|panels| items(panels) != first)
+            .then_some(all)
+    }
+
     /// What each of `pieces` has that not all of them do, by name: pages, or
     /// the items of two arrangements of panels; nothing if there is no such
     /// difference, or there are many.
     fn own(pieces: &[&Piece]) -> Option<Vec<String>> {
-        let pages = pieces
-            .iter()
-            .map(|piece| match piece {
-                Piece::Pages(pages) => Some(&pages[..]),
-                _ => None,
-            })
-            .collect::<Option<Vec<&[Page]>>>();
-        if let Some(pages) = pages {
+        if let Some(pages) = paged(pieces) {
             let count = pages.len();
             let graft = Graft::new(pages, Page::kin)?;
             let own = (0..count).map(|n| titled(graft.own(n)));
@@ -706,6 +749,17 @@ fn some(n: usize, what: &str) -> String {
     }
 }
 
+/// The library's pages as each of `pieces` has them, if they are of those.
+fn paged<'a>(pieces: &[&'a Piece]) -> Option<Vec<&'a [Page]>> {
+    pieces
+        .iter()
+        .map(|piece| match piece {
+            Piece::Pages(pages) => Some(&pages[..]),
+            _ => None,
+        })
+        .collect()
+}
+
 /// `pages` by the titles of their sections, a middle dot between pages.
 fn titled(pages: Vec<&Page>) -> String {
     let told: Vec<String> = pages
@@ -867,7 +921,7 @@ mod test {
         };
         [
             (Some(off), "Job “News”: Every day, 07:00 → Off"),
-            (Some(reworded), "Job “News”: Changed"),
+            (Some(reworded), "Job “News”: New prompt"),
             (Some(renamed), "Job: “News” → “The news”"),
             (
                 Some(both),

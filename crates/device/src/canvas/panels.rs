@@ -1224,7 +1224,7 @@ impl Item {
     }
 
     /// The item `code` stands for, if this build knows it.
-    fn of(code: u16) -> Option<Self> {
+    pub(super) fn of(code: u16) -> Option<Self> {
         Self::ALL
             .into_iter()
             .find(|item| item.code() == code)

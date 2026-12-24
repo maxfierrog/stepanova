@@ -1,11 +1,12 @@
 //! # Applet Module
 //!
 //! An interactive bubble of a session: a tiny app the agent composes of the
-//! few parts there are, and the device runs. It has text, and controls, of
-//! which each is a set of states: a state is what it says, of the applet's
-//! own values, of how the device is set, and of what the library says of
-//! documents. To choose a state is to have all of that be as it says, and
-//! nothing else ever happens: no choice causes another, so every tap ends.
+//! parts there are, and the device runs. It has text, words in the type of the
+//! interface, rows, cards, and controls, of which each is a set of states: a
+//! state is what it says, of the applet's own values, of how the device is set,
+//! and of what the library says of documents. To choose a state is to have all
+//! of that be as it says, and nothing else ever happens: no choice causes
+//! another, so every tap ends.
 //!
 //! What a control is of is read as it is, never remembered, so a state is
 //! the one that holds because things are as it says. A thing that is as none
@@ -14,6 +15,10 @@
 //! takes it back, exactly, however often it is used, and never undoes what
 //! the person did meanwhile. Of the library's pages it is only of those its
 //! states differ by, whatever others come and go.
+//!
+//! What a control changes beyond the applet is the device's to say, in its
+//! own words, and always shows: where the applet has a part for it, or else
+//! under the control.
 
 use crate::codec::Decode;
 use crate::codec::Encode;
@@ -37,6 +42,7 @@ use crate::hash::DocID;
 use crate::hash::Hash;
 use crate::meta::Card;
 use crate::profile::Clock;
+use crate::profile::Docked;
 use crate::richtext::Block;
 use crate::shelves::PAGES;
 use crate::shelves::Page;
@@ -54,6 +60,10 @@ const TEXT: u64 = 0;
 const CONTROL: u64 = 1;
 const ROW: u64 = 2;
 const WHILE: u64 = 3;
+const CARD: u64 = 4;
+const WORDS: u64 = 5;
+const RULE: u64 = 6;
+const TELLS: u64 = 7;
 
 /* TYPE ALIASES */
 
@@ -66,14 +76,31 @@ pub type Now<'a> = &'a dyn Fn(&Value) -> Option<Value>;
 /// A part of an applet.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Part {
-    /// Parts shown only while all of the values are so.
+    /// Parts shown one below the other, only while all of the values are so.
     While(Vec<Value>, Vec<Part>),
+    /// Words in the type of the interface.
+    Words(Voice, String),
     /// Something to choose a state with.
     Control(Control),
     /// Rich text.
     Text(Vec<Block>),
+    /// Parts one below the other in a box of their own.
+    Card(Vec<Part>),
     /// Parts side by side.
     Row(Vec<Part>),
+    /// What the control of this number changes, as the device says it.
+    Tells(u16),
+    /// A line across.
+    Rule,
+}
+
+/// What words are for, which has them look so.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Voice {
+    /// More of what stands above or beside, small.
+    Caption,
+    /// What a thing is called.
+    Title,
 }
 
 /// How one thing is.
@@ -92,6 +119,8 @@ pub enum Value {
 pub enum Look {
     /// A button named as the state a tap goes on to, round and round.
     Button,
+    /// Such a button, filled: the one that matters most.
+    Filled,
     /// An option each, side by side.
     Choice,
     /// The stops of a track.
@@ -100,6 +129,8 @@ pub enum Look {
     Switch,
     /// A box, ticked in the second state.
     Check,
+    /// An option each, one below the other, with room for more words.
+    Radio,
 }
 
 /* API STRUCTURES */
@@ -145,6 +176,12 @@ pub struct Told {
     pub says: Vec<Says>,
     /// The documents it is of, if it is of any.
     pub docs: Vec<DocID>,
+    /// The pages of the library each state has that not all do, if it is of
+    /// those, and not changed since.
+    pub pages: Vec<Vec<Page>>,
+    /// The panels each state has, none where they are not there, if it is of
+    /// those, and they differ by more than where they are.
+    pub panels: Vec<Vec<Docked>>,
     /// Which of them is how it is, if it is as one says.
     pub now: Option<usize>,
     /// What became of the thing once it is not there.
@@ -248,50 +285,53 @@ impl Applet {
 }
 
 impl Part {
+    /// The parts it holds.
+    pub fn parts(&self) -> &[Part] {
+        match self {
+            Part::While(_, parts) | Part::Card(parts) | Part::Row(parts) => {
+                parts
+            },
+            _ => &[],
+        }
+    }
+
     /// The controls in it, in the order they are written.
     pub fn controls(&self) -> Vec<&Control> {
-        match self {
-            Part::While(_, parts) | Part::Row(parts) => parts
-                .iter()
-                .flat_map(Part::controls)
-                .collect(),
-            Part::Control(control) => vec![control],
-            Part::Text(_) => Vec::new(),
-        }
+        let own = match self {
+            Part::Control(control) => Some(control),
+            _ => None,
+        };
+        let within = self.parts().iter();
+        own.into_iter()
+            .chain(within.flat_map(Part::controls))
+            .collect()
     }
 
     fn values(&self) -> Vec<&Value> {
-        match self {
-            Part::While(values, parts) => values
-                .iter()
-                .chain(parts.iter().flat_map(Part::values))
-                .collect(),
+        let own = match self {
+            Part::While(values, _) => &values[..],
             Part::Control(control) => control
                 .states
-                .iter()
-                .take(1)
-                .flat_map(|state| &state.says)
-                .collect(),
-            Part::Row(parts) => parts
-                .iter()
-                .flat_map(Part::values)
-                .collect(),
-            Part::Text(_) => Vec::new(),
-        }
+                .first()
+                .map_or(&[][..], |state| &state.says),
+            _ => &[],
+        };
+        let within = self.parts().iter();
+        own.iter()
+            .chain(within.flat_map(Part::values))
+            .collect()
     }
 
     fn figures(&self) -> Vec<Hash> {
-        match self {
-            Part::While(_, parts) | Part::Row(parts) => parts
-                .iter()
-                .flat_map(Part::figures)
-                .collect(),
-            Part::Text(blocks) => blocks
-                .iter()
-                .flat_map(Block::figures)
-                .collect(),
-            Part::Control(_) => Vec::new(),
-        }
+        let own = match self {
+            Part::Text(blocks) => &blocks[..],
+            _ => &[],
+        };
+        let within = self.parts().iter();
+        own.iter()
+            .flat_map(Block::figures)
+            .chain(within.flat_map(Part::figures))
+            .collect()
     }
 }
 
@@ -388,6 +428,15 @@ impl Control {
                 Value::Entry(..) | Value::Own(..) => None,
             })
             .collect::<Option<Vec<&Piece>>>();
+        let pages = pieces
+            .as_ref()
+            .filter(|_| now.is_some())
+            .and_then(|pieces| Piece::pages(pieces))
+            .unwrap_or_default();
+        let panels = pieces
+            .as_ref()
+            .and_then(|pieces| Piece::docked(pieces))
+            .unwrap_or_default();
         let (name, told) = match pieces {
             Some(pieces) => Piece::apart(&pieces, clock),
             None => {
@@ -410,6 +459,8 @@ impl Control {
         Some(Told {
             docs: is.doc().into_iter().collect(),
             lost: is.lost(),
+            panels,
+            pages,
             name,
             says,
             now,
@@ -602,6 +653,13 @@ tagged!(Look {
     2 => Check,
     3 => Choice,
     4 => Slider,
+    5 => Filled,
+    6 => Radio,
+});
+
+tagged!(Voice {
+    0 => Title,
+    1 => Caption,
 });
 
 impl Encode for Part {
@@ -624,6 +682,20 @@ impl Encode for Part {
                 w.uint(ROW);
                 w.put(parts);
             },
+            Part::Card(parts) => {
+                w.uint(CARD);
+                w.put(parts);
+            },
+            Part::Words(voice, words) => {
+                w.uint(WORDS);
+                w.put(voice);
+                w.put(words);
+            },
+            Part::Tells(control) => {
+                w.uint(TELLS);
+                w.put(control);
+            },
+            Part::Rule => w.uint(RULE),
         }
     }
 }
@@ -643,8 +715,12 @@ fn part(r: &mut Reader<'_>, depth: u8) -> Result<Part> {
     Ok(match r.uint()? {
         WHILE => Part::While(r.get()?, within(r)?),
         CONTROL => Part::Control(r.get()?),
+        CARD => Part::Card(within(r)?),
         ROW => Part::Row(within(r)?),
         TEXT => Part::Text(r.get()?),
+        WORDS => Part::Words(r.get()?, r.get()?),
+        TELLS => Part::Tells(r.get()?),
+        RULE => Part::Rule,
         _ => return Err(Error::Range),
     })
 }
@@ -740,6 +816,14 @@ pub(crate) mod test {
                 ),
                 Part::Control(control(Look::Button, vec![own(0), own(1)])),
                 Part::Control(control(Look::Slider, vec![own(0), own(1)])),
+                Part::Card(vec![
+                    Part::Words(Voice::Title, "Text of answers".into()),
+                    Part::Control(control(Look::Filled, vec![own(0), own(1)])),
+                    Part::Rule,
+                    Part::Words(Voice::Caption, "In every session".into()),
+                    Part::Control(control(Look::Radio, vec![own(0), own(1)])),
+                    Part::Tells(0),
+                ]),
             ],
             own: vec![0],
         }
@@ -1029,6 +1113,8 @@ pub(crate) mod test {
             world.applet.controls()[0].told(&|value| world.now(value))
         };
         let of = |name: &str, says: &[Option<&str>], docs: &[u8], now| Told {
+            panels: Vec::new(),
+            pages: Vec::new(),
             says: says
                 .iter()
                 .map(|says| says.map(str::to_owned))

@@ -1,14 +1,14 @@
 //! # Bubble Module
 //!
 //! The interactive bubbles the agent leaves under an answer, as it writes
-//! them with its tool: text, and controls that each make a change and take
-//! it back, or that only change what the bubble shows. The agent says what
-//! is to be; what is now, and so what taking it back is, the server fills
-//! in from what the tablet and the library last said, never the agent. A
-//! change of nothing is refused, and so is one of what is not there. The
-//! words a scheduled job is to ask stand under the control that makes or
-//! changes it, set by the server as they are: they are what the user agrees
-//! to by a tap.
+//! them with its tool: words, rows and cards, and controls that each make a
+//! change and take it back, or that only change what the bubble shows. How
+//! they are put together is the agent's to design. It says what is to be;
+//! what is now, and so what taking it back is, the server fills in from what
+//! the tablet and the library last said, never the agent. A change of
+//! nothing is refused, and so is one of what is not there. What a control
+//! changes the tablet tells by itself, where the agent has a part for it, or
+//! else under the control.
 
 use std::collections::BTreeMap;
 use std::iter;
@@ -28,6 +28,7 @@ use stepanova_core::applet::State;
 use stepanova_core::applet::Told;
 use stepanova_core::applet::UNDO;
 use stepanova_core::applet::Value;
+use stepanova_core::applet::Voice;
 use stepanova_core::codec::bytes;
 use stepanova_core::codec::whole;
 use stepanova_core::config::Piece;
@@ -37,8 +38,6 @@ use stepanova_core::hash::DocID;
 use stepanova_core::meta::Card;
 use stepanova_core::profile::Clock;
 use stepanova_core::profile::Profile;
-use stepanova_core::richtext::Block;
-use stepanova_core::richtext::Inline;
 use stepanova_core::version::Line;
 
 use crate::Service;
@@ -65,43 +64,37 @@ const NAMES: [Kind; 2] = [("doc", &TAKES), ("docs", &TAKES)];
 const PARTS: usize = 80;
 const STATES: usize = 50;
 const THINGS: usize = 1_000;
-const LABEL: usize = 40;
+const LABEL: usize = 80;
 const QUOTE: usize = 120;
-/// Labels that do not say what a control does.
-const EMPTY: [&str; 14] = [
-    "apply",
-    "add",
-    "add it",
-    "change",
-    "change it",
-    "confirm",
-    "do it",
-    "enable",
-    "ok",
-    "on",
-    "toggle",
-    "turn on",
-    "undo",
-    "yes",
-];
-
 /// The controls, by what the agent calls each.
-const LOOKS: [(&str, Look); 5] = [
+const LOOKS: [(&str, Look); 6] = [
     ("button", Look::Button),
     ("switch", Look::Switch),
     ("choice", Look::Choice),
     ("slider", Look::Slider),
     ("check", Look::Check),
+    ("radio", Look::Radio),
+];
+/// Words in the type of the interface, by what the agent calls each.
+const VOICES: [(&str, Voice); 2] = [
+    ("title", Voice::Title),
+    ("caption", Voice::Caption),
 ];
 /// What each kind of part says.
-const SAYS: [Kind; 8] = [
+const SAYS: [Kind; 14] = [
     ("text", &[]),
+    ("title", &[]),
+    ("caption", &[]),
     ("row", &[]),
+    ("card", &[]),
+    ("rule", &[]),
+    ("tells", &[]),
     ("when", &["parts"]),
-    ("button", &["set", "name"]),
+    ("button", &["set", "name", "undo", "filled"]),
     ("switch", &["set", "name", "start"]),
     ("check", &["set", "name", "start"]),
     ("choice", &["options", "name", "start"]),
+    ("radio", &["options", "name", "start"]),
     ("slider", &["options", "name", "start"]),
 ];
 /// What an option says.
@@ -121,14 +114,16 @@ struct World {
 
 /// Makes an applet of what the agent wrote.
 struct Composer<'a> {
+    /// The controls made so far that have a name, each with its number.
+    named: BTreeMap<String, (u16, Control)>,
     asker: (DeviceID, DocID),
-    named: BTreeMap<String, Vec<State>>,
     service: &'a Service,
+    /// The controls that parts tell of, by name, each to be found once all
+    /// are made.
+    tells: Vec<String>,
     own: Vec<u16>,
-    /// What the jobs ask that the controls made so far set, to stand under
-    /// them.
-    asks: Vec<Part>,
     parts: usize,
+    count: u16,
     job: &'a Job,
     now: World,
 }
@@ -162,18 +157,20 @@ impl Service {
         };
         let mut composer = Composer {
             named: BTreeMap::new(),
+            tells: Vec::new(),
             own: Vec::new(),
-            asks: Vec::new(),
             service: self,
             parts: 0,
+            count: 0,
             asker,
             job,
             now,
         };
         let parts = composer.all(&args["parts"], 1)?;
+        let numbers = composer.told()?;
         let applet = Applet {
+            parts: found(parts, &numbers),
             own: composer.own,
-            parts,
         };
         let held: Applet = whole(&bytes(&applet))
             .context("Its parts nest deeper than a bubble holds.")?;
@@ -220,43 +217,6 @@ impl World {
         value.now(|doc| self.cards.get(&doc).cloned(), piece)
     }
 
-    /// What each job that `control` makes, or has ask something else or
-    /// otherwise than it does, asks, and by which model, unless that is the
-    /// one the tablet asks anything by, and stays so.
-    fn asked(&self, control: &Control) -> Vec<Part> {
-        let routine = |value: Option<&Value>| match value {
-            Some(Value::Config(Piece::Routine(_, routine))) => routine.clone(),
-            _ => None,
-        };
-        let para = |text| Block::Para(vec![Inline::Text(text)]);
-        let usual = self
-            .profile
-            .as_ref()
-            .map(|profile| profile.settings.asks);
-        control
-            .states
-            .iter()
-            .flat_map(|state| &state.says)
-            .filter_map(|value| {
-                let job = routine(Some(value))?;
-                let is = routine(self.says(value).as_ref());
-                let was = is.as_ref().map(|is| is.params);
-                let same = was.is_none_or(|was| was == job.params);
-                let known = is.is_some_and(|is| is.words == job.words);
-                let how = (!same || usual != Some(job.params))
-                    .then(|| para(job.params.label()));
-                let words = Block::Quote(vec![para(job.words)]);
-                (!known || !same).then(|| {
-                    Part::Text(
-                        iter::once(words)
-                            .chain(how)
-                            .collect(),
-                    )
-                })
-            })
-            .collect()
-    }
-
     /// How the tablet tells hours.
     fn clock(&self) -> Clock {
         self.profile
@@ -266,24 +226,8 @@ impl World {
 }
 
 impl Composer<'_> {
-    /// The parts `given` lists, `deep` levels down, each with what the jobs it
-    /// sets ask under it.
+    /// The parts `given` lists, `deep` levels down.
     fn all(&mut self, given: &Json, deep: u8) -> Result<Vec<Part>> {
-        let parts = self.listed(given, deep, |composer, part| {
-            iter::once(part)
-                .chain(composer.asks.drain(..))
-                .collect::<Vec<Part>>()
-        });
-        Ok(parts?.concat())
-    }
-
-    /// The parts `given` lists, `deep` levels down, each as `with` has it.
-    fn listed<T>(
-        &mut self,
-        given: &Json,
-        deep: u8,
-        with: impl Fn(&mut Self, Part) -> T,
-    ) -> Result<Vec<T>> {
         let parts = given
             .as_array()
             .filter(|parts| !parts.is_empty())
@@ -293,9 +237,30 @@ impl Composer<'_> {
         }
         parts
             .iter()
-            .map(|part| {
-                let part = self.part(part, deep)?;
-                Ok(with(self, part))
+            .map(|part| self.part(part, deep))
+            .collect()
+    }
+
+    /// The number of the control each part that tells of one means.
+    fn told(&self) -> Result<Vec<u16>> {
+        self.tells
+            .iter()
+            .map(|name| {
+                let (number, control) =
+                    self.named
+                        .get(name)
+                        .with_context(|| {
+                            format!(
+                                "Tells of {name:?}: no control has that name."
+                            )
+                        })?;
+                let nothing = control
+                    .told(&|value| self.now.says(value))
+                    .is_empty();
+                if nothing {
+                    bail!("Tells of {name:?}, which changes nothing.");
+                }
+                Ok(*number)
             })
             .collect()
     }
@@ -305,6 +270,10 @@ impl Composer<'_> {
         if self.parts > PARTS {
             bail!("A bubble has at most {PARTS} parts.");
         }
+        if given.is_array() {
+            let parts = self.all(given, deep + 1)?;
+            return Ok(Part::While(Vec::new(), parts));
+        }
         let given = &fits(given, &SAYS)?;
         if let Some(text) = said(given, "text") {
             let text = self.job.placed(text);
@@ -313,9 +282,27 @@ impl Composer<'_> {
                     .set(&text, Some(self.job))?,
             ));
         }
+        let voiced = VOICES
+            .iter()
+            .find_map(|(kind, voice)| Some((*voice, said(given, kind)?)));
+        if let Some((voice, words)) = voiced {
+            return Ok(Part::Words(voice, flat(words)));
+        }
         if given.get("row").is_some() {
-            let parts = self.listed(&given["row"], deep + 1, |_, part| part);
-            return Ok(Part::Row(parts?));
+            let parts = self.all(&given["row"], deep + 1)?;
+            return Ok(Part::Row(parts));
+        }
+        if given.get("card").is_some() {
+            let parts = self.all(&given["card"], deep + 1)?;
+            return Ok(Part::Card(parts));
+        }
+        if given.get("rule").is_some() {
+            return Ok(Part::Rule);
+        }
+        if let Some(name) = said(given, "tells") {
+            let at = u16::try_from(self.tells.len())?;
+            self.tells.push(name.to_owned());
+            return Ok(Part::Tells(at));
         }
         if given.get("when").is_some() {
             let values = self.when(&given["when"])?;
@@ -327,25 +314,31 @@ impl Composer<'_> {
             .find(|(name, _)| given.get(name).is_some());
         let Some((kind, look)) = look else {
             bail!(
-                "A part is a text, a row, a when with its parts, or a button, \
-                 switch, check, choice or slider: {}",
+                "A part is a text, title, caption, row, card, rule, tells, a \
+                 when with its parts, or a button, switch, check, choice, \
+                 radio or slider: {}",
                 clipped(&given.to_string(), QUOTE)
             );
         };
         let label = given[kind]
             .as_str()
-            .map(|label| labelled(label, true))
+            .map(labelled)
             .transpose()?
             .unwrap_or_default();
         let control = self
             .control(given, (*look, label.clone()))
             .with_context(|| format!("The {kind} \"{label}\""))?;
-        self.asks
-            .extend(self.now.asked(&control));
         if let Some(name) = said(given, "name") {
-            self.named
-                .insert(name.to_owned(), control.states.clone());
+            let one = (self.count, control.clone());
+            if self
+                .named
+                .insert(name.to_owned(), one)
+                .is_some()
+            {
+                bail!("Two controls have the name {name:?}.");
+            }
         }
+        self.count += 1;
         Ok(Part::Control(control))
     }
 
@@ -359,12 +352,13 @@ impl Composer<'_> {
         let says = asked
             .iter()
             .map(|(name, at)| {
-                let states = self
+                let (_, control) = self
                     .named
                     .get(name)
                     .with_context(|| {
                         format!("No control before it has the name {name:?}.")
                     })?;
+                let states = &control.states;
                 let n = place(states, at).with_context(|| {
                     format!("{name} has no option {at}: {}", options(states))
                 })?;
@@ -393,7 +387,7 @@ impl Composer<'_> {
                             .unwrap_or(&option);
                         let name = plainly(name)
                             .context("Each option needs a label.")?;
-                        Ok((labelled(&name, false)?, option["set"].clone()))
+                        Ok((labelled(&name)?, option["set"].clone()))
                     })
                     .collect::<Result<Vec<(String, Json)>>>()
             })
@@ -401,17 +395,20 @@ impl Composer<'_> {
         let picks = offered.is_some();
         let states = match (offered, look) {
             (Some(options), _) => options,
-            (None, Look::Choice | Look::Slider) => {
+            (None, Look::Choice | Look::Slider | Look::Radio) => {
                 bail!("needs options, each with a label.")
             },
-            (None, _) if label.is_empty() => bail!("needs words."),
-            (None, Look::Button) => {
-                let back = match given.get("set") {
-                    Some(_) => UNDO,
-                    None => "Hide",
+            (None, Look::Button | Look::Filled) => {
+                if label.is_empty() {
+                    bail!("needs words.");
+                }
+                let back = match (said(given, "undo"), given.get("set")) {
+                    (Some(undo), _) => labelled(undo)?,
+                    (None, Some(_)) => UNDO.to_owned(),
+                    (None, None) => "Hide".to_owned(),
                 };
                 vec![
-                    (back.to_owned(), Json::Null),
+                    (back, Json::Null),
                     (label.clone(), given["set"].clone()),
                 ]
             },
@@ -425,9 +422,10 @@ impl Composer<'_> {
         if !(2..=STATES).contains(&states.len()) {
             bail!("has 2 to {STATES} options.");
         }
-        let label = match look {
-            Look::Button => String::new(),
-            _ => label,
+        let (look, label) = match (look, given["filled"].as_bool()) {
+            (Look::Button, Some(true)) => (Look::Filled, String::new()),
+            (Look::Button, _) => (look, String::new()),
+            _ => (look, label),
         };
         let changes = states
             .iter()
@@ -436,14 +434,13 @@ impl Composer<'_> {
             true => self.changing(&states, picks)?,
             false => self.showing(states, &given["start"])?,
         };
-        let picks =
-            states.len() > 2 || matches!(look, Look::Choice | Look::Slider);
-        if picks
+        let several = matches!(look, Look::Choice | Look::Slider | Look::Radio);
+        if (several || states.len() > 2)
             && states
                 .iter()
                 .any(|state| state.says.iter().any(asks))
         {
-            bail!("sets a job, which only a button, a switch or a check does.");
+            bail!("sets a job, which only a button, a switch or a check can.");
         }
         Ok(Control {
             states,
@@ -713,23 +710,35 @@ fn given(applet: &Applet) -> u16 {
         .unwrap_or(0)
 }
 
-/// `label` as a control shows it, or an option of one unless it is `whole`:
-/// refused if it is long, or does not say what the control does.
-fn labelled(label: &str, whole: bool) -> Result<String> {
-    let label = &flat(label);
-    let label = label.trim_end_matches('.');
+/// `label` as a control shows it: refused if it is too long for one.
+fn labelled(label: &str) -> Result<String> {
+    let label = flat(label);
     let long = label.chars().count();
     if long > LABEL {
         bail!(
-            "\"{}\" has {long} characters, and a label {LABEL} at most: two \
-             to five words that name the thing.",
-            clipped(label, QUOTE)
+            "\"{}\" has {long} characters, and the words on a control have \
+             {LABEL} at most.",
+            clipped(&label, QUOTE)
         );
     }
-    if whole && EMPTY.contains(&&*label.to_lowercase()) {
-        bail!("\"{label}\" does not say what it does, and to what.");
-    }
-    Ok(label.to_owned())
+    Ok(label)
+}
+
+/// `parts` with the number of a control in each that tells of one, which
+/// `numbers` has in their order.
+fn found(parts: Vec<Part>, numbers: &[u16]) -> Vec<Part> {
+    parts
+        .into_iter()
+        .map(|part| match part {
+            Part::While(values, parts) => {
+                Part::While(values, found(parts, numbers))
+            },
+            Part::Tells(at) => Part::Tells(numbers[usize::from(at)]),
+            Part::Card(parts) => Part::Card(found(parts, numbers)),
+            Part::Row(parts) => Part::Row(found(parts, numbers)),
+            part => part,
+        })
+        .collect()
 }
 
 /// What `set` lists: nothing if there is none, or itself if it is no list.
@@ -760,7 +769,7 @@ fn place(states: &[State], at: &Json) -> Option<usize> {
         Json::Bool(on) if states.len() == 2 => Some(usize::from(*on)),
         at => {
             let label = plainly(at)?;
-            let label = labelled(&label, false).ok()?;
+            let label = labelled(&label).ok()?;
             states
                 .iter()
                 .position(|state| state.label == label)
@@ -794,7 +803,10 @@ pub(crate) fn told(applet: &Applet, now: Now) -> String {
         .controls()
         .into_iter()
         .map(|control| {
-            let kind = word(&LOOKS, &control.look);
+            let kind = match control.look {
+                Look::Filled => word(&LOOKS, &Look::Button),
+                look => word(&LOOKS, &look),
+            };
             let changes: String = control
                 .told(&now)
                 .iter()
@@ -810,7 +822,9 @@ pub(crate) fn told(applet: &Applet, now: Now) -> String {
 /// What `control` is called, for the agent.
 fn called(control: &Control) -> String {
     match (control.look, &control.states[..]) {
-        (Look::Button, [_, there]) => format!("\"{}\"", there.label),
+        (Look::Button | Look::Filled, [_, there]) => {
+            format!("\"{}\"", there.label)
+        },
         (Look::Switch | Look::Check, _) => format!("\"{}\"", control.label),
         (_, states) => {
             format!("\"{}\" of {}", control.label, options(states))
@@ -826,8 +840,10 @@ fn stands(control: &Control, now: Now) -> String {
             "no longer does anything, as what it is of was changed since".into()
         },
         (_, None) => "at none of them, as some was changed since".into(),
-        (Look::Button, Some(0)) if two => "not pressed".into(),
-        (Look::Button, Some(_)) if two => "pressed".into(),
+        (Look::Button | Look::Filled, Some(at)) if two => match at {
+            0 => "not pressed".into(),
+            _ => "pressed".into(),
+        },
         (_, Some(at)) => format!("at \"{}\"", control.states[at].label),
     }
 }
@@ -884,7 +900,7 @@ pub(crate) mod test {
 
     #[test]
     fn the_agent_is_told_every_control_there_is() {
-        assert!(tells("bubble", &LOOKS));
+        assert!(tells("bubble", &LOOKS) && tells("bubble", &VOICES));
         assert!(spells("bubble", &SAYS) && spells("bubble", &OPTION));
         assert!(!tells("bubble", &[("lever", Look::Button)]));
     }
@@ -969,27 +985,66 @@ pub(crate) mod test {
     }
 
     #[test]
-    fn a_label_is_short_and_says_what_the_control_does() {
+    fn a_label_has_a_length_and_may_say_anything() {
         let (_dir, service, [rivers, _]) = served();
+        let id = rivers.to_string();
+        let set = json!({ "doc": id, "tag": "Water" });
         let button = |label: &str| {
-            let set = json!([{ "doc": rivers.to_string(), "tag": "Water" }]);
-            made(&service, json!([{ "button": label, "set": set }]))
+            let parts = json!([{ "button": label, "set": set }]);
+            made(&service, parts)
         };
-        let shown = button(" Tag the river paper. ").unwrap();
-        assert_eq!(
-            labels(shown.controls()[0]),
-            ["Undo", "Tag the river paper"]
+        let applet = button("Add").unwrap();
+        assert_eq!(labels(applet.controls()[0]), [UNDO, "Add"]);
+        assert!(button(&"a".repeat(LABEL)).is_ok());
+        let long = button(&"a".repeat(LABEL + 1)).unwrap_err();
+        assert!(long.contains("81 characters"), "{long}");
+    }
+
+    #[test]
+    fn a_bubble_is_put_together_as_the_agent_likes() {
+        let (_dir, service, [rivers, lakes]) = served();
+        let tag =
+            |doc: DocID| json!({ "doc": doc.to_string(), "tag": "Water" });
+        let parts = json!([
+            { "tells": "second" },
+            { "card": [
+                { "row": [
+                    [{ "title": "On\nRivers" }, { "caption": "A paper" }],
+                    { "button": "Add", "filled": true, "undo": "Take off",
+                        "name": "first", "set": tag(rivers) },
+                ] },
+                { "rule": true },
+                { "tells": "first" },
+            ] },
+            { "check": "", "name": "second", "set": tag(lakes) },
+            { "radio": "", "options": ["One", "Two"] },
+        ]);
+        let applet = made(&service, parts).unwrap();
+        let looks: Vec<Look> = applet
+            .controls()
+            .iter()
+            .map(|control| control.look)
+            .collect();
+        assert_eq!(looks, [Look::Filled, Look::Check, Look::Radio]);
+        assert_eq!(labels(applet.controls()[0]), ["Take off", "Add"]);
+        let stack = Part::While(
+            Vec::new(),
+            vec![
+                Part::Words(Voice::Title, "On Rivers".into()),
+                Part::Words(Voice::Caption, "A paper".into()),
+            ],
         );
-        let vague = button("Apply").unwrap_err();
-        assert!(vague.contains("what it does"), "{vague}");
-        let long = "Add the tag Water to the one paper about rivers you have";
-        let long = button(long).unwrap_err();
-        assert!(long.contains("40 at most"), "{long}");
-        let options = json!(["On", "Off"]);
-        let choice = json!([{ "choice": "Hints", "options": options }]);
+        let [Part::Tells(1), Part::Card(card), ..] = &applet.parts[..] else {
+            panic!("the second, though it comes later: {applet:?}");
+        };
+        let [Part::Row(row), Part::Rule, Part::Tells(0)] = &card[..] else {
+            panic!("the first: {card:?}");
+        };
+        assert_eq!(row[0], stack);
+        let told = told(&applet, &|value| service.now(value, Some(DEVICE)));
         assert!(
-            made(&service, choice).is_ok(),
-            "an option may be a word"
+            told.starts_with("- button \"Add\": not pressed"),
+            "{told}"
         );
     }
 
@@ -1142,6 +1197,19 @@ pub(crate) mod test {
             (json!([]), "at least one"),
             (json!([{ "form": "Name" }]), "A part is"),
             (json!([{ "button": "" }]), "needs words"),
+            (
+                json!([{ "tells": "it" }]),
+                "no control has that name",
+            ),
+            (
+                json!([{ "button": "More", "name": "it" }, { "tells": "it" }]),
+                "changes nothing",
+            ),
+            (
+                json!([{ "button": "More", "name": "it" },
+                       { "button": "Less", "name": "it" }]),
+                "Two controls have the name",
+            ),
             (json!([{ "choice": "Size" }]), "needs options"),
             (json!([nested]), "nest deeper"),
             (json!(many), "at most"),
@@ -1243,19 +1311,7 @@ pub(crate) mod test {
             (Some(DEVICE), SESSION)
         );
         assert_eq!(routine.params.tier, Tier::Fast);
-        let asks = |applet: &Applet| match &applet.parts[..] {
-            [Part::Control(_), Part::Text(said), ..] => said
-                .iter()
-                .map(Block::plain)
-                .collect(),
-            _ => String::new(),
-        };
-        let said = asks(&applet);
-        assert!(
-            said.contains("What is new in rivers?")
-                && said.contains("fast · medium"),
-            "{said}"
-        );
+        assert_eq!(routine.words, "What is new in rivers?");
         let mut profile = Profile::default();
         profile.put(Piece::Routine(1, Some(routine.clone())));
         set_so(&service, &profile);
@@ -1274,7 +1330,6 @@ pub(crate) mod test {
                 "remove": true } },
         ]);
         let applet = made(&service, parts).unwrap();
-        assert_eq!(applet.parts.len(), 3, "none asks anything else");
         let after = |control| pieces(&applet, control)[1].clone();
         let Piece::Routine(1, Some(daily)) = after(0) else {
             panic!("the same one, changed");
@@ -1285,27 +1340,12 @@ pub(crate) mod test {
         assert_eq!(after(2), Piece::Routine(1, None));
         let other = json!({ "job": "Rivers", "words": "And <!-- lakes -->?" });
         let button = json!({ "button": "Lakes too", "set": other });
-        let applet = made(&service, json!([{ "row": [&button] }])).unwrap();
-        let [Part::Row(_), Part::Text(said)] = &applet.parts[..] else {
-            panic!("the words under the row: {applet:?}");
-        };
-        let said: String = said
-            .iter()
-            .map(Block::plain)
-            .collect();
-        assert!(
-            said.contains("And <!-- lakes -->?"),
-            "all of them: {said}"
-        );
-        assert!(
-            said.contains("fast"),
-            "not what else is asked by: {said}"
-        );
-        profile.settings.asks = routine.params;
-        set_so(&service, &profile);
         let applet = made(&service, json!([button])).unwrap();
-        let said = asks(&applet);
-        assert!(!said.contains("fast"), "as all else is: {said}");
+        let Piece::Routine(1, Some(lakes)) = &pieces(&applet, 0)[1] else {
+            panic!("it with other words: {applet:?}");
+        };
+        assert_eq!(lakes.words, "And <!-- lakes -->?", "all of them");
+        assert_eq!(lakes.params, routine.params);
         let choice = json!([{ "choice": "News", "options": [
             { "label": "Short", "set": { "job": "Rivers", "words": "?" } },
             { "label": "Long", "set": other },

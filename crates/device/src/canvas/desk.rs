@@ -989,7 +989,7 @@ impl Desk {
         let Some(Card::Versions(mut overlay)) = self.sheet.card.take() else {
             return Outcome::Drawn(None);
         };
-        let ask = overlay.tap(id, size, &self.sheet.timeline());
+        let ask = overlay.tap(id, &self.sheet.timeline());
         self.sheet.card = Some(Card::Versions(overlay));
         let drawn = match ask {
             Ask::Mint(bump, message) => {

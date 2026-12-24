@@ -36,7 +36,6 @@ use stepanova_core::geom::Point;
 use stepanova_core::geom::Rect;
 use stepanova_core::geom::Sp;
 use stepanova_core::path::Extractor;
-use stepanova_core::path::Quote;
 use stepanova_core::path::Span;
 
 use std::collections::HashMap;
@@ -63,7 +62,6 @@ const WORK: usize = 2_000_000;
 const CHARS: usize = 200_000;
 const ADVANCE: f64 = 500.0;
 const DESCENT: f64 = -200.0;
-const CONTEXT: usize = 32;
 const ASCENT: f64 = 800.0;
 const SPACE: f64 = 0.15;
 /// How many drawings a page may have within one another, each a glyph, the
@@ -209,24 +207,10 @@ impl Layer {
             .into_iter()
             .map(|quad| (page, quad))
             .collect();
-        let quote = |a: usize, b: usize| -> String {
-            self.text[a..b]
-                .iter()
-                .map(|c| if *c == '\n' { ' ' } else { *c })
-                .collect()
-        };
-        let end = (to + CONTEXT).min(self.text.len());
-        let quote = Quote {
-            before: quote(from.saturating_sub(CONTEXT), from),
-            exact: quote(from, to),
-            after: quote(to, end),
-        };
+        let chars = u32::try_from(from).ok()?..u32::try_from(to).ok()?;
         Some(Span {
-            from: u32::try_from(from).ok()?,
-            to: u32::try_from(to).ok()?,
-            extractor: EXTRACTOR,
             quads,
-            quote,
+            ..Span::of(&self.text, chars, EXTRACTOR)
         })
     }
 

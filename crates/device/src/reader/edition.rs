@@ -28,7 +28,6 @@ use stepanova_core::geom::Shape;
 use stepanova_core::geom::Sp;
 use stepanova_core::hash::Hash;
 use stepanova_core::path::Extractor;
-use stepanova_core::path::Quote;
 use stepanova_core::path::Span;
 use stepanova_core::path::under;
 use stepanova_epub::plate;
@@ -66,8 +65,6 @@ const ABOVE: f32 = 0.8;
 const BELOW: f32 = 0.24;
 /// How thick the line under words that lead elsewhere is, in pixels.
 const UNDER: f32 = 2.0;
-/// How many characters around a passage are kept with it.
-const CONTEXT: u32 = 32;
 
 /* ENUMERATIONS */
 
@@ -362,28 +359,11 @@ impl Edition {
 
     /// The span of the characters `chars`, with their words.
     pub(crate) fn span(&self, chars: Range<u32>) -> Span {
-        let text = self.tome.text();
-        let quote = |chars: Range<u32>| -> String {
-            text.slice(chars)
-                .iter()
-                .map(|c| if matches!(c, '\n' | '\t') { ' ' } else { *c })
-                .collect()
+        let by = Extractor {
+            version: READER,
+            engine: BOOK,
         };
-        let before = chars.start.saturating_sub(CONTEXT);
-        Span {
-            extractor: Extractor {
-                version: READER,
-                engine: BOOK,
-            },
-            quote: Quote {
-                after: quote(chars.end..chars.end.saturating_add(CONTEXT)),
-                before: quote(before..chars.start),
-                exact: quote(chars.clone()),
-            },
-            quads: Vec::new(),
-            from: chars.start,
-            to: chars.end,
-        }
+        Span::of(&self.tome.text().plain, chars, by)
     }
 
     /// The characters `span` is of: those it counts, if they say what it

@@ -10,6 +10,8 @@
 //! display. A book that is set anew for every screen has no quads: there a
 //! span is its characters, and its quote says which they were.
 
+use std::ops::Range;
+
 use crate::codec::Decode;
 use crate::codec::Encode;
 use crate::codec::Error;
@@ -29,6 +31,8 @@ use crate::hash::DocID;
 
 /// The kind a passage is written as.
 const PASSAGE: u64 = 3;
+/// How many characters a span quotes on either side of its own.
+const CONTEXT: u32 = 32;
 
 /* ENUMERATIONS */
 
@@ -132,6 +136,33 @@ pub fn under(entries: &[Heading], at: u32) -> Option<usize> {
         .filter(|(_, entry)| begun(entry))
         .max_by_key(|(_, entry)| entry.at)
         .map(|(n, _)| n)
+}
+
+impl Span {
+    /// The characters `chars` of `text`, as `extractor` read it, with their
+    /// words and a few of those around them, all on one line; not where they
+    /// sit, which only the reader of a page knows.
+    pub fn of(text: &[char], chars: Range<u32>, extractor: Extractor) -> Span {
+        let (from, to) = (chars.start, chars.end);
+        let said = |from: u32, to: u32| -> String {
+            let to = (to as usize).min(text.len());
+            text[(from as usize).min(to)..to]
+                .iter()
+                .map(|c| if matches!(c, '\n' | '\t') { ' ' } else { *c })
+                .collect()
+        };
+        Span {
+            quote: Quote {
+                before: said(from.saturating_sub(CONTEXT), from),
+                after: said(to, to.saturating_add(CONTEXT)),
+                exact: said(from, to),
+            },
+            quads: Vec::new(),
+            extractor,
+            from,
+            to,
+        }
+    }
 }
 
 record!(Path { doc, chain, sel } ext);

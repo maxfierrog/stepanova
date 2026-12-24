@@ -839,18 +839,22 @@ fn worded(told: &Told) -> String {
         1 => " of one document".into(),
         n => format!(" of {n} documents"),
     };
+    let says: Vec<&str> = told
+        .says
+        .iter()
+        .map(|says| match says.as_deref() {
+            None => "not there",
+            Some("") => "there",
+            Some(says) => says,
+        })
+        .collect();
     let now = match told.now {
-        Some(now) => told
-            .says
+        Some(now) => says
             .get(now)
             .map_or(String::new(), |now| format!("; now {now}")),
         None => " (changed since)".into(),
     };
-    format!(
-        "{}{of}: {}{now}",
-        told.name,
-        told.says.join(" / ")
-    )
+    format!("{}{of}: {}{now}", told.name, says.join(" / "))
 }
 
 #[cfg(test)]
@@ -1036,8 +1040,8 @@ pub(crate) mod test {
             told,
             "- button \"Large text, tagged\": not pressed\n  \
              - Text of answers: Medium / Large; now Medium\n  \
-             - Tag \u{201c}rivers\u{201d} of one document: No / Yes; now \
-             No\n  \
+             - Tag \u{201c}rivers\u{201d} of one document: not there / \
+             there; now not there\n  \
              - Title of one document: On Lakes / On Still Water; now On \
              Lakes"
         );

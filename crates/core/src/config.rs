@@ -35,6 +35,9 @@ use crate::version::Change;
 
 /* CONSTANTS */
 
+/// What became of a thing that is not there any more.
+pub const LOST: &str = "Removed";
+
 /// The parts every profile has, but for its presets and routines.
 const PARTS: [Part; 16] = [
     Part::Pages,
@@ -59,6 +62,12 @@ const PARTS: [Part; 16] = [
 const SLEEPS: [u16; 4] = [5, 20, 60, 0];
 /// How many items of panels are named at most.
 const NAMED: usize = 4;
+
+/* TYPE ALIASES */
+
+/// What is said of a thing, in a few words: nothing if it is not there, and
+/// no words if all there is to say is that it is.
+pub type Says = Option<String>;
 
 /* ENUMERATIONS */
 
@@ -299,38 +308,24 @@ impl Change<Piece> {
     }
 
     /// From what it changes and to what, each in a few words, the hours as
-    /// `clock` tells them: how a preset was renamed; or, where both sound
-    /// the same, only what became of it.
+    /// `clock` tells them: only what it is of something new.
     pub fn told(&self, clock: Clock) -> Vec<String> {
-        let called = (self.before.called(), self.after.called());
-        if let (Some(was), Some(is)) = called
-            && was != is
-        {
-            return [was, is]
-                .map(|name| format!("\u{201c}{name}\u{201d}"))
-                .into();
-        }
         let (_, says) = Piece::apart(&[&self.before, &self.after], clock);
-        let became = match (&self.before, &self.after) {
-            _ if says[0] != says[1] => return says,
-            (Piece::Uses(was), Piece::Uses(is)) => {
-                let moved = |(doc, id)| was.get(doc) != Some(id);
-                let gone = was
-                    .keys()
-                    .filter(|doc| !is.contains_key(doc));
-                let n = is
-                    .iter()
-                    .filter(|used| moved(*used))
-                    .count();
-                format!(
-                    "{} changed",
-                    some(n.max(gone.count()), "document")
-                )
-            },
-            (Piece::Routine(..), _) => "Changed".into(),
-            _ => "Rearranged".into(),
+        let words = |says: &str, bare: &str| match says {
+            "" => vec![bare.to_owned()],
+            says => vec![says.to_owned()],
         };
-        vec![became]
+        match &says[..] {
+            [Some(was), None] if !was.is_empty() => {
+                vec![was.clone(), LOST.into()]
+            },
+            [Some(_), None] => words("", LOST),
+            [None, Some(is)] => words(is, "Added"),
+            _ => says
+                .into_iter()
+                .flatten()
+                .collect(),
+        }
     }
 }
 
@@ -446,8 +441,58 @@ impl Piece {
 
     /// What `pieces`, all of one part, say otherwise than one another: what
     /// that is, and what each says of it, in a few words, the hours as
-    /// `clock` tells them.
-    pub fn apart(pieces: &[&Piece], clock: Clock) -> (String, Vec<String>) {
+    /// `clock` tells them; nothing where it is not there, and no words where
+    /// all there is to say is that it is. Of two that sound the same, the
+    /// second says what became of it.
+    pub fn apart(pieces: &[&Piece], clock: Clock) -> (String, Vec<Says>) {
+        let (name, says) = Piece::differ(pieces, clock);
+        let ([was, is], [one, two]) = (pieces, &says[..]) else {
+            return (name, says);
+        };
+        match (was.called(), is.called()) {
+            (Some(old), Some(new)) if old != new => {
+                let call = |name: &str, says: &Says| {
+                    let says = says
+                        .iter()
+                        .filter(|_| one != two)
+                        .map(|says| format!(" \u{b7} {says}"));
+                    format!(
+                        "\u{201c}{name}\u{201d}{}",
+                        says.collect::<String>()
+                    )
+                };
+                let says = [call(old, one), call(new, two)];
+                (is.part().name().to_owned(), says.map(Some).into())
+            },
+            _ if one == two => (name, vec![None, Some(is.became(was))]),
+            _ => (name, says),
+        }
+    }
+
+    /// What became of `was`, which sounds the same.
+    fn became(&self, was: &Piece) -> String {
+        match (was, self) {
+            (Piece::Uses(was), Piece::Uses(is)) => {
+                let moved = |(doc, id)| was.get(doc) != Some(id);
+                let gone = was
+                    .keys()
+                    .filter(|doc| !is.contains_key(doc));
+                let n = is
+                    .iter()
+                    .filter(|used| moved(*used))
+                    .count();
+                format!(
+                    "{} changed",
+                    some(n.max(gone.count()), "document")
+                )
+            },
+            (Piece::Routine(..), _) => "Changed".into(),
+            _ => "Rearranged".into(),
+        }
+    }
+
+    /// As [`Piece::apart`], whether they sound the same or not.
+    fn differ(pieces: &[&Piece], clock: Clock) -> (String, Vec<Says>) {
         let named = pieces
             .iter()
             .find(|piece| !piece.gone())
@@ -463,30 +508,24 @@ impl Piece {
             },
             _ => format!("{name} with {own}"),
         };
+        let there = |own: &String| !own.is_empty();
         match own.as_deref() {
-            Some([one, none]) if none.is_empty() => (
-                of(one),
-                ["Yes", "No"]
-                    .map(str::to_owned)
-                    .into(),
-            ),
-            Some([none, one]) if none.is_empty() => (
-                of(one),
-                ["No", "Yes"]
-                    .map(str::to_owned)
+            Some([one, two]) if there(one) != there(two) => (
+                of(&format!("{one}{two}")),
+                [one, two]
+                    .map(|own| there(own).then(String::new))
                     .into(),
             ),
             Some(own) => {
-                let says = own.iter().map(|own| match &**own {
-                    "" => "None".to_owned(),
-                    own => own.to_owned(),
-                });
+                let says = own
+                    .iter()
+                    .map(|own| there(own).then(|| own.clone()));
                 (name, says.collect())
             },
             None => {
                 let says = pieces
                     .iter()
-                    .map(|piece| piece.timed(clock));
+                    .map(|piece| piece.says(clock));
                 (name, says.collect())
             },
         }
@@ -547,6 +586,11 @@ impl Piece {
     /// What it says, in a few words.
     pub fn told(&self) -> String {
         self.timed(Clock::Full)
+    }
+
+    /// What it says, as [`Piece::timed`] does: nothing if it is not there.
+    pub fn says(&self, clock: Clock) -> Says {
+        (!self.gone()).then(|| self.timed(clock))
     }
 
     /// What it says, in a few words, the hours as `clock` tells them.
@@ -816,15 +860,24 @@ mod test {
             title: "The news".into(),
             ..reworded.clone()
         };
+        let both = Routine {
+            title: "Late news".into(),
+            times: vec![1200],
+            ..is.clone()
+        };
         [
             (Some(off), "Job “News”: Every day, 07:00 → Off"),
             (Some(reworded), "Job “News”: Changed"),
+            (Some(renamed), "Job: “News” → “The news”"),
             (
-                Some(renamed),
-                "Job “The news”: “News” → “The news”",
+                Some(both),
+                "Job: “The news” · Off → “Late news” · Every day, 20:00",
             ),
-            (None, "Job “The news”: Off → None"),
-            (Some(is), "Job “News”: None → Every day, 07:00"),
+            (
+                None,
+                "Job “Late news”: Every day, 20:00 → Removed",
+            ),
+            (Some(is), "Job “News”: Every day, 07:00"),
         ]
         .into_iter()
         .for_each(|(to, says)| assert_eq!(told(&mut profile, to), says));
@@ -906,11 +959,11 @@ mod test {
         assert_eq!(
             told,
             [
-                "Library page “Papers”: No → Yes",
-                "Preset “Reading”: None → Pen, Highlighter, Eraser",
-                "Preset “Drawing”: None → Pen, Highlighter, Eraser",
-                "Job “News”: None → Every day, 7:00 AM",
-                "Job “Rivers”: None → Every day, 7:00 AM",
+                "Library page “Papers”: Added",
+                "Preset “Reading”: Pen, Highlighter, Eraser",
+                "Preset “Drawing”: Pen, Highlighter, Eraser",
+                "Job “News”: Every day, 7:00 AM",
+                "Job “Rivers”: Every day, 7:00 AM",
                 "PDF panels: Standard → Pen, Highlighter, Eraser",
                 "Documents with a preset: 0 → 1",
                 "Thumbnails: First page → Last screen",

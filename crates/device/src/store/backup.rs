@@ -106,14 +106,15 @@ pub(crate) struct Acked {
 /// What the server holds of a document, as a pull brings it: its latest
 /// checkpoint, entry and versions, each if it changed; the checkpoint of the
 /// device's that one is to replace, if it is; the objects the device lacked
-/// for them, by name; and, for a book the device lacked, what its file says
-/// of it.
+/// for them, by name; for a book the device lacked, what its file says of it;
+/// and, where its content stays on the server, what that now is.
 #[derive(Debug, Default)]
 pub(crate) struct Pulled {
     pub(crate) objects: Vec<(Hash, Kept)>,
     pub(crate) mints: Option<Vec<Mint>>,
     pub(crate) entry: Option<Theirs>,
     pub(crate) over: Option<Hash>,
+    pub(crate) content: Option<Doc>,
     pub(crate) head: Option<Hash>,
     pub(crate) facts: Facts,
 }
@@ -395,8 +396,12 @@ impl Store {
             },
             None => None,
         };
-        let now = match &newer {
-            Some((_, content)) => {
+        let content = newer
+            .as_ref()
+            .map(|(_, content)| content)
+            .or(pulled.content.as_ref());
+        let now = match content {
+            Some(content) => {
                 described(meta.clone(), content, pulled.facts.clone())
             },
             None => meta.clone(),

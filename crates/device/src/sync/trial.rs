@@ -82,7 +82,6 @@ use crate::ports::Ports;
 use crate::ports::Reach;
 use crate::ports::Report;
 use crate::store::docs::Minting;
-use crate::store::docs::Store;
 use crate::store::docs::Task;
 use crate::store::docs::tell;
 use crate::store::docs::test::taken;
@@ -335,7 +334,7 @@ impl Tablet {
 
     /// The tablet, once its store has done all it was asked.
     fn settled(self) -> Self {
-        ask(&self.tasks, tell(Store::footprint)).unwrap();
+        ask(&self.tasks, Task::Footprint).unwrap();
         self
     }
 
@@ -397,7 +396,7 @@ impl Tablet {
     fn swept(&self) {
         let emptied = Task::Buffer(Buffer::default());
         self.tasks.send(emptied).unwrap();
-        ask(&self.tasks, tell(Store::footprint)).unwrap();
+        ask(&self.tasks, Task::Footprint).unwrap();
     }
 
     /// Damages object `hash`.
@@ -486,6 +485,31 @@ impl Tablet {
         self.shut(doc);
     }
 
+    /// Has `doc` hold a link to version `head` of `to`, and nothing else.
+    fn link(&self, doc: DocID, (to, head): (DocID, Hash)) {
+        let mut held = Doc::new(Body::Canvas);
+        held.apply(&Edit::insert(
+            GlyphID::ROOT,
+            0,
+            Tree {
+                kids: vec![Tree::leaf(GlyphID(2), Body::Snap)],
+                ..Tree::leaf(GlyphID(1), taken((to, head), true))
+            },
+        ))
+        .unwrap();
+        let seq = load(&self.tasks, doc).seq + 1;
+        self.tasks
+            .send(Task::Checkpoint {
+                tree: held.tree(),
+                next: held.next(),
+                doc,
+                seq,
+            })
+            .unwrap();
+        self.shut(doc);
+        self.change(doc, Change::Links(Link::all(&held)));
+    }
+
     /// Titles `doc` `title`.
     fn title(&self, doc: DocID, title: &str) {
         self.change(doc, Change::Fact(Fact::Title(title.into())));
@@ -500,7 +524,7 @@ impl Tablet {
 
     /// The documents on the tablet, and their entries.
     fn docs(&self) -> BTreeMap<DocID, Meta> {
-        ask(&self.tasks, tell(Store::footprint)).unwrap();
+        ask(&self.tasks, Task::Footprint).unwrap();
         fs::read_dir(self.root.join("docs"))
             .unwrap()
             .map(Result::unwrap)
@@ -1665,34 +1689,29 @@ fn a_link_opens_though_its_source_was_unloaded_and_then_deleted() {
     one.mint(pair.doc, "Read");
     let head = one.docs()[&pair.doc].mints[0].head;
     let holder = one.note("Holder", b"holder");
-    let body = taken((pair.doc, head), true);
-    let mut held = Doc::new(Body::Canvas);
-    held.apply(&Edit::insert(
-        GlyphID::ROOT,
-        0,
-        Tree {
-            kids: vec![Tree::leaf(GlyphID(2), Body::Snap)],
-            ..Tree::leaf(GlyphID(1), body)
-        },
-    ))
-    .unwrap();
-    let seq = load(&one.tasks, holder).seq + 1;
-    one.tasks
-        .send(Task::Checkpoint {
-            tree: held.tree(),
-            next: held.next(),
-            doc: holder,
-            seq,
-        })
-        .unwrap();
-    one.shut(holder);
-    one.change(holder, Change::Links(Link::all(&held)));
+    one.link(holder, (pair.doc, head));
     assert!(one.synced());
     one.unload(pair.doc);
     one.delete(pair.doc);
     assert!(one.synced());
     let there = ask(&one.tasks, tell(move |store| store.version(head)));
     assert!(there.unwrap().is_some());
+}
+
+#[test]
+fn an_unloaded_document_is_known_to_link_to_what_it_came_to_elsewhere() {
+    let pair = Pair::new();
+    let [one, two] = &pair.tablets;
+    one.mint(pair.doc, "Read");
+    let holder = one.note("Holder", b"holder");
+    assert!(one.synced() && two.synced());
+    one.unload(holder);
+    assert!(one.synced());
+    let head = two.docs()[&pair.doc].mints[0].head;
+    two.link(holder, (pair.doc, head));
+    assert!(two.synced() && one.synced());
+    let links = [one, two].map(|tablet| tablet.docs()[&holder].links.len());
+    assert_eq!(links, [1, 1]);
 }
 
 #[test]
@@ -1738,7 +1757,7 @@ fn a_deletion_taken_as_the_power_goes_leaves_nothing() {
     assert!(two.synced());
     let one = one.stopped(|_| fs::remove_file(dir.join("meta")).unwrap());
     assert!(one.synced());
-    ask(&one.tasks, tell(Store::footprint)).unwrap();
+    ask(&one.tasks, Task::Footprint).unwrap();
     assert!(!dir.exists() && !object(&one.root, file).exists());
 }
 
@@ -1853,7 +1872,7 @@ fn a_sweep_during_a_push_takes_nothing_it_sends() {
                 tasks
                     .send(Task::Delete { doc: other })
                     .unwrap();
-                ask(&tasks, tell(Store::footprint)).unwrap();
+                ask(&tasks, Task::Footprint).unwrap();
             }
             None
         });

@@ -19,6 +19,7 @@ use std::process::Child;
 use std::process::ChildStdin;
 use std::process::Command;
 use std::process::Stdio;
+use std::process::exit;
 use std::sync::mpsc::Receiver;
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::mpsc::channel;
@@ -252,13 +253,22 @@ pub(crate) fn given() -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// Answers whatever the program is asked as `answer` does, until it is asked
-/// no more.
+/// Answers whatever the program is asked as `answer` does. Once it can be
+/// asked no more it ends, even in the middle of an answer, as whoever asked is
+/// gone.
 pub(crate) fn answer(answer: impl Fn(&Value) -> Result<Value>) -> Result<()> {
-    stdin()
-        .lines()
-        .try_for_each(|line| {
-            let question = serde_json::from_str(&line?)?;
+    let (asked, questions) = channel();
+    thread::spawn(move || {
+        let _ = stdin()
+            .lines()
+            .map_while(Result::ok)
+            .try_for_each(|line| asked.send(line));
+        exit(0);
+    });
+    questions
+        .iter()
+        .try_for_each(|line: String| {
+            let question = serde_json::from_str(&line)?;
             let said = answer(&question)
                 .unwrap_or_else(|why| json!({ FAULT: format!("{why:#}") }));
             println!("{MARK}{said}");
@@ -269,6 +279,11 @@ pub(crate) fn answer(answer: impl Fn(&Value) -> Result<Value>) -> Result<()> {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    use std::convert::identity;
+    use std::iter;
+
+    use stepanova_pdf::pack::swelling;
 
     #[test]
     #[ignore = "it is run by the others, as a program of its own"]
@@ -302,5 +317,31 @@ mod test {
         let once = "read x; echo noise; echo 'done: 1'; read x; echo 'done: 2'";
         let (said, ended, again) = ask(once, (much, wait));
         assert_eq!((said, ended, again), (Ok(json!(1)), false, true));
+    }
+
+    #[test]
+    fn a_program_nobody_can_ask_any_more_ends_though_it_works() {
+        let limits = (u64::MAX, Duration::from_secs(5));
+        let book = swelling("Rivers end.");
+        let mut aide = Aide::at(Task::Book, &book, limits).unwrap();
+        let mut child = aide.command.spawn().unwrap();
+        let mut input = child.stdin.take().unwrap();
+        input
+            .write_all(&aide.given)
+            .unwrap();
+        writeln!(input, "{}", json!({ "ask": "text", "part": 1 })).unwrap();
+        thread::sleep(STEP);
+        assert!(child.try_wait().unwrap().is_none(), "it works");
+        drop(input);
+        let since = Instant::now();
+        let ended = iter::repeat_with(|| {
+            thread::sleep(STEP);
+            child.try_wait().unwrap().is_some()
+        })
+        .take_while(|_| since.elapsed() < Duration::from_secs(5))
+        .any(identity);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(ended);
     }
 }

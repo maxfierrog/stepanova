@@ -424,7 +424,7 @@ fn content(tablet: &Tablet, title: &str) -> Doc {
 }
 
 fn profile(tablet: &Tablet) -> Profile {
-    ask(&tablet.tasks, tell(Store::footprint)).unwrap();
+    ask(&tablet.tasks, Task::Footprint).unwrap();
     open(&fs::read(tablet.root.join("profile")).unwrap()).unwrap()
 }
 

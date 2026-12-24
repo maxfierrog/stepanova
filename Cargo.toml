@@ -16,6 +16,7 @@ stepanova-draw = { path = "crates/draw" }
 stepanova-epub = { path = "crates/epub" }
 stepanova-pdf = { path = "crates/pdf" }
 anyhow = "1"
+icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 thiserror = "2.0.21"
 derive_more = { version = "2", default-features = false, features = ["from"] }
 rusqlite = { version = "0.41.1", features = ["bundled", "fallible_uint"] }

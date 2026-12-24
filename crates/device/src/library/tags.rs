@@ -10,6 +10,8 @@
 
 use std::hash::Hash;
 
+use stepanova_core::words::alike;
+
 use crate::ui::geom::Area;
 use crate::ui::icon::Icon;
 use crate::ui::keyboard::Key;
@@ -211,7 +213,7 @@ impl Tags {
         let known = self
             .tags
             .iter_mut()
-            .find(|(known, _)| known.to_lowercase() == tag.to_lowercase());
+            .find(|(known, _)| alike(known, &tag));
         let tag = match known {
             Some((known, on)) => {
                 *on = true;

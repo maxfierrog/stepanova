@@ -15,6 +15,8 @@ use std::ops::Range;
 
 use stepanova_core::meta::Meta;
 use stepanova_core::meta::Root;
+use stepanova_core::words::folded;
+use stepanova_core::words::words;
 use strsim::osa_distance;
 
 use crate::library::about;
@@ -182,7 +184,7 @@ impl Query {
         if !narrowed {
             return None;
         }
-        let title = words(&fold(&meta.title));
+        let title = words(&meta.title);
         let around: Vec<String> = meta
             .by()
             .into_iter()
@@ -192,7 +194,7 @@ impl Query {
                     .iter()
                     .map(String::as_str),
             )
-            .flat_map(|text| words(&fold(text)))
+            .flat_map(words)
             .map(|(word, _)| word)
             .collect();
         let best = |(word, free): &(String, bool)| {
@@ -240,7 +242,7 @@ impl Query {
             .map(|t| (t.value.as_str(), false))
             .chain([(self.text.as_str(), true)])
             .flat_map(|(text, free)| {
-                words(&fold(text))
+                words(text)
                     .into_iter()
                     .map(move |(word, _)| (word, free))
             })
@@ -250,8 +252,8 @@ impl Query {
 
 /// Whether `meta` has `token`'s value in its field.
 fn narrows(token: &Token, meta: &Meta) -> bool {
-    let value = fold(token.value.trim());
-    let has = |text: &str| fold(text).contains(&value);
+    let value = folded(token.value.trim());
+    let has = |text: &str| folded(text).contains(&value);
     match token.field {
         Field::Type => match meta.root {
             Root::Session => has("AIS") || has("AI session"),
@@ -290,48 +292,6 @@ fn cost(word: &str, candidate: &str) -> Option<usize> {
     (edits <= allowed).then_some(1 + edits)
 }
 
-/// The words of `text`, each with its range of characters.
-fn words(text: &str) -> Vec<(String, Range<usize>)> {
-    let chars: Vec<char> = text.chars().collect();
-    let starts = (0..chars.len()).filter(|n| {
-        chars[*n].is_alphanumeric()
-            && (*n == 0 || !chars[n - 1].is_alphanumeric())
-    });
-    starts
-        .map(|start| {
-            let end = (start..chars.len())
-                .find(|n| !chars[*n].is_alphanumeric())
-                .unwrap_or(chars.len());
-            (chars[start..end].iter().collect(), start..end)
-        })
-        .collect()
-}
-
-/// `text` in lower case without accents, one character for each.
-fn fold(text: &str) -> String {
-    text.chars()
-        .map(|c| {
-            let lower = c
-                .to_lowercase()
-                .next()
-                .unwrap_or(c);
-            plain(lower)
-        })
-        .collect()
-}
-
-/// `c` without its accent, for the Latin letters that have one.
-fn plain(c: char) -> char {
-    const FROM: &str =
-        "àáâãäåāăąçćčďèéêëēėęěìíîïīįñńňòóôõöøōőřśšşţťùúûüūůűųýÿźżž";
-    const TO: &str =
-        "aaaaaaaaacccdeeeeeeeeiiiiiinnnoooooooorsssttuuuuuuuuyyzzz";
-    FROM.chars()
-        .position(|accented| accented == c)
-        .and_then(|n| TO.chars().nth(n))
-        .unwrap_or(c)
-}
-
 #[cfg(test)]
 mod test {
     use super::*;
@@ -352,17 +312,6 @@ mod test {
             text: text.into(),
             ..Query::default()
         }
-    }
-
-    #[test]
-    fn every_accented_letter_has_its_plain_one() {
-        let accented =
-            "àáâãäåāăąçćčďèéêëēėęěìíîïīįñńňòóôõöøōőřśšşţťùúûüūůűųýÿźżž";
-        assert!(
-            accented
-                .chars()
-                .all(|c| plain(c).is_ascii_lowercase())
-        );
     }
 
     #[test]
@@ -401,6 +350,27 @@ mod test {
         );
         let french = meta("Théorie de la mesure", None);
         assert_eq!(marks("theorie", &french), Some(vec![(0, 7)]));
+    }
+
+    #[test]
+    fn a_letter_is_found_whatever_its_accents_and_however_written() {
+        let found = |q: &str, title: &str| {
+            query(q)
+                .matches(&meta(title, None))
+                .is_some()
+        };
+        assert!(
+            found("theorie", "Th\u{e9}orie de la mesure"),
+            "one letter"
+        );
+        assert!(
+            found("theorie", "The\u{301}orie de la mesure"),
+            "in two"
+        );
+        assert!(
+            found("nguyen", "Nguy\u{1ec5}n, Collected Works"),
+            "twice"
+        );
     }
 
     #[test]

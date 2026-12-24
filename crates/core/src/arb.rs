@@ -6,7 +6,9 @@
 //! the tree, and every edit a document accepts leaves a tree that loads back
 //! as it is. A value is a pinned one with a byte changed, and then whatever
 //! its decoder takes: a type added to the format is tried as soon as one of
-//! it is pinned.
+//! it is pinned. What a decoder refuses by a rule of its own, such values
+//! never show: so what a hand makes, by the same calls the tablet makes it
+//! by, is tried as well.
 
 use proptest::collection::vec;
 use proptest::prelude::*;
@@ -20,6 +22,8 @@ use crate::applet::Control;
 use crate::applet::Look;
 use crate::applet::State;
 use crate::applet::Value;
+use crate::capture::Source;
+use crate::capture::capture;
 use crate::codec::Error;
 use crate::codec::Ext;
 use crate::codec::Object;
@@ -30,29 +34,45 @@ use crate::edit::Edit;
 use crate::entry::Fact;
 use crate::epub::Epub;
 use crate::epub::Setting;
+use crate::geom::Place;
+use crate::geom::Point;
+use crate::geom::Shape;
 use crate::geom::Sp;
 use crate::glyph::Arrange;
 use crate::glyph::Body;
+use crate::glyph::Brush;
 use crate::glyph::Doc;
 use crate::glyph::GlyphID;
+use crate::glyph::Highlight;
+use crate::glyph::Paint;
 use crate::glyph::Pdf;
+use crate::glyph::Spot;
+use crate::glyph::Stroke;
 use crate::glyph::Tree;
 use crate::hash::DocID;
 use crate::hash::Hash;
 use crate::meta::Card;
 use crate::meta::Meta;
 use crate::meta::Root;
+use crate::path::Extractor;
+use crate::path::Quote;
+use crate::path::Span;
 use crate::portal::Buffer;
+use crate::portal::Stamped;
 use crate::profile::Profile;
 use crate::session::Session;
 use crate::session::Turn;
 use crate::version::Head;
 use crate::version::Refs;
+use crate::version::Semver;
+use crate::version::Stamp;
 use crate::wire::Message;
 use crate::wire::Response;
 
 /* CONSTANTS */
 
+/// How far from the corner of a page a hand writes, at most.
+const FAR: i64 = 1 << 40;
 /// How many bytes are tried before a value is given up.
 const TRIES: usize = 60;
 
@@ -299,6 +319,54 @@ fn reloads(mut doc: Doc, edits: &[Edit]) -> Result<Doc, TestCaseError> {
     Ok(doc)
 }
 
+/// What a hand that goes by `spots`, three at least, may make: ink there,
+/// drawn on something at `place`; that ink, copied by a lasso; and words
+/// marked from each spot to the next.
+fn by_hand(spots: &[Spot], paint: Paint, place: Place) -> [Tree; 3] {
+    let brush = Brush {
+        version: 1,
+        min: Sp(1),
+        max: Sp(2),
+    };
+    let ink = Stroke::new(brush, paint, spots).unwrap();
+    let ink = Tree {
+        place,
+        ..Tree::leaf(GlyphID(1), Body::Stroke(ink))
+    };
+    let mut doc = Doc::new(Body::Canvas);
+    doc.apply(&Edit::insert(GlyphID::ROOT, 0, ink.clone()))
+        .unwrap();
+    let points: Vec<Point> = spots
+        .iter()
+        .map(|spot| spot.at)
+        .collect();
+    let quads = points
+        .windows(2)
+        .map(|ends| (0, Shape::Lasso(ends.to_vec()).bounds()))
+        .collect();
+    let source = Source {
+        version: Stamped {
+            number: Semver::default(),
+            head: Hash::of(b"head"),
+        },
+        doc: DocID::new([1; 16]),
+        cite: String::new(),
+        when: Stamp(0),
+    };
+    let lasso = Shape::Lasso(points);
+    let all = (&lasso, &[ink.id][..]);
+    let copy = capture(&doc, (GlyphID::ROOT, None), all, &source, true);
+    let span = Span {
+        extractor: Extractor::default(),
+        quote: Quote::default(),
+        from: 0,
+        to: 1,
+        quads,
+    };
+    let marked = Body::Highlight(Highlight { span, paint });
+    [ink, copy.unwrap(), Tree::leaf(GlyphID(2), marked)]
+}
+
 /// Checks that `value` is written the same once it is read back, and is as
 /// it was, but for what `plain` drops.
 fn kept<T: Object + Debug + PartialEq>(
@@ -341,6 +409,26 @@ proptest! {
                 items.unread = 0;
             }
         })?;
+    }
+
+    #[test]
+    fn what_a_hand_makes_is_read_as_it_was(
+        spots in vec((-FAR..FAR, -FAR..FAR, any::<u16>()), 3..40),
+        (num, den) in (1..9u32, 1..9u32),
+        paint in (0..3u8, 0..3u8),
+    ) {
+        let spots: Vec<Spot> = spots
+            .into_iter()
+            .map(|(x, y, pressure)| Spot {
+                at: Point::new(Sp(x), Sp(y)),
+                pressure,
+            })
+            .collect();
+        let paint = Paint { tone: paint.0, color: paint.1 };
+        let place = Place::new(num, den, spots[0].at).unwrap();
+        by_hand(&spots, paint, place)
+            .into_iter()
+            .try_for_each(|tree| kept(tree, |_| ()))?;
     }
 
     #[test]

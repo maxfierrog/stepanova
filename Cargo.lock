@@ -1861,6 +1861,7 @@ name = "stepanova-core"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "icu_normalizer",
  "proptest",
  "tempfile",
  "thiserror",
@@ -1933,7 +1934,6 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
- "icu_normalizer",
  "mermaid-rs-renderer",
  "native-tls",
  "pulldown-cmark",

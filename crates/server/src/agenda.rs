@@ -22,6 +22,7 @@ use stepanova_core::routine::TIMES;
 use stepanova_core::routine::WORK;
 use stepanova_core::session::Effort;
 use stepanova_core::session::Tier;
+use stepanova_core::words::alike;
 
 use crate::tools::Kind;
 use crate::tools::fits;
@@ -56,9 +57,7 @@ pub(crate) fn set(
     let known = profile
         .routines
         .iter()
-        .find(|routine| {
-            routine.title.to_lowercase() == title.trim().to_lowercase()
-        });
+        .find(|routine| alike(&routine.title, title.trim()));
     if args["remove"] == true {
         let id = known
             .map(|routine| routine.id)

@@ -228,6 +228,9 @@ pub(crate) enum Task {
     /// Answers a question of the app's, which leaves what is kept as it is:
     /// each change has a task of its own.
     Tell(Act),
+    /// Answers on the reply with what the store takes of its disk, once it
+    /// has swept.
+    Footprint(Reply<Footprint>),
     /// Makes everything durable, answering on the sender when done.
     Flush(Sender<()>),
     /// A sync thread starts at this epoch: the tasks of those started
@@ -608,7 +611,7 @@ impl Store {
 
 impl Store {
     /// What the store takes of its disk.
-    pub(crate) fn footprint(&mut self) -> Result<Footprint> {
+    fn footprint(&mut self) -> Result<Footprint> {
         self.tidy();
         let disk = device::disk(&self.root)
             .context("The disk's space cannot be read.")?;
@@ -722,6 +725,7 @@ impl Store {
             Task::Pair(bond) => self.roomy(|store| store.bind(&bond)),
             Task::Unpair => self.unpair(),
             Task::Tell(act) => act(self),
+            Task::Footprint(reply) => reply.send(self.footprint()),
             Task::Entry { doc, changes } => {
                 self.roomy(|store| store.change(doc, &changes))
             },
@@ -1523,10 +1527,9 @@ pub(crate) fn wait<T>(
     asked(store, task, None)
 }
 
-/// The task to answer with what `act` makes of the store, which changes
-/// nothing it keeps.
+/// The task to answer with what `act` makes of the store.
 pub(crate) fn tell<T: Send + 'static>(
-    act: impl FnOnce(&mut Store) -> Result<T> + Send + 'static,
+    act: impl FnOnce(&Store) -> Result<T> + Send + 'static,
 ) -> impl FnOnce(Reply<T>) -> Task {
     |reply| Task::Tell(Box::new(move |store| reply.send(act(store))))
 }

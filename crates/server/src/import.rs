@@ -32,6 +32,8 @@ use stepanova_core::version::Head;
 use stepanova_core::version::Stamp;
 
 use crate::db::Db;
+use crate::folder::ID;
+use crate::folder::OBJECTS;
 use crate::opener::Reader;
 
 /* CONSTANTS */
@@ -72,27 +74,27 @@ pub fn import(dir: &Path, path: &Path) -> Result<Filed> {
                 stem.to_string_lossy().into_owned()
             })
     });
-    let objects = Objects::beside(&dir.join("objects"));
-    let device = identity(&dir.join("id"))?;
+    let objects = Objects::beside(&dir.join(OBJECTS));
+    let device = identity(&dir.join(ID))?;
     let work = Work {
         authors: author.iter().cloned().collect(),
         ..Work::default()
     };
     let known = (title.as_str(), work);
-    let (doc, _) = file(&mut db, (&objects, device), &bytes, known)?;
+    let doc = file(&mut db, (&objects, device), &bytes, known)?;
     Ok((doc, title, author))
 }
 
 /// Files the PDF or EPUB in `bytes` as a new document titled `title`, in
-/// `db` and `objects`, as written by `device`: the document, and its head.
-/// `work` is what is known of the work it holds. It is not read here, as
-/// nobody vouches for it, but by a [`Reader`].
+/// `db` and `objects`, as written by `device`. `work` is what is known of
+/// the work it holds. It is not read here, as nobody vouches for it, but by
+/// a [`Reader`].
 pub(crate) fn file(
     db: &mut Db,
     (objects, device): (&Objects, DeviceID),
     bytes: &[u8],
     (title, work): (&str, Work),
-) -> Result<(DocID, Hash)> {
+) -> Result<DocID> {
     let root = rooted(bytes).context("It is neither a PDF nor an EPUB.")?;
     let content = Doc::new(root(objects.put(bytes)?));
     let card = Meta::new(title.to_owned(), stamp()).card();
@@ -101,13 +103,13 @@ pub(crate) fn file(
 }
 
 /// Files `content` as a new document of which the library says `card`, in
-/// `db` and `objects`, as written by `device`: the document, and its head.
+/// `db` and `objects`, as written by `device`.
 pub(crate) fn filed(
     db: &mut Db,
     (objects, device): (&Objects, DeviceID),
     content: &Doc,
     card: Card,
-) -> Result<(DocID, Hash)> {
+) -> Result<DocID> {
     let head = Head {
         tree: objects.put(&seal(&content.tree()))?,
         next: content.next(),
@@ -118,7 +120,7 @@ pub(crate) fn filed(
     let head = objects.put(&seal(&head))?;
     let doc = DocID::new(random()?);
     db.add(doc, head, drafted((objects, device), None, card)?)?;
-    Ok((doc, head))
+    Ok(doc)
 }
 
 /// Stores a version of an entry that says `card`, as written by `device` to

@@ -38,14 +38,13 @@ use stepanova_core::wire::Item;
 use stepanova_core::wire::JobState;
 use stepanova_core::wire::Spent;
 
+use crate::folder::TABLES;
 use crate::log;
 use crate::search::CLOSE;
 use crate::search::OPEN;
 
 /* CONSTANTS */
 
-/// The file holding the tables, in the library's folder.
-pub const TABLES: &str = "server.db";
 /// The layout of the tables, which `PRAGMA user_version` records.
 const LAYOUT: i64 = 1;
 
@@ -518,37 +517,28 @@ impl Db {
         Ok(first)
     }
 
-    /// Records the job under `ticket`, asked from session `session`, as
-    /// `state`.
-    pub fn work(
+    /// Records `state` as what the job under `ticket` came to, if it runs, and
+    /// tells the news of it if it is an answer to what `ran` by itself on a
+    /// tablet, each run as a thing of its own.
+    pub fn ended(
         &mut self,
-        ticket: Hash,
-        session: DocID,
-        state: JobState,
-    ) -> Result<()> {
-        self.sql.execute(
-            "INSERT INTO jobs (ticket, session, state) VALUES (?1, ?2, ?3)
-             ON CONFLICT (ticket) DO UPDATE SET state = ?3",
-            params![ticket.bytes(), session.bytes(), bytes(&state),],
-        )?;
-        Ok(())
-    }
-
-    /// Records what routine `ask`, on for `device`, came to, as `state`, and
-    /// tells the news of it, each run as a thing of its own.
-    pub fn ran(
-        &mut self,
-        device: DeviceID,
-        ask: Asked,
-        state: JobState,
+        ticket: &Hash,
+        state: &JobState,
+        ran: Option<(DeviceID, Asked)>,
     ) -> Result<()> {
         let step = self.sql.transaction()?;
-        step.execute(
-            "INSERT INTO jobs (ticket, session, state) VALUES (?1, ?2, ?3)
-             ON CONFLICT (ticket) DO UPDATE SET state = ?3",
-            params![ask.ticket.bytes(), ask.doc.bytes(), bytes(&state)],
+        let ended = step.execute(
+            "UPDATE jobs SET state = ?2 WHERE ticket = ?1 AND state = ?3",
+            params![
+                ticket.bytes(),
+                bytes(state),
+                bytes(&JobState::Running)
+            ],
         )?;
-        record(&step, &Item::Ran { device, ask })?;
+        if let (1, Some((device, ask)), JobState::Done(_)) = (ended, ran, state)
+        {
+            record(&step, &Item::Ran { device, ask })?;
+        }
         step.commit()?;
         Ok(())
     }
@@ -571,12 +561,13 @@ impl Db {
         Ok(tries)
     }
 
-    /// Has the last start of the job under `ticket` not count, as it was
-    /// stopped by a server that ended.
+    /// Has the last start of the job under `ticket` not count, if it runs, as
+    /// it was stopped by a server that ended.
     pub fn spare(&mut self, ticket: &Hash) -> Result<()> {
         self.sql.execute(
-            "UPDATE jobs SET tries = tries - 1 WHERE ticket = ?1",
-            [ticket.bytes()],
+            "UPDATE jobs SET tries = tries - 1
+             WHERE ticket = ?1 AND state = ?2",
+            params![ticket.bytes(), bytes(&JobState::Running)],
         )?;
         Ok(())
     }
@@ -628,13 +619,20 @@ impl Db {
     }
 
     /// Indexes head `head` of `doc` as saying `said`, each glyph's chain
-    /// and text, in place of what the index held of it.
+    /// and text, in place of what the index held of it: unless that is not
+    /// its latest any more, as when it was deleted meanwhile.
     pub fn index(
         &mut self,
         doc: DocID,
         head: Hash,
         said: &[(Vec<GlyphID>, String)],
     ) -> Result<()> {
+        if self
+            .head(doc)?
+            .is_none_or(|(now, _)| now != head)
+        {
+            return Ok(());
+        }
         let key = doc.bytes();
         let step = self.sql.transaction()?;
         step.execute("DELETE FROM words WHERE doc = ?1", [key])?;
@@ -897,6 +895,8 @@ mod test {
     use super::*;
 
     use stepanova_core::meta::Meta;
+    use stepanova_core::session::Answer;
+    use stepanova_core::session::Reply;
     use stepanova_core::version::Bump;
     use stepanova_core::version::Semver;
     use stepanova_core::version::Stamp;
@@ -1086,6 +1086,58 @@ mod test {
             (found[0].0, &found[0].1),
             (doc, &vec![GlyphID(1)])
         );
+        db.delete(doc).unwrap();
+        db.index(doc, head, &[(vec![GlyphID(1)], "words".into())])
+            .unwrap();
+        assert!(
+            db.search("\"word\"*", 5)
+                .unwrap()
+                .is_empty(),
+            "deleted while it was read"
+        );
+    }
+
+    #[test]
+    fn a_job_comes_to_one_end_and_is_told_of_once() {
+        let dir = tempdir().unwrap();
+        let mut db = Db::open(&dir.path().join(TABLES)).unwrap();
+        let (device, doc) = (DeviceID::new([1; 16]), DocID::new([2; 16]));
+        let ask = Asked {
+            version: Hash::of(b"version"),
+            ticket: Hash::of(b"ticket"),
+            turn: GlyphID::ROOT,
+            doc,
+        };
+        let answer = JobState::Done(Answer {
+            reply: Reply {
+                source: "Yes.".into(),
+                blocks: Vec::new(),
+            },
+            context: Hash::of(b"context"),
+            label: String::new(),
+            applets: Vec::new(),
+        });
+        let end = |db: &mut Db, state: &JobState| {
+            db.ended(&ask.ticket, state, Some((device, ask)))
+                .unwrap();
+            db.job(&ask.ticket).unwrap()
+        };
+        assert_eq!(end(&mut db, &answer), None, "it never began");
+        db.start(ask.ticket, doc).unwrap();
+        let cancelled = JobState::Cancelled;
+        assert_eq!(
+            end(&mut db, &cancelled),
+            Some((cancelled.clone(), doc))
+        );
+        assert_eq!(end(&mut db, &answer), Some((cancelled, doc)));
+        assert_eq!(db.feed(0).unwrap().0, [], "taken back");
+        db.start(ask.ticket, doc).unwrap();
+        [&answer, &answer]
+            .into_iter()
+            .for_each(|state| {
+                end(&mut db, state);
+            });
+        assert_eq!(db.feed(0).unwrap().0, [Item::Ran { device, ask }]);
     }
 
     #[test]

@@ -173,9 +173,24 @@ mod test {
     use super::*;
 
     use serde_json::json;
+    use stepanova_core::config::PARTS;
 
     const ASKER: (DeviceID, DocID) =
         (DeviceID::new([1; 16]), DocID::new([2; 16]));
+
+    #[test]
+    fn the_agent_may_offer_every_setting_with_choices() {
+        PARTS
+            .iter()
+            .filter(|part| !part.choices().is_empty())
+            .for_each(|part| {
+                assert!(
+                    ALL.iter()
+                        .any(|(all, _)| all == part),
+                    "{part:?}"
+                );
+            });
+    }
 
     #[test]
     fn every_setting_reads_back_as_it_is_told() {

@@ -60,8 +60,13 @@ use stepanova_core::objects::replace;
 use tokio::sync::oneshot;
 
 use crate::Service;
-use crate::db::TABLES;
 use crate::db::Watch;
+use crate::folder::ID;
+use crate::folder::Keep;
+use crate::folder::TABLES;
+use crate::folder::VAULT;
+use crate::folder::kept;
+use crate::folder::strays;
 use crate::log;
 use crate::routines::now;
 
@@ -79,15 +84,8 @@ const PROGRAM: &str = "restic";
 /// one system says of a file that another does not know.
 const LEAST: (u64, u64) = (0, 18);
 
-/// The folder in the library's that holds what the vault is known by, and
-/// what restic keeps of it.
-const FOLDER: &str = "vault";
 /// The tables as they are copied: at one moment, unlike those in use.
 const COPY: &str = "vault/server.db";
-/// What is copied besides, if it is there, and what the agent's sessions
-/// left, which is copied by itself.
-const KEPT: [&str; 4] = ["objects", "tls.key", "tls.der", "id"];
-const AGENT: &str = "agent";
 /// The tags of the two kinds of copies, with whose library they are of.
 const LIBRARY: &str = "library";
 const WORK: &str = "work";
@@ -197,15 +195,22 @@ impl Vault {
         DirBuilder::new()
             .recursive(true)
             .mode(0o700)
-            .create(dir.join(FOLDER))?;
+            .create(dir.join(VAULT))?;
         let dir = dir.canonicalize()?;
-        [dir.clone(), dir.join(FOLDER)]
+        [dir.clone(), dir.join(VAULT)]
             .iter()
             .try_for_each(|own| {
                 fs::set_permissions(own, Permissions::from_mode(0o700))
             })?;
+        let strays = strays(&dir)?;
+        if !strays.is_empty() {
+            log(format_args!(
+                "the vault keeps no {}",
+                strays.join(", ")
+            ));
+        }
         let held = Held::read(&dir);
-        let kept = fs::read_to_string(dir.join(FOLDER).join("key")).ok();
+        let kept = fs::read_to_string(dir.join(VAULT).join("key")).ok();
         let fresh = !dir.join(TABLES).is_file();
         let given = key.is_some();
         let known = held
@@ -241,7 +246,7 @@ impl Vault {
         let last = match there {
             Err(e) if known && !fresh => {
                 log(format_args!("the vault: {e:#}"));
-                vault.library = identity(&vault.dir.join("id"))?;
+                vault.library = identity(&vault.dir.join(ID))?;
                 return Ok(vault);
             },
             copies => copies?.map(|mut copies| copies.pop()),
@@ -257,7 +262,7 @@ impl Vault {
                 .well()?,
             Some(_) => {},
         }
-        vault.library = identity(&vault.dir.join("id"))?;
+        vault.library = identity(&vault.dir.join(ID))?;
         ensure!(vault.leads(last.flatten().as_ref())?, TAKEN);
         vault.kept()?;
         Ok(vault)
@@ -316,7 +321,7 @@ pub fn shown(place: &str) -> String {
 /// with: the place, and the key.
 pub fn recovery(dir: &Path) -> Result<(String, String)> {
     let held = Held::read(dir);
-    let key = fs::read_to_string(dir.join(FOLDER).join("key"));
+    let key = fs::read_to_string(dir.join(VAULT).join("key"));
     held.zip(key.ok())
         .map(|(held, key)| (held.place, key))
         .with_context(|| format!("{} has no vault.", dir.display()))
@@ -413,10 +418,8 @@ impl Vault {
             .known
             .as_ref()
             .map_or(0, |copy| copy.number);
-        let there = |name: &&str| self.dir.join(name).exists();
         let names: Vec<&str> = iter::once(COPY)
-            .chain(KEPT)
-            .filter(there)
+            .chain(self.there(Keep::Whole))
             .collect();
         self.copy(LIBRARY, number + 1, &names, LONG)?
             .well()
@@ -425,16 +428,22 @@ impl Vault {
     /// Makes a copy of what the agent's sessions left, if they did. A file
     /// that cannot be read is passed over.
     fn spare(&self) -> Result<()> {
-        if !self.dir.join(AGENT).exists() {
+        let names: Vec<&str> = self.there(Keep::Alone).collect();
+        if names.is_empty() {
             return Ok(());
         }
         let ran = self
-            .copy(WORK, 0, &[AGENT], SPELL)
+            .copy(WORK, 0, &names, SPELL)
             .context("What the agent left is not all copied")?;
         match ran.code {
             PARTLY => Ok(()),
             _ => ran.well(),
         }
+    }
+
+    /// What is there of what is kept so.
+    fn there(&self, keep: Keep) -> impl Iterator<Item = &'static str> {
+        kept(keep).filter(|name| self.dir.join(name).exists())
     }
 
     /// Makes copy `number` of a `kind`, of all that has one of `names`, in
@@ -476,7 +485,7 @@ impl Vault {
         ));
         self.restore(copy)?;
         self.held.turn.number = copy.turn.number + 1;
-        self.library = identity(&self.dir.join("id"))?;
+        self.library = identity(&self.dir.join(ID))?;
         let work = self
             .copies(WORK)?
             .and_then(|mut copies| copies.pop());
@@ -566,7 +575,7 @@ impl Vault {
 
     /// Remembers the vault, for the next start.
     fn kept(&self) -> Result<()> {
-        let dir = self.dir.join(FOLDER);
+        let dir = self.dir.join(VAULT);
         replace(&dir.join("key"), self.key.as_bytes())?;
         replace(&dir.join("held"), self.held.line().as_bytes())?;
         Ok(())
@@ -601,7 +610,7 @@ impl Vault {
             .args(line)
             .env(
                 "RESTIC_CACHE_DIR",
-                self.dir.join(FOLDER).join("cache"),
+                self.dir.join(VAULT).join("cache"),
             )
             .env("RESTIC_REPOSITORY", &self.place)
             .env("RESTIC_PASSWORD", &self.key)
@@ -667,7 +676,7 @@ impl Held {
     /// What the server of the library in `dir` knows its vault by, if it has
     /// one.
     fn read(dir: &Path) -> Option<Self> {
-        let raw = fs::read(dir.join(FOLDER).join("held")).ok()?;
+        let raw = fs::read(dir.join(VAULT).join("held")).ok()?;
         let held: Value = serde_json::from_slice(&raw).ok()?;
         Some(Self {
             place: held["place"].as_str()?.to_owned(),

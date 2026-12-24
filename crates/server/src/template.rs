@@ -135,9 +135,7 @@ impl Service {
         };
         let mut db = self.tables();
         let from = (&self.objects, self.id);
-        let (doc, head) = filed(&mut db, from, &note(backdrop), card)?;
-        self.index(&mut db, doc, head);
-        Ok(doc)
+        filed(&mut db, from, &note(backdrop), card)
     }
 
     /// The SVG the paper of note `doc` was drawn in, and where it is again.

@@ -445,14 +445,15 @@ mod test {
     use proptest::sample::subsequence;
     use stepanova_core::entry::Fact;
 
+    use crate::tools::test::names;
     use crate::tools::test::spells;
     use crate::tools::test::tells;
     use crate::work::facts;
 
     #[test]
     fn the_agent_is_told_every_word_a_library_is_arranged_in() {
-        assert!(tells("bubble", &KINDS));
-        assert!(tells("bubble", &ORDERS));
+        assert!(names("bubble", &KINDS));
+        assert!(names("bubble", &ORDERS));
         assert!(tells("bubble", &WAYS));
         assert!(spells("bubble", &SAYS) && spells("bubble", &PANEL));
     }

@@ -2,14 +2,15 @@
 //!
 //! What documents say, as the server indexes it for content search: the
 //! text of their glyphs, never their ink: each reply's plain text, and the
-//! text each highlight quotes. A document's latest head is indexed when it
-//! is set, and the index is brought up to the latest heads when the server
-//! starts. A search finds the glyphs whose text holds every word asked, as
-//! a word begins, whatever its case and accents, best first: each a hit
-//! with the path to its glyph, a snippet of its text, and the snippet's
-//! matched words.
+//! text each highlight quotes. Whoever changes a document need not know of
+//! the index: it is brought up to the latest heads when the server starts,
+//! and before each search. A search finds the glyphs whose text holds every
+//! word asked, as a word begins, whatever its case and accents, best first:
+//! each a hit with the path to its glyph, a snippet of its text, and the
+//! snippet's matched words.
 
 use anyhow::Result;
+use stepanova_core::codec::REVISION;
 use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
@@ -22,16 +23,16 @@ use stepanova_core::wire::Hit;
 use stepanova_core::wire::Response;
 
 use crate::Service;
-use crate::db::Db;
 use crate::log;
 
 /* CONSTANTS */
 
 /// The most hits a search gives.
 const HITS: usize = 50;
-/// The indexer's version: bumped whenever what it takes from a version
-/// changes, so that every document is indexed again.
-const SCHEME: i64 = 1;
+/// The indexer's version: its own, bumped whenever what it takes from a
+/// version changes, and that of what it reads. With either, every document
+/// is indexed again, as are those that an older build could not read.
+const SCHEME: i64 = 1 << 32 | REVISION as i64;
 /// What starts a matched word in a snippet the tables give.
 pub(crate) const OPEN: char = '\u{2}';
 /// What ends it.
@@ -40,35 +41,45 @@ pub(crate) const CLOSE: char = '\u{3}';
 /* Utilities for Service */
 
 impl Service {
-    /// Indexes `head`, the latest of `doc`, saying why not if its version
-    /// cannot be read.
-    pub(crate) fn index(&self, db: &mut Db, doc: DocID, head: Hash) {
-        let indexed = version::doc(&self.objects, &head)
-            .map_err(anyhow::Error::from)
-            .and_then(|version| db.index(doc, head, &said(&version)));
+    /// Brings the index up to every document's latest head, as made by this
+    /// build.
+    pub(crate) fn reindex(&self) -> Result<()> {
+        let stale = {
+            let mut db = self.tables();
+            db.scheme(SCHEME)?;
+            db.stale()?
+        };
+        stale
+            .into_iter()
+            .for_each(|(doc, head)| self.index(doc, head));
+        Ok(())
+    }
+
+    /// Indexes `head`, the latest of `doc`, as saying nothing if its version
+    /// cannot be read. That is read without the tables, which other requests
+    /// go on using meanwhile.
+    fn index(&self, doc: DocID, head: Hash) {
+        let said = version::doc(&self.objects, &head)
+            .map(|version| said(&version))
+            .inspect_err(|e| log(format_args!("index {doc}: {e:#}")))
+            .unwrap_or_default();
+        let indexed = self
+            .tables()
+            .index(doc, head, &said);
         if let Err(e) = indexed {
             log(format_args!("index {doc}: {e:#}"));
         }
     }
 
-    /// Brings the index up to every document's latest head, as when the
-    /// server starts.
-    pub(crate) fn reindex(&self) -> Result<()> {
-        let mut db = self.tables();
-        db.scheme(SCHEME)?;
-        db.stale()?
-            .into_iter()
-            .for_each(|(doc, head)| self.index(&mut db, doc, head));
-        Ok(())
-    }
-
-    /// What a search for `text` finds in `db`'s index: the glyphs whose
-    /// text holds each of its words as a word begins, best first.
-    pub(crate) fn search(&self, db: &Db, text: &str) -> Result<Response> {
+    /// What a search for `text` finds: the glyphs whose text holds each of
+    /// its words as a word begins, best first.
+    pub(crate) fn search(&self, text: &str) -> Result<Response> {
         let Some(query) = query(text) else {
             return Ok(Response::Hits(Vec::new()));
         };
-        let hits = db
+        self.reindex()?;
+        let hits = self
+            .tables()
             .search(&query, HITS)?
             .into_iter()
             .map(|(doc, chain, snippet)| {
@@ -181,6 +192,22 @@ fn marked(snippet: &str) -> (String, Vec<(u32, u32)>) {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    use tempfile::tempdir;
+
+    #[test]
+    fn a_version_that_cannot_be_read_is_tried_once() {
+        let dir = tempdir().unwrap();
+        let service = Service::open(dir.path()).unwrap();
+        let (doc, head) = (DocID::new([1; 16]), Hash::of(b"nowhere"));
+        service
+            .tables()
+            .set(doc, head)
+            .unwrap();
+        let found = service.search("words").unwrap();
+        assert_eq!(found, Response::Hits(Vec::new()));
+        assert_eq!(service.tables().stale().unwrap(), []);
+    }
 
     #[test]
     fn snippets_give_their_matches_as_character_ranges() {

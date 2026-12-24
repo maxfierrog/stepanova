@@ -79,6 +79,7 @@ use crate::confine::PATH;
 use crate::confine::able;
 use crate::family::Family;
 use crate::fetch::Web;
+use crate::folder::AGENT;
 use crate::gate::Gate;
 use crate::gate::Pass;
 use crate::gate::TOOLS;
@@ -94,8 +95,6 @@ use crate::tools::Tools;
 const PROGRAM: &str = "claude";
 /// Where it is looked for, in its user's own folder, besides the path.
 const HOMES: [&str; 2] = [".local/bin", ".claude/local"];
-/// The folder of the library that sessions' folders are in.
-const FOLDER: &str = "agent";
 /// What the name of a job's own folder starts with, beside the session's.
 const RUN: &str = "run-";
 /// The program's own tools it is given; the library's come besides.
@@ -274,7 +273,7 @@ impl Harness {
             claude,
             reach,
         };
-        let folder = dir.canonicalize()?.join(FOLDER);
+        let folder = dir.canonicalize()?.join(AGENT);
         cleared(&folder);
         let trial = folder.join("trial");
         let version = harness.tried(&trial)?;
@@ -591,7 +590,7 @@ impl Desk {
     /// those after it, unless another is being answered there.
     fn set(dir: &Path, ask: &Asked, most: u64) -> Result<Desk> {
         let session = dir
-            .join(FOLDER)
+            .join(AGENT)
             .join(ask.doc.to_string());
         let work = session.join("work");
         let run = session.join(format!("{RUN}{}", ask.ticket));
@@ -601,7 +600,7 @@ impl Desk {
         if size(&work) > most && runs(&session).is_empty() {
             removed(&work)?;
         }
-        thinned(&dir.join(FOLDER), ask.doc);
+        thinned(&dir.join(AGENT), ask.doc);
         Self::made(work, run)
     }
 
@@ -957,7 +956,7 @@ fn question(prompt: &Prompt, given: &[Part], mark: &str) -> String {
 /// if it kept anything.
 pub(crate) fn forget(dir: &Path, doc: DocID) -> io::Result<()> {
     let folder = dir
-        .join(FOLDER)
+        .join(AGENT)
         .join(doc.to_string());
     match removed(&folder) {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
@@ -1222,6 +1221,7 @@ pub(crate) mod test {
     use crate::bubble::test::DEVICE;
     use crate::bubble::test::set_so;
     use crate::claude::Models;
+    use crate::folder::LISTED;
     use crate::jobs::SPENT;
     use crate::jobs::test::ask;
     use crate::trial::Api;
@@ -1349,7 +1349,7 @@ pub(crate) mod test {
         fn session(&self) -> PathBuf {
             let doc = ask(&self.service, b"trial").doc;
             self.folder()
-                .join(FOLDER)
+                .join(AGENT)
                 .join(doc.to_string())
         }
 
@@ -1387,6 +1387,17 @@ pub(crate) mod test {
              done; echo ran",
             quoted.join(" ")
         )
+    }
+
+    /// Makes the folders in `dir` of a question put there.
+    pub(crate) fn seated(dir: &Path) -> impl Drop {
+        let ask = Asked {
+            doc: DocID::new([0; 16]),
+            version: Hash::of(b""),
+            ticket: Hash::of(b""),
+            turn: GlyphID::ROOT,
+        };
+        Desk::set(dir, &ask, 0).unwrap()
     }
 
     /// A folder for a library: on Linux, not in the one for what is passing,
@@ -1648,12 +1659,11 @@ pub(crate) mod test {
             opened.matches("opened").count() > 1,
             "outside the sandbox"
         );
-        let mut theirs = vec!["server.db", "id", "LOCK", "objects"];
-        if !LINUX {
-            theirs.extend(["", "agent"]);
-        }
-        let theirs = theirs
+        let theirs = LISTED
+            .map(|(name, _)| name)
             .into_iter()
+            .chain([""])
+            .filter(|name| !LINUX || !["", AGENT].contains(name))
             .map(|name| format!("../../../{name}"));
         let grep = json!({ "pattern": ".", "path": home(".claude.json") });
         let uses =
@@ -1735,7 +1745,7 @@ pub(crate) mod test {
         let doc = ask(&service, b"trial").doc;
         let folder = dir
             .path()
-            .join(FOLDER)
+            .join(AGENT)
             .join(doc.to_string());
         fs::create_dir_all(folder.join("work")).unwrap();
         service.handle(Request::Delete(doc));
@@ -2068,7 +2078,7 @@ pub(crate) mod test {
             .path()
             .canonicalize()
             .unwrap()
-            .join(FOLDER);
+            .join(AGENT);
         let desk = Desk::made(
             folder.join("session/work"),
             folder.join("session/run-1"),

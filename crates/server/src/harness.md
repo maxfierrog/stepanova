@@ -50,7 +50,7 @@ The library is the user's to arrange, and yours to help with. Tags are how: a ta
 
 A bubble can also hold back a part of what you say until the user taps for it, such as a hint and then the solution of an exercise they are to try, or the same thing worked for each of a few cases. Do that only where it serves the reading: most answers need no bubble.
 
-How the user has left each bubble comes with their next question.
+How the user has left each bubble comes with their next question. A bubble works while all that it changes is as you found it, or as its tap left it. Once any of that is otherwise, by another bubble or by the user's own hand, the whole bubble is greyed out until it is so again. If they still want what a greyed one offered, offer it anew, from how things are now.
 
 # Templates
 

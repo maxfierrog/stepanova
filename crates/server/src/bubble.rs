@@ -1154,16 +1154,19 @@ fn called(control: &Control) -> String {
 /// How `control` stands, for the agent.
 fn stands(control: &Control, now: Now) -> String {
     let two = control.states.len() == 2;
-    match (control.look, control.chosen(now)) {
-        (_, None) if !control.open(now) => {
-            "no longer does anything, as what it is of was changed since".into()
+    let at = match (control.look, control.chosen(now)) {
+        (_, None) if control.open(now) => "at none of them".into(),
+        (_, None) => {
+            return "greyed out, as something it changes was changed since"
+                .into();
         },
-        (_, None) => "at none of them, as some was changed since".into(),
-        (Look::Button, Some(at)) if two => match at {
-            0 => "not pressed".into(),
-            _ => "pressed".into(),
-        },
+        (Look::Button, Some(0)) if two => "not pressed".into(),
+        (Look::Button, Some(_)) if two => "pressed".into(),
         (_, Some(at)) => format!("at \"{}\"", control.states[at].label),
+    };
+    match control.open(now) {
+        true => at,
+        false => format!("{at}, and greyed out, as the library is full"),
     }
 }
 
@@ -1939,7 +1942,7 @@ pub(crate) mod test {
         let told_of = stood(Profile::default());
         assert!(told_of.contains(": not pressed"), "{told_of}");
         let gone = told(&applet, &|_| None);
-        assert!(gone.contains("no longer does"), "{gone}");
+        assert!(gone.contains("greyed out"), "{gone}");
     }
 
     #[test]

@@ -5376,14 +5376,22 @@ mod test {
     }
 
     #[test]
-    fn what_was_changed_since_a_bubble_was_used_is_let_be() {
+    fn a_bubble_does_nothing_while_what_it_changed_is_otherwise() {
         let (_dir, mut app, note, bubble) = bubbled(both);
+        let states = [0, 1].map(|to| desk::Id::State(bubble, (0, to)));
+        let still = |app: &App| {
+            !states
+                .iter()
+                .any(|id| shows(app, *id))
+        };
         choose(&mut app, bubble, 1);
         app.settings.profile.settings.clock = Clock::Full;
-        let retagged = Fact::Tag("New".into(), false);
-        app.amend(note, vec![retagged]);
         app.step([]);
-        choose(&mut app, bubble, 1);
+        assert!(
+            still(&app),
+            "the clock was set back, the tag was not"
+        );
+        app.settings.profile.settings.clock = Clock::Half;
         let titled = Fact::Title("Mine".into());
         app.amend(note, vec![titled]);
         app.step([]);
@@ -5393,10 +5401,7 @@ mod test {
         assert!(meta.work.tags.is_empty());
         app.shelf = Shelf::new(Vec::new());
         app.step([]);
-        choose(&mut app, bubble, 1);
-        let clock = app.settings.profile.settings.clock;
-        assert_eq!(clock, Clock::Half, "the rest still goes");
-        assert!(app.shelf.filed(note).is_none());
+        assert!(still(&app), "the note is gone");
     }
 
     #[test]

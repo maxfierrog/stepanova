@@ -9,12 +9,13 @@
 //! another, so every tap ends.
 //!
 //! What a control is of is read as it is, never remembered, so a state is
-//! the one that holds because things are as it says. A thing that is as none
-//! of the states say was changed since by someone else: the control lets it
-//! be, and is of the rest. So a control of two states makes a change and
-//! takes it back, exactly, however often it is used, and never undoes what
-//! the person did meanwhile. Of the library's pages it is only of those its
-//! states differ by, whatever others come and go.
+//! the one that holds because all of it is as that says. If any of it is
+//! not, as someone else changed it since, no state holds, and the control
+//! does nothing until one does again. So a control of two states makes a
+//! change and takes it back, exactly and all of it, however often it is
+//! used, and never undoes what the person did meanwhile. Of the library's
+//! pages it is only of those its states differ by, whatever others come and
+//! go.
 //!
 //! How a thing looks that a control changes, in any of its states, is the
 //! device's to know: a view is a window on that, and draws what is so to stand
@@ -449,42 +450,48 @@ impl Part {
 }
 
 impl Control {
-    /// Which state holds, `now` saying how things are: the first all it is
-    /// still of is as.
+    /// Which state holds, `now` saying how things are: the first that all it
+    /// is of is as.
     pub fn chosen(&self, now: Now) -> Option<usize> {
-        let free = self.free(now);
-        if free.is_empty() {
-            return None;
-        }
-        let alike: Vec<Vec<bool>> = free
-            .iter()
-            .map(|(at, is)| self.alike(*at, is))
-            .collect();
-        (0..self.states.len()).find(|n| alike.iter().all(|alike| alike[*n]))
+        self.holds(&self.things(now)?, |_| true)
     }
 
-    /// Whether there is anything left to choose: something it is of is
-    /// still as one of its states says.
+    /// Whether it does anything: all it is of that is not the applet's own is
+    /// as one of its states says, and there is room for what the others do.
     pub fn open(&self, now: Now) -> bool {
-        !self.free(now).is_empty()
+        let Some(things) = self.things(now) else {
+            return false;
+        };
+        let outer = |is: &Value| !matches!(is, Value::Own(..));
+        let fit = || {
+            things
+                .iter()
+                .enumerate()
+                .all(|(at, is)| self.fits(at, is))
+        };
+        self.holds(&things, outer)
+            .is_some()
+            && fit()
     }
 
     /// The state a tap on it goes on to, if it is one that goes from each to
-    /// the next: from none, the second, which in a control that makes a
-    /// change is the change made.
+    /// the next: from none, the second.
     pub fn next(&self, now: Now) -> Option<usize> {
-        let count = self.states.len();
         let to = self
             .chosen(now)
             .map_or(1, |chosen| chosen + 1);
-        (count > 0 && self.open(now)).then(|| to % count)
+        self.open(now)
+            .then(|| to % self.states.len())
     }
 
-    /// The values that make state `to` hold: what it says of what it is
-    /// still of, and is otherwise now.
+    /// The values that make state `to` hold: what it says of all that is
+    /// otherwise now, or nothing if the control does nothing.
     pub fn moves(&self, to: usize, now: Now) -> Vec<Value> {
-        self.free(now)
+        self.things(now)
+            .filter(|_| self.open(now))
+            .unwrap_or_default()
             .into_iter()
+            .enumerate()
             .filter_map(|(at, is)| Some((self.made(at, to, &is)?, is)))
             .filter(|(made, is)| made != is)
             .map(|(made, _)| made)
@@ -619,22 +626,26 @@ impl Control {
         Graft::new(lists, Page::kin)
     }
 
-    /// The things it is still of, each by its place in what the states say,
-    /// and how it is now: the applet's own values, and what is as one of its
-    /// states says, if there is room for what the others do.
-    fn free(&self, now: Now) -> Vec<(usize, Value)> {
-        let count = self
-            .states
-            .first()
-            .map_or(0, |state| state.says.len());
-        (0..count)
-            .filter_map(|at| {
-                let is = now(self.states.first()?.says.get(at)?)?;
-                let own = matches!(is, Value::Own(..));
-                let free = own || self.alike(at, &is).contains(&true);
-                (free && self.fits(at, &is)).then_some((at, is))
-            })
-            .collect()
+    /// The things it is of, in the order its states say them, each as it is
+    /// now; nothing if there are none, or one is gone.
+    fn things(&self, now: Now) -> Option<Vec<Value>> {
+        let says = &self.states.first()?.says;
+        says.iter()
+            .map(now)
+            .collect::<Option<Vec<Value>>>()
+            .filter(|things| !things.is_empty())
+    }
+
+    /// The first state that those of `things`, all it is of, that are `of` it
+    /// are as.
+    fn holds(&self, things: &[Value], of: fn(&Value) -> bool) -> Option<usize> {
+        let alike: Vec<Vec<bool>> = things
+            .iter()
+            .enumerate()
+            .filter(|(_, is)| of(is))
+            .map(|(at, is)| self.alike(at, is))
+            .collect();
+        (0..self.states.len()).find(|n| alike.iter().all(|alike| alike[*n]))
     }
 }
 
@@ -1165,31 +1176,77 @@ pub(crate) mod test {
     }
 
     #[test]
-    fn what_the_person_changed_since_is_let_be() {
+    fn once_any_of_its_things_is_otherwise_a_control_does_nothing() {
+        let large = || size(Size::Large);
+        let since = [
+            vec![size(Size::Small)],
+            vec![size(Size::Medium)],
+            vec![tag(2, "Vision", false)],
+            (1..=3)
+                .map(|n| tag(n, "Vision", false))
+                .collect(),
+        ];
+        let still = |world: &World| {
+            let control = &world.applet.controls()[0];
+            let now = |value: &Value| world.now(value);
+            assert_eq!(
+                (control.chosen(&now), control.next(&now)),
+                (None, None)
+            );
+            assert!(!control.open(&now));
+            (0..2).for_each(|to| assert_eq!(control.moves(to, &now), []));
+        };
+        since
+            .into_iter()
+            .for_each(|since| {
+                let mut world = World::of(3, button());
+                world.choose(0, 1);
+                world.put(since);
+                still(&world);
+                world.put(
+                    (1..=3)
+                        .map(|n| tag(n, "vision", true))
+                        .collect(),
+                );
+                world.put(vec![large()]);
+                assert_eq!(world.chosen(0), Some(1), "as it left them again");
+                world.choose(0, 0);
+                assert_eq!(world.tags(), vec![Vec::<String>::new(); 3]);
+                assert_eq!(world.profile.settings.answers, Size::Medium);
+            });
         let mut world = World::of(3, button());
-        world.choose(0, 1);
-        world
-            .profile
-            .put(Piece::Answers(Size::Small));
         world.cards.remove(1);
-        assert_eq!(
-            world.chosen(0),
-            Some(1),
-            "of what is left it holds"
-        );
-        world.choose(0, 0);
-        assert_eq!(world.tags(), vec![Vec::<String>::new(); 2]);
-        assert_eq!(world.profile.settings.answers, Size::Small);
-        world.cards.clear();
-        assert_eq!(world.chosen(0), None);
-        let control = &world.applet.controls()[0];
-        let now = |value: &Value| world.now(value);
-        assert!(
-            !control.open(&now),
-            "nothing is as it says any more"
-        );
-        assert_eq!(control.next(&now), None);
-        assert_eq!(control.moves(1, &now), []);
+        still(&world);
+    }
+
+    #[test]
+    fn two_bubbles_of_one_setting_are_undone_the_newer_first() {
+        let sized = |from, to| {
+            let states = vec![vec![size(from)], vec![size(to)]];
+            Applet {
+                parts: vec![Part::Control(control(Look::Button, states))],
+                own: Vec::new(),
+            }
+        };
+        let newer = sized(Size::Large, Size::Small);
+        let mut world = World::of(3, button());
+        let first = world.cards.clone();
+        let mut turn = |applet: &Applet, to: usize, open: bool| {
+            world.applet = applet.clone();
+            let is = (world.cards.clone(), world.profile.clone());
+            let now = |value: &Value| world.now(value);
+            assert_eq!(applet.controls()[0].open(&now), open);
+            world.choose(0, to);
+            let after = (world.cards.clone(), world.profile.clone());
+            assert_eq!(is == after, !open);
+            after
+        };
+        turn(&button(), 1, true);
+        turn(&newer, 1, true);
+        turn(&button(), 0, false);
+        turn(&newer, 0, true);
+        let (cards, profile) = turn(&button(), 0, true);
+        assert_eq!((cards, profile), (first, Profile::default()));
     }
 
     /// A page of the library that shows the documents tagged `tag`.
@@ -1271,6 +1328,19 @@ pub(crate) mod test {
             [Page::default(), page("Mine")]
         );
         world.choose(0, 1);
+        let named = Page::Upright(Shelves::Section(Section {
+            filter: Filter::Tag("Rivers".into()),
+            title: "Streams".into(),
+            ..Section::default()
+        }));
+        let made = world.profile.pages.clone();
+        world.profile.pages = vec![Page::default(), named];
+        let is = world.profile.pages.clone();
+        assert_eq!(world.chosen(0), None, "it is named otherwise");
+        (0..2).for_each(|to| world.choose(0, to));
+        assert_eq!(world.profile.pages, is, "and let be");
+        world.profile.pages = made;
+        assert_eq!(world.chosen(0), Some(1));
         world.profile.pages = vec![page("Mine")];
         assert_eq!(world.chosen(0), Some(0), "gone, as if never made");
         let swap = [page("Rivers"), page("Seas")]
@@ -1281,26 +1351,6 @@ pub(crate) mod test {
         let is = told(&world);
         assert_eq!((is.says, is.now), (Vec::new(), None));
         assert!(!world.applet.controls()[0].open(&|value| world.now(value)));
-    }
-
-    #[test]
-    fn a_change_half_made_can_be_finished_or_taken_back() {
-        let half = || {
-            let mut world = World::of(3, button());
-            world.put(vec![tag(2, "vision", true)]);
-            assert_eq!(world.chosen(0), None, "no state holds");
-            world
-        };
-        let next = half().applet.controls()[0].next(&|v| half().now(v));
-        assert_eq!(next, Some(1), "a tap finishes it");
-        let mut made = half();
-        made.choose(0, 1);
-        assert_eq!(made.chosen(0), Some(1));
-        assert_eq!(made.tags(), vec![vec!["Vision".to_owned()]; 3]);
-        let mut undone = half();
-        undone.choose(0, 0);
-        assert_eq!(undone.chosen(0), Some(0));
-        assert_eq!(undone.tags(), vec![Vec::<String>::new(); 3]);
     }
 
     #[test]

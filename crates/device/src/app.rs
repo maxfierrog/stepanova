@@ -3330,7 +3330,7 @@ mod test {
 
     #[test]
     fn what_shows_how_the_server_is_reached_has_it_tried_first() {
-        let (mut app, _rx, _tasks) = app();
+        let (mut app, _rx, _) = app();
         let (sync, commands) = channel();
         app.ports = app.ports.syncing(sync);
         let asked = || commands.try_iter().count();

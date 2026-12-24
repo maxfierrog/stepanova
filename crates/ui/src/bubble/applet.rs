@@ -36,6 +36,7 @@ use stepanova_core::applet::UNDO;
 use stepanova_core::applet::Value;
 use stepanova_core::applet::View;
 use stepanova_core::config::Piece;
+use stepanova_core::entry::Fact;
 use stepanova_core::hash::DocID;
 use stepanova_core::profile::Clock;
 use stepanova_core::profile::Hand;
@@ -226,10 +227,11 @@ pub fn lay(applet: &Applet, things: &Things, (wide, em): (f32, f32)) -> Laid {
 }
 
 /// What the first control of `applet` changes, things being as `things` say,
-/// of which no part shows what a tap would bring, neither before it, as what
-/// would be, nor after it, as what is; of a job, when it runs and what it
-/// asks, in words, each if it changes. Options drawn, or named as what they
-/// make, show that.
+/// that no part shows before a tap; or of which none shows what that would
+/// bring, neither before it, as what would be, nor after it, as what is; of
+/// a job, when it runs and what it asks, in words, each if it changes.
+/// Options drawn, or named as what they make, show that; and tags given
+/// along with something else are left out, as there may be hundreds.
 pub fn unshown(applet: &Applet, things: &Things) -> Vec<(Told, Option<Facet>)> {
     let setter = Setter::new(applet, things, 1.0);
     let controls = applet.controls();
@@ -260,14 +262,11 @@ pub fn unshown(applet: &Applet, things: &Things) -> Vec<(Told, Option<Facet>)> {
             view.sight == Sight::Both || view.sight == Sight::State(to as u16)
         };
         let is = |view: &View| would(view) || view.sight == Sight::Now;
-        all[before]
-            .iter()
-            .filter(of)
-            .any(|view| would(view))
-            || all[to]
-                .iter()
-                .filter(of)
-                .any(|view| is(view))
+        let first = || all[before].iter().filter(of);
+        let then = || all[to].iter().filter(of);
+        let brings =
+            first().any(|view| would(view)) || then().any(|view| is(view));
+        brings && first().next().is_some()
     };
     let shown = |told: &Told, facet: Option<Facet>| {
         let states = 0..told.states.len();
@@ -280,7 +279,15 @@ pub fn unshown(applet: &Applet, things: &Things) -> Vec<(Told, Option<Facet>)> {
             })
             .all(|(at, to)| shows(told, at, facet, to))
     };
+    let along = |told: &Told| {
+        matches!(
+            told.states.first(),
+            Some(Value::Entry(_, Fact::Tag(_, false)))
+        )
+    };
+    let alone = told.iter().all(along);
     told.into_iter()
+        .filter(|told| alone || !along(told))
         .filter(|told| !echoed(control, told))
         .flat_map(|told| {
             facets(&told)
@@ -1615,12 +1622,17 @@ mod test {
     use std::time::Instant;
 
     use stepanova_core::applet::State;
-    use stepanova_core::entry::Fact;
     use stepanova_core::geom::Sp;
     use stepanova_core::hash::DeviceID;
     use stepanova_core::hash::Hash;
     use stepanova_core::meta::Root;
+    use stepanova_core::panels::LEFT;
+    use stepanova_core::panels::LONGEST;
+    use stepanova_core::panels::RIGHT;
+    use stepanova_core::panels::TOP;
+    use stepanova_core::panels::standard;
     use stepanova_core::profile::Docked;
+    use stepanova_core::profile::Preset;
     use stepanova_core::profile::Size;
     use stepanova_core::richtext::Figure;
     use stepanova_core::routine::DAILY;
@@ -1630,6 +1642,7 @@ mod test {
     use stepanova_core::routine::WORK;
     use stepanova_core::shelves::PAGES;
     use stepanova_core::shelves::Page;
+    use stepanova_core::shelves::SCREEN;
     use stepanova_core::shelves::Section;
     use stepanova_core::shelves::Shelves;
     use stepanova_core::shelves::Split;
@@ -1711,6 +1724,15 @@ mod test {
         let words: Vec<String> = read(laid)
             .into_iter()
             .map(|(text, _)| text)
+            .collect();
+        words.join(" ")
+    }
+
+    /// The words set in `laid` as text.
+    fn said(laid: &Laid) -> String {
+        let words: Vec<&str> = laid
+            .texts()
+            .map(|(_, said, _)| said)
             .collect();
         words.join(" ")
     }
@@ -2036,15 +2058,69 @@ mod test {
                 assert!(told.contains("07:00 Oslo time"), "{told}");
                 assert_eq!(shown.texts().count(), 1, "what it asks");
             });
-        let tags = [false, true].map(|has| vec![tag(2, has)]);
-        let [before, after] = [0, 1].map(|n| shown(&tags, n));
-        assert_eq!(
-            (dashed(&before), dashed(&after)),
-            (2, 0),
-            "in each"
-        );
-        let told = joined(&before);
-        assert!(told.ends_with("On Lakes Rivers"), "{told}");
+    }
+
+    #[test]
+    fn what_a_tap_brings_is_never_a_blank_before_it() {
+        let page = |title: &str| Page::Upright(section(title, true));
+        let pages = |all: Vec<Page>| Value::Config(Piece::Pages(all));
+        let preset = Preset {
+            panels: standard(Root::Pdf),
+            name: "Reading".into(),
+            id: 3,
+        };
+        let made = [
+            [
+                Value::Config(Piece::Routine(1, None)),
+                job("News?"),
+            ],
+            [
+                Value::Config(Piece::Preset(3, None)),
+                Value::Config(Piece::Preset(3, Some(preset))),
+            ],
+            [
+                pages(vec![page("All")]),
+                pages(vec![page("All"), page("Rivers")]),
+            ],
+        ];
+        let shown = |[none, there]: [&Value; 2], is: &Value| {
+            let states = [none, there].map(|value| vec![value.clone()]);
+            let now = view(&[0], Sight::Now, false);
+            being(vec![button(states), now], vec![is.clone()])
+        };
+        let what = |laid: &Laid| {
+            let texts: Vec<String> = laid
+                .texts()
+                .map(|(_, said, _)| said.to_owned())
+                .collect();
+            let icons = laid
+                .items
+                .iter()
+                .filter(|item| matches!(item, Item::Look(Look::Icon { .. }, _)))
+                .count();
+            let named = read(laid)
+                .into_iter()
+                .map(|(text, _)| text)
+                .filter(|text| ![UNDO, "Do"].contains(&&**text))
+                .collect::<Vec<String>>();
+            (texts, icons, named)
+        };
+        let dark = |laid: &Laid| {
+            read(laid)
+                .into_iter()
+                .filter(|(_, color)| *color == TEXT_PRIMARY)
+                .count()
+        };
+        made.iter()
+            .for_each(|[none, there]| {
+                let [gone, whole] =
+                    [none, there].map(|is| shown([none, there], is));
+                assert_eq!(what(&gone), what(&whole), "{there:?}");
+                assert_eq!(gone.height, whole.height, "{there:?}");
+                assert!(dark(&gone) <= dark(&whole), "{there:?}");
+                let left = shown([there, none], none);
+                assert_eq!(what(&left), what(&whole), "what went");
+            });
     }
 
     #[test]
@@ -2168,9 +2244,14 @@ mod test {
             (vec![of(Sight::Now)], 0),
             (vec![view(&[0], Sight::Both, true)], 0),
             (vec![Part::Group(row(vec![of(Sight::Both)]))], 0),
-            (vec![swap(Sight::State(1), 1)], 0),
-            (vec![swap(Sight::Now, 1)], 0),
+            (vec![swap(Sight::State(1), 1)], 1),
+            (vec![swap(Sight::Now, 1)], 1),
             (vec![swap(Sight::Now, 0)], 1),
+            (vec![swap(Sight::Now, 0), swap(Sight::Now, 1)], 0),
+            (
+                vec![swap(Sight::State(0), 0), swap(Sight::Now, 1)],
+                0,
+            ),
         ]
         .into_iter()
         .for_each(|(parts, count)| {
@@ -2195,11 +2276,46 @@ mod test {
         assert_eq!(left(&jobs, time()), 0, "it asks what it did");
         let none = Value::Config(Piece::Routine(1, None));
         let made = [vec![none], vec![job("News?")]];
-        let after = |parts| vec![Part::Each(vec![Vec::new(), parts])];
-        assert_eq!(left(&made, vec![swap(Sight::Now, 1)]), 0);
-        assert_eq!(left(&made, after(time())), 1, "what it asks");
+        assert_eq!(
+            left(&made, vec![swap(Sight::Now, 1)]),
+            2,
+            "too late"
+        );
+        assert_eq!(left(&made, time()), 1, "what it asks");
         let two = vec![facet(Facet::Time), facet(Facet::Words)];
-        assert_eq!(left(&made, after(two)), 0);
+        assert_eq!(left(&made, two), 0);
+        let tags = |has| [tag(2, has), tag(3, has)].to_vec();
+        let given = [tags(false), tags(true)];
+        assert_eq!(left(&given, vec![]), 1, "all there is to it");
+        assert_eq!(
+            left(&given, vec![of(Sight::Both)]),
+            1,
+            "of one only"
+        );
+        let both = view(&[0, 1], Sight::Both, false);
+        assert_eq!(left(&given, vec![both]), 0);
+        let with = |tags: Vec<Value>, size: Size| {
+            iter::once(sized(size))
+                .chain(tags)
+                .collect::<Vec<Value>>()
+        };
+        let along = |was: bool| {
+            [
+                with(tags(was), Size::Medium),
+                with(tags(!was), Size::Large),
+            ]
+        };
+        let larger = || vec![of(Sight::Now)];
+        assert_eq!(
+            left(&along(false), larger()),
+            0,
+            "tags in passing"
+        );
+        assert_eq!(
+            left(&along(true), larger()),
+            1,
+            "but not what goes"
+        );
         let things = Things {
             values: sizes[0].clone(),
             ..Things::default()
@@ -2536,9 +2652,10 @@ mod test {
         assert_eq!([old, new], [Lit::Is, Lit::Not].map(Lit::tone));
         assert!(two.0 > one.0 + one.2, "side by side");
         assert!(told.contains("No authors"), "{told}");
+        let tagged = format!("{told} {}", said(&shown));
         assert!(
-            told.contains("On Lakes Rivers"),
-            "its tag: {told}"
+            tagged.contains("would be tagged \u{201c}Rivers\u{201d}"),
+            "its tag: {tagged}"
         );
     }
 
@@ -2557,9 +2674,27 @@ mod test {
         };
         let both: Vec<u16> = (0..11).collect();
         let parts = vec![button(states), view(&both, Sight::Both, false)];
-        let told = joined(&laid(parts, &things));
-        assert_eq!(told.matches("Part").count(), 8, "{told}");
-        assert!(told.ends_with("and 3 more"), "{told}");
+        let shown = laid(parts, &things);
+        let told = format!("{} {}", joined(&shown), said(&shown));
+        assert_eq!(told.matches("Part").count(), 0, "{told}");
+        assert!(
+            told.contains("11 documents are not tagged"),
+            "{told}"
+        );
+        let states = ["Water", "Letters"].map(|name| {
+            (1..=11)
+                .map(|n| Value::Entry(doc(n), Fact::Publisher(name.into())))
+                .collect::<Vec<Value>>()
+        });
+        let things = Things {
+            values: states[0].clone(),
+            ..things
+        };
+        let parts = vec![button(states), view(&both, Sight::Now, false)];
+        let shown = laid(parts, &things);
+        let told = format!("{} {}", joined(&shown), said(&shown));
+        assert_eq!(told.matches("Part").count(), 4, "{told}");
+        assert!(told.contains("and 7 more"), "{told}");
     }
 
     #[test]
@@ -2868,6 +3003,96 @@ mod test {
             .collect();
         assert_eq!(sides, [true, true, false, false]);
         inside(&two);
+    }
+
+    #[test]
+    fn panels_never_run_over_one_another_however_small_the_screen() {
+        let hands = [Hand::Left, Hand::Right];
+        let places = [None, Some(0), Some(1000)];
+        let framed = |panels: &[Docked], hand: Hand, wide: f32| {
+            let layout = Piece::Layout(Root::Pdf, Some(panels.to_vec()));
+            let states = [Piece::Layout(Root::Pdf, None), layout]
+                .map(|piece| vec![Value::Config(piece)]);
+            let things = Things {
+                values: vec![
+                    states[1][0].clone(),
+                    Value::Config(Piece::Hand(hand)),
+                ],
+                ..Things::default()
+            };
+            let parts = vec![button(states), view(&[0], Sight::Now, false)];
+            let laid = lay(&holding(parts), &things, (wide, EM));
+            let mut frames: Vec<Frame> = boxes(&laid, 0.5)
+                .into_iter()
+                .map(|(frame, _)| frame)
+                .filter(|frame| frame.1 > BUTTON * EM)
+                .collect();
+            let screen = frames.remove(0);
+            let part = |frame: Frame| {
+                let (x, y) = (frame.0 - screen.0, frame.1 - screen.1);
+                [x, y, frame.2, frame.3].map(|side| side / screen.2)
+            };
+            frames
+                .into_iter()
+                .map(part)
+                .collect::<Vec<[f32; 4]>>()
+        };
+        let apart = |one: &[f32; 4], two: &[f32; 4]| {
+            one[0] + one[2] < two[0]
+                || two[0] + two[2] < one[0]
+                || one[1] + one[3] < two[1]
+                || two[1] + two[3] < one[1]
+        };
+        let tall = SCREEN.1 as f32 / SCREEN.0 as f32;
+        hands
+            .into_iter()
+            .flat_map(|hand| places.map(|place| (hand, place)))
+            .flat_map(|(hand, place)| {
+                [1, 4, LONGEST].map(|long| (hand, place, long))
+            })
+            .for_each(|(hand, place, long)| {
+                let panels = [LEFT, TOP, RIGHT].map(|edge| Docked {
+                    items: vec![8; long],
+                    place,
+                    edge,
+                });
+                let frames = framed(&panels, hand, WIDE);
+                let [one, two, three] = &frames[..] else {
+                    panic!("three panels: {frames:?}");
+                };
+                let clear =
+                    apart(one, two) && apart(two, three) && apart(one, three);
+                assert!(clear, "{hand:?} {place:?} {long}: {frames:?}");
+                frames
+                    .iter()
+                    .for_each(|[x, y, w, h]| {
+                        assert!(*x > 0.0 && x + w < 1.0, "{frames:?}");
+                        assert!(*y > 0.0 && y + h < tall, "{frames:?}");
+                    });
+                let small = framed(&panels, hand, WIDE / 5.0);
+                small
+                    .iter()
+                    .flatten()
+                    .zip(frames.iter().flatten())
+                    .for_each(|(small, large)| {
+                        assert!((small - large).abs() < 0.01, "alike");
+                    });
+            });
+        let top = |hand: Hand, place: Option<u16>| {
+            let items = vec![8, 9];
+            let panel = Docked {
+                edge: TOP,
+                items,
+                place,
+            };
+            framed(&[panel], hand, WIDE)[0][0]
+        };
+        let [left, right] = hands.map(|hand| top(hand, None));
+        let middle = top(Hand::Right, Some(500));
+        assert!(
+            left < middle && middle < right,
+            "by the writing hand"
+        );
     }
 
     #[test]

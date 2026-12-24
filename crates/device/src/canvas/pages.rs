@@ -341,7 +341,7 @@ fn along(
     let (wide, tall) = (span(|p| p.x.0), span(|p| p.y.0));
     let level = 2 * tall <= 3 * (line.max.y.0 - line.min.y.0);
     let once = 2 * travel <= 3 * wide;
-    (level && once).then(|| Sp((line.min.y.0 + line.max.y.0) / 2))
+    (level && once).then_some(Sp((line.min.y.0 + line.max.y.0) / 2))
 }
 
 /* Utilities for Pages */

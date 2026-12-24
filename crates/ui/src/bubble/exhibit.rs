@@ -50,17 +50,8 @@ const APART: f32 = 1.4;
 const GAP: f32 = 0.9;
 /// The gap from what a job asks to by which model.
 const CLOSE: f32 = 0.4;
-/// How many documents are shown with their tags, and how many with all else
-/// that is said of them.
-const NAMED: usize = 8;
+/// How many documents are shown with what the library says of them.
 const PAIRS: usize = 4;
-/// How tall a document's line is, and a tag on it, how much wider than its
-/// words that is, the gap to the next, and how much of the line tags take.
-const ROW: f32 = 2.4;
-const CHIP: f32 = 1.75;
-const ROUND: f32 = 1.4;
-const BETWEEN: f32 = 0.5;
-const SHARE: f32 = 0.6;
 /// How large the title of a job is.
 const LARGE: f32 = 1.5;
 /// How many letters of one word of what a job asks show.
@@ -69,8 +60,9 @@ const LONG: usize = 60;
 const LINES: usize = 3;
 /// How many lines a sentence takes at most.
 const SAID: usize = 6;
-/// How much wider than its words a step of a scale is, and the gap to the
-/// next.
+/// How tall a step of a scale is, how much wider than its words, and the gap
+/// to the next.
+const CHIP: f32 = 1.75;
 const STEP: f32 = 1.4;
 const TIGHT: f32 = 0.35;
 /// How many lines of what a job asks show at most, more words than a line
@@ -106,7 +98,7 @@ impl Exhibit<'_> {
     pub fn seen(&self, told: &[Told], view: &View) -> Laid {
         let (entries, set): (Vec<&Told>, Vec<&Told>) = told
             .iter()
-            .partition(|told| !told.docs.is_empty() && !view.words);
+            .partition(|told| !view.words && listed(told));
         let set = set
             .into_iter()
             .map(|told| match view.words {
@@ -177,20 +169,21 @@ impl Exhibit<'_> {
         }
     }
 
-    /// `told`, which is of no document, drawn as `view` has it, or in words if
-    /// there is no drawing of that.
+    /// `told`, which is no list of documents, drawn as `view` has it, or in
+    /// words if there is no drawing of that. What is not there is drawn
+    /// dashed, as it would be, unless the view is of the state without it.
     fn thing(&self, told: &Told, view: &View) -> Laid {
         let sight = view.sight;
         let Some((n, lit)) = self.state(told, sight) else {
             return self.words(told, sight);
         };
-        let both = sight == Sight::Both;
         if scaled(told) {
-            return self.scale(told, (n, lit), both);
+            return self.scale(told, (n, lit), sight == Sight::Both);
         }
         if self.jobs(told) != [None, None] {
-            return self.job(told, (n, lit), (both, view));
+            return self.job(told, (n, lit), view);
         }
+        let turns = !matches!(sight, Sight::State(_));
         let room = (self.wide, self.kit);
         let is = object(told, n, (lit, room.0, room.1));
         let would = || {
@@ -200,7 +193,7 @@ impl Exhibit<'_> {
                 .checked_sub(n + 1)?;
             object(told, other, (Lit::Ghost, room.0, room.1))
         };
-        match is.or_else(|| both.then(would).flatten()) {
+        match is.or_else(|| turns.then(would).flatten()) {
             Some(object) => self.placed(object),
             None => self.words(told, sight),
         }
@@ -280,18 +273,16 @@ impl Exhibit<'_> {
 
     /// The job `told` is of, as state `n` has it: the side of it that `view`
     /// is of; or else all of it, or, if both states have one, what they differ
-    /// by. If `both`, it is dashed while it is not there, or does not run.
-    fn job(
-        &self,
-        told: &Told,
-        (n, lit): (usize, Lit),
-        (both, view): (bool, &View),
-    ) -> Laid {
+    /// by. It is dashed while it does not run, or is not there, unless `view`
+    /// is of the state without it.
+    fn job(&self, told: &Told, (n, lit): (usize, Lit), view: &View) -> Laid {
+        let both = view.sight == Sight::Both;
+        let turns = !matches!(view.sight, Sight::State(_));
         let em = self.kit.em;
         let jobs = self.jobs(told);
         let other = jobs[1 - n.min(1)];
         let one = match jobs[n.min(1)] {
-            None if both => other,
+            None if turns => other,
             one => one,
         };
         let Some(one) = one else {
@@ -444,111 +435,15 @@ impl Exhibit<'_> {
     }
 
     /// The documents that `told` are of, as `sight` has them: by their titles,
-    /// with their tags, and with what else the library says of them.
+    /// with what else the library says of them.
     fn entries(&self, told: &[&Told], sight: Sight) -> Vec<Laid> {
-        let (marks, says): (Vec<&Told>, Vec<&Told>) = told
-            .iter()
-            .partition(|told| mark(told).is_some());
-        let lines = (!marks.is_empty()).then(|| self.lines(&marks, sight));
-        let docs = documents(&says);
+        let docs = documents(told);
         let more = docs.len().saturating_sub(PAIRS);
-        let entries = docs
-            .iter()
+        docs.iter()
             .take(PAIRS)
-            .map(|doc| self.entry(*doc, &says, sight));
-        let more = (more > 0).then(|| self.more(more));
-        lines
-            .into_iter()
-            .chain(entries)
-            .chain(more)
+            .map(|doc| self.entry(*doc, told, sight))
+            .chain((more > 0).then(|| self.more(more)))
             .collect()
-    }
-
-    /// A line for each document `marks` are of: its title, and at the end
-    /// what each marks it with, if it does as `sight` has it.
-    fn lines(&self, marks: &[&Told], sight: Sight) -> Laid {
-        let docs = documents(marks);
-        let more = docs.len().saturating_sub(NAMED);
-        let chip = |told: &&Told| {
-            let is = flag(&told.is) == Some(true);
-            let lit = match sight {
-                Sight::Both => {
-                    if is {
-                        Lit::Is
-                    } else {
-                        Lit::Ghost
-                    }
-                },
-                Sight::Now => is.then_some(Lit::Is)?,
-                Sight::State(n) => {
-                    let state = told.states.get(usize::from(n))?;
-                    (flag(state) == Some(true)).then_some(Lit::is(is))?
-                },
-            };
-            Some((mark(told)?, lit))
-        };
-        let lines = docs.iter().take(NAMED).map(|doc| {
-            let chips: Vec<(String, Lit)> = marks
-                .iter()
-                .filter(|told| told.docs.contains(doc))
-                .filter_map(chip)
-                .collect();
-            let is = marks
-                .iter()
-                .filter(|told| told.docs.contains(doc))
-                .all(|told| match sight {
-                    Sight::State(n) => told.now == Some(usize::from(n)),
-                    _ => true,
-                });
-            self.marked((*doc, Lit::is(is)), &chips)
-        });
-        let more = (more > 0).then(|| self.more(more));
-        stacked(lines.chain(more), 0.25 * self.kit.em)
-    }
-
-    /// Document `doc` on a line, with `chips` at its end, or under it if they
-    /// take most of that.
-    fn marked(
-        &self,
-        (doc, lit): (DocID, Lit),
-        chips: &[(String, Lit)],
-    ) -> Laid {
-        let em = self.kit.em;
-        let (tall, gap) = (CHIP * em, BETWEEN * em);
-        let wides: Vec<f32> = chips
-            .iter()
-            .map(|(word, _)| {
-                let kind = Lit::Is.kind(FINE * em);
-                span(word, kind) + ROUND * em
-            })
-            .collect();
-        let gaps = wides.len().saturating_sub(1) as f32 * gap;
-        let whole = wides.iter().sum::<f32>() + gaps;
-        let ends = whole <= SHARE * self.wide;
-        let mut laid = Laid::default();
-        let title = self.titles.get(&doc);
-        let title = title.map_or("A document", String::as_str);
-        let room = if ends { self.wide - whole - em } else { self.wide };
-        let hand = (Type::new(em, REGULAR), lit.tone(), Align::Start);
-        laid.line(title, hand, (0.0, 0.0, room, ROW * em));
-        let from = match ends {
-            true => (
-                self.wide - whole,
-                (ROW * em - tall) / 2.0,
-                whole + 1.0,
-            ),
-            false => (0.0, ROW * em, self.wide),
-        };
-        let (frames, foot) = beside(wides.into_iter(), (tall, gap), from);
-        chips
-            .iter()
-            .zip(frames)
-            .for_each(|((word, lit), frame)| {
-                laid.put(lit.edge(tall / 2.0), frame);
-                laid.line(word, lit.hand(FINE * em, Align::Center), frame);
-            });
-        laid.height = foot.max(ROW * em);
-        laid
     }
 
     /// That there are `count` documents more.
@@ -698,30 +593,16 @@ fn documents(told: &[&Told]) -> Vec<DocID> {
         })
 }
 
-/// Whether `value` says a document is marked so, if it is of a mark.
-fn flag(value: &Value) -> Option<bool> {
-    match value {
-        Value::Entry(
-            _,
-            Fact::Tag(_, is) | Fact::Hidden(is) | Fact::Locked(is),
-        ) => Some(*is),
-        _ => None,
+/// Whether what `told` is of is shown as the library lists documents, and not
+/// only that they are marked, as with a tag, of which there may be hundreds.
+fn listed(told: &Told) -> bool {
+    match &told.is {
+        Value::Entry(_, fact) => !matches!(
+            fact,
+            Fact::Tag(..) | Fact::Hidden(_) | Fact::Locked(_)
+        ),
+        _ => false,
     }
-}
-
-/// The word a document is marked with by what `told` is of, if that is all
-/// there is to it: a tag, that it is hidden, or locked.
-fn mark(told: &Told) -> Option<String> {
-    let value = told
-        .states
-        .iter()
-        .find(|value| flag(value) == Some(true))
-        .or(told.states.first())?;
-    flag(value)?;
-    Some(match value {
-        Value::Entry(_, Fact::Tag(tag, _)) => tag.clone(),
-        value => value.name(),
-    })
 }
 
 /// The words of `text`, one by one: at least one, if it is blank.

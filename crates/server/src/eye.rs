@@ -9,15 +9,18 @@
 //! tells where things are, and never moves any.
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use anyhow::Context;
 use anyhow::Result;
 use stepanova_core::applet::Applet;
+use stepanova_core::applet::Facet;
 use stepanova_core::applet::Group;
 use stepanova_core::applet::Part;
 use stepanova_core::applet::Sight;
 use stepanova_core::applet::Value;
+use stepanova_core::applet::View;
 use stepanova_core::config::Piece;
 use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
@@ -49,6 +52,9 @@ const NEAR: f32 = 1.0;
 /// How narrow and how long a column of words is that is tiring to read.
 const NARROW: f32 = 14.0;
 const LONG: f32 = 9.0;
+/// How much room is left under a part of a row, in ems, to make it look hung
+/// from what is above.
+const HUNG: f32 = 2.0;
 /// How much of the room goes unused at one side to look out of balance.
 const BARE: f32 = 0.35;
 /// How many characters a label under a picture has at most to be read at a
@@ -184,9 +190,13 @@ impl Service {
 impl Sheet {
     /// Its pieces, each with its room in ems.
     fn pieces(&self) -> Vec<Placed> {
+        self.sized(&self.laid.pieces)
+    }
+
+    /// `pieces`, which are some of its own, in the same way.
+    fn sized(&self, pieces: &[Placed]) -> Vec<Placed> {
         let em = self.em;
-        self.laid
-            .pieces
+        pieces
             .iter()
             .map(|((x, y, wide, tall), name)| {
                 (
@@ -205,6 +215,11 @@ impl Sheet {
             narrow(&pieces),
             edges(&pieces),
             apart(&pieces),
+            self.laid
+                .rows
+                .iter()
+                .flat_map(|row| hung(&self.sized(row)))
+                .collect(),
         ]
         .concat()
     }
@@ -276,6 +291,30 @@ fn narrow(pieces: &[Placed]) -> Vec<String> {
             format!(
                 "{name} runs down a column only {wide:.1} wide, {tall:.1} \
                  tall."
+            )
+        })
+        .collect()
+}
+
+/// Those of the parts of `row` that are much shorter than the tallest, and
+/// stand at its top with all the room left under them.
+fn hung(row: &[Placed]) -> Vec<String> {
+    let top = row
+        .iter()
+        .map(|(frame, _)| frame.1)
+        .fold(f32::INFINITY, f32::min);
+    let foot = row
+        .iter()
+        .map(|(frame, _)| frame.1 + frame.3)
+        .fold(0.0, f32::max);
+    row.iter()
+        .filter(|((_, y, _, tall), _)| y - top < ONE && foot - y - tall > HUNG)
+        .map(|((_, _, _, tall), name)| {
+            format!(
+                "What begins with {name} is {tall:.1} tall in a row of \
+                 {:.1}, and stands at its top: does it look pushed up \
+                 against what is above?",
+                foot - top
             )
         })
         .collect()
@@ -471,7 +510,7 @@ fn labels(applet: &Applet) -> Vec<String> {
         .iter()
         .filter(|words| words.chars().count() <= BRIEF)
         .count();
-    let bare = (sided >= 2 && brief < 2).then(|| {
+    let bare = (sided.len() >= 2 && brief < 2).then(|| {
         "The pictures of before and after have no label each that tells them \
          apart: a word or two under each."
             .to_owned()
@@ -490,17 +529,14 @@ fn labels(applet: &Applet) -> Vec<String> {
         .collect()
 }
 
-/// How many pictures of one side of the change `part` holds, and all its
-/// short pieces of words.
-fn beside(part: &Part) -> (usize, Vec<String>) {
+/// The sides of the change that `part` holds pictures of, and all its short
+/// pieces of words.
+fn beside(part: &Part) -> (BTreeSet<u16>, Vec<String>) {
     let own = match part {
-        Part::Shows(view) => {
-            let sided = matches!(view.sight, Sight::State(_)) && !view.words;
-            (usize::from(sided), Vec::new())
-        },
-        Part::Label(label) => (0, vec![label.words.clone()]),
+        Part::Shows(view) => (sided(view).into_iter().collect(), Vec::new()),
+        Part::Label(label) => (BTreeSet::new(), vec![label.words.clone()]),
         Part::Text(blocks) => (
-            0,
+            BTreeSet::new(),
             vec![
                 blocks
                     .iter()
@@ -508,24 +544,34 @@ fn beside(part: &Part) -> (usize, Vec<String>) {
                     .collect(),
             ],
         ),
-        _ => (0, Vec::new()),
+        _ => (BTreeSet::new(), Vec::new()),
     };
     part.parts()
         .into_iter()
         .map(beside)
-        .fold(own, |(count, mut words), (more, others)| {
+        .fold(own, |(mut sides, mut words), (more, others)| {
             words.extend(others);
-            (count + more, words)
+            sides.extend(more);
+            (sides, words)
         })
+}
+
+/// The one side of the change that `view` is a picture of, if it is of one,
+/// and does not tell of it in words.
+fn sided(view: &View) -> Option<u16> {
+    let told = matches!(view.facet, Some(Facet::Time | Facet::Words));
+    match view.sight {
+        Sight::State(n) if !view.words && !told => Some(n),
+        _ => None,
+    }
 }
 
 /// The labels among `parts` that stand with a picture of one side of the
 /// change, in the same column.
 fn labelling(parts: &[Part]) -> Vec<String> {
-    let sided = parts.iter().any(|part| {
-        matches!(part, Part::Shows(view)
-            if matches!(view.sight, Sight::State(_)) && !view.words)
-    });
+    let sided = parts
+        .iter()
+        .any(|part| matches!(part, Part::Shows(view) if sided(view).is_some()));
     let own = parts
         .iter()
         .filter_map(|part| match part {
@@ -616,7 +662,8 @@ mod test {
                     "column": [side, { "label": label }] })
         };
         let two = |one: &str, two: &str| {
-            json!({ "gap": 6, "justify": "middle", "widths": ["fit", "fit"],
+            json!({ "gap": 6, "justify": "middle", "align": "end",
+                "widths": ["fit", "fit"],
                 "row": [
                     labelled(one, side("before")),
                     labelled(two, side("after")),
@@ -641,6 +688,13 @@ mod test {
         let aside = json!({ "row": [side("now")] });
         let aside = told(json!([{ "space": 3.5 }, aside]));
         assert!(aside.contains("leaves the right"), "{aside}");
+        let tall = json!({ "column": [side("now"), side("now")] });
+        let row = |align: &str| {
+            let row = json!([{ "line": true },
+                { "row": [tall, "Words."], "align": align }]);
+            told(row).contains("stands at its top")
+        };
+        assert!(row("start") && !row("middle"));
         let uneven = json!({ "gap": 0, "pad": 0.4, "column": ["Words."] });
         let uneven = told(json!([side("now"), uneven, "More words."]));
         assert!(uneven.contains("are 0.4 apart"), "{uneven}");

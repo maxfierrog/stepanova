@@ -46,7 +46,7 @@ const GAP: f32 = 0.8;
 /// The distance between baselines, in ems.
 const LEADING: f32 = 1.5;
 /// How far quotes are indented, in ems.
-const INDENT: f32 = 1.4;
+pub const INDENT: f32 = 1.4;
 /// How far list items hang from their markers at the least, in ems.
 const HANG: f32 = 0.9;
 /// The gap between a number and its list item, in ems.

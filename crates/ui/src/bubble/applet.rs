@@ -39,8 +39,6 @@ use stepanova_core::profile::Clock;
 use stepanova_core::profile::Hand;
 use stepanova_core::richtext::Block;
 use stepanova_core::richtext::Inline;
-use stepanova_core::routine::DAILY;
-use stepanova_core::routine::Days;
 use stepanova_core::routine::Routine;
 use stepanova_core::session::Effort;
 use stepanova_core::session::Params;
@@ -53,6 +51,7 @@ use crate::bubble::laid::Frame;
 use crate::bubble::laid::LINE;
 use crate::bubble::laid::Laid;
 use crate::bubble::laid::Lit;
+use crate::bubble::laid::Piece as Placed;
 use crate::bubble::laid::REGULAR;
 use crate::bubble::laid::Room;
 use crate::bubble::laid::STRONG;
@@ -104,10 +103,6 @@ const ROUND: f32 = 1.8;
 const SWITCH: (f32, f32) = (3.0, 1.7);
 /// A box to tick.
 const BOX: f32 = 1.5;
-/// The knob of a slider, how tall its row is, and how thick its track.
-const KNOB: f32 = 1.3;
-const TRACK: f32 = 2.4;
-const THICK: f32 = 0.14;
 /// The gap above what tells more of the part over it, and above options.
 const UNDER: f32 = 0.7;
 const CLEAR: f32 = 1.1;
@@ -223,9 +218,9 @@ pub fn lay(applet: &Applet, things: &Things, (wide, em): (f32, f32)) -> Laid {
 
 /// What the first control of `applet` changes, things being as `things` say,
 /// of which no part shows what a tap would bring, neither before it, as what
-/// would be, nor after it, as what is; of a job, its hours, its days and its
-/// words, each if it changes. Options drawn, or named as what they make, show
-/// that.
+/// would be, nor after it, as what is; of a job, when it runs and what it
+/// asks, in words, each if it changes. Options drawn, or named as what they
+/// make, show that.
 pub fn unshown(applet: &Applet, things: &Things) -> Vec<(Told, Option<Facet>)> {
     let setter = Setter::new(applet, things, 1.0);
     let controls = applet.controls();
@@ -477,9 +472,7 @@ impl Setter<'_> {
     /// middle; or one below the other, if they do not fit so.
     fn row(&mut self, parts: &[Part], room: Room) -> f32 {
         let small = |part: &Part| match part {
-            Part::Control(control) => {
-                control.label.is_empty() && control.look != Shown::Slider
-            },
+            Part::Control(control) => control.label.is_empty(),
             _ => false,
         };
         let widths = parts
@@ -610,7 +603,15 @@ impl Setter<'_> {
         let of = told
             .first()
             .map_or(String::new(), |told| told.name.clone());
-        let name = format!("the view of {of}{}", state.unwrap_or_default());
+        let side = match view.facet {
+            Some(Facet::Hours) => ", its hours",
+            Some(Facet::Words) => ", its prompt",
+            Some(Facet::Days) => ", its days",
+            Some(Facet::Time) => ", its time",
+            None => "",
+        };
+        let state = state.unwrap_or_default();
+        let name = format!("the view of {of}{side}{state}");
         self.laid.piece(laid, name, (x, y));
         foot
     }
@@ -793,6 +794,7 @@ impl Setter<'_> {
             .iter()
             .map(|(laid, _)| laid.height)
             .fold(0.0, f32::max);
+        let mut row: Vec<Placed> = Vec::new();
         let lefts = wides
             .iter()
             .zip(&gaps)
@@ -816,10 +818,15 @@ impl Setter<'_> {
                     Some(Place::End) => (tall - high, high),
                     Some(Place::Middle) => ((tall - high) / 2.0, high),
                 };
+                if let Some((_, name)) = cell.0.pieces.first() {
+                    let own = (left, y + down, *own, cell.0.height);
+                    row.push((own, name.clone()));
+                }
                 if cell.0.height > 0.0 {
                     self.framed(cell, (left, y + down, *own, high));
                 }
             });
+        self.laid.rows.push(row);
         y + tall
     }
 
@@ -834,10 +841,10 @@ impl Setter<'_> {
             + PAD * em
     }
 
-    /// How wide each option of `control` is.
+    /// How wide each option of `control` is: as steps, all alike.
     fn options(&self, control: &Control) -> Vec<f32> {
         let chosen = control.chosen(&|value| self.now(value));
-        control
+        let wides: Vec<f32> = control
             .states
             .iter()
             .enumerate()
@@ -845,14 +852,33 @@ impl Setter<'_> {
                 let kind = Lit::is(chosen == Some(n)).kind(self.em);
                 span(&state.label, kind) + ROUND * self.em
             })
-            .collect()
+            .collect();
+        match control.look {
+            Shown::Steps => {
+                let most = wides
+                    .iter()
+                    .copied()
+                    .fold(0.0, f32::max);
+                vec![most; wides.len()]
+            },
+            _ => wides,
+        }
+    }
+
+    /// How far the options of `control` keep from one another: steps not at
+    /// all.
+    fn between(&self, control: &Control) -> f32 {
+        match control.look {
+            Shown::Steps => 0.0,
+            _ => BETWEEN * self.em,
+        }
     }
 
     /// How wide the options of `control` are side by side.
     fn across(&self, control: &Control) -> f32 {
         let wides = self.options(control);
         let gaps = wides.len().saturating_sub(1) as f32;
-        wides.iter().sum::<f32>() + gaps * BETWEEN * self.em
+        wides.iter().sum::<f32>() + gaps * self.between(control)
     }
 
     /// The number of the control being set.
@@ -865,8 +891,7 @@ impl Setter<'_> {
     fn control(&mut self, control: &Control, number: u16, room: Room) -> f32 {
         match control.look {
             Shown::Switch | Shown::Check => self.toggle(control, number, room),
-            Shown::Choice => self.choice(control, number, room),
-            Shown::Slider => self.slider(control, number, room),
+            Shown::Choice | Shown::Steps => self.choice(control, number, room),
             Shown::Button if control.label.is_empty() => {
                 let (x, y, _) = room;
                 let face = self.face(control);
@@ -1133,9 +1158,10 @@ impl Setter<'_> {
             .put(Look::Disc { color }, (left, y + gap, knob, knob));
     }
 
-    /// Sets `control` as its options: drawn, if they can be; or as chips, at
-    /// the end of the line with its words if there is room for both, or else
-    /// under them, alike and as wide as all; or, of many words, as a list.
+    /// Sets `control` as its options: drawn, if they can be; or as chips,
+    /// joined into one if they are steps, at the end of the line with its
+    /// words if there is room for both, or else under them, alike and as wide
+    /// as all; or, of many words, as a list.
     fn choice(
         &mut self,
         control: &Control,
@@ -1152,7 +1178,8 @@ impl Setter<'_> {
         let wides = self.options(control);
         let across = self.across(control);
         let count = wides.len().max(1) as f32;
-        let each = (wide - (count - 1.0) * BETWEEN * em) / count;
+        let between = self.between(control);
+        let each = (wide - (count - 1.0) * between) / count;
         let most = wides
             .iter()
             .copied()
@@ -1176,9 +1203,13 @@ impl Setter<'_> {
                 (x, top, vec![each; control.states.len()])
             },
         };
-        let gaps = (CHIP * em, BETWEEN * em);
+        let gaps = (CHIP * em, between);
         let room = (x, y, wide + 1.0);
         let (frames, end) = beside(wides.into_iter(), gaps, room);
+        let joined = control.look == Shown::Steps;
+        if joined {
+            self.joined(&frames, chosen);
+        }
         let states = control.states.iter().enumerate();
         states
             .zip(frames)
@@ -1189,13 +1220,36 @@ impl Setter<'_> {
                     false => (LINE_DEFAULT, STROKE_DEFAULT),
                 };
                 let tone = if open { TEXT_PRIMARY } else { TEXT_DISABLED };
-                self.boxed(frame, line, stroke);
+                if is || !joined {
+                    self.boxed(frame, line, stroke);
+                }
                 let kind = Lit::is(is).kind(em);
                 let look = Look::label(&state.label, kind, tone, Align::Center);
                 self.laid.put(look, frame);
                 self.spot(frame, number, (open && !is).then_some(n));
             });
         end
+    }
+
+    /// Adds the outline around `frames`, which stand side by side, and a line
+    /// between each and the next, but for the `chosen` one, which has its own.
+    fn joined(&mut self, frames: &[Frame], chosen: Option<usize>) {
+        let (Some(first), Some(last)) = (frames.first(), frames.last()) else {
+            return;
+        };
+        let (x, y, _, tall) = *first;
+        let wide = last.0 + last.2 - x;
+        self.boxed((x, y, wide, tall), LINE_DEFAULT, STROKE_DEFAULT);
+        frames
+            .iter()
+            .enumerate()
+            .skip(1)
+            .filter(|(n, _)| chosen != Some(*n) && chosen != Some(n - 1))
+            .for_each(|(_, (x, ..))| {
+                let line = (*x, y, STROKE_DEFAULT, tall);
+                self.laid
+                    .put(Look::fill(LINE_DEFAULT, 0.0), line);
+            });
     }
 
     /// Sets `control`, which changes what `told` says, as what each of its
@@ -1304,59 +1358,6 @@ impl Setter<'_> {
             top + tall + gap
         });
         foot - gap
-    }
-
-    /// Sets `control` as the stops of a track, the chosen one's words over
-    /// its right end.
-    fn slider(
-        &mut self,
-        control: &Control,
-        number: u16,
-        (x, y, wide): Room,
-    ) -> f32 {
-        let em = self.em;
-        let now = |value: &Value| self.now(value);
-        let (chosen, open) = (control.chosen(&now), control.open(&now));
-        let label = chosen
-            .and_then(|chosen| control.states.get(chosen))
-            .map(|state| state.label.clone())
-            .unwrap_or_default();
-        let strong = Type::new(em, STRONG);
-        let tone = if open { TEXT_PRIMARY } else { TEXT_DISABLED };
-        let head = (x, y, wide, LINE * em);
-        self.laid.put(
-            Look::label(&label, strong, tone, Align::End),
-            head,
-        );
-        let least = (wide - span(&label, strong) - em).max(0.0);
-        let title = self.title(open);
-        self.laid
-            .line(&control.label, title, (x, y, least, LINE * em));
-        let y = y + LINE * em;
-        let (knob, tall, thick) = (KNOB * em, TRACK * em, THICK * em);
-        let mid = y + tall / 2.0;
-        let gaps = control
-            .states
-            .len()
-            .saturating_sub(1)
-            .max(1) as f32;
-        let step = (wide - knob) / gaps;
-        let at = |n: usize| x + knob / 2.0 + n as f32 * step;
-        let line = if open { LINE_STRONG } else { LINE_DEFAULT };
-        let track = (at(0), mid - thick / 2.0, wide - knob, thick);
-        self.laid
-            .put(Look::fill(line, 0.0), track);
-        (0..control.states.len()).for_each(|n| {
-            let is = chosen == Some(n);
-            let size = if is { knob } else { knob * 0.42 };
-            let dot = (at(n) - size / 2.0, mid - size / 2.0, size, size);
-            self.laid
-                .put(Look::Disc { color: line }, dot);
-            let reach = step.min(wide);
-            let spot = (at(n) - reach / 2.0, y, reach, tall);
-            self.spot(spot, number, (open && !is).then_some(n));
-        });
-        y + tall
     }
 
     /// Sets the words of `control` over what is chosen from: where that
@@ -1471,9 +1472,8 @@ fn views(part: &Part, state: Option<usize>) -> Vec<&View> {
     }
 }
 
-/// What of `told` a tap changes that a view may be of alone: of a job, those
-/// of its sides that differ, or all if there is but one, though not the days
-/// of what goes round the clock on all of them; of all else nothing by itself.
+/// What of `told` a tap changes that a view has to be of: of a job, when it
+/// runs and what it asks, each if it differs; of all else nothing by itself.
 fn facets(told: &Told) -> Vec<Option<Facet>> {
     let [
         Value::Config(Piece::Routine(_, was)),
@@ -1483,23 +1483,13 @@ fn facets(told: &Told) -> Vec<Option<Facet>> {
         return vec![None];
     };
     let (Some(was), Some(is)) = (was, is) else {
-        let round =
-            |job: &Routine| job.days == Days::Week(DAILY) && job.hours.whole();
-        let days = !was.iter().chain(is).all(round);
-        return [
-            Some(Some(Facet::Hours)),
-            days.then_some(Some(Facet::Days)),
-            Some(Some(Facet::Words)),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
+        return vec![Some(Facet::Time), Some(Facet::Words)];
     };
-    let hours = (&was.hours, &was.zone) != (&is.hours, &is.zone);
+    let time = |job: &Routine| (job.hours.clone(), job.days, job.zone.clone());
+    let asks = |job: &Routine| (job.words.clone(), job.params);
     let sides = [
-        (hours || was.params != is.params, Facet::Hours),
-        (was.days != is.days, Facet::Days),
-        (was.words != is.words, Facet::Words),
+        (time(was) != time(is), Facet::Time),
+        (asks(was) != asks(is), Facet::Words),
     ];
     let changed: Vec<Option<Facet>> = sides
         .into_iter()
@@ -1688,7 +1678,7 @@ mod test {
             control(Shown::Button, states.to_vec()),
             control(Shown::Switch, sizes.to_vec()),
             control(Shown::Choice, sizes.to_vec()),
-            control(Shown::Slider, sizes.to_vec()),
+            control(Shown::Steps, sizes.to_vec()),
             control(Shown::Check, sizes.to_vec()),
         ];
         gone.into_iter()
@@ -1707,7 +1697,7 @@ mod test {
     fn a_choice_offers_every_state_but_the_one_that_is_so() {
         let sizes = [Size::Small, Size::Medium, Size::Large];
         let states = sizes.map(|is| vec![sized(is)]);
-        [Shown::Choice, Shown::Slider]
+        [Shown::Choice, Shown::Steps]
             .into_iter()
             .for_each(|look| {
                 let control = control(look, states.to_vec());
@@ -1851,6 +1841,7 @@ mod test {
 
     fn view(which: &[u16], sight: Sight, words: bool) -> Part {
         Part::Shows(View {
+            lines: 3,
             which: which.into(),
             facet: None,
             words,
@@ -1956,8 +1947,14 @@ mod test {
     fn a_new_thing_is_dashed_until_it_is_there() {
         let shown = |states: &[Vec<Value>; 2], n: usize| {
             let both = view(&[0], Sight::Both, false);
+            let days = Part::Shows(View {
+                facet: Some(Facet::Days),
+                sight: Sight::Both,
+                which: vec![0],
+                ..View::default()
+            });
             being(
-                vec![button(states.clone()), both],
+                vec![button(states.clone()), both, days],
                 states[n].clone(),
             )
         };
@@ -1988,7 +1985,11 @@ mod test {
             });
         let tags = [false, true].map(|has| vec![tag(2, has)]);
         let [before, after] = [0, 1].map(|n| shown(&tags, n));
-        assert_eq!((dashed(&before), dashed(&after)), (1, 0));
+        assert_eq!(
+            (dashed(&before), dashed(&after)),
+            (2, 0),
+            "in each"
+        );
         let told = joined(&before);
         assert!(told.ends_with("On Lakes Rivers"), "{told}");
     }
@@ -2135,31 +2136,17 @@ mod test {
                 ..View::default()
             })
         };
-        assert_eq!(
-            left(&jobs, vec![facet(Facet::Hours)]),
-            1,
-            "not its days"
-        );
-        let both = vec![facet(Facet::Hours), facet(Facet::Days)];
-        assert_eq!(left(&jobs, both), 0, "its words are as they were");
-        let round = Routine {
-            hours: Hours::Every(20, 0, 1_439),
-            ..routine("News?")
-        };
+        let pictures = vec![facet(Facet::Hours), facet(Facet::Days)];
+        assert_eq!(left(&jobs, pictures), 1, "a picture is not exact");
+        let time = || vec![facet(Facet::Time)];
+        assert_eq!(left(&jobs, time()), 0, "it asks what it did");
         let none = Value::Config(Piece::Routine(1, None));
-        let two = || vec![facet(Facet::Hours), facet(Facet::Words)];
-        let made = |new: Value| [vec![none.clone()], vec![new]];
-        let drawn = |new: Value| {
-            let new = made(new);
-            left(&new, vec![swap(Sight::Now, 1)])
-        };
-        let named = |new: Value| {
-            let parts = vec![Part::Each(vec![Vec::new(), two()])];
-            left(&made(new), parts)
-        };
-        assert_eq!(drawn(asks(round.clone())), 0);
-        assert_eq!(named(asks(round)), 0, "it never rests");
-        assert_eq!(named(job("News?")), 1, "on which days");
+        let made = [vec![none], vec![job("News?")]];
+        let after = |parts| vec![Part::Each(vec![Vec::new(), parts])];
+        assert_eq!(left(&made, vec![swap(Sight::Now, 1)]), 0);
+        assert_eq!(left(&made, after(time())), 1, "what it asks");
+        let two = vec![facet(Facet::Time), facet(Facet::Words)];
+        assert_eq!(left(&made, after(two)), 0);
         let things = Things {
             values: sizes[0].clone(),
             ..Things::default()
@@ -2355,13 +2342,20 @@ mod test {
     }
 
     #[test]
-    fn of_what_a_job_asks_a_bubble_shows_three_lines_and_what_is_new() {
-        let shown = |[was, is]: [Option<&str>; 2]| {
+    fn of_what_a_job_asks_a_bubble_shows_the_lines_it_says_and_what_is_new() {
+        let lined = |[was, is]: [Option<&str>; 2], lines: u16| {
             let states = [was, is].map(|asks| {
                 let none = Value::Config(Piece::Routine(1, None));
                 vec![asks.map_or(none, job)]
             });
-            let of = |n: u16| view(&[0], Sight::State(n), false);
+            let of = |n: u16| {
+                Part::Shows(View {
+                    sight: Sight::State(n),
+                    which: vec![0],
+                    lines,
+                    ..View::default()
+                })
+            };
             let sides = [0, 1]
                 .into_iter()
                 .filter(|n| [was, is][*n].is_some())
@@ -2376,10 +2370,17 @@ mod test {
                 })
                 .collect::<Vec<(String, f32)>>()
         };
+        let shown = |sides: [Option<&str>; 2]| lined(sides, 3);
         let long = "What is new in the study of rivers? ".repeat(3_000);
         let (_, line) = shown([None, Some("?")])[0];
         let (words, tall) = &shown([None, Some(&long)])[0];
         assert_eq!((tall / line).round(), 3.0, "{words}");
+        let some = "What is new in the study of rivers? ".repeat(30);
+        let whole = &lined([None, Some(&some)], 0)[0];
+        assert_eq!(whole.0, some.trim_end(), "all of it");
+        let (most, tall) = &lined([None, Some(&long)], 0)[0];
+        assert_eq!((tall / line).round(), 60.0);
+        assert!(most.ends_with('…'));
         let head = words.trim_end_matches('…');
         assert!(
             head.len() < words.len() && head.len() > 60,
@@ -2427,7 +2428,7 @@ mod test {
         assert!(!usual.contains("balanced"), "{usual}");
         let other = told(Clock::Full, Tier::Fast);
         assert!(
-            other.contains("07:00 Oslo time, balanced · medium"),
+            other.ends_with("07:00 Oslo time balanced · medium"),
             "{other}"
         );
     }
@@ -2468,11 +2469,9 @@ mod test {
         let days = |days: Days| shown(Facet::Days, seven(), days);
         let (dark, told) = hours(Hours::Every(20, 540, 1020));
         assert_eq!(dark, 9, "from nine to five: {told}");
-        let says = "Every 20 minutes 09:00 to 17:00, Oslo time";
-        assert!(told.contains(says), "{told}");
+        assert!(!told.contains("Every"), "a picture only: {told}");
         let (dark, told) = hours(Hours::Every(360, 60, 1439));
         assert_eq!(dark, 4, "{told}");
-        assert!(told.contains("Every 6 hours from 01:00, Oslo time"));
         let (dark, told) = days(Days::Week(WORK));
         assert_eq!(dark, 5, "{told}");
         let (dark, told) = days(Days::Month(LAST | 0b100_0000_0000_0001));
@@ -2480,13 +2479,14 @@ mod test {
         assert!(told.ends_with("30 31 last day"), "{told}");
         let (dark, told) = days(Days::Every(3, 20_521));
         assert_eq!(dark, 5, "every third of fifteen: {told}");
-        assert!(told.ends_with("Every 3 days"), "{told}");
         let (dark, told) = days(Days::Every(14, 20_521));
         assert_eq!(dark, 0, "{told}");
-        assert!(
-            told.ends_with("Every other Monday from 9 March"),
-            "{told}"
-        );
+        assert!(told.ends_with("Every other Monday"), "{told}");
+        let round = Hours::Every(45, 585, 1020);
+        let (dark, told) = shown(Facet::Time, round, Days::Week(WORK));
+        assert_eq!(dark, 0, "no picture");
+        let says = "Every 45 minutes Weekdays, 09:45 to 17:00, Oslo time";
+        assert!(told.ends_with(says), "{told}");
     }
 
     fn section(title: &str, rows: bool) -> Shelves {

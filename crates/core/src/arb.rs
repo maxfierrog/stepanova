@@ -216,7 +216,7 @@ fn control() -> impl Strategy<Value = Control> {
     let looks = [
         Look::Button,
         Look::Choice,
-        Look::Slider,
+        Look::Steps,
         Look::Switch,
         Look::Check,
     ];

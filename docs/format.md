@@ -512,7 +512,7 @@ figure's object, so sweeps keep them.
 | --- | --------- | ----------------------------------------------------- |
 | 0   | `Text`    | `[Block]`                                             |
 | 1   | `Control` | look `uint`: 0 button, 1 switch, 2 box to tick, 3     |
-|     |           | choice, 4 slider; label `str`; `[State]`; `ext`       |
+|     |           | choice, 4 steps; label `str`; `[State]`; `ext`        |
 | 2   | `Row`     | `[Part]`, side by side: written by older servers      |
 | 3   | `While`   | `[Value]`, then `[Part]` shown while all are so       |
 | 4   | `Each`    | `[[Part]]`, for each state of the first control what  |
@@ -525,12 +525,14 @@ figure's object, so sweeps keep them.
 
 A `View` is things the first control changes, drawn or told by the device:
 their places in its states `[uint16]`; a `Sight`; whether it is in words
-`bool`; and which side of a job it is of, if of one: a `bool`, then 0, its
-hours, 1, its days, or 2, what it asks. A `Sight` is 1, how it is and how it
-would be, in one drawing; 2, how it is; or 3 and a state `uint16`, how that has
-it. The device adds nothing to what a bubble has: that all a tap would change
-shows is for the server to see to. Only under the control of a bubble without
-any `View`, as older servers left them, it tells that in a sentence.
+`bool`; which side of a job it is of, if of one: a `bool`, then 0, its hours
+in a day, 1, its days, 2, what it asks and by which model, or 3, when it runs,
+in words; and how many lines of what it asks show `uint16`, 0 being all. A
+`Sight` is 1, how it is and how it would be, in one drawing; 2, how it is; or
+3 and a state `uint16`, how that has it. The device adds nothing to what a
+bubble has: that all a tap would change shows is for the server to see to.
+Only under the control of a bubble without any `View`, as older servers left
+them, it tells that in a sentence.
 
 A `Label` is words in the type of the interface: `str`; their size `uint16`,
 in hundredths of that of the text around them, as all measures here are;

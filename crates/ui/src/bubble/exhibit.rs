@@ -28,23 +28,18 @@ use stepanova_core::routine::Routine;
 use stepanova_core::session::Params;
 
 use crate::bubble::laid::FINE;
-use crate::bubble::laid::LINE;
 use crate::bubble::laid::Laid;
 use crate::bubble::laid::Lit;
 use crate::bubble::laid::REGULAR;
+use crate::bubble::laid::STRONG;
 use crate::bubble::laid::beside;
 use crate::bubble::laid::span;
 use crate::bubble::object::Kit;
 use crate::bubble::object::Object;
 use crate::bubble::object::object;
+use crate::flow::INDENT;
 use crate::flow::flow;
 use crate::scene::Align;
-use crate::scene::Look;
-use crate::token::LINE_DEFAULT;
-use crate::token::LINE_STRONG;
-use crate::token::PAPER;
-use crate::token::STROKE_CHOSEN;
-use crate::token::STROKE_DEFAULT;
 use crate::token::TEXT_SECONDARY;
 use crate::token::Type;
 
@@ -53,6 +48,8 @@ use crate::token::Type;
 /// The gap between two things shown, and between the parts of a job.
 const APART: f32 = 1.4;
 const GAP: f32 = 0.9;
+/// The gap from what a job asks to by which model.
+const CLOSE: f32 = 0.4;
 /// How many documents are shown with their tags, and how many with all else
 /// that is said of them.
 const NAMED: usize = 8;
@@ -72,14 +69,15 @@ const LONG: usize = 60;
 const LINES: usize = 3;
 /// How many lines a sentence takes at most.
 const SAID: usize = 6;
-/// How wide a stop of a scale is, and the dots of one that is, one that
-/// would be, and the others.
-const STOP: f32 = 7.5;
-const DOTS: [f32; 3] = [1.15, 1.15, 0.45];
-/// How many lines of what a job asks show, more words than they hold, how
-/// many before the first that is new, and up to how many new ones stand out.
-const ASKED: usize = 3;
-const PLENTY: usize = 120;
+/// How much wider than its words a step of a scale is, and the gap to the
+/// next.
+const STEP: f32 = 1.4;
+const TIGHT: f32 = 0.35;
+/// How many lines of what a job asks show at most, more words than a line
+/// holds, how many before the first that is new, and up to how many new ones
+/// stand out.
+const MOST: u16 = 60;
+const PLENTY: usize = 40;
 const BEFORE: usize = 4;
 const FRESH: usize = 20;
 
@@ -191,7 +189,7 @@ impl Exhibit<'_> {
             return self.scale(told, (n, lit), both);
         }
         if self.jobs(told) != [None, None] {
-            return self.job(told, (n, lit), (both, view.facet));
+            return self.job(told, (n, lit), (both, view));
         }
         let room = (self.wide, self.kit);
         let is = object(told, n, (lit, room.0, room.1));
@@ -249,61 +247,45 @@ impl Exhibit<'_> {
             Piece::Idle(minutes) => *minutes,
             _ => 0,
         });
-        let step = (STOP * em).min(self.wide / stops.len() as f32);
-        let middle = DOTS[0] * em / 2.0;
-        let at = |n: usize| (n as f32 + 0.5) * step;
-        let mut laid = Laid::default();
-        let track = (
-            at(0),
-            middle - STROKE_DEFAULT / 2.0,
-            step * (stops.len() - 1) as f32,
-            STROKE_DEFAULT,
-        );
-        laid.put(Look::fill(LINE_DEFAULT, 0.0), track);
-        let top = DOTS[0] * em + 0.35 * em;
+        let size = FINE * em;
+        let kind = Type::new(size, STRONG);
+        let words: Vec<String> = stops
+            .iter()
+            .map(Piece::told)
+            .collect();
+        let wides: Vec<f32> = words
+            .iter()
+            .map(|words| span(words, kind) + STEP * size)
+            .collect();
+        let gaps = (CHIP * size, TIGHT * size);
+        let (frames, foot) =
+            beside(wides.into_iter(), gaps, (0.0, 0.0, self.wide));
+        let wide = frames
+            .iter()
+            .map(|frame| frame.0 + frame.2)
+            .fold(0.0, f32::max);
+        let mut object = Object::sized(wide, foot);
         stops
             .iter()
-            .enumerate()
-            .for_each(|(place, stop)| {
+            .zip(&words)
+            .zip(frames)
+            .for_each(|((stop, words), frame)| {
                 let is = states.get(n) == Some(&stop);
                 let would = both && !is && states.contains(&stop);
-                let size = DOTS[if is { 0 } else { 2 - usize::from(would) }];
-                let side = size * em;
-                let dot = (
-                    at(place) - side / 2.0,
-                    middle - side / 2.0,
-                    side,
-                    side,
-                );
-                let color = if is { lit.line() } else { LINE_DEFAULT };
-                match would {
-                    true => {
-                        laid.put(Look::Disc { color: PAPER }, dot);
-                        let edge =
-                            Look::ring(LINE_STRONG, STROKE_CHOSEN, side / 2.0);
-                        laid.put(edge, dot);
-                    },
-                    false => laid.put(Look::Disc { color }, dot),
-                }
-                let lit = if is { lit } else { Lit::Not };
-                let hand = lit.hand(FINE * em, Align::Center);
-                let left = at(place) - step / 2.0;
-                let words = (left, top, step, LINE * FINE * em);
-                laid.line(&stop.told(), hand, words);
+                let lit = if would { Lit::Ghost } else { lit };
+                object.disc(words, (is || would, lit), (frame, size));
             });
-        laid.height = top + LINE * FINE * em;
-        let wide = step * stops.len() as f32;
-        self.placed(Object { laid, wide })
+        self.placed(object)
     }
 
-    /// The job `told` is of, as state `n` has it: the side of it that `facet`
-    /// says; or else all of it, or, if both states have one, what they differ
+    /// The job `told` is of, as state `n` has it: the side of it that `view`
+    /// is of; or else all of it, or, if both states have one, what they differ
     /// by. If `both`, it is dashed while it is not there, or does not run.
     fn job(
         &self,
         told: &Told,
         (n, lit): (usize, Lit),
-        (both, facet): (bool, Option<Facet>),
+        (both, view): (bool, &View),
     ) -> Laid {
         let em = self.kit.em;
         let jobs = self.jobs(told);
@@ -319,29 +301,30 @@ impl Exhibit<'_> {
         let runs = one.on.is_some() && jobs[n.min(1)].is_some();
         let lit = if runs { lit } else { Lit::Ghost };
         let other = other.filter(|_| !both && !new);
-        let was = other
-            .map(|other| other.params)
-            .or(self.usual);
-        let asks = (was != Some(one.params)).then(|| one.params.label());
-        let how = (lit, side(self.place), asks);
+        let how = (lit, side(self.place));
         let room = (self.wide, self.kit);
-        let fresh = other
-            .map(|other| fresh([one, other].map(|job| split(&job.words))))
-            .unwrap_or_default();
-        let words = || self.begins(&split(&one.words), fresh, lit);
-        match (facet, other) {
+        let time = || self.placed(Object::time(one, how, room));
+        let words = || {
+            let fresh = other
+                .map(|other| fresh([one, other].map(|job| split(&job.words))))
+                .unwrap_or_default();
+            self.begins(&split(&one.words), fresh, (lit, view.lines))
+        };
+        let by = || self.by(one, other, lit);
+        let asked = || stacked([words(), by()], CLOSE * em);
+        match (view.facet, other) {
             (Some(Facet::Hours), _) => {
-                self.placed(Object::hours(one, how, room))
+                self.placed(Object::hours(one, lit, room))
             },
             (Some(Facet::Days), _) => {
                 self.placed(Object::days(one.days, lit, (self.wide, em)))
             },
-            (Some(Facet::Words), _) => words(),
+            (Some(Facet::Words), _) => asked(),
+            (Some(Facet::Time), _) => time(),
             (None, None) => {
-                let times = self.placed(Object::across(one, how, room));
-                let words = (new || both).then(words);
+                let words = (new || both).then(asked);
                 stacked(
-                    [Some(times), words]
+                    [Some(time()), words]
                         .into_iter()
                         .flatten(),
                     GAP * em,
@@ -359,23 +342,56 @@ impl Exhibit<'_> {
                 let paused = Routine {
                     words: other.words.clone(),
                     title: other.title.clone(),
+                    params: other.params,
                     ..one.clone()
                 };
-                let times = (paused != *other)
-                    .then(|| self.placed(Object::schedule(one, how, room)));
+                let time = (paused != *other).then(time);
                 let words = (one.words != other.words).then(words);
-                let all = [title, times, words];
+                let all = [title, time, words, Some(by())];
                 stacked(all.into_iter().flatten(), GAP * em)
             },
         }
     }
 
+    /// By which model `one` asks, if `other`, which it takes the place of,
+    /// asks by another, or, if there is none, the tablet does.
+    fn by(&self, one: &Routine, other: Option<&Routine>, lit: Lit) -> Laid {
+        let was = other
+            .map(|other| other.params)
+            .or(self.usual);
+        let mut laid = Laid::default();
+        if was == Some(one.params) {
+            return laid;
+        }
+        let kind = Type::new(FINE * self.kit.em, REGULAR);
+        let quiet = (
+            kind,
+            lit.tone().max(TEXT_SECONDARY),
+            side(self.place),
+        );
+        let left = INDENT * self.kit.em;
+        let room = (left, 0.0, self.wide - left);
+        laid.height = laid.say(&one.params.label(), (quiet, 1), room);
+        laid
+    }
+
     /// How `words`, which a job asks, begin, or, if those `fresh` of them are
-    /// new, how they go on from shortly before that: as much as a few lines
-    /// hold.
-    fn begins(&self, words: &[&str], fresh: Range<usize>, lit: Lit) -> Laid {
+    /// new, how they go on from shortly before that: as much as `lines` lines
+    /// hold, or all of them if that is 0.
+    fn begins(
+        &self,
+        words: &[&str],
+        fresh: Range<usize>,
+        (lit, lines): (Lit, u16),
+    ) -> Laid {
         let (em, wide) = (self.kit.em, self.wide);
-        let from = fresh.start.saturating_sub(BEFORE);
+        let (from, lines) = match lines {
+            0 => (0, MOST),
+            lines => (
+                fresh.start.saturating_sub(BEFORE),
+                lines.min(MOST),
+            ),
+        };
         let some = &words[from..];
         let few = fresh.len() <= FRESH;
         let runs = |count: usize| {
@@ -417,8 +433,9 @@ impl Exhibit<'_> {
         };
         let quoted = |count| [Block::Quote(vec![Block::Para(runs(count))])];
         let tall = |count| flow(&quoted(count), wide, em).height;
-        let most = tall(1) * (ASKED as f32 + 0.5);
-        let counts: Vec<usize> = (1..=some.len().min(PLENTY)).collect();
+        let most = tall(1) * (f32::from(lines) + 0.5);
+        let plenty = usize::from(lines) * PLENTY;
+        let counts: Vec<usize> = (1..=some.len().min(plenty)).collect();
         let fits = counts.partition_point(|count| tall(*count) <= most);
         let mut laid = Laid::default();
         let room = (0.0, 0.0, wide);

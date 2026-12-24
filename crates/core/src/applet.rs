@@ -124,11 +124,13 @@ pub enum Sight {
 /// What of a scheduled job a view is of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Facet {
-    /// The hours it runs at.
+    /// The hours it runs at, as a picture of a day.
     Hours,
-    /// What it asks.
+    /// What it asks, and by which model.
     Words,
-    /// The days it runs on.
+    /// When it runs, in words.
+    Time,
+    /// The days it runs on, as a picture.
     Days,
 }
 
@@ -161,8 +163,8 @@ pub enum Look {
     Button,
     /// An option each.
     Choice,
-    /// The stops of a track.
-    Slider,
+    /// The steps of one thing, in their order.
+    Steps,
     /// A switch, off in the first state and on in the second.
     Switch,
     /// A box, ticked in the second state.
@@ -246,6 +248,8 @@ pub struct View {
     pub facet: Option<Facet>,
     /// Which way of them it shows.
     pub sight: Sight,
+    /// How many lines of what a job asks it shows, or 0 for all of it.
+    pub lines: u16,
     /// Whether it says that in a sentence, and does not draw it.
     pub words: bool,
 }
@@ -756,14 +760,15 @@ tagged!(Look {
     1 => Switch,
     2 => Check,
     3 => Choice,
-    4 => Slider,
+    4 => Steps,
 });
 
 record!(View {
     which,
     sight,
     words,
-    facet
+    facet,
+    lines
 } ext);
 
 record!(Label {
@@ -777,6 +782,7 @@ tagged!(Facet {
     0 => Hours,
     1 => Days,
     2 => Words,
+    3 => Time,
 });
 
 tagged!(Sight {
@@ -997,7 +1003,7 @@ pub(crate) mod test {
                     vec![Part::Text(vec![Block::Math(figure)])],
                 ),
                 Part::Control(control(Look::Button, vec![own(0), own(1)])),
-                Part::Control(control(Look::Slider, vec![own(0), own(1)])),
+                Part::Control(control(Look::Steps, vec![own(0), own(1)])),
                 Part::Each(vec![
                     vec![
                         Part::Label(Label {
@@ -1017,11 +1023,13 @@ pub(crate) mod test {
                         (Sight::State(1), None),
                         (Sight::Both, Some(Facet::Days)),
                         (Sight::Now, Some(Facet::Words)),
+                        (Sight::Now, Some(Facet::Time)),
                     ]
                     .map(|(sight, facet)| {
                         Part::Shows(View {
                             which: vec![0, 2],
                             words: true,
+                            lines: 5,
                             facet,
                             sight,
                         })

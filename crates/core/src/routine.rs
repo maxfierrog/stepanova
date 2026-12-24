@@ -30,6 +30,8 @@ pub const DAY: u16 = 24 * 60;
 const HOUR: u16 = 60;
 /// The most times a day one runs that says each of them.
 pub const TIMES: usize = 24;
+/// How many times of a day are told with its days, and not after them.
+const FEW: usize = 3;
 /// The fewest minutes between two runs of one that goes round by the clock.
 pub const LEAST: u16 = 5;
 /// The months of the year.
@@ -249,35 +251,62 @@ impl Routine {
     /// When it runs, in a few words, hours counted as `clock` does, and by
     /// the clock of which place: "Every day at 07:00, New York time".
     pub fn when(&self, clock: Clock) -> String {
-        let runs = self.runs(clock);
-        let bare = runs
-            .strip_prefix("on ")
-            .unwrap_or(&runs);
-        let mut letters = bare.chars();
-        let first = letters
-            .next()
-            .map(|letter| letter.to_uppercase());
-        first
+        begun(&self.runs(clock))
+    }
+
+    /// The same as what says most of it at a glance, and the rest: "Every 45
+    /// minutes", and "Weekdays, 09:45 to 17:00, New York time"; or "Weekdays
+    /// at 07:00", and "New York time".
+    pub fn pace(&self, clock: Clock) -> (String, String) {
+        let days = self.days.told();
+        let daily = self.days == Days::Week(DAILY);
+        let (head, some, part) = match (&self.hours, self.hours.round(clock)) {
+            (_, Some((every, part))) => {
+                (every, (!daily).then(|| begun(&days)), part)
+            },
+            (Hours::At(times), _) if times.len() > FEW => {
+                let times: Vec<String> = times
+                    .iter()
+                    .map(|minute| hour(*minute, clock))
+                    .collect();
+                (begun(&days), None, Some(times.join(", ")))
+            },
+            _ => (begun(&self.said(clock)), None, None),
+        };
+        let from = match self.days {
+            Days::Every(step, from) if step > 1 => {
+                Some(format!("from {}", named(from.into())))
+            },
+            _ => None,
+        };
+        let told = !daily || part.is_some() || head.contains(':');
+        let rest: Vec<String> = [some, from, part]
             .into_iter()
             .flatten()
-            .chain(letters)
-            .collect()
+            .chain(self.by().filter(|_| told))
+            .collect();
+        (head, begun(&rest.join(", ")))
     }
 
     /// The same in a sentence: "every day at 07:00, New York time".
     pub fn runs(&self, clock: Clock) -> String {
-        let (days, hours) = (self.days.told(), self.hours.told(clock));
+        let said = self.said(clock);
         let daily = self.days == Days::Week(DAILY);
-        let said = match self.hours {
-            Hours::Every(..) if daily => hours,
-            Hours::Every(..) => format!("{hours} {days}"),
-            Hours::At(_) => format!("{days} at{}", &hours[2..]),
-        };
         match self.by() {
             Some(by) if !daily || said.contains(':') => {
                 format!("{said}, {by}")
             },
             _ => said,
+        }
+    }
+
+    /// The same, but not by whose clock.
+    fn said(&self, clock: Clock) -> String {
+        let (days, hours) = (self.days.told(), self.hours.told(clock));
+        match self.hours {
+            Hours::Every(..) if self.days == Days::Week(DAILY) => hours,
+            Hours::Every(..) => format!("{hours} {days}"),
+            Hours::At(_) => format!("{days} {hours}"),
         }
     }
 
@@ -439,6 +468,23 @@ pub fn told(zone: &str) -> String {
         "UTC" | "GMT" => place,
         _ => format!("{place} time"),
     }
+}
+
+/// `words`, which go on a sentence, as they begin one: "on Mondays" as
+/// "Mondays".
+pub fn begun(words: &str) -> String {
+    let bare = words
+        .strip_prefix("on ")
+        .unwrap_or(words);
+    let mut letters = bare.chars();
+    let first = letters
+        .next()
+        .map(|letter| letter.to_uppercase());
+    first
+        .into_iter()
+        .flatten()
+        .chain(letters)
+        .collect()
 }
 
 /// `n` as it counts a thing in a row: "1st", "22nd".

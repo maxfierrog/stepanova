@@ -82,6 +82,8 @@ pub enum Item {
 pub struct Laid {
     /// Where a tap chooses which state.
     pub spots: Vec<(Frame, Choice)>,
+    /// Its rows, each as the parts side by side in it.
+    pub rows: Vec<Vec<Piece>>,
     /// Its parts, from the first on, for whoever measures them.
     pub pieces: Vec<Piece>,
     /// What it shows.
@@ -296,11 +298,16 @@ impl Laid {
             .into_iter()
             .map(|(frame, choice)| (moved(frame), choice));
         self.spots.extend(spots);
-        let pieces = laid
-            .pieces
-            .into_iter()
-            .map(|(frame, name)| (moved(frame), name));
-        self.pieces.extend(pieces);
+        let shift = |pieces: Vec<Piece>| {
+            pieces
+                .into_iter()
+                .map(|(frame, name)| (moved(frame), name))
+                .collect::<Vec<Piece>>()
+        };
+        self.pieces
+            .extend(shift(laid.pieces));
+        self.rows
+            .extend(laid.rows.into_iter().map(shift));
     }
 
     /// Adds `laid`, all of which is the part called `name`, in the same way.

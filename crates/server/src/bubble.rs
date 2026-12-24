@@ -82,7 +82,7 @@ const LOOKS: [(&str, Look); 5] = [
     ("button", Look::Button),
     ("switch", Look::Switch),
     ("choice", Look::Choice),
-    ("slider", Look::Slider),
+    ("steps", Look::Steps),
     ("check", Look::Check),
 ];
 /// Which way of what a bubble changes a view shows, beside its states, by
@@ -95,8 +95,9 @@ const PLACES: [(&str, Place); 3] = [
     ("end", Place::End),
 ];
 /// What a view is of, of a job, by what the agent calls each.
-const FACETS: [(&str, Facet); 3] = [
+const FACETS: [(&str, Facet); 4] = [
     ("prompt", Facet::Words),
+    ("time", Facet::Time),
     ("hours", Facet::Hours),
     ("days", Facet::Days),
 ];
@@ -111,7 +112,7 @@ const SAYS: [Kind; 8] = [
     (
         "view",
         &[
-            "only", "as", "in", "align", "size", "pad", "box", "of",
+            "lines", "only", "as", "in", "align", "size", "pad", "box", "of",
         ],
     ),
     (
@@ -590,12 +591,21 @@ impl Composer<'_> {
         {
             bail!("only is of a view of a scheduled job.");
         }
+        let lines = match &given["lines"] {
+            Json::Null => 0,
+            lines => lines
+                .as_u64()
+                .and_then(|lines| u16::try_from(lines).ok())
+                .filter(|lines| *lines > 0)
+                .context("lines is how many of the prompt show, from 1 on.")?,
+        };
         Ok(View {
             which: of
                 .iter()
                 .map(|(at, _)| *at)
                 .collect(),
             facet,
+            lines,
             sight,
             words,
         })
@@ -650,8 +660,8 @@ impl Composer<'_> {
                 bail!("Give a button or options, and not both.")
             },
             (Some(options), None) => {
-                let steps = given["slider"].as_bool() == Some(true);
-                let look = if steps { Look::Slider } else { Look::Choice };
+                let steps = given["steps"].as_bool() == Some(true);
+                let look = if steps { Look::Steps } else { Look::Choice };
                 (look, options)
             },
             (None, None) => bail!(
@@ -1387,6 +1397,7 @@ pub(crate) mod test {
             which: vec![0, 1],
             words: false,
             facet: None,
+            lines: 0,
         };
         assert_eq!(
             then.parts,
@@ -1509,12 +1520,12 @@ pub(crate) mod test {
         let shown = told(&applet.put(&on), &|_| None);
         assert!(shown.ends_with(": pressed"), "{shown}");
         let cases = json!({
-            "options": ["Even", "Odd"], "start": "Odd", "slider": true,
+            "options": ["Even", "Odd"], "start": "Odd", "steps": true,
             "parts": [{ "when": { "Even": "n = 2k", "Odd": "n = 2k + 1" } }],
         });
         let applet = made(&service, cases).unwrap();
         assert_eq!(applet.own, [1], "at the second");
-        assert_eq!(applet.controls()[0].look, Look::Slider);
+        assert_eq!(applet.controls()[0].look, Look::Steps);
     }
 
     #[test]

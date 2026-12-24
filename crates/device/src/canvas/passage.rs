@@ -175,7 +175,7 @@ impl Sheet {
     }
 
     /// Moves the view so that the first line of `span` is a third down.
-    fn center(&mut self, span: &Span, size: (i32, i32)) {
+    pub(super) fn center(&mut self, span: &Span, size: (i32, i32)) {
         let line = self.shown().lines(span)[0];
         let view = self
             .note
@@ -383,7 +383,13 @@ mod test {
     use stepanova_core::glyph::Stroke;
     use stepanova_core::hash::DocID;
     use stepanova_core::hash::Hash;
+    use stepanova_epub::pack;
     use stepanova_pdf::book::Bytes;
+    use stepanova_ui::geom::Point;
+    use stepanova_ui::ink::Ink;
+    use stepanova_ui::ink::Mark;
+    use stepanova_ui::ink::Width;
+    use stepanova_ui::keyboard::Key;
 
     use crate::canvas::paper::Paper;
     use crate::canvas::pick::tapped;
@@ -397,12 +403,6 @@ mod test {
     use crate::reader::edition::test::sought;
     use crate::reader::setting::Dial;
     use crate::reader::tome::Tome;
-
-    use stepanova_epub::pack;
-    use stepanova_ui::geom::Point;
-    use stepanova_ui::ink::Ink;
-    use stepanova_ui::ink::Mark;
-    use stepanova_ui::ink::Width;
 
     const SIZE: (i32, i32) = (1620, 2160);
 
@@ -554,7 +554,7 @@ mod test {
         let (mut sheet, tome) = open(&[&body]);
         sheet.dial(typography::Id::Turn(Dial::Size, 0));
         bind(&mut sheet, &tome, SIZE);
-        sheet.choose(outline::Id::Entry(1), SIZE);
+        sheet.choose(outline::Id::Entry(1), &ports(), SIZE);
         let (at, _) = page(&sheet);
         let two = tome.text().heads[1].at.unwrap();
         assert_eq!(at - 1, edition(&sheet).leaf(two));
@@ -562,6 +562,67 @@ mod test {
         bind(&mut sheet, &tome, SIZE);
         let (at, _) = page(&sheet);
         assert_eq!(at - 1, edition(&sheet).leaf(two), "still at it");
+    }
+
+    /// Searches the book on `sheet` for `word`, and takes what it says.
+    fn search(sheet: &mut Sheet, word: &str) -> usize {
+        sheet.entry.doc = Some(DOC);
+        sheet.contents(SIZE);
+        word.chars()
+            .map(Key::Char)
+            .chain([Key::Action])
+            .for_each(|key| {
+                sheet.choose(outline::Id::Key(key), &ports(), SIZE);
+            });
+        let book = sheet.paper.book().unwrap();
+        let said = book.pages().book().says(word);
+        let found = said.len();
+        assert!(
+            sheet
+                .hear(DOC, word, said)
+                .is_some()
+        );
+        found
+    }
+
+    #[test]
+    fn what_a_book_says_is_found_and_gone_to_however_it_is_set() {
+        let (mut sheet, tome) = open(&[&long()]);
+        assert_eq!(search(&mut sheet, "WORD900"), 1);
+        let first = page(&sheet);
+        let place = outline::Id::Place(0);
+        assert!(
+            sheet
+                .choose(place, &ports(), SIZE)
+                .is_some()
+        );
+        assert_ne!(page(&sheet), first, "at the word");
+        assert!(sheet.card.is_none());
+        [7, 0]
+            .into_iter()
+            .for_each(|step| {
+                sheet.dial(typography::Id::Turn(Dial::Size, step));
+                bind(&mut sheet, &tome, SIZE);
+                sheet.go(
+                    sheet
+                        .paper
+                        .book()
+                        .unwrap()
+                        .reach(&sheet.note.view(), 0),
+                    SIZE,
+                );
+                sheet.contents(SIZE);
+                sheet.choose(place, &ports(), SIZE);
+                let said = &sheet.finder.places().unwrap()[0];
+                assert_eq!(&said.told[said.mark.clone()], "word900");
+                assert!(
+                    !sheet
+                        .note
+                        .lines(&said.span)
+                        .is_empty()
+                );
+                assert!(sheet.sees(&said.span, SIZE));
+            });
     }
 
     #[test]

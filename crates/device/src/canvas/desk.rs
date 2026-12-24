@@ -104,6 +104,7 @@ use crate::overlay::editor;
 use crate::overlay::editor::Editor;
 use crate::overlay::editor::Upshot;
 use crate::overlay::editor::Wardrobe;
+use crate::overlay::finder;
 use crate::overlay::outline;
 use crate::overlay::typography;
 use crate::overlay::versions;
@@ -174,6 +175,8 @@ pub(crate) struct Held {
 pub(crate) enum Id {
     Versions(versions::Id),
     Outline(outline::Id),
+    /// The bar that steps through what was found in a book.
+    Finder(finder::Id),
     Panel(panels::Id),
     /// The selection menu.
     Menu(Act),
@@ -413,7 +416,10 @@ impl Desk {
             Id::Panel(panels::Id::Visit(n)) => self.go(n, size),
             Id::Panel(panels::Id::Back) => self.back(),
             Id::Panel(id) => Outcome::Drawn(self.panel(id, ports, size)),
-            Id::Outline(id) => Outcome::Drawn(self.sheet.choose(id, size)),
+            Id::Outline(id) => {
+                Outcome::Drawn(self.sheet.choose(id, ports, size))
+            },
+            Id::Finder(id) => Outcome::Drawn(self.sheet.step(id, size)),
             Id::Versions(id) => self.revise(id, ports, size),
             Id::Menu(act) => Outcome::Drawn(self.act(act, ports)),
             Id::Back(id) => match self.sheet.origin(id) {
@@ -464,7 +470,7 @@ impl Desk {
         self.kit.panels.recent = false;
         match self.recent.get(n) {
             Some(visit) => {
-                self.trail.clear(size);
+                self.trail.clear(self.above(size));
                 Outcome::Open(visit.doc.into(), None)
             },
             None => Outcome::Drawn(None),
@@ -748,7 +754,10 @@ impl Desk {
                     .sheet
                     .ink(stroke, !self.kit.marker.free);
                 retired(ports);
-                (damage.join(self.trail.clear(size)), class)
+                (
+                    damage.join(self.trail.clear(self.above(size))),
+                    class,
+                )
             },
             Tool::Lasso | Tool::Rect => {
                 retired(ports);
@@ -900,13 +909,7 @@ impl Desk {
                 None
             },
             panels::Id::Contents => {
-                let reading = self.sheet.paper.book()?;
-                let at = reading.at(&self.sheet.note.view());
-                let read = (reading.contents(), at);
-                if !read.0.is_empty() {
-                    let scroll = outline::opened(read, size);
-                    self.sheet.card = Some(Card::Outline(scroll));
-                }
+                self.sheet.contents(size);
                 None
             },
             panels::Id::Type => {
@@ -1084,19 +1087,18 @@ impl Desk {
                 scene.nest(|scene| panels::view(scene, size, kit, &state));
             },
         }
-        let title = &self.sheet.entry.meta.title;
         match (&self.sheet.card, self.sheet.paper.book()) {
             (Some(Card::Versions(overlay)), _) => {
                 let timeline = self.sheet.timeline();
                 scene.nest(|scene| overlay.view(scene, size, &timeline));
             },
             (Some(Card::Outline(scroll)), Some(reading)) => {
-                let at = reading.at(&self.sheet.note.view());
                 let leaf = |at| reading.pages().book().leaf(at);
-                let shown = (reading.contents(), at, *scroll);
-                scene.nest(|scene| {
-                    outline::view(scene, size, title, shown, leaf);
-                });
+                if let Some(listing) = self.sheet.listing() {
+                    scene.nest(|scene| {
+                        listing.view(scene, size, *scroll, leaf);
+                    });
+                }
             },
             (Some(Card::Destinations(card)), _) => {
                 if let Some((region, _)) = self.sheet.region(card.key) {
@@ -1128,8 +1130,9 @@ impl Desk {
             scene.nest(|scene| chosen.menu(scene, size, &view, &offer));
         }
         if self.sheet.card.is_none() {
+            scene.nest(|scene| self.sheet.finder.view(scene, size));
             self.trail
-                .view(scene, Id::Return, size);
+                .view(scene, Id::Return, self.above(size));
         }
         let unsaved = self
             .sheet
@@ -1683,9 +1686,18 @@ impl Desk {
         !self.trail.is_empty()
     }
 
+    /// A `size` screen down to the bar that steps through what was found, if
+    /// that shows.
+    fn above(&self, size: (i32, i32)) -> (i32, i32) {
+        match self.sheet.finder.at() {
+            Some(_) => (size.0, size.1 - finder::ROOM),
+            None => size,
+        }
+    }
+
     /// Lets go of where links were followed from.
     pub(crate) fn stray(&mut self, size: (i32, i32)) {
-        self.trail.clear(size);
+        self.trail.clear(self.above(size));
     }
 
     /// Sees the note as `trace` saw it, on a screen now `wide` across: a
@@ -1907,9 +1919,12 @@ pub(crate) mod test {
     use stepanova_ui::ink::Ink;
     use stepanova_ui::ink::Mark;
     use stepanova_ui::ink::Width;
+    use stepanova_ui::keyboard::Key as Press;
     use stepanova_ui::list::Scroll;
     use stepanova_ui::paint::Strip;
     use stepanova_ui::pixels::BLACK;
+    use stepanova_ui::pixels::Pixels;
+    use stepanova_ui::pixels::WHITE;
     use stepanova_ui::snap;
     use stepanova_ui::token::GROUND;
     use stepanova_ui::viewport::Viewport;
@@ -3197,6 +3212,59 @@ pub(crate) mod test {
             .px(line.moved(corner).min);
         assert!((0..SIZE.0).contains(&at.x), "across: {at:?}");
         assert!((0..SIZE.1).contains(&at.y), "down: {at:?}");
+    }
+
+    /// Whether widget `id` shows on the note's screen.
+    fn shown(desk: &Desk, id: Id) -> bool {
+        let mut scene = Scene::new();
+        desk.view(&mut scene, SIZE);
+        scene.find(id).is_some()
+    }
+
+    #[test]
+    fn a_pdf_is_searched_and_stepped_through() {
+        let text = "BT /F1 20 Tf 72 40 Td (the last line) Tj ET";
+        let (ports, ..) = ports();
+        let mut desk = opened(pages(&[text; 3]));
+        let doc = desk.doc().unwrap();
+        desk.tap(Id::Panel(panels::Id::Contents), &ports, SIZE);
+        let outline = |id| Id::Outline(id);
+        assert!(shown(
+            &desk,
+            outline(outline::Id::Key(Press::Space))
+        ));
+        ["last", " "]
+            .iter()
+            .flat_map(|part| part.chars())
+            .map(|c| if c == ' ' { Press::Action } else { Press::Char(c) })
+            .for_each(|key| {
+                desk.tap(outline(outline::Id::Key(key)), &ports, SIZE);
+            });
+        let book = desk.sheet.paper.book().unwrap();
+        let said = book.pages().book().says("last");
+        assert_eq!(said.len(), 3, "one on each page");
+        desk.sheet.hear(doc, "last", said);
+        let next = Id::Finder(finder::Id::Next);
+        assert!(!shown(&desk, next), "none gone to yet");
+        desk.tap(outline(outline::Id::Place(2)), &ports, SIZE);
+        assert_eq!(desk.sheet.paging(), Some((3, 3)));
+        let inked = |desk: &Desk| {
+            let mut data = vec![WHITE; 1620 * 2160];
+            let screen = Area::sized(0, 0, SIZE.0, SIZE.1);
+            let px = &mut Pixels::new(&mut data, 1620, screen);
+            desk.sheet.show(px);
+            data.iter()
+                .filter(|px| **px != WHITE)
+                .count()
+        };
+        assert!(inked(&desk) > 0, "marked");
+        assert!(shown(&desk, next));
+        desk.tap(next, &ports, SIZE);
+        assert_eq!(desk.sheet.paging(), Some((1, 3)), "round");
+        desk.tap(Id::Finder(finder::Id::End), &ports, SIZE);
+        assert_eq!(inked(&desk), 0);
+        assert!(!shown(&desk, next));
+        assert_eq!(desk.sheet.paging(), Some((1, 3)));
     }
 
     #[test]

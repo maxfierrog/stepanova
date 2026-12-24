@@ -13,6 +13,7 @@ use stepanova_ui::scene::Scene;
 use stepanova_ui::token::BODY_STRONG;
 use stepanova_ui::viewport::Viewport;
 use stepanova_ui::widget;
+use stepanova_ui::widget::BAR;
 use stepanova_ui::widget::Mode;
 use stepanova_ui::widget::Slot;
 
@@ -20,9 +21,6 @@ use crate::ports::Location;
 
 /* CONSTANTS */
 
-/// The height of the floater, and its distance from the foot of the
-/// screen.
-const TALL: (i32, i32) = (88, 32);
 /// How many characters of a title it shows.
 const LONG: usize = 28;
 /// How many links back the trail goes.
@@ -102,7 +100,7 @@ impl Trail {
         let Some((x, y, ..)) = area(&slots, size).bounds() else {
             return;
         };
-        widget::bar(scene, id, (x, y), TALL.0, &slots);
+        widget::bar(scene, id, (x, y), BAR.0, &slots);
     }
 }
 
@@ -120,6 +118,6 @@ fn slots<I>(trace: &Trace, id: I) -> [Slot<I>; 1] {
 /// Where the floater of `slots` is on a `size` screen.
 fn area<I>(slots: &[Slot<I>], size: (i32, i32)) -> Area {
     let wide = widget::wide(slots);
-    let at = ((size.0 - wide) / 2, size.1 - TALL.0 - TALL.1);
-    Area::sized(at.0, at.1, wide, TALL.0)
+    let at = ((size.0 - wide) / 2, size.1 - BAR.0 - BAR.1);
+    Area::sized(at.0, at.1, wide, BAR.0)
 }

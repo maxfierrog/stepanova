@@ -112,6 +112,10 @@ pub const PILL: i32 = 72;
 /// The size of the exit button.
 pub const EXIT: (i32, i32) = (340, 80);
 
+/// The height of a bar at the foot of the screen over a page, and how far it
+/// is from there: under the last line of a book.
+pub const BAR: (i32, i32) = (80, 14);
+
 /// The side of a light or boost switch.
 pub const SWITCH: i32 = 60;
 
@@ -437,6 +441,41 @@ pub fn line<I>(
             bar,
         );
     }
+}
+
+/// A search box at `area`, as widget `id`: a magnifier, then the room for
+/// what is typed, which it returns, up to the cross that empties it, as
+/// `clear`, which shows if there is something to.
+pub fn search<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    area: Area,
+    clear: Option<I>,
+) -> Area
+where
+    I: Copy + Eq + Hash,
+{
+    let (x, y, right, _) = area.bounds().unwrap_or_default();
+    let middle = y + area.size().1 / 2;
+    let icon = |icon| Look::Icon {
+        color: ICON_DEFAULT,
+        icon,
+    };
+    scene.push(id, area, Look::fill(PAPER, RADIUS_L));
+    scene.push(
+        id,
+        area,
+        ring(LINE_STRONG, STROKE_DEFAULT, RADIUS_L),
+    );
+    scene.target(id, area);
+    let glass = Area::sized(x + 28, middle - 19, 38, 38);
+    scene.push(id, glass, icon(Icon::Search));
+    if let Some(clear) = clear {
+        let cross = Area::sized(right - 59, middle - 20, 40, 40);
+        scene.push(clear, cross, icon(Icon::Close));
+        scene.target(clear, cross.grow(12));
+    }
+    Area::sized(x + 82, middle - 21, right - 161 - x, 42)
 }
 
 /// A box: paper with rounded corners, ringed in grey `color`, as fields,
@@ -1338,18 +1377,28 @@ pub fn bar<I>(
 ) where
     I: Copy + Eq + Hash,
 {
-    let (x, y) = at;
-    let card = Area::sized(x, y, wide(slots), height);
-    let fill = Look::fill(PAPER, RADIUS_L);
-    scene.push(id, card, fill);
+    raft(
+        scene,
+        id,
+        Area::sized(at.0, at.1, wide(slots), height),
+    );
+    row(scene, id, at, height, slots);
+}
+
+/// The card of a floater or a bar at `area`, over the page: no ink goes
+/// under it.
+pub fn raft<I>(scene: &mut Scene<I>, id: I, area: Area)
+where
+    I: Copy + Eq + Hash,
+{
+    scene.push(id, area, Look::fill(PAPER, RADIUS_L));
     scene.push(
         id,
-        card,
+        area,
         ring(LINE_STRONG, STROKE_DEFAULT, RADIUS_L),
     );
-    scene.target(id, card);
-    scene.hole(card);
-    row(scene, id, at, height, slots);
+    scene.target(id, area);
+    scene.hole(area);
 }
 
 /// The slots of a bar, laid along a row `height` tall from `at`, as

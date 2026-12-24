@@ -180,8 +180,8 @@ impl Guide {
             .iter()
             .flat_map(|area| match cue {
                 Cue::Closer => corners(*area, screen),
-                Cue::Sheet => sides(*area, EDGE, screen),
-                Cue::Whole => sides(*area, BOLD, screen),
+                Cue::Sheet => area.sides(EDGE, screen),
+                Cue::Whole => area.sides(BOLD, screen),
             })
             .collect();
         self.under = sides
@@ -808,25 +808,6 @@ fn corners(area: Area, screen: Area) -> Vec<Area> {
     .into_iter()
     .map(|arm| arm.clip(screen))
     .filter(|arm| !arm.empty())
-    .collect()
-}
-
-/// The four sides of an outline of `area`, `thick` pixels thick, as far as
-/// they fall on `screen`.
-fn sides(area: Area, thick: i32, screen: Area) -> Vec<Area> {
-    let Some((x0, y0, x1, y1)) = area.bounds() else {
-        return Vec::new();
-    };
-    let (w, h) = (x1 - x0 + 1, y1 - y0 + 1);
-    [
-        Area::sized(x0, y0, w, thick),
-        Area::sized(x0, y1 + 1 - thick, w, thick),
-        Area::sized(x0, y0, thick, h),
-        Area::sized(x1 + 1 - thick, y0, thick, h),
-    ]
-    .into_iter()
-    .map(|side| side.clip(screen))
-    .filter(|side| !side.empty())
     .collect()
 }
 

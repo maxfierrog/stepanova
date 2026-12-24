@@ -73,7 +73,6 @@ use crate::canvas::panels::Paging;
 use crate::canvas::panels::Rubber;
 use crate::canvas::paper::Paper;
 use crate::canvas::quote;
-use crate::canvas::reading::Reading;
 use crate::canvas::selection::Act;
 use crate::canvas::selection::Kind;
 use crate::canvas::selection::Offer;
@@ -88,7 +87,7 @@ use crate::os::clock::stamp;
 use crate::os::random::fresh;
 use crate::overlay::destinations;
 use crate::overlay::destinations::Destinations;
-use crate::overlay::outline;
+use crate::overlay::finder::Finder;
 use crate::overlay::versions::Timeline;
 use crate::overlay::versions::Versions;
 use crate::ports::Arrival;
@@ -129,7 +128,7 @@ const UNDER: i32 = 40;
 pub(super) enum Card {
     Destinations(Destinations),
     Versions(Versions),
-    /// The outline, and how far it is scrolled.
+    /// The outline, or what was found, and how far it is scrolled.
     Outline(Scroll),
     /// How an EPUB is set.
     Type,
@@ -140,9 +139,9 @@ pub(super) enum Card {
 /// What the desk holds of the note on it, all of it put down together when
 /// the note is left: the note and its entry, the past version on view, the
 /// kind of paper it is, the card over it, what is chosen on it, the links
-/// that lead to it, how many of its edits, what heard of its questions, and
-/// what known of what its interactive bubbles are of, a session's turns were
-/// last arranged with, and what of it is on view.
+/// that lead to it, what is looked for in it, how many of its edits, what
+/// heard of its questions, and what known of what its interactive bubbles are
+/// of, a session's turns were last arranged with, and what of it is on view.
 #[derive(Default)]
 pub(crate) struct Sheet {
     pub(super) arrivals: Vec<Arrival>,
@@ -152,6 +151,7 @@ pub(crate) struct Sheet {
     pub(super) viewing: Viewing,
     pub(super) arranged: u64,
     pub(super) things: Things,
+    pub(super) finder: Finder,
     pub(super) heard: Heard,
     pub(super) paper: Paper,
     pub(super) entry: Entry,
@@ -309,9 +309,9 @@ impl Sheet {
                 Some(Card::Versions(versions))
             },
             Some(Card::Outline(mut scroll)) => {
-                let book = self.paper.book();
-                let entries = book.map_or(&[][..], Reading::contents);
-                outline::drag(&mut scroll, entries, (dy, size));
+                if let Some(listing) = self.listing() {
+                    listing.drag(&mut scroll, dy, size);
+                }
                 Some(Card::Outline(scroll))
             },
             other => other,
@@ -429,12 +429,13 @@ impl Sheet {
         self.look(past.unwrap_or(working));
     }
 
-    /// Paints over the strip a book's pages, or a session's ground and
-    /// boxes, then stamps the strokes.
+    /// Paints over the strip a book's pages, with what was found on them, or
+    /// a session's ground and boxes, then stamps the strokes.
     pub(crate) fn paint(&self, strip: &mut Strip) {
         let view = self.note.view();
         self.beneath().paint(&view, strip);
         let px = &mut strip.pixels();
+        self.show(px);
         self.shown().paint(px);
         if let Some(outline) = self
             .chosen
@@ -1463,27 +1464,6 @@ impl Sheet {
             .as_ref()
             .and_then(|chosen| chosen.outline(&self.note.view()))
             .map_or(Area::default(), |shape| shape.bounds)
-    }
-
-    /// Applies a tap on the outline overlay: an entry goes to its page and
-    /// closes it, as do Close and a tap outside; the card itself keeps it.
-    pub(super) fn choose(
-        &mut self,
-        id: outline::Id,
-        size: (i32, i32),
-    ) -> Option<(Area, Class)> {
-        if id == outline::Id::Card {
-            return None;
-        }
-        self.card = None;
-        let outline::Id::Entry(n) = id else {
-            return None;
-        };
-        let now = self.note.view();
-        let reading = self.paper.book_mut()?;
-        let at = reading.contents().get(n)?.at?;
-        let view = reading.visit(at, &now);
-        Some(self.go(view, size))
     }
 
     /// Takes a rendered page; returns where it shows, to repaint, as

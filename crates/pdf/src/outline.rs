@@ -1,23 +1,28 @@
 //! # Outline Module
 //!
 //! A PDF's outline (its bookmarks): each entry's title, nesting depth, and
-//! the page it goes to, read from the document catalog. Destinations may be
+//! where it goes, read from the document catalog. Destinations may be
 //! explicit, named in the catalog's `Dests`, or named in the `Dests` name
 //! tree, directly or through a go-to action. Reading is bounded in depth and
 //! size and survives cycles, so a malformed outline yields what could be
 //! read.
 
+use hayro::hayro_interpret::util::TransformExt;
 use hayro::hayro_syntax::Pdf;
 use hayro::hayro_syntax::object;
 use hayro::hayro_syntax::object::Array;
 use hayro::hayro_syntax::object::Dict;
 use hayro::hayro_syntax::object::Object;
 use hayro::hayro_syntax::object::ObjectIdentifier;
+use hayro::kurbo;
+use stepanova_core::geom::Point;
 use stepanova_core::path::Heading;
 
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::iter;
+
+use crate::book::sp;
 
 /* CONSTANTS */
 
@@ -30,6 +35,12 @@ const ACCENTS: [char; 8] = ['˘', 'ˇ', 'ˆ', '˙', '˝', '˛', '˚', '˜'];
 const ENTRIES: usize = 2000;
 const DEPTH: u8 = 8;
 
+/* TYPE ALIASES */
+
+/// An entry of an outline, and where on its page it goes: the page's top left
+/// corner, where that is not told.
+pub type Entry = (Heading, Point);
+
 /* STRUCTURES */
 
 /// What reading an outline needs at hand.
@@ -37,13 +48,14 @@ struct Reading<'a> {
     pages: HashMap<ObjectIdentifier, usize>,
     seen: HashSet<ObjectIdentifier>,
     catalog: Dict<'a>,
-    out: Vec<Heading>,
+    out: Vec<Entry>,
+    pdf: &'a Pdf,
 }
 
 /* IMPLEMENTATIONS */
 
 /// The outline of `pdf`, in reading order.
-pub fn read(pdf: &Pdf) -> Vec<Heading> {
+pub fn read(pdf: &Pdf) -> Vec<Entry> {
     let xref = pdf.xref();
     let Some(catalog) = xref.get::<Dict>(xref.root_id()) else {
         return Vec::new();
@@ -62,6 +74,7 @@ pub fn read(pdf: &Pdf) -> Vec<Heading> {
         out: Vec::new(),
         catalog,
         pages,
+        pdf,
     };
     reading.walk(first, 0);
     reading.out
@@ -87,19 +100,19 @@ impl Reading<'_> {
                 let title = item
                     .get::<object::String>(b"Title")
                     .map_or(String::new(), |t| text(t.as_bytes()));
-                let at = self
-                    .target(&item)
-                    .map(|n| n as u32);
+                let goal = self.target(&item);
+                let at = goal.map(|(n, _)| n as u32);
+                let spot = goal.map_or(Point::default(), |(_, spot)| spot);
                 self.out
-                    .push(Heading { title, at, depth });
+                    .push((Heading { title, at, depth }, spot));
                 if depth + 1 < DEPTH {
                     self.walk(item.get::<Dict>(b"First"), depth + 1);
                 }
             });
     }
 
-    /// The page an outline item goes to.
-    fn target(&self, item: &Dict<'_>) -> Option<usize> {
+    /// The page an outline item goes to, and where on it.
+    fn target(&self, item: &Dict<'_>) -> Option<(usize, Point)> {
         let dest = item
             .get::<Object>(b"Dest")
             .or_else(|| {
@@ -109,14 +122,17 @@ impl Reading<'_> {
         self.page(dest, 0)
     }
 
-    /// The page a destination goes to: an explicit destination, a name, or
-    /// a dictionary holding one.
-    fn page(&self, dest: Object<'_>, hops: u8) -> Option<usize> {
+    /// The page a destination goes to, and where on it: an explicit
+    /// destination, a name, or a dictionary holding one.
+    fn page(&self, dest: Object<'_>, hops: u8) -> Option<(usize, Point)> {
         if hops > 4 {
             return None;
         }
         match dest {
-            Object::Array(array) => self.first(&array),
+            Object::Array(array) => {
+                let n = self.first(&array)?;
+                Some((n, self.spot(n, &array)))
+            },
             Object::Dict(dict) => {
                 self.page(dict.get::<Object>(b"D")?, hops + 1)
             },
@@ -150,6 +166,40 @@ impl Reading<'_> {
         self.pages
             .get(&page.obj_id()?)
             .copied()
+    }
+
+    /// Where on its page `n` an explicit destination goes, in the page's
+    /// space: its top left corner, if it tells of no height.
+    fn spot(&self, n: usize, array: &Array<'_>) -> Point {
+        let mut parts = array.iter::<Object>().skip(1);
+        let kind = parts.next();
+        let told: Vec<Option<f64>> = parts
+            .map(|part| match part {
+                Object::Number(n) => Some(n.as_f64()),
+                _ => None,
+            })
+            .collect();
+        let told = |n: usize| told.get(n).copied().flatten();
+        let (x, y) = match &kind {
+            Some(Object::Name(kind)) => match kind.as_ref() {
+                b"FitH" | b"FitBH" => (None, told(0)),
+                b"FitR" => (told(0), told(3)),
+                b"XYZ" => (told(0), told(1)),
+                _ => (None, None),
+            },
+            _ => (None, None),
+        };
+        let page = self.pdf.pages().get(n);
+        page.zip(y)
+            .map(|(page, y)| {
+                let at = kurbo::Point::new(x.unwrap_or(0.0), y);
+                let at = page
+                    .initial_transform(true)
+                    .to_kurbo()
+                    * at;
+                Point::new(sp(at.x as f32), sp(at.y as f32))
+            })
+            .unwrap_or_default()
     }
 }
 
@@ -276,6 +326,7 @@ mod test {
     use crate::book::Book;
     use crate::book::Bytes;
     use crate::pack::document;
+    use crate::pack::pages;
 
     #[test]
     fn entries_go_to_explicit_named_and_tree_destinations() {
@@ -307,6 +358,52 @@ mod test {
             entry("Past the end", None, 0),
         ];
         assert_eq!(book.outline(), expected);
+    }
+
+    #[test]
+    fn an_entry_starts_at_the_text_it_leads_to() {
+        let extra = [
+            "<< /Type /Outlines /First 6 0 R /Last 8 0 R /Count 3 >>",
+            "<< /Title (Whole) /Parent 5 0 R /Next 7 0 R /Dest [0 /Fit] >>",
+            "<< /Title (Right) /Parent 5 0 R /Next 8 0 R \
+             /Dest [0 /XYZ 300 712 null] >>",
+            "<< /Title (Low) /Parent 5 0 R /Dest [0 /FitH 510] >>",
+        ];
+        let catalog = "/Outlines 5 0 R";
+        let bytes = Bytes::new(document(1, (612, 792), catalog, &extra));
+        let book = Book::open(bytes, Hash::of(b"starts")).unwrap();
+        let (x, y) = (sp(300.0), sp(80.0));
+        let spots = [
+            Point::default(),
+            Point::new(x, y),
+            Point::new(sp(0.0), sp(282.0)),
+        ];
+        assert_eq!(book.starts(), spots.map(|spot| Some((0, spot))));
+        let text = [
+            "BT /F1 12 Tf 72 700 Td (left) Tj ET",
+            "BT /F1 12 Tf 310 700 Td (right) Tj ET",
+            "BT /F1 12 Tf 72 500 Td (low) Tj ET",
+        ];
+        let bytes = Bytes::new(pages(&[&text.join(" ")]));
+        let book = Book::open(bytes, Hash::of(b"text")).unwrap();
+        let layer = book.text(0).unwrap();
+        let begins = |spot| {
+            layer.text[layer.near(spot)..]
+                .first()
+                .copied()
+        };
+        assert_eq!(spots.map(begins), ['l', 'r', 'l'].map(Some));
+        assert_eq!(
+            layer.near(spots[2]),
+            layer.text.len() - 3,
+            "the low one"
+        );
+        let past = Point::new(x, sp(700.0));
+        assert_eq!(
+            layer.near(past),
+            layer.text.len(),
+            "nothing there"
+        );
     }
 
     #[test]

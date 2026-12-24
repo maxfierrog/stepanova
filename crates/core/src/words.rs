@@ -1,10 +1,12 @@
 //! # Words Module
 //!
-//! How words are compared. What is searched for, in the library by title or
-//! in a book by what it says, is found whatever its capitals and accents,
-//! however an accent is written, and whatever space is between its words.
-//! Names, as of tags, presets and jobs, are the same whatever their capitals,
-//! and no more than that: an accent may be all that parts two of them.
+//! How words are compared. What is searched for, in the library by title or in
+//! a book by what it says, is found whatever its capitals and accents, however
+//! an accent is written, whether letters are joined, as print joins some, and
+//! whatever space is between its words; in a book, also where the end of a line
+//! parts a word. Names, as of tags, presets and jobs, are the same whatever
+//! their capitals, and no more than that: an accent may be all that parts two
+//! of them.
 
 use std::ops::Range;
 use std::ops::RangeInclusive;
@@ -15,6 +17,8 @@ use icu_normalizer::DecomposingNormalizerBorrowed;
 
 /// The accents that letters are written with.
 const ACCENTS: RangeInclusive<char> = '\u{300}'..='\u{36f}';
+/// What parts a word at the end of a line.
+const HYPHENS: [char; 3] = ['-', '\u{ad}', '\u{2010}'];
 /// The letters with a stroke through them, each with the one it is without.
 const STRUCK: [(char, char); 3] = [('ø', 'o'), ('ł', 'l'), ('đ', 'd')];
 
@@ -54,26 +58,47 @@ pub fn words(text: &str) -> Vec<(String, Range<usize>)> {
         .collect()
 }
 
-/// Where `text` says `quote`: each range of its characters.
+/// Where `text` says `quote`: each range of its characters, in order. A word
+/// the end of a line parts is read both ways, whole and as it stands, as its
+/// hyphen may be its own.
 pub fn found(text: &[char], quote: &str) -> Vec<Range<usize>> {
     let quote: Vec<char> = quote.trim().chars().collect();
     let (quote, _) = flat(&quote);
-    let (text, places) = flat(text);
     if quote.is_empty() {
         return Vec::new();
     }
-    text.windows(quote.len())
+    let said = |(text, places): (Vec<char>, Vec<usize>)| {
+        text.windows(quote.len())
+            .enumerate()
+            .filter(|(_, held)| *held == quote)
+            .map(|(at, _)| places[at]..places[at + quote.len() - 1] + 1)
+            .collect::<Vec<Range<usize>>>()
+    };
+    let broken = (0..text.len()).any(|at| parted(text, at));
+    let mut all = said(flat(text));
+    if broken {
+        all.extend(said(whole(text)));
+        all.sort_unstable_by_key(|range| (range.start, range.end));
+    }
+    all.dedup();
+    all
+}
+
+/// `text` on one line, with the words that the ends of its lines part whole.
+pub fn told(text: &[char]) -> String {
+    text.iter()
         .enumerate()
-        .filter(|(_, held)| *held == quote)
-        .map(|(at, _)| places[at]..places[at + quote.len() - 1] + 1)
+        .filter(|(at, _)| !split(text, *at) && !spare(text, *at))
+        .map(|(_, c)| if c.is_whitespace() { ' ' } else { *c })
         .collect()
 }
 
 /* Utilities */
 
-/// `c` in small letters, without its accents: nothing if it is one.
+/// `c` in small letters, those it joins apart, without its accents: nothing
+/// if it is one.
 fn plain(c: char) -> impl Iterator<Item = char> {
-    DecomposingNormalizerBorrowed::new_nfd()
+    DecomposingNormalizerBorrowed::new_nfkd()
         .normalize_iter(c.to_lowercase())
         .filter(|c| !ACCENTS.contains(c))
         .map(|c| {
@@ -89,17 +114,61 @@ fn plain(c: char) -> impl Iterator<Item = char> {
 fn flat(text: &[char]) -> (Vec<char>, Vec<usize>) {
     text.iter()
         .enumerate()
-        .filter(|(at, c)| {
-            let after = at
-                .checked_sub(1)
-                .map(|at| text[at]);
-            !c.is_whitespace() || !after.is_some_and(char::is_whitespace)
-        })
+        .filter(|(at, _)| !spare(text, *at))
         .flat_map(|(at, c)| {
             let c = if c.is_whitespace() { ' ' } else { *c };
             plain(c).map(move |c| (c, at))
         })
         .unzip()
+}
+
+/// As [`flat`] has it, with the words that the ends of lines part whole.
+fn whole(text: &[char]) -> (Vec<char>, Vec<usize>) {
+    let (places, joined): (Vec<usize>, Vec<char>) = text
+        .iter()
+        .enumerate()
+        .filter(|(at, _)| !split(text, *at))
+        .map(|(at, c)| (at, *c))
+        .unzip();
+    let (flat, at) = flat(&joined);
+    let places = at
+        .into_iter()
+        .map(|at| places[at])
+        .collect();
+    (flat, places)
+}
+
+/// Whether character `at` of `text` is space after space.
+fn spare(text: &[char], at: usize) -> bool {
+    let pair = at
+        .checked_sub(1)
+        .and_then(|from| text.get(from..=at));
+    pair.is_some_and(|pair| {
+        pair.iter()
+            .all(|c| c.is_whitespace())
+    })
+}
+
+/// Whether character `at` of `text` is a hyphen at the end of a line, inside
+/// a word, or the end of that line.
+fn split(text: &[char], at: usize) -> bool {
+    let before = at.checked_sub(1);
+    parted(text, at) || before.is_some_and(|at| parted(text, at))
+}
+
+/// Whether character `at` of `text` is a hyphen at the end of a line, inside
+/// a word.
+fn parted(text: &[char], at: usize) -> bool {
+    let Some([before, hyphen, end, after]) = at
+        .checked_sub(1)
+        .and_then(|from| text.get(from..from + 4))
+    else {
+        return false;
+    };
+    before.is_alphabetic()
+        && HYPHENS.contains(hyphen)
+        && *end == '\n'
+        && after.is_lowercase()
 }
 
 #[cfg(test)]
@@ -139,5 +208,26 @@ mod test {
         assert_eq!(found(&text, "THÉORIE DE LA"), [whole]);
         assert_eq!(found(&text, "mesure"), []);
         assert_eq!(found(&text, "  "), []);
+    }
+
+    #[test]
+    fn a_word_is_found_where_print_joins_its_letters_or_a_line_parts_it() {
+        let text: Vec<char> = "an e\u{fb03}cient mea-\nsure, well-\nknown"
+            .chars()
+            .collect();
+        let ends = |quote| {
+            found(&text, quote)
+                .into_iter()
+                .map(|range| (range.start, range.end))
+                .collect::<Vec<(usize, usize)>>()
+        };
+        assert_eq!(ends("efficient"), [(3, 10)]);
+        assert_eq!(ends("f"), [(4, 5)], "two in one letter");
+        assert_eq!(ends("Measure"), [(11, 20)]);
+        assert_eq!(ends("known"), [(28, 33)], "once");
+        assert_eq!(ends("wellknown"), [(22, 33)]);
+        assert_eq!(told(&text[11..]), "measure, wellknown");
+        assert_eq!(told(&['a', ' ', '\n', 'b']), "a b");
+        assert_eq!(found(&['a', '-', '\n'], "a").len(), 1);
     }
 }

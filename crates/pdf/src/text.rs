@@ -202,7 +202,7 @@ impl Layer {
     }
 
     /// The span on page `page` of characters `from` up to `to`.
-    fn span(&self, page: u32, from: usize, to: usize) -> Option<Span> {
+    pub fn span(&self, page: u32, from: usize, to: usize) -> Option<Span> {
         let quads = self
             .lines(from, to)
             .into_iter()
@@ -223,6 +223,24 @@ impl Layer {
         self.lines(from, from + said.chars().count())
             .first()
             .copied()
+    }
+
+    /// The character that `spot` of the page leads to: the nearest below it
+    /// and right of it, what is on its line before what is under that; the
+    /// end, if there is none.
+    pub fn near(&self, spot: Point) -> usize {
+        let far = |area: &Rect| {
+            let across = (area.min.x.0 - spot.x.0).max(0);
+            let down = (area.min.y.0 - spot.y.0).max(0);
+            across + 8 * down
+        };
+        self.boxes
+            .iter()
+            .enumerate()
+            .filter(|(n, _)| !self.text[*n].is_whitespace())
+            .filter(|(_, area)| area.max.x > spot.x && area.max.y > spot.y)
+            .min_by_key(|(_, area)| far(area))
+            .map_or(self.text.len(), |(n, _)| n)
     }
 
     /// The box around each line's characters from `from` up to `to`.

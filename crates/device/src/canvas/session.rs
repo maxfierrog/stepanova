@@ -106,12 +106,10 @@ const ROOM: i64 = 1080;
 const LITTLE: i64 = 120;
 /// The height of the sheet an answer waits on.
 const WAITING: i64 = DONE + 12 + INSET;
-/// The gap before a question's box.
-const BEFORE: i64 = 40;
+/// The gap between two boxes, whatever they are.
+const APART: i64 = 40;
 /// The room under a sent question's writing.
 const BELOW: i64 = 55;
-/// The gap before an answer's box, or the sheet waiting for it.
-const AFTER: i64 = 16;
 /// The margin all round an answer's text, and what the sheet waiting for it
 /// says.
 const INSET: i64 = 90;
@@ -338,14 +336,7 @@ impl Turns {
             .into_iter()
             .flat_map(|(_, boxes)| boxes)
             .scan(None, |end: &mut Option<i64>, (frame, bubble)| {
-                let gap = match bubble.inside {
-                    Inside::Waiting { .. }
-                    | Inside::Answer { .. }
-                    | Inside::Failed { .. }
-                    | Inside::Applet(_) => px(AFTER),
-                    Inside::Question => px(BEFORE),
-                };
-                let top = end.map_or(0, |end| end + gap);
+                let top = end.map_or(0, |end| end + px(APART));
                 let bubble = bubble.down(top);
                 *end = Some(bubble.rect.max.y.0);
                 Some((frame, bubble))
@@ -1483,6 +1474,8 @@ fn area(view: &Viewport, rect: Rect) -> Area {
 pub(crate) mod test {
     use super::*;
 
+    use std::collections::BTreeSet;
+
     use stepanova_core::applet::Look as Kind;
     use stepanova_core::applet::Part;
     use stepanova_core::applet::Value;
@@ -1933,8 +1926,8 @@ pub(crate) mod test {
             [
                 (0, scaled(foot), true),
                 (
-                    scaled(foot + AFTER),
-                    scaled(foot + AFTER + WAITING),
+                    scaled(foot + APART),
+                    scaled(foot + APART + WAITING),
                     false
                 )
             ],
@@ -1993,7 +1986,7 @@ pub(crate) mod test {
         let pending = pending();
         let turns = drawn(&pending);
         let at = |under: i64| 500 + scaled(under);
-        let sheet = BELOW + AFTER;
+        let sheet = BELOW + APART;
         let sheet = (at(sheet), at(sheet + WAITING), false);
         assert_eq!(shown(&turns), [(0, at(BELOW), true), sheet]);
         assert_eq!(
@@ -2214,7 +2207,13 @@ pub(crate) mod test {
         assert!(matches!(answer.inside, Inside::Answer { .. }));
         assert_eq!(bubble.rect.min.x, answer.rect.min.x);
         assert_eq!(bubble.rect.max.x, answer.rect.max.x);
-        assert!(bubble.rect.min.y > answer.rect.max.y, "apart");
+        let gaps: BTreeSet<i64> = turns
+            .bubbles
+            .windows(2)
+            .map(|pair| pair[1].rect.min.y.0 - pair[0].rect.max.y.0)
+            .collect();
+        assert!(turns.bubbles.len() > 3, "a question after it too");
+        assert!(gaps.len() == 1 && gaps.iter().all(|gap| *gap > 0));
         let (last, before) = (&turns.layout, &without.layout);
         assert_eq!(
             last.len(),

@@ -18,6 +18,7 @@ use std::thread;
 use std::time::Duration;
 
 use serde_json::json;
+use stepanova_core::applet::Applet;
 use stepanova_core::codec::seal;
 use stepanova_core::geom::Point;
 use stepanova_core::geom::Sp;
@@ -29,11 +30,11 @@ use stepanova_core::glyph::Paint;
 use stepanova_core::glyph::Spot;
 use stepanova_core::glyph::Stroke;
 use stepanova_core::glyph::Tree;
-use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::meta::Root;
 use stepanova_core::meta::Work;
+use stepanova_core::profile::Profile;
 use stepanova_core::richtext::Block;
 use stepanova_core::richtext::Inline;
 use stepanova_core::session::Answer;
@@ -57,6 +58,8 @@ use tempfile::tempdir;
 
 use crate::Agent;
 use crate::Service;
+use crate::bubble::test::DEVICE;
+use crate::bubble::test::set_so;
 use crate::claude::Claude;
 use crate::claude::Models;
 use crate::confine::able;
@@ -212,7 +215,7 @@ impl Talk {
             tree: objects
                 .put(&seal(&doc.tree()))
                 .unwrap(),
-            device: DeviceID::new([1; 16]),
+            device: DEVICE,
             next: doc.next(),
             time: Stamp(1),
             parent: None,
@@ -224,9 +227,11 @@ impl Talk {
             turn,
         };
         loop {
-            let state = self
-                .service
-                .handle(Request::Ask(ask));
+            let state = self.service.handle(Request::Pose {
+                behind: Vec::new(),
+                device: DEVICE,
+                ask,
+            });
             match state {
                 Response::Job(JobState::Running) => {},
                 Response::Job(JobState::Done(answer)) => {
@@ -546,4 +551,78 @@ fn a_paper_is_offered_and_added_once_it_is_wanted() {
     assert!(card.work.authors.len() > 6, "all who wrote it");
     assert!(card.work.date.starts_with("2017"), "and when");
     assert_eq!(missing(&card.work), None, "nothing is left out");
+}
+
+/// Prints what the bubbles of `answer` say, and returns the words on their
+/// controls.
+fn worded(answer: &Answer) -> Vec<String> {
+    let controls = answer
+        .applets
+        .iter()
+        .flat_map(Applet::controls);
+    controls
+        .flat_map(|control| {
+            let options: Vec<&str> = control
+                .states
+                .iter()
+                .map(|state| &*state.label)
+                .collect();
+            println!(
+                "[{:?}] {} {options:?}",
+                control.look, control.label
+            );
+            let label = Some(&*control.label).filter(|label| !label.is_empty());
+            label.into_iter().chain(options)
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+#[ignore = "spends money"]
+fn controls_are_called_what_they_do_in_a_few_words() {
+    let asked = [
+        "My library is a mess. Can you sort it so I\nfind my course \
+         readings and my own notes fast?",
+        "Your answers are hard on my eyes, and the PDF\ntoolbar has too \
+         much on it. I only read and mark.",
+        "Give me one practice problem on Bayes' rule\nwith a hint, then \
+         the solution. And ask me one\nevery weekday at 8.",
+    ];
+    let held = |text: &str| {
+        let mut talk = Talk::with(None).unwrap();
+        set_so(&talk.service, &Profile::default());
+        [
+            ("Lecture 4: Priors", "Statistics"),
+            ("Problem set 2", "Statistics"),
+            ("The Birth of Tragedy", "Philosophy"),
+            ("Attention Is All You Need", ""),
+        ]
+        .into_iter()
+        .for_each(|(title, tag)| {
+            let tags = [tag]
+                .into_iter()
+                .filter(|tag| !tag.is_empty());
+            let work = Work {
+                tags: tags.map(str::to_owned).collect(),
+                ..Work::default()
+            };
+            let pages = printed(&[title]);
+            talk.service
+                .file(&pages, (title, work))
+                .unwrap();
+        });
+        let answer = talk.ask(text, &[]);
+        let words = worded(&answer);
+        assert!(!words.is_empty(), "it offers something");
+        words.iter().for_each(|label| {
+            assert!(label.chars().count() <= 40, "{label}");
+            assert!(label.split(' ').count() <= 8, "{label}");
+        });
+    };
+    thread::scope(|scope| {
+        asked.into_iter().for_each(|text| {
+            scope.spawn(move || held(text));
+        });
+    });
 }

@@ -148,6 +148,12 @@ const REVERT: &[&str] = &[
      9 17 9C14.6 9 12.45 10.06 11 11.73",
     "M10 7.5V12H14.5",
 ];
+const BIN: &[&str] = &[
+    "M8.5 11.5H25.5",
+    "M14 11.5V8.5H20V11.5",
+    "M10.5 11.5L11.5 25.5H22.5L23.5 11.5",
+    "M15.2 15.5V21.5M18.8 15.5V21.5",
+];
 const PLUS: &[&str] = &["M17 10V24", "M10 17H24"];
 const CHECK: &[&str] = &["M11 20.5L17 26.5L29 14.5"];
 const LOCK: &[&str] = &[
@@ -523,6 +529,8 @@ pub(crate) enum Icon {
     Pending,
     /// A circling arrow: go back to what was kept.
     Revert,
+    /// A bin: do away with it.
+    Bin,
     /// A plus: place here.
     Plus,
     /// Bars of rising height, this many of three filled: a model tier.
@@ -694,6 +702,7 @@ impl Icon {
             Icon::Eraser => ERASER,
             Icon::Close => CLOSE,
             Icon::Revert => REVERT,
+            Icon::Bin => BIN,
             Icon::Plus => PLUS,
             Icon::Check => CHECK,
             Icon::Lock => LOCK,

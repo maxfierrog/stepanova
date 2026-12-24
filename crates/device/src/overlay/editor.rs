@@ -51,8 +51,8 @@ use crate::ui::widget::Mode;
 
 /* CONSTANTS */
 
-/// The card's size.
-const CARD: (i32, i32) = (1246, 1004);
+/// How wide the card is.
+const WIDE: i32 = 1246;
 /// The width of the arrangements' column.
 const LIST: i32 = 380;
 /// The height of an arrangement's row.
@@ -63,8 +63,8 @@ const ROWS: i32 = 91;
 const MOST: usize = 9;
 /// How far the content of the arrangements' column is set in.
 const INSET: i32 = 40;
-/// Where the button at the foot of that column sits down the card.
-const FOOT: i32 = 893;
+/// How far above the card's foot the button at the foot of that column is.
+const FOOT: i32 = 111;
 /// How far the items' column is set in from the divider.
 const MARGIN: i32 = 48;
 /// Where the items start down the card.
@@ -72,7 +72,10 @@ const LIBRARY: i32 = 138;
 /// The width of a group's label.
 const LABEL: i32 = 170;
 /// An item's tile: its size, and the step from one to the next across.
-const TILE: (i32, i32, i32) = (120, 117, 128);
+const TILE: (i32, i32, i32) = (146, 117, 150);
+/// The height of a line of an item's name, and how many it may take.
+const LINE: i32 = 27;
+const LINES: usize = 2;
 /// Tiles in a row.
 const ACROSS: usize = 4;
 /// The space between groups.
@@ -295,12 +298,13 @@ impl Editor {
     /// Adds the card on a `size` screen.
     pub(crate) fn view(&self, scene: &mut Scene<Id>, size: (i32, i32)) {
         let floor = self.typing.bottom(size, size.1);
-        let y = ((size.1 - CARD.1) / 2).min(floor - CARD.1 - 24);
-        let x = (size.0 - CARD.0) / 2;
-        let card = Area::sized(x, y, CARD.0, CARD.1);
+        let tall = tall();
+        let y = ((size.1 - tall) / 2).min(floor - tall - 24);
+        let x = (size.0 - WIDE) / 2;
+        let card = Area::sized(x, y, WIDE, tall);
         widget::card(scene, Id::Card, card);
         self.list(scene, (x, y));
-        let divider = Area::sized(x + LIST, y, 2, CARD.1);
+        let divider = Area::sized(x + LIST, y, 2, tall);
         widget::divider(scene, Id::Card, divider);
         self.header(scene, (x + LIST + 2, y));
         self.library(scene, (x + LIST + 2 + MARGIN, y + LIBRARY));
@@ -487,14 +491,19 @@ impl Editor {
             Some(_) => "Delete preset",
             None => "Reset",
         };
-        widget::button(scene, Id::Drop, (x + INSET, y + FOOT), drop);
+        widget::button(
+            scene,
+            Id::Drop,
+            (x + INSET, y + tall() - FOOT),
+            drop,
+        );
     }
 
     /// The name of the arrangement worn, and what can be done to it, from
     /// the column's corner.
     fn header(&self, scene: &mut Scene<Id>, (x, y): (i32, i32)) {
         let side = widget::ITEM as i32;
-        let right = x + CARD.0 - LIST - 2 - 24;
+        let right = x + WIDE - LIST - 2 - 24;
         let area = Area::sized(x + MARGIN, y + 40, 600, 58);
         let typing = self.typing.up();
         let title = match typing {
@@ -538,12 +547,11 @@ impl Editor {
                     .zip(0..)
                     .for_each(|(item, n)| {
                         let across = (n % ACROSS) as i32 * TILE.2;
-                        let down = (n / ACROSS) as i32 * TILE.1;
+                        let down = (n / ACROSS) as i32 * step(items);
                         let at = (x + LABEL + across, top + down);
                         self.tile(scene, *item, at);
                     });
-                let rows = items.len().div_ceil(ACROSS) as i32;
-                top + rows * TILE.1 + GROUP
+                top + deep(items) + GROUP
             });
     }
 
@@ -566,10 +574,43 @@ impl Editor {
             Some(_) => ("Remove", CAPTION_STRONG),
             None => (item.name(), CAPTION),
         };
-        let look = Look::label(name, kind, TEXT_PRIMARY, Align::Center);
-        scene.push(id, Area::sized(x, y + 78, TILE.0, 27), look);
+        named(name, kind)
+            .iter()
+            .zip(0..)
+            .for_each(|(line, n)| {
+                let at = Area::sized(x, y + 78 + n * LINE, TILE.0, LINE);
+                let look = Look::label(line, kind, TEXT_PRIMARY, Align::Center);
+                scene.push(id, at, look);
+            });
         scene.target(id, Area::sized(x, y, TILE.0, TILE.1));
     }
+}
+
+/// How tall the card is: as its items take.
+fn tall() -> i32 {
+    let groups = GROUPS.map(|(_, items)| deep(items) + GROUP);
+    LIBRARY + groups.into_iter().sum::<i32>()
+}
+
+/// How far down the tiles of `items`, a group, go.
+fn deep(items: &[Item]) -> i32 {
+    items.len().div_ceil(ACROSS) as i32 * step(items)
+}
+
+/// The step from a row of the tiles of `items`, a group, to the next: as
+/// the longest of their names takes.
+fn step(items: &[Item]) -> i32 {
+    let lines = items
+        .iter()
+        .map(|item| named(item.name(), CAPTION).len())
+        .max()
+        .unwrap_or(1);
+    TILE.1 + (lines as i32 - 1) * LINE
+}
+
+/// The lines `name`, in `kind`, takes under a tile.
+fn named(name: &str, kind: Type) -> Vec<String> {
+    widget::wrap(name, kind, TILE.0, LINES)
 }
 
 /// The row of an arrangement, from `(x, top)`: its name, how many
@@ -742,6 +783,27 @@ mod test {
         editor.kept(wardrobe, Vec::new());
         let back = Upshot::Change(Rearrangement::Keep(Vec::new()));
         assert_eq!(editor.tap(Id::Revert), back, "another's own");
+    }
+
+    #[test]
+    fn all_there_is_to_put_on_a_panel_fits_the_card() {
+        let editor = editor(None);
+        [(1620, 2160), (2160, 1620)]
+            .into_iter()
+            .for_each(|size| {
+                let mut scene: Scene<Id> = Scene::new();
+                editor.view(&mut scene, size);
+                let nodes = scene.nodes();
+                let card = nodes[0].area;
+                nodes.iter().for_each(|node| {
+                    assert_eq!(node.area.clip(card), node.area, "{node:?}");
+                    if let Look::Label { text, kind, .. } = &node.look {
+                        let (x0, _, x1, _) = node.area.bounds().unwrap();
+                        let wide = widget::measure(text, *kind);
+                        assert!(wide <= x1 - x0 + 1, "{text}: {wide}");
+                    }
+                });
+            });
     }
 
     #[test]

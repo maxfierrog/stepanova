@@ -1526,6 +1526,7 @@ impl App {
     }
 
     fn adjust(&mut self, id: panes::Id) -> Damage {
+        let going = self.settings.spot.going.take();
         match id {
             panes::Id::Sidebar(sidebar::Id::Group(group)) => {
                 let wish = self.settings.choose(group);
@@ -1564,7 +1565,7 @@ impl App {
                 return self.reset(vec![Piece::Zone(zone)]);
             },
             panes::Id::Period(period) => self.settings.period = period,
-            panes::Id::Jobs(page) => self.settings.page = page,
+            panes::Id::Jobs(page) => self.settings.spot.page = page,
             panes::Id::Job(id) => {
                 let routines = &self.settings.profile.routines;
                 let job = routines
@@ -1580,6 +1581,12 @@ impl App {
                 self.keep();
                 self.ports.snapshot();
             },
+            panes::Id::Bin(id) if going == Some(id) => {
+                let gone = self.reset(vec![Piece::Routine(id, None)]);
+                self.ports.snapshot();
+                return gone;
+            },
+            panes::Id::Bin(id) => self.settings.spot.going = Some(id),
             panes::Id::Unload(doc) => {
                 let chosen = *self.chosen();
                 self.shelf
@@ -5880,7 +5887,7 @@ mod test {
     }
 
     #[test]
-    fn a_job_is_switched_off_and_leads_to_its_session_in_settings() {
+    fn a_job_is_switched_off_and_deleted_and_leads_to_its_session() {
         let (_dir, mut app) = written();
         app.session();
         act(&mut app, Report::Pen(Pen::Stroke(1, line(500))));
@@ -5918,11 +5925,32 @@ mod test {
         tap(&mut app, panes::Id::Runs(1, true));
         assert_eq!(on(&app), Some(device));
         app.ports.flush();
+        tap(&mut app, panes::Id::Bin(1));
+        assert_eq!(on(&app), Some(device), "only asked");
+        tap(&mut app, sidebar::Id::Group(Group::Agent));
+        tap(&mut app, panes::Id::Bin(1));
+        assert_eq!(on(&app), Some(device), "asked anew");
+        assert!(!shows(&app, panes::Id::Runs(1, true)));
+        act(
+            &mut app,
+            Report::Pen(Pen::Tap(Point::new(1000, 1900))),
+        );
+        assert!(
+            shows(&app, panes::Id::Runs(1, true)),
+            "asks no more"
+        );
         tap(&mut app, panes::Id::Job(1));
         assert_eq!(
             (app.view, app.desk.doc()),
             (View::Note, Some(doc))
         );
+        app.go(View::Settings);
+        app.frame(Vec::new());
+        let versions = app.ports.past().len();
+        tap(&mut app, panes::Id::Bin(1));
+        tap(&mut app, panes::Id::Bin(1));
+        assert_eq!(app.settings.profile.routines, []);
+        assert_eq!(app.ports.past().len(), versions + 1);
     }
 
     #[test]

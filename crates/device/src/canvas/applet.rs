@@ -1,13 +1,14 @@
 //! # Applet Module
 //!
-//! An interactive bubble laid out: its text as an answer's is, and its
-//! controls in the interface's own shapes, sized with the text. What a
-//! control would change outside the bubble is told under it, in the tablet's
-//! words and not the agent's, whose labels could mislead: every thing, what
-//! each state makes of it, and, darker, how it is. A control whose things
-//! were all changed since only tells how they are. Positions are in the
-//! pixels of the answers' layout, from the bubble's text corner; the session
-//! scales them with the view.
+//! An interactive bubble laid out: its text as an answer's is, and its controls
+//! in the interface's own shapes, sized with the text. What a control would
+//! change outside the bubble is told under it, in the tablet's words and not
+//! the agent's, whose labels could mislead: every thing, from what to what,
+//! and, darker, how it is; of many states that take many words, only how it is.
+//! A thing changed since is told as such, and a control whose things all were
+//! does nothing. A button that made its change offers to undo it, and says
+//! beside that what it was. Positions are in the pixels of the answers' layout,
+//! from the bubble's text corner; the session scales them with the view.
 
 use std::collections::BTreeMap;
 
@@ -16,6 +17,7 @@ use stepanova_core::applet::Control;
 use stepanova_core::applet::Look as Shown;
 use stepanova_core::applet::Part;
 use stepanova_core::applet::Told;
+use stepanova_core::applet::UNDO;
 use stepanova_core::applet::Value;
 use stepanova_core::hash::DocID;
 use stepanova_core::richtext::Block;
@@ -73,6 +75,9 @@ const REGULAR: f32 = 400.0;
 const STRONG: f32 = 500.0;
 /// How many lines the words of a control take at most.
 const LINES: usize = 4;
+/// How many characters what more than two states say takes at most, for all
+/// of it to be told.
+const SHORT: usize = 60;
 /// How many of the documents a control changes alike are named.
 const NAMED: usize = 6;
 
@@ -321,7 +326,8 @@ impl Setter<'_> {
             Shown::Slider => self.slider(control, number, room),
             Shown::Button => {
                 let face = self.face(control);
-                self.buttons(&[(face, number)], room)
+                let foot = self.done(control, &face, room);
+                foot.max(self.buttons(&[(face, number)], room))
             },
         };
         let told = control.told(&|value| self.now(value));
@@ -352,6 +358,28 @@ impl Setter<'_> {
             .unwrap_or_default();
         let goes = next.filter(|next| control.chosen(&now) != Some(*next));
         (label, goes)
+    }
+
+    /// Sets, beside where `control`, a button, stands in its room, what it
+    /// did, if its `face` is to undo that: its foot.
+    fn done(
+        &mut self,
+        control: &Control,
+        (label, goes): &Face,
+        (x, y, wide): Room,
+    ) -> f32 {
+        let em = self.em;
+        let own = span(label, Type::new(em, REGULAR)) + (PAD + 0.8) * em;
+        let did = control
+            .states
+            .last()
+            .filter(|_| label == UNDO && own < wide)
+            .map(|state| self.lines(&state.label, wide - own))
+            .unwrap_or_default();
+        let tall = did.len() as f32 * LINE * em;
+        let top = y + ((BUTTON * em - tall) / 2.0).max(0.0);
+        self.write(&did, (x + own, top, wide - own), goes.is_some());
+        top + tall
     }
 
     /// Sets a button for each of `faces`, on as many lines as they take.
@@ -590,21 +618,34 @@ impl Setter<'_> {
             });
     }
 
-    /// What `told` says, in words: the thing, what each state makes of it,
-    /// how it is standing out, and the documents it is of.
+    /// What `told` says, in words: the thing, from what to what it changes,
+    /// how it is standing out, or only that if the rest is long; whether it
+    /// was changed since; and the documents it is of.
     fn worded(&self, told: &Told) -> Vec<Words> {
-        let between = if told.says.len() == 2 { "→" } else { "/" };
+        let two = told.says.len() == 2;
+        let between = if two { "→" } else { "/" };
+        let long: usize = told
+            .says
+            .iter()
+            .map(String::len)
+            .sum();
+        let all = two || long <= SHORT;
+        let is = |n: usize| told.now.is_none_or(|now| now == n);
         let says = told
             .says
             .iter()
             .enumerate()
+            .filter(|(n, _)| all || is(*n))
             .flat_map(|(n, says)| {
-                let is = told.now.is_none_or(|now| now == n);
-                let apart = (n > 0).then(|| (between.to_owned(), false));
+                let apart = (all && n > 0).then(|| (between.to_owned(), false));
                 apart
                     .into_iter()
-                    .chain([(says.clone(), is)])
+                    .chain([(says.clone(), is(n))])
             });
+        let since = told
+            .now
+            .is_none()
+            .then(|| ("· changed since".to_owned(), false));
         let titles: Vec<&str> = told
             .docs
             .iter()
@@ -625,6 +666,7 @@ impl Setter<'_> {
         [(told.name.clone(), false)]
             .into_iter()
             .chain(says)
+            .chain(since)
             .chain(of)
             .collect()
     }
@@ -736,7 +778,10 @@ pub(super) mod test {
     use stepanova_core::applet::State;
     use stepanova_core::config::Piece;
     use stepanova_core::entry::Fact;
+    use stepanova_core::meta::Root;
+    use stepanova_core::panels::standard;
     use stepanova_core::profile::Clock;
+    use stepanova_core::profile::Preset;
     use stepanova_core::profile::Size;
     use stepanova_core::richtext::Inline;
 
@@ -882,6 +927,72 @@ pub(super) mod test {
                     .any(|(_, color)| *color == TEXT_DISABLED);
                 assert!(grey, "{look:?}");
             });
+    }
+
+    #[test]
+    fn a_button_says_what_it_would_undo_and_what_was_changed_since() {
+        let button = |sizes: [Size; 2]| {
+            let mut button = control(
+                Shown::Button,
+                sizes
+                    .map(|is| vec![sized(is)])
+                    .into(),
+            );
+            button.states[0].label = UNDO.into();
+            button.states[1].label = "Easier to read".into();
+            let shown = laid(vec![Part::Control(button)], &things());
+            let foot = shown
+                .items
+                .iter()
+                .map(|item| match item {
+                    Item::Look(_, (_, y, _, tall)) => y + tall,
+                    Item::Text(flow, _, (_, y)) => y + flow.height,
+                })
+                .fold(0.0, f32::max);
+            assert_eq!(foot, shown.height);
+            joined(&shown)
+        };
+        let told = "Text of answers Medium → Large";
+        assert_eq!(
+            button([Size::Medium, Size::Large]),
+            format!("Easier to read {told}")
+        );
+        let told = "Text of answers Small → Medium";
+        assert_eq!(
+            button([Size::Small, Size::Medium]),
+            format!("Easier to read Undo {told}")
+        );
+        assert_eq!(
+            button([Size::Small, Size::Large]),
+            "Easier to read Text of answers Medium · changed since"
+        );
+    }
+
+    #[test]
+    fn a_choice_of_many_words_tells_only_how_it_is() {
+        let panels = [Root::Epub, Root::Pdf, Root::Session];
+        let says = panels.map(|root| {
+            vec![Value::Config(Piece::Preset(
+                1,
+                Some(Preset {
+                    panels: standard(root),
+                    name: "Mine".into(),
+                    id: 1,
+                }),
+            ))]
+        });
+        let things = Things {
+            values: says[1].clone(),
+            ..Things::default()
+        };
+        let choice = control(Shown::Choice, says.into());
+        let shown = joined(&laid(vec![Part::Control(choice)], &things));
+        assert!(
+            shown.ends_with(
+                "2 Preset “Mine” Pen, Highlighter, Eraser, Paste and 12 more"
+            ),
+            "{shown}"
+        );
     }
 
     #[test]

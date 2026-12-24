@@ -44,6 +44,7 @@ use crate::settings::agent::Period;
 use crate::settings::history;
 use crate::settings::history::History;
 use crate::settings::jobs::Job;
+use crate::settings::jobs::Spot;
 use crate::settings::server;
 use crate::settings::server::Server;
 use crate::settings::sidebar;
@@ -119,6 +120,8 @@ pub(crate) enum Id {
     Job(u16),
     /// A choice of whether a scheduled job runs, for this tablet.
     Runs(u16, bool),
+    /// Asks whether to do away with a scheduled job, then does.
+    Bin(u16),
     /// Unloads a document.
     Unload(DocID),
     /// Has a document unloaded come back.
@@ -143,8 +146,8 @@ pub(crate) struct Settings {
     pub(crate) history: History,
     pub(crate) wifi: Wifi,
     pub(crate) period: Period,
-    /// The page of the scheduled jobs shown.
-    pub(crate) page: usize,
+    /// Where the person is among the scheduled jobs.
+    pub(crate) spot: Spot,
     system: System,
     pub(crate) group: Group,
 }
@@ -202,7 +205,7 @@ impl Settings {
             period: Period::default(),
             footprint: None,
             spare: Vec::new(),
-            page: 0,
+            spot: Spot::default(),
             group: Group::Display,
             agent: None,
             profile,
@@ -221,9 +224,10 @@ impl Settings {
         self.system = System::read();
     }
 
-    /// Leaves the pane shown: what was being typed in it is dropped. Returns
-    /// what that asks for, if anything.
+    /// Leaves the pane shown: what was being typed in it, or asked, is
+    /// dropped. Returns what that asks for, if anything.
     pub(crate) fn leave(&mut self) -> Option<Wish> {
+        self.spot.going = None;
         match self.group {
             Group::Network => return self.wifi.leave(),
             Group::Server => self.server.leave(),
@@ -462,7 +466,7 @@ impl Settings {
             Group::Agent => {
                 let told = (self.agent.as_ref(), self.period);
                 let room = ((y, size.1 - MARGIN / 2), right);
-                let jobs = (jobs, self.page);
+                let jobs = (jobs, self.spot);
                 agent::view(scene, room, &self.profile, told, jobs);
             },
             Group::Security => security(scene, (y, right), facts.guarded),
@@ -1152,11 +1156,21 @@ mod test {
             .iter()
             .for_each(|what| assert!(has(&told, what), "{what}: {told:?}"));
         let (_, foot) = drawn(&settings, (2160, 1620));
-        assert!(foot < 1600, "all of it shows sideways: {foot}");
+        assert!(foot < 1620, "all of it shows sideways: {foot}");
         settings.period = Period::Today;
         let (told, _) = drawn(&settings, (1620, 2160));
         assert!(has(&told, "$0.00") && !has(&told, "$1.86"));
-        assert!(!has(&told, "$0.62"), "none that cost nothing");
+        assert!(!has(&told, "$0.62"), "nothing today");
+        let costs = settings.agent.as_mut().unwrap();
+        costs.tiers[0].month = Spent::default();
+        let (told, _) = drawn(&settings, (1620, 2160));
+        let rows = |words: &[String]| {
+            words
+                .iter()
+                .filter(|word| *word == "$0.00")
+                .count()
+        };
+        assert_eq!(rows(&told), 3, "all, and two of three: {told:?}");
     }
 
     #[test]
@@ -1182,6 +1196,10 @@ mod test {
         let jobs = settings.jobs(mine, name);
         let on = settings.jobs(None, name);
         assert_ne!(on, jobs, "on for this tablet alone");
+        let mut bare: Scene<Id> = Scene::new();
+        settings.view(&mut bare, (1620, 2160), (&facts(), &[], &[]));
+        let spent = bare.find(Id::Period(Period::Month));
+        let spent = spent.unwrap().y;
         [(1620, 2160), (2160, 1620)]
             .into_iter()
             .for_each(|size| {
@@ -1204,13 +1222,17 @@ mod test {
                             && shown(Id::Runs(*id, false))
                     }));
                     assert!(!shown(Id::Job(2)), "it leads nowhere");
+                    let top = |id| scene.find(id).unwrap().y;
+                    let cost = top(Id::Period(Period::Month));
+                    assert_eq!(cost, spent, "spending stays on top");
+                    assert!(cost < top(Id::Set(Part::Tier, 0)));
                     pages += 1;
                     if !shown(Id::Jobs(pages)) {
                         break;
                     }
-                    settings.page = pages;
+                    settings.spot.page = pages;
                 }
-                settings.page = 0;
+                settings.spot.page = 0;
                 assert_eq!(seen, Vec::from_iter(1..=9), "{size:?}");
                 assert!(pages > 1);
             });

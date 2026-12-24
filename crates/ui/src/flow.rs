@@ -1,18 +1,19 @@
 //! # Flow Module
 //!
 //! Rich text laid out at a width, as replies are set in the session design:
-//! each block below the one before, each paragraph broken into lines word
-//! by word, a word that would pass the width starting the next line. Words
-//! are shaped one by one in Literata; emphasis is italic, strong text
-//! heavier, code in JetBrains Mono. Headings are in Inter, as in the
-//! interface. A formula sits on the line, as far below the baseline as its
-//! depth, and is sized with the text: its figure is measured for text at 12
-//! points; one set apart is centred. List items hang from their markers, as
-//! far as the widest needs; quotes are indented, with a bar beside them; a
-//! table's cells share its width equally, the first lines of each row's on
-//! one baseline. Positions are in pixels, from the flow's top left. Each
-//! word knows its characters in the text's plain text, as highlights count
-//! them, and the band of its line.
+//! each block below the one before, each paragraph broken into lines word by
+//! word, a word that would pass the width starting the next line. Words are
+//! shaped one by one in Literata; emphasis is italic, strong text heavier, code
+//! in JetBrains Mono. Headings are in Inter, as in the interface. A formula
+//! sits on the line, as far below the baseline as its depth, and is sized with
+//! the text: its figure is measured for text at 12 points; one set apart is
+//! centred, and if one is too wide for its room, all of them are set smaller,
+//! so that they stay of one size. List items hang from their markers, as far as
+//! the widest needs; quotes are indented, with a bar beside them; a table's
+//! cells share its width equally, the first lines of each row's on one
+//! baseline. Positions are in pixels, from the flow's top left. Each word knows
+//! its characters in the text's plain text, as highlights count them, and the
+//! band of its line.
 
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
@@ -51,6 +52,9 @@ pub const INDENT: f32 = 1.4;
 const HANG: f32 = 0.9;
 /// The gap between a number and its list item, in ems.
 const NUMBER: f32 = 0.35;
+/// The least that formulas set apart are of their size for the sake of a
+/// wider one, which alone is set smaller still.
+const LEAST: f32 = 0.75;
 /// The size of code to that of the text around it, its letters being tall.
 const CODE: f32 = 0.86;
 /// The gap between list items, in ems.
@@ -153,6 +157,14 @@ pub struct Flow {
     pub marks: Vec<Mark>,
     /// How tall it is.
     pub height: f32,
+}
+
+/// How many pixels an em is of the text, and of the formulas set apart in
+/// it.
+#[derive(Clone, Copy)]
+struct Ems {
+    formulas: f32,
+    text: f32,
 }
 
 /// How runs are set: their face, size, weight and tone, and the document
@@ -298,26 +310,57 @@ pub fn em(size: Size) -> f32 {
 /// em.
 pub fn flow(blocks: &[Block], width: f32, size: f32) -> Flow {
     let mut marks = Vec::new();
-    let height = stack(blocks, (0.0, width), (size, 0), &mut marks);
+    let formulas = size * fit(blocks, width, size).max(LEAST);
+    let ems = Ems {
+        text: size,
+        formulas,
+    };
+    let height = stack(blocks, (0.0, width), (ems, 0), &mut marks);
     Flow { marks, height }
 }
 
+/// The part of their size at which every formula set apart in `blocks` fits
+/// the room there is for it, `room` pixels wide, with text `size` pixels to
+/// the em: at most all of it.
+fn fit(blocks: &[Block], room: f32, size: f32) -> f32 {
+    blocks
+        .iter()
+        .map(|block| match block {
+            Block::List { items, first } => {
+                let room = room - hang(&markers(items, *first, size), size).1;
+                items
+                    .iter()
+                    .map(|item| fit(item, room, size))
+                    .fold(1.0, f32::min)
+            },
+            Block::Quote(blocks) => fit(blocks, room - INDENT * size, size),
+            Block::Math(figure) => scale(figure, size, room) * MEASURE / size,
+            Block::Heading { .. }
+            | Block::Code { .. }
+            | Block::Unknown(_)
+            | Block::Image(_)
+            | Block::Table(_)
+            | Block::Para(_) => 1.0,
+        })
+        .fold(1.0, f32::min)
+}
+
 /// Lays `blocks` out between `left` and `right`, from the top, adding
-/// their marks to `marks`, the text `size` pixels to the em and starting
-/// at character `at` of the plain text. Returns their height.
+/// their marks to `marks`, sized by `ems` and starting at character `at` of
+/// the plain text. Returns their height.
 fn stack(
     blocks: &[Block],
     (left, right): (f32, f32),
-    (size, at): (f32, u32),
+    (ems, at): (Ems, u32),
     marks: &mut Vec<Mark>,
 ) -> f32 {
     blocks
         .iter()
         .enumerate()
         .fold((0.0, at), |(top, at), (n, block)| {
-            let gap = if n == 0 { 0.0 } else { GAP * size };
+            let gap = if n == 0 { 0.0 } else { GAP * ems.text };
             let mut placed = Vec::new();
-            let tall = one(block, (left, right), (size, at), &mut placed);
+            let tall = one(block, (left, right), (ems, at), &mut placed);
             marks.extend(
                 placed
                     .into_iter()
@@ -333,9 +376,10 @@ fn stack(
 fn one(
     block: &Block,
     span: (f32, f32),
-    (size, at): (f32, u32),
+    (ems, at): (Ems, u32),
     marks: &mut Vec<Mark>,
 ) -> f32 {
+    let size = ems.text;
     let body = Style {
         weight: REGULAR,
         face: Face::Serif,
@@ -359,7 +403,7 @@ fn one(
             lines(&pieces(text, style, at, room), span, style, marks)
         },
         Block::List { items, first } => {
-            list(items, *first, span, (size, at), marks)
+            list(items, *first, span, (ems, at), marks)
         },
         Block::Code { text, .. } => {
             let style = code(body);
@@ -372,16 +416,12 @@ fn one(
             let text = unknown.plain.trim_end();
             lines(&words(text, body, (at, room)), span, body, marks)
         },
-        Block::Math(figure) | Block::Image(figure) => {
-            let (wide, tall) = scaled(figure, size, span.1 - span.0);
-            let x = span.0 + (span.1 - span.0 - wide).max(0.0) / 2.0;
-            push_figure(marks, figure.object, (x, 0.0, wide, tall));
-            tall
-        },
+        Block::Image(figure) => centred(figure, size, span, marks),
+        Block::Math(figure) => centred(figure, ems.formulas, span, marks),
         Block::Table(rows) => table(rows, span, (body, at), marks),
         Block::Quote(blocks) => {
             let inner = (span.0 + INDENT * size, span.1);
-            let tall = stack(blocks, inner, (size, at), marks);
+            let tall = stack(blocks, inner, (ems, at), marks);
             let bar =
                 Rect::from_xywh(span.0 + 0.3 * size, 0.0, 0.15 * size, tall);
             marks.extend(bar.map(|area| Mark::Bar {
@@ -397,6 +437,46 @@ fn one(
     }
 }
 
+/// Adds `figure`, with text `size` pixels to the em, to `marks`, midway
+/// between `left` and `right`. Returns its height.
+fn centred(
+    figure: &Figure,
+    size: f32,
+    (left, right): (f32, f32),
+    marks: &mut Vec<Mark>,
+) -> f32 {
+    let (wide, tall) = scaled(figure, size, right - left);
+    let x = left + (right - left - wide).max(0.0) / 2.0;
+    push_figure(marks, figure.object, (x, 0.0, wide, tall));
+    tall
+}
+
+/// The markers of list `items`, numbered from `first` if it has one, set
+/// `size` pixels to the em.
+fn markers(
+    items: &[Vec<Block>],
+    first: Option<NonZeroU32>,
+    size: f32,
+) -> Vec<Line> {
+    (0..items.len() as u64)
+        .map(|n| match first {
+            Some(first) => format!("{}.", u64::from(first.get()) + n),
+            None => "•".to_owned(),
+        })
+        .map(|marker| Line::set(Face::Serif, &marker, size, REGULAR))
+        .collect()
+}
+
+/// How wide the widest of `markers` is, and how far items hang from them,
+/// with text `size` pixels to the em.
+fn hang(markers: &[Line], size: f32) -> (f32, f32) {
+    let widest = markers
+        .iter()
+        .map(|marker| marker.width)
+        .fold(0.0, f32::max);
+    (widest, (widest + NUMBER * size).max(HANG * size))
+}
+
 /// Lays out list `items`, numbered from `first` if it has one, between
 /// `left` and `right`, starting at character `at` of the plain text.
 /// Returns its height.
@@ -404,30 +484,20 @@ fn list(
     items: &[Vec<Block>],
     first: Option<NonZeroU32>,
     (left, right): (f32, f32),
-    (size, at): (f32, u32),
+    (ems, at): (Ems, u32),
     marks: &mut Vec<Mark>,
 ) -> f32 {
-    let markers: Vec<Line> = (0..items.len() as u64)
-        .map(|n| match first {
-            Some(first) => format!("{}.", u64::from(first.get()) + n),
-            None => "•".to_owned(),
-        })
-        .map(|marker| Line::set(Face::Serif, &marker, size, REGULAR))
-        .collect();
-    let widest = markers
-        .iter()
-        .map(|marker| marker.width)
-        .fold(0.0, f32::max);
-    let hang = (widest + NUMBER * size).max(HANG * size);
+    let markers = markers(items, first, ems.text);
+    let (widest, hang) = hang(&markers, ems.text);
     let inner = (left + hang, right);
     items
         .iter()
         .zip(markers)
         .enumerate()
         .fold((0.0, at), |(top, at), (n, (item, marker))| {
-            let gap = if n == 0 { 0.0 } else { ITEMS * size };
+            let gap = if n == 0 { 0.0 } else { ITEMS * ems.text };
             let mut placed = Vec::new();
-            let tall = stack(item, inner, (size, at), &mut placed);
+            let tall = stack(item, inner, (ems, at), &mut placed);
             let x = left + widest - marker.width;
             if let Some(path) = marker.path {
                 let band = (0.0, marker.ascent - marker.descent);
@@ -1082,6 +1152,54 @@ mod test {
         let sunk = area.bottom() - 24.0;
         assert!(fit < 0.25, "scaled to fit: {fit}");
         assert!((sunk - 30.0 * fit).abs() < 1.0, "sinks {sunk}");
+    }
+
+    #[test]
+    fn formulas_set_apart_stay_of_one_size_when_one_is_too_wide() {
+        let em = 65_536.0 * 12.0;
+        let apart = |wide: f64| {
+            Block::Math(Figure {
+                object: Hash::of(b"svg"),
+                height: Sp(em as i64),
+                width: Sp((em * wide) as i64),
+            })
+        };
+        let areas = |blocks: &[Block], size: f32| -> Vec<Rect> {
+            flow(blocks, 1000.0, size)
+                .marks
+                .into_iter()
+                .filter_map(|mark| match mark {
+                    Mark::Figure { area, .. } => Some(area),
+                    _ => None,
+                })
+                .collect()
+        };
+        let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+        let both = [apart(10.0), Block::Quote(vec![apart(40.0)])];
+        let fits = areas(&both, 20.0);
+        assert!(
+            fits.iter()
+                .all(|area| near(area.height(), 20.0))
+        );
+        let large = areas(&both, 25.0);
+        assert!(near(large[1].right(), 1000.0), "{large:?}");
+        assert!(
+            large[0].height() < 25.0,
+            "with the wide one: {large:?}"
+        );
+        assert!(
+            near(large[0].height(), large[1].height()),
+            "{large:?}"
+        );
+        let listed = Block::List {
+            items: vec![vec![apart(40.0)], vec![apart(10.0)]],
+            first: None,
+        };
+        let listed = areas(&[listed], 25.0);
+        assert!(near(listed[0].height(), listed[1].height()));
+        let vast = areas(&[apart(10.0), apart(400.0)], 20.0);
+        assert!(near(vast[0].height(), 20.0 * LEAST), "{vast:?}");
+        assert!(near(vast[1].width(), 1000.0), "{vast:?}");
     }
 
     #[test]

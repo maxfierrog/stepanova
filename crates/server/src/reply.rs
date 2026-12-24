@@ -47,6 +47,12 @@ use crate::work::unseen;
 pub const SCHEME: &str = "stepanova:";
 /// What stands for a formula in plain text.
 const FIGURE: char = '\u{fffc}';
+/// How large a formula in a line is to the size at which its letters are as
+/// tall as those of the text: a little larger, as much of it is small.
+const LINE: f64 = 1.1;
+/// How large one set apart is to that: its first small letters, such as
+/// those under a brace, are then as tall as those of the text.
+const APART: f64 = 1.5;
 /// How deep quotes, lists and emphasis nest: well within what is stored.
 const DEEP: usize = 12;
 
@@ -474,8 +480,8 @@ impl Builder<'_> {
     }
 
     /// Adds formula `tex`, piece `n`: set apart if it is and the flow
-    /// allows, or else in the line; as its LaTeX in code if it was not
-    /// drawn.
+    /// allows, or else in the line, each of the size it has there; as its
+    /// LaTeX in code if it was not drawn.
     fn formula(&mut self, n: usize, tex: &Tex) {
         let flows = matches!(self.stack.last(), Some(Frame::Flow { .. }));
         let apart = tex.display && flows;
@@ -483,15 +489,17 @@ impl Builder<'_> {
             let code = format!("${}$", tex.tex);
             return self.inline(Inline::Code(code));
         };
+        let size = if apart { APART } else { LINE };
+        let sized = |sp: Sp| Sp((sp.0 as f64 * size).round() as i64);
         let figure = Figure {
             object: Hash::of(&drawn.svg),
-            height: drawn.height,
-            width: drawn.width,
+            height: sized(drawn.height),
+            width: sized(drawn.width),
         };
         self.objects.push(drawn.svg);
         match apart {
             false => self.inline(Inline::Math {
-                depth: drawn.depth,
+                depth: sized(drawn.depth),
                 figure,
             }),
             true => self.block(Block::Math(figure)),
@@ -658,14 +666,14 @@ mod test {
     use stepanova_core::codec::Reader;
     use stepanova_core::codec::Writer;
 
-    /// Draws every formula but `\bad` as its own LaTeX, 10 by 5.
+    /// Draws every formula but `\bad` as its own LaTeX, 100 by 50.
     fn drawn(texs: &[Tex]) -> Vec<Option<Formula>> {
         let draw = each(|tex| {
             (!tex.contains("\\bad")).then(|| Formula {
                 svg: tex.as_bytes().to_vec(),
-                height: Sp(5),
-                width: Sp(10),
-                depth: Sp(1),
+                height: Sp(50),
+                width: Sp(100),
+                depth: Sp(10),
             })
         });
         draw(texs)
@@ -729,21 +737,27 @@ mod test {
             });
     }
 
+    /// The figure of formula `tex`, `size` percent as large as it is drawn.
+    fn figure(tex: &str, size: i64) -> Figure {
+        Figure {
+            object: Hash::of(tex.as_bytes()),
+            height: Sp(size / 2),
+            width: Sp(size),
+        }
+    }
+
     #[test]
     fn a_table_shows_the_formulas_and_the_code_that_hold_a_bar() {
-        let markdown = "| a | b |\n|---|---|\n| $|x|$ and `a|b` | c<br>d |\n";
+        let markdown = "| a | b |\n|---|---|\n| $$|x|$$ and `a|b` | c<br>d |\n";
         let blocks = convert(markdown, &drawn, &|_| true, &|_, _| None).blocks;
         let [Block::Table(rows)] = &blocks[..] else {
             panic!("a table: {blocks:?}");
         };
-        let figure = Figure {
-            object: Hash::of(b"|x|"),
-            height: Sp(5),
-            width: Sp(10),
-        };
-        let depth = Sp(1);
         let first = vec![
-            Inline::Math { figure, depth },
+            Inline::Math {
+                figure: figure("|x|", 110),
+                depth: Sp(11),
+            },
             text(" and "),
             Inline::Code("a|b".into()),
         ];
@@ -831,11 +845,6 @@ mod test {
                         ```rust\nfn f() {}\n```\n\n\
                         | a | b |\n|---|---|\n| c | $\\bad$ |\n";
         let converted = convert(markdown, &drawn, &|_| true, &|_, _| None);
-        let figure = |tex: &str| Figure {
-            object: Hash::of(tex.as_bytes()),
-            height: Sp(5),
-            width: Sp(10),
-        };
         assert_eq!(
             converted.blocks,
             vec![
@@ -854,12 +863,12 @@ mod test {
                     Inline::Code("code".into()),
                     text(", with "),
                     Inline::Math {
-                        figure: figure("x^2"),
-                        depth: Sp(1),
+                        figure: figure("x^2", 110),
+                        depth: Sp(11),
                     },
                     text(" and a link."),
                 ]),
-                Block::Math(figure("\\int f")),
+                Block::Math(figure("\\int f", 150)),
                 Block::List {
                     items: vec![
                         vec![Block::Para(vec![text("one")])],

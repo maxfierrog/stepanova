@@ -434,6 +434,7 @@ impl Service {
                 device,
                 ask,
             } => return self.ask(ask, Some(Asker { behind, device })),
+            Request::Search(text) => return self.search(&text),
             Request::Ask(ask) => return self.ask(ask, None),
             Request::Agent => return self.agent(),
             _ => {},
@@ -494,12 +495,12 @@ impl Service {
             },
             Request::Mint { mint, doc } => self.mint(&mut db, doc, mint)?,
             Request::Cancel(ticket) => self.cancel(&mut db, ticket)?,
-            Request::Pose { .. } | Request::Agent | Request::Ask(_) => {
-                unreachable!("done above")
-            },
+            Request::Search(_)
+            | Request::Pose { .. }
+            | Request::Agent
+            | Request::Ask(_) => unreachable!("done above"),
             Request::Doing(ticket) => self.doing(&ticket),
             Request::Tiers { since } => self.tiers(&db, since)?,
-            Request::Search(text) => self.search(&db, &text)?,
             Request::Pair { device, proof } => {
                 self.pair(&mut db, proof, device)?
             },
@@ -551,10 +552,8 @@ impl Service {
                 },
                 Err(e) => Response::refused(Again::Never, format!("{e:#}")),
             },
-            (Line::Content(doc), Some(to)) => {
-                let seq = db.set(doc, to)?;
-                self.index(db, doc, to);
-                Response::Ack { seq }
+            (Line::Content(doc), Some(to)) => Response::Ack {
+                seq: db.set(doc, to)?,
             },
         })
     }

@@ -619,13 +619,20 @@ impl Db {
     }
 
     /// Indexes head `head` of `doc` as saying `said`, each glyph's chain
-    /// and text, in place of what the index held of it.
+    /// and text, in place of what the index held of it: unless that is not
+    /// its latest any more, as when it was deleted meanwhile.
     pub fn index(
         &mut self,
         doc: DocID,
         head: Hash,
         said: &[(Vec<GlyphID>, String)],
     ) -> Result<()> {
+        if self
+            .head(doc)?
+            .is_none_or(|(now, _)| now != head)
+        {
+            return Ok(());
+        }
         let key = doc.bytes();
         let step = self.sql.transaction()?;
         step.execute("DELETE FROM words WHERE doc = ?1", [key])?;
@@ -1078,6 +1085,15 @@ mod test {
         assert_eq!(
             (found[0].0, &found[0].1),
             (doc, &vec![GlyphID(1)])
+        );
+        db.delete(doc).unwrap();
+        db.index(doc, head, &[(vec![GlyphID(1)], "words".into())])
+            .unwrap();
+        assert!(
+            db.search("\"word\"*", 5)
+                .unwrap()
+                .is_empty(),
+            "deleted while it was read"
         );
     }
 

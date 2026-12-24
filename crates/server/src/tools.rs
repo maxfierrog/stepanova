@@ -258,11 +258,7 @@ impl Tools {
             return Ok(vec![Part::Text(found)]);
         }
         self.job.does(LOOKS);
-        let hits = {
-            let db = self.service.tables();
-            self.service.search(&db, text)?
-        };
-        let Response::Hits(hits) = hits else {
+        let Response::Hits(hits) = self.service.search(text)? else {
             bail!("The search failed.");
         };
         let lines: Vec<String> = hits
@@ -744,9 +740,7 @@ impl Service {
     ) -> Result<DocID> {
         let mut db = self.tables();
         let from = (&self.objects, self.id);
-        let (doc, head) = file(&mut db, from, bytes, known)?;
-        self.index(&mut db, doc, head);
-        Ok(doc)
+        file(&mut db, from, bytes, known)
     }
 }
 

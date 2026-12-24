@@ -514,20 +514,29 @@ impl Composer<'_> {
     /// things are, in a sentence of the tablet's own or in words for each
     /// state of the control. Words that never change would only explain.
     fn subtitle(&mut self, given: &Json) -> Result<Option<Part>> {
-        match given {
-            Json::String(_) => bail!(
+        let states = given.get("when").unwrap_or(given);
+        let mut sides = self.sides.iter().map(|name| {
+            states
+                .get(name)
+                .and_then(Json::as_str)
+        });
+        let first = sides.next().flatten();
+        let same = first.is_some() && sides.all(|words| words == first);
+        if same || given.is_string() {
+            bail!(
                 "subtitle tells how things are, so it turns with the \
-                 control: give words for each side of the change, \
+                 control: give other words for each side of the change, \
                  {{\"before\": \"…\", \"after\": \"…\"}}, or for each \
                  option by its label, or a view, or leave it out."
-            ),
+            );
+        }
+        match given {
             Json::Null => Ok(None),
             given if given.get("view").is_some() => {
                 self.sentence(given).map(Some)
             },
-            given => {
-                let states = given.get("when").unwrap_or(given);
-                self.sided(states, |composer, own| {
+            _ => self
+                .sided(states, |composer, own| {
                     let own = match own.as_str() {
                         Some(words) => composer.label(words, &Json::Null)?,
                         None => composer.sentence(own)?,
@@ -535,8 +544,7 @@ impl Composer<'_> {
                     Ok(vec![own])
                 })
                 .context("subtitle is a view, or words for each side")
-                .map(Some)
-            },
+                .map(Some),
         }
     }
 
@@ -1690,6 +1698,10 @@ pub(crate) mod test {
             ),
             (
                 json!("How long it waits"),
+                "turns with the control",
+            ),
+            (
+                json!({ "before": "How long", "after": "How long" }),
                 "turns with the control",
             ),
             (

@@ -1057,7 +1057,8 @@ impl Setter<'_> {
     }
 
     /// Whether the options of `control`, which changes what `told` say, are
-    /// drawn, each as what it makes.
+    /// drawn, each as what it makes: not if there is a picture of that beside
+    /// them.
     fn drawable(&self, control: &Control, told: &[Told]) -> bool {
         let count = control.states.len();
         let ([told], Shown::Choice) = (told, control.look) else {
@@ -1065,9 +1066,8 @@ impl Setter<'_> {
         };
         let room = (Lit::Is, PLENTY, self.kit());
         let shown = |view: &View| {
-            told.at
-                .iter()
-                .any(|at| view.which.contains(at))
+            let mut at = told.at.iter();
+            !view.words && at.any(|at| view.which.contains(at))
         };
         (2..=TILES).contains(&count)
             && !self
@@ -2134,9 +2134,9 @@ mod test {
         ]
         .into_iter()
         .for_each(|(first, one, two)| {
-            let hidden = view(&[0], Sight::Now, true);
+            let drawn = view(&[0], Sight::Now, false);
             let shown = |now| {
-                let parts = vec![first.clone(), hidden.clone()];
+                let parts = vec![first.clone(), drawn.clone()];
                 being(titled(parts, under.clone()), vec![sized(now)])
             };
             let (before, after) = (shown(one), shown(two));
@@ -2181,8 +2181,24 @@ mod test {
             look: Shown::Choice,
             states: ways,
         };
-        let shown = being(vec![Part::Control(choice)], now);
+        let sentence = View {
+            words: true,
+            which: vec![0],
+            ..View::default()
+        };
+        let parts = [Part::Control(choice), Part::Space(0)]
+            .into_iter()
+            .chain([Part::Shows(sentence)]);
+        let shown = being(parts.collect(), now);
         assert_eq!(shown.spots.len(), 4, "all but the one that is so");
+        let drawn = shown
+            .spots
+            .iter()
+            .all(|spot| spot.0.3 > 4.0 * EM);
+        assert!(
+            drawn,
+            "a sentence under the title takes no picture's place"
+        );
         let words: Vec<(f32, f32)> = shown
             .items
             .iter()

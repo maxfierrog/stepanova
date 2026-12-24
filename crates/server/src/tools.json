@@ -229,7 +229,7 @@
             "items": {
               "type": "object"
             },
-            "description": "Where there is something to pick, in place of the button and its set: the ways it can be. The tablet marks the one that holds, and each is the way back from the others. {\"setting\": \"Sleep after\"} is all the ways that setting has, in its own words and order; with \"to\", only that one. Anything else is {\"label\": \"By subject\", \"set\": [...]}, with all that it takes. The way it is now is among them, or is added as the first. Up to five are drawn side by side, each as what it makes, where that is something the tablet can draw and no view shows it: text in its size, the clock, a tablet as it is held, pages, panels. All others stand as words, beside the title if there is room, or below it."
+            "description": "Where there is something to pick, in place of the button and its set: the ways it can be. The tablet marks the one that holds, and each is the way back from the others. {\"setting\": \"Sleep after\"} is all the ways that setting has, in its own words and order; with \"to\", only that one. Anything else is {\"label\": \"By subject\", \"set\": [...]}, with all that it takes. The way it is now is among them, or is added as the first. Up to five are drawn side by side, each as what it makes, where that is something the tablet can draw and no picture below shows it already: text in its size, the clock, a tablet as it is held, pages, panels. All others stand as words, beside the title if there is room, or below it."
           },
           "steps": {
             "type": "boolean",

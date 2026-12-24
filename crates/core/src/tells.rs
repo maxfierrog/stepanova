@@ -122,13 +122,12 @@ impl Told {
         }
     }
 
-    /// What `piece` is of, as a sentence begins with it, and whether that is
-    /// several.
+    /// What `piece` is of, as a sentence begins with it, by the name it has
+    /// now if it has one, and whether that is several.
     fn subject(&self, piece: &Piece) -> (String, bool) {
-        let named = self
-            .states
-            .iter()
-            .chain([&self.is])
+        let named = [&self.is]
+            .into_iter()
+            .chain(&self.states)
             .find_map(|value| match value {
                 Value::Config(piece) => piece.called(),
                 _ => None,
@@ -317,6 +316,10 @@ mod test {
     use crate::meta::Root;
     use crate::profile::Profile;
     use crate::profile::Size;
+    use crate::routine::Days;
+    use crate::routine::Hours;
+    use crate::routine::Routine;
+    use crate::session::Params;
 
     /// What a control of `states` is of, it being as the first of them.
     fn told(states: [Value; 2]) -> Told {
@@ -386,6 +389,41 @@ mod test {
                 "“On Rivers” is tagged “Water”.",
             ]
         );
+    }
+
+    #[test]
+    fn what_was_renamed_is_called_what_it_is_called_now() {
+        let job = |title: Option<&str>| {
+            let routine = title.map(|title| Routine {
+                session: DocID::new([2; 16]),
+                hours: Hours::At(vec![420]),
+                params: Params::default(),
+                title: title.into(),
+                words: "Why?".into(),
+                days: Days::Week(1),
+                zone: "UTC".into(),
+                on: None,
+                id: 1,
+            });
+            Value::Config(Piece::Routine(1, routine))
+        };
+        let made = told([job(Some("Rivers")), job(Some("Lakes"))]);
+        let now = |title: Option<&str>| {
+            let told = Told {
+                is: job(title),
+                ..made.clone()
+            };
+            told.clause(None, &[], Clock::Full)
+                .now()
+        };
+        let named = ["Rivers", "Lakes", "Seas"];
+        named
+            .into_iter()
+            .for_each(|title| {
+                let is = format!("\u{201c}{title}\u{201d} is paused.");
+                assert_eq!(now(Some(title)), is);
+            });
+        assert!(now(None).starts_with("\u{201c}Rivers\u{201d} is not"));
     }
 
     #[test]

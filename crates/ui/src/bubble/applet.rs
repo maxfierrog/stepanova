@@ -17,7 +17,9 @@
 //! corner; the session scales them with the view.
 
 use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::mem;
+use std::ptr;
 
 use stepanova_core::applet::Applet;
 use stepanova_core::applet::Control;
@@ -157,8 +159,11 @@ pub struct Things {
 /// Lays out an applet, of whose first control state `chosen` holds: `count`
 /// of its controls are numbered so far. What it sets stands out as `lit` does,
 /// keeps to `place`, and has parts `gap` ems apart; older bubbles say neither.
-/// If it is to `fit`, all of it keeps to the left, to see how wide it is.
+/// If it is to `fit`, all of it keeps to the left, to see how wide it is:
+/// `wides` is how wide each part seen so far is, by where it is, what holds
+/// and its type, had it the `whole` room of the bubble.
 struct Setter<'a> {
+    wides: HashMap<(usize, Option<usize>, u32), f32>,
     chosen: Option<usize>,
     place: Option<Place>,
     gap: Option<f32>,
@@ -166,6 +171,7 @@ struct Setter<'a> {
     things: &'a Things,
     count: u16,
     laid: Laid,
+    whole: f32,
     fit: bool,
     lit: Lit,
     em: f32,
@@ -208,7 +214,10 @@ impl Things {
 /// `applet` laid out `wide` pixels wide, its text `em` pixels to the em,
 /// things being as `things` say.
 pub fn lay(applet: &Applet, things: &Things, (wide, em): (f32, f32)) -> Laid {
-    let mut setter = Setter::new(applet, things, em);
+    let mut setter = Setter {
+        whole: wide,
+        ..Setter::new(applet, things, em)
+    };
     let height = setter.stack(&applet.parts, (0.0, 0.0, wide));
     Laid {
         height,
@@ -231,6 +240,7 @@ pub fn unshown(applet: &Applet, things: &Things) -> Vec<(Told, Option<Facet>)> {
     if setter.drawable(control, &told) {
         return Vec::new();
     }
+    let before = setter.chosen.unwrap_or(0);
     let all: Vec<Vec<&View>> = (0..control.states.len())
         .map(|state| {
             applet
@@ -240,16 +250,17 @@ pub fn unshown(applet: &Applet, things: &Things) -> Vec<(Told, Option<Facet>)> {
                 .collect()
         })
         .collect();
-    let shows = |at: u16, facet: Option<Facet>, to: usize| {
+    let shows = |told: &Told, at: u16, facet: Option<Facet>, to: usize| {
         let of = |view: &&&View| {
             view.which.contains(&at)
                 && (view.facet.is_none() || view.facet == facet)
+                && !(view.words && unsaid(&told.states[to], facet))
         };
         let would = |view: &View| {
             view.sight == Sight::Both || view.sight == Sight::State(to as u16)
         };
         let is = |view: &View| would(view) || view.sight == Sight::Now;
-        all[0]
+        all[before]
             .iter()
             .filter(of)
             .any(|view| would(view))
@@ -259,14 +270,15 @@ pub fn unshown(applet: &Applet, things: &Things) -> Vec<(Told, Option<Facet>)> {
                 .any(|view| is(view))
     };
     let shown = |told: &Told, facet: Option<Facet>| {
-        let states = 1..told.states.len();
+        let states = 0..told.states.len();
         states
+            .filter(|to| *to != before)
             .flat_map(|to| {
                 told.at
                     .iter()
                     .map(move |at| (*at, to))
             })
-            .all(|(at, to)| shows(at, facet, to))
+            .all(|(at, to)| shows(told, at, facet, to))
     };
     told.into_iter()
         .filter(|told| !echoed(control, told))
@@ -316,8 +328,10 @@ impl<'a> Setter<'a> {
         let now = |value: &Value| applet.now(value, &|value| things.now(value));
         Setter {
             chosen: first.and_then(|control| control.chosen(&now)),
+            wides: HashMap::new(),
             laid: Laid::default(),
             place: None,
+            whole: 0.0,
             fit: false,
             lit: Lit::Is,
             gap: None,
@@ -498,20 +512,22 @@ impl Setter<'_> {
             true => self.stack(parts, room),
             false => {
                 let gap = self.gap;
+                let wides = mem::take(&mut self.wides);
                 let foot = self.part(&Part::Group(row), room);
-                self.gap = gap;
+                (self.gap, self.wides) = (gap, wides);
                 foot
             },
         }
     }
 
-    /// Adds the fine line `frame` is.
+    /// Adds the fine line `frame` is, which is as wide as what it is with.
     fn rule(&mut self, frame: Frame) {
         let mut laid = Laid {
             height: frame.3,
             ..Laid::default()
         };
-        let whole = (0.0, 0.0, frame.2, frame.3);
+        let wide = if self.fit { 0.0 } else { frame.2 };
+        let whole = (0.0, 0.0, wide, frame.3);
         laid.put(Look::fill(LINE_DEFAULT, 0.0), whole);
         self.laid
             .piece(laid, "the line".into(), (frame.0, frame.1));
@@ -638,7 +654,8 @@ impl Setter<'_> {
     /// How wide `part` is by itself in a room `wide` pixels wide, at its
     /// widest in any state, so that nothing moves by a tap.
     fn natural(&mut self, part: &Part, wide: f32) -> f32 {
-        let (count, chosen, fit) = (self.count, self.chosen, self.fit);
+        let before = (self.count, self.chosen, self.fit, self.place);
+        let (count, chosen, fit, place) = before;
         let controls = self.applet.controls();
         let states = controls
             .first()
@@ -647,21 +664,34 @@ impl Setter<'_> {
             false => (0..states).map(Some).collect(),
             true => vec![chosen],
         };
+        self.place = place.and(Some(Place::Start));
         self.fit = true;
-        let pad = match part {
-            Part::Group(group) => ems(group.pad) * ems(group.size) * self.em,
-            _ => 0.0,
-        };
         let own = states
             .into_iter()
             .map(|state| {
                 self.chosen = state;
                 self.count = count;
-                self.cell(part, wide).0.reach() + pad
+                self.extent(part)
             })
             .fold(0.0, f32::max);
-        (self.count, self.chosen, self.fit) = (count, chosen, fit);
+        (self.count, self.chosen, self.fit, self.place) = before;
         (own.ceil() + 1.0).min(wide)
+    }
+
+    /// How wide `part` is in the state that holds, had it all the room of the
+    /// bubble: seen once, however often it is asked, as parts of parts are.
+    fn extent(&mut self, part: &Part) -> f32 {
+        let at = ptr::from_ref(part).addr();
+        let of = (at, self.chosen, self.em.to_bits());
+        if let Some(known) = self.wides.get(&of) {
+            return *known;
+        }
+        let own = self
+            .cell(part, self.whole)
+            .0
+            .reach();
+        self.wides.insert(of, own);
+        own
     }
 
     /// `group` laid out by itself in the same way.
@@ -681,7 +711,7 @@ impl Setter<'_> {
         self.em *= ems(group.size);
         let inset = ems(group.pad) * self.em;
         let room = (inset, inset, (wide - 2.0 * inset).max(self.em));
-        let laid = self.apart(|setter| {
+        let mut laid = self.apart(|setter| {
             let foot = match group.across {
                 true => setter.abreast(group, room),
                 false => setter.stack(&group.parts, room),
@@ -689,6 +719,11 @@ impl Setter<'_> {
             if foot > inset { foot + inset } else { 0.0 }
         });
         (self.lit, self.place, self.gap, self.em) = before;
+        if self.fit {
+            let own = (0.0, 0.0, laid.reach() + inset, laid.height);
+            laid.put(Look::fill(PAPER, 0.0), own);
+            return (laid, None);
+        }
         let edge = group
             .boxed
             .then_some(of.unwrap_or(Lit::Not));
@@ -1472,8 +1507,16 @@ fn views(part: &Part, state: Option<usize>) -> Vec<&View> {
     }
 }
 
+/// Whether a sentence on `state` leaves out what `facet` is: it says when a
+/// job runs, and not what it asks.
+fn unsaid(state: &Value, facet: Option<Facet>) -> bool {
+    let job = matches!(state, Value::Config(Piece::Routine(_, Some(_))));
+    job && facet == Some(Facet::Words)
+}
+
 /// What of `told` a tap changes that a view has to be of: of a job, when it
-/// runs and what it asks, each if it differs; of all else nothing by itself.
+/// runs, if it does, and what it asks, each if it differs, and all of it if it
+/// is called something else; of all else nothing by itself.
 fn facets(told: &Told) -> Vec<Option<Facet>> {
     let [
         Value::Config(Piece::Routine(_, was)),
@@ -1485,21 +1528,26 @@ fn facets(told: &Told) -> Vec<Option<Facet>> {
     let (Some(was), Some(is)) = (was, is) else {
         return vec![Some(Facet::Time), Some(Facet::Words)];
     };
-    let time = |job: &Routine| (job.hours.clone(), job.days, job.zone.clone());
+    let time = |job: &Routine| {
+        let Routine {
+            hours, days, zone, ..
+        } = job.clone();
+        (hours, days, zone, job.on)
+    };
     let asks = |job: &Routine| (job.words.clone(), job.params);
     let sides = [
         (time(was) != time(is), Facet::Time),
         (asks(was) != asks(is), Facet::Words),
     ];
-    let changed: Vec<Option<Facet>> = sides
+    let mut changed: Vec<Option<Facet>> = sides
         .into_iter()
         .filter(|(changed, _)| *changed)
         .map(|(_, facet)| Some(facet))
         .collect();
-    match changed.is_empty() {
-        false => changed,
-        true => vec![None],
+    if changed.is_empty() || was.title != is.title {
+        changed.push(None);
     }
+    changed
 }
 
 /// Those of `told` that `view` is of: of what is said alike of several
@@ -1563,13 +1611,18 @@ mod test {
     use super::*;
 
     use std::iter;
+    use std::time::Duration;
+    use std::time::Instant;
 
     use stepanova_core::applet::State;
     use stepanova_core::entry::Fact;
+    use stepanova_core::geom::Sp;
     use stepanova_core::hash::DeviceID;
+    use stepanova_core::hash::Hash;
     use stepanova_core::meta::Root;
     use stepanova_core::profile::Docked;
     use stepanova_core::profile::Size;
+    use stepanova_core::richtext::Figure;
     use stepanova_core::routine::DAILY;
     use stepanova_core::routine::Days;
     use stepanova_core::routine::Hours;
@@ -2156,6 +2209,174 @@ mod test {
     }
 
     #[test]
+    fn all_a_tap_does_to_a_job_has_to_be_shown() {
+        let news = || routine("News?");
+        let none = || Value::Config(Piece::Routine(1, None));
+        let view = |facet: Option<Facet>, words: bool| {
+            Part::Shows(View {
+                sight: Sight::Both,
+                which: vec![0],
+                facet,
+                words,
+                ..View::default()
+            })
+        };
+        let left = |[was, is]: [Value; 2], parts: &[Part]| {
+            let things = Things {
+                values: vec![was.clone()],
+                ..Things::default()
+            };
+            let states = [vec![was], vec![is]];
+            let parts = iter::once(button(states))
+                .chain(parts.iter().cloned())
+                .collect();
+            unshown(&holding(parts), &things)
+                .into_iter()
+                .map(|(_, facet)| facet)
+                .collect::<Vec<Option<Facet>>>()
+        };
+        let (time, asked) = (Some(Facet::Time), Some(Facet::Words));
+        let whole = [view(None, false)];
+        let told = [view(None, true)];
+        let made = || [none(), asks(news())];
+        assert_eq!(left(made(), &whole), []);
+        assert_eq!(left(made(), &told), [asked], "not in a sentence");
+        assert_eq!(left(made(), &[view(asked, true)]), [time, asked]);
+        assert_eq!(
+            left([asks(news()), none()], &told),
+            [],
+            "that it goes"
+        );
+        let paused = Routine { on: None, ..news() };
+        let again = || [asks(paused.clone()), job("Any news?")];
+        let sides = [view(time, false), view(asked, false)];
+        assert_eq!(left(again(), &sides[1..]), [time], "that it runs");
+        assert_eq!(left(again(), &sides), []);
+        let called = Routine {
+            title: "Lakes".into(),
+            ..routine("Any news?")
+        };
+        let renamed = || [asks(news()), asks(called.clone())];
+        assert_eq!(left(renamed(), &sides), [None], "its new name");
+        assert_eq!(left(renamed(), &whole), []);
+        let shown = being(
+            vec![
+                button([vec![asks(news())], vec![asks(paused.clone())]]),
+                view(time, false),
+            ],
+            vec![asks(paused.clone())],
+        );
+        assert!(joined(&shown).contains("Paused \u{b7} Oslo time"));
+    }
+
+    #[test]
+    fn every_option_but_the_one_that_is_so_has_to_be_shown() {
+        let sizes = [Size::Large, Size::Medium].map(|is| vec![sized(is)]);
+        let left = |n: u16| {
+            let choice = control(Shown::Steps, sizes.to_vec());
+            let of = view(&[0], Sight::State(n), true);
+            let things = Things {
+                values: sizes[1].clone(),
+                ..Things::default()
+            };
+            let parts = vec![Part::Control(choice), of];
+            unshown(&holding(parts), &things).len()
+        };
+        assert_eq!([left(0), left(1)], [0, 1]);
+    }
+
+    #[test]
+    fn a_part_as_wide_as_it_is_is_measured_once_however_deep() {
+        let fit = |part: Part| {
+            Part::Group(Group {
+                widths: vec![0, 0],
+                gap: 0,
+                ..row(vec![part, label("On")])
+            })
+        };
+        let deep = (0..10).fold(label("Few words"), |part, _| fit(part));
+        let sizes = [Size::Medium, Size::Large].map(|is| vec![sized(is)]);
+        let many = sizes
+            .iter()
+            .cycle()
+            .take(50)
+            .cloned();
+        let choice = Part::Control(control(Shown::Steps, many.collect()));
+        let begun = Instant::now();
+        let shown = being(vec![choice, deep], sizes[0].clone());
+        let own = {
+            let kind = Type::new(0.9 * EM, REGULAR);
+            span("Few words", kind)
+        };
+        let (x, _, wide, _) = stands(&shown, "Few words");
+        assert!(
+            (wide - own).abs() < 1.0 && x < 1.0,
+            "{x} {wide} {own}"
+        );
+        assert!(begun.elapsed() < Duration::from_secs(20));
+    }
+
+    #[test]
+    fn a_line_and_a_box_are_as_wide_as_what_they_are_with() {
+        let next = |parts: Vec<Part>, boxed: bool| {
+            let column = Part::Group(Group {
+                boxed,
+                parts,
+                ..Group::default()
+            });
+            let row = Part::Group(Group {
+                widths: vec![0, 1],
+                ..row(vec![column, label("Next")])
+            });
+            let shown = being(vec![large(), row], vec![sized(Size::Medium)]);
+            stands(&shown, "Next").0
+        };
+        let plain = next(vec![label("One"), label("Two")], false);
+        let lined = vec![label("One"), Part::Line, label("Two")];
+        assert_eq!(next(lined, false), plain);
+        let within = Part::Group(Group {
+            parts: vec![label("One")],
+            boxed: true,
+            ..Group::default()
+        });
+        assert_eq!(next(vec![within, label("Two")], false), plain);
+        assert_eq!(
+            next(vec![label("One"), label("Two")], true),
+            plain
+        );
+    }
+
+    #[test]
+    fn a_drawing_by_itself_stands_where_it_is_to() {
+        let figure = Figure {
+            object: Hash::of(b"a drawing"),
+            height: Sp(60 << 16),
+            width: Sp(120 << 16),
+        };
+        let at = |place: Option<Place>| {
+            let group = Part::Group(Group {
+                parts: vec![Part::Text(vec![Block::Image(figure)])],
+                place,
+                ..Group::default()
+            });
+            let shown = being(vec![large(), group], vec![sized(Size::Medium)]);
+            let (x, _, wide, _) = stands(&shown, "the drawing");
+            assert!(wide < WIDE / 2.0, "as wide as it is: {wide}");
+            x / (WIDE - wide)
+        };
+        [
+            (Place::Start, 0.0),
+            (Place::Middle, 0.5),
+            (Place::End, 1.0),
+        ]
+        .into_iter()
+        .for_each(|(place, is)| {
+            let at = at(Some(place));
+            assert!((at - is).abs() < 0.01, "{place:?}: {at}");
+        });
+    }
+
+    #[test]
     fn boxes_side_by_side_are_alike_and_pale_while_they_do_not_hold() {
         let hint = Part::Each(vec![Vec::new(), vec![words("Larger.")]]);
         let tall = side(0, vec![words(&"many words ".repeat(30))]);
@@ -2392,6 +2613,33 @@ mod test {
         assert_eq!(
             shown([None, Some("News?\n\nNow.")])[0].0,
             "News? Now."
+        );
+        let harder = Routine {
+            params: Params {
+                tier: Tier::Strongest,
+                ..Params::default()
+            },
+            ..routine(&some)
+        };
+        let states = [vec![job(&some)], vec![asks(harder)]];
+        let asked = Part::Shows(View {
+            facet: Some(Facet::Words),
+            sight: Sight::State(1),
+            which: vec![0],
+            lines: 3,
+            ..View::default()
+        });
+        let same = being(
+            vec![button(states.clone()), asked],
+            states[0].clone(),
+        );
+        let (_, says, _) = same.texts().next().unwrap();
+        let says = says
+            .trim_end()
+            .trim_end_matches('…');
+        assert!(
+            some.starts_with(says) && says.len() > 60,
+            "from where it begins, as none of it is new: {says}"
         );
         let other = format!("{long}And of lakes? {long}");
         let twice = format!("{long}{long}");

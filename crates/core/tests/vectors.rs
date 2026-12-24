@@ -197,6 +197,24 @@ fn added() -> Vec<(&'static str, Vec<u8>)> {
             }),
         ),
         (
+            "request seek",
+            changed("request pose", |message| {
+                if let Message::Request(request) = message
+                    && let Request::Pose {
+                        behind,
+                        device,
+                        ask,
+                    } = request.clone()
+                {
+                    *request = Request::Seek {
+                        behind,
+                        device,
+                        ask,
+                    };
+                }
+            }),
+        ),
+        (
             "routine profile 2",
             changed("routine profile", |profile: &mut Profile| {
                 let routine = &mut profile.routines[0];

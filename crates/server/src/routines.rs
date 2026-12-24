@@ -150,6 +150,8 @@ pub(crate) struct Due {
     pub(crate) time: String,
     pub(crate) year: i32,
     pub(crate) ticket: Hash,
+    /// The ticket it had before the clock a routine goes by was part of one.
+    former: Hash,
     /// When it was begun, in seconds since 1970, and how many seconds after
     /// it failed it is tried again, if it is.
     begun: (i64, Option<i64>),
@@ -381,10 +383,13 @@ impl Service {
     /// Whether what is `due` is still to be answered, and can be.
     fn wants(&self, due: &Due) -> Result<bool> {
         let db = self.tables();
-        let open = match self.settled(&db, &due.ticket)? {
-            None | Some(JobState::Failed(_)) => self.day(&db)? < SHARE,
-            Some(_) => false,
+        let done = |ticket: &Hash| {
+            let state = self.settled(&db, ticket)?;
+            anyhow::Ok(!matches!(state, None | Some(JobState::Failed(_))))
         };
+        let open = !done(&due.ticket)?
+            && !done(&due.former)?
+            && self.day(&db)? < SHARE;
         Ok(
             open && self.agent.is_some()
                 && !self.ending.load(Ordering::Relaxed),
@@ -418,6 +423,7 @@ impl Service {
         let asker = Asker {
             behind: Vec::new(),
             device: due.device,
+            shows: true,
         };
         let most = RESTS.len() as u64 + 1;
         let begun = self.begin(&mut self.tables(), (ask, Some(asker)), most)?;
@@ -526,6 +532,7 @@ impl Agenda {
                         MONTHS[usize::from(local.month()) - 1]
                     ),
                     next: timed.next(at).unwrap_or(i64::MAX),
+                    former: routine.former(device, of),
                     ticket: routine.ticket(device, of),
                     routine: routine.clone(),
                     year: local.year(),
@@ -548,10 +555,13 @@ impl Agenda {
             .flat_map(|timed| {
                 near(due.at)
                     .flat_map(|day| timed.on(day))
-                    .map(|moment| {
-                        let routine = &timed.routine;
-                        let ticket = routine.ticket(due.device, moment.of);
-                        (moment.at, ticket)
+                    .flat_map(|moment| {
+                        let (routine, of) = (&timed.routine, moment.of);
+                        [
+                            routine.former(due.device, of),
+                            routine.ticket(due.device, of),
+                        ]
+                        .map(|ticket| (moment.at, ticket))
                     })
             })
             .filter(|(at, ticket)| {
@@ -982,7 +992,7 @@ mod test {
                 _ => None,
             })
             .map(|ask| {
-                let pose = Request::Pose {
+                let pose = Request::Seek {
                     behind: Vec::new(),
                     device: DEVICE,
                     ask,
@@ -1115,6 +1125,57 @@ mod test {
                 assert_eq!(locked(&asked).len(), 1, "{zone}");
                 look(&mut keeper, MONDAY + SECONDS + 3 * 3_600);
                 assert_eq!(locked(&asked).len(), 2, "{zone}, the next day");
+            });
+    }
+
+    #[test]
+    fn a_job_moved_to_another_clock_runs_by_that_at_once() {
+        let (hour, seven) = (3_600, routine(DAILY, &[7 * 60]));
+        let by = |zone: &str| Routine {
+            zone: zone.into(),
+            ..seven.clone()
+        };
+        let (answerer, asked) = counting(|_| Some("It rose."));
+        let (_dir, service) = agreed(answerer, MONDAY - 12 * hour);
+        let mut keeper = Keeper::new(Arc::clone(&service));
+        let mut runs = |now: i64| {
+            look(&mut keeper, now);
+            locked(&asked).len()
+        };
+        let paris = vec![by("Europe/Paris")];
+        turned(&service, paris, MONDAY - 12 * hour);
+        assert_eq!(runs(MONDAY - 3 * hour), 1, "after seven in Paris");
+        let york = vec![by("America/New_York")];
+        turned(&service, york, MONDAY - 3 * hour);
+        assert_eq!(runs(MONDAY - 2 * hour), 1, "before seven there");
+        assert_eq!(
+            runs(MONDAY),
+            2,
+            "after seven there, on the same day"
+        );
+    }
+
+    #[test]
+    fn a_run_from_before_jobs_kept_to_a_clock_is_not_done_again() {
+        let paris = Routine {
+            zone: "Europe/Paris".into(),
+            ..routine(DAILY, &[7 * 60])
+        };
+        let due = agenda(paris, MONDAY - SECONDS).due(DEVICE, MONDAY);
+        let (_dir, service) = agreed(counting(|_| None).0, MONDAY);
+        assert_ne!(due[0].ticket, due[0].former);
+        assert!(service.wants(&due[0]).unwrap());
+        let failed = JobState::Failed(String::new());
+        [(failed, true), (JobState::Cancelled, false)]
+            .into_iter()
+            .for_each(|(state, wanted)| {
+                let mut db = service.tables();
+                db.start(due[0].former, SESSION)
+                    .unwrap();
+                db.ended(&due[0].former, &state, None)
+                    .unwrap();
+                drop(db);
+                assert_eq!(service.wants(&due[0]).unwrap(), wanted);
             });
     }
 

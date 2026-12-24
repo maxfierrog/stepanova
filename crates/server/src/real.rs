@@ -227,7 +227,7 @@ impl Talk {
             turn,
         };
         loop {
-            let state = self.service.handle(Request::Pose {
+            let state = self.service.handle(Request::Seek {
                 behind: Vec::new(),
                 device: DEVICE,
                 ask,

@@ -44,9 +44,10 @@ use crate::store::docs::Why;
 pub(super) const ASKING: &str = "asking";
 const CANCELLING: &str = "cancelling";
 const MINUTE: Duration = Duration::from_secs(60);
-/// For how many minutes after a routine is due its answer is looked for each
-/// minute: as long as the agent may take.
-const ANSWERED: u16 = 30;
+/// How many minutes after a routine is due its answer is looked for, farther
+/// and farther apart, for as long as the agent may take: one that runs often
+/// would otherwise have the tablet look every minute.
+const LOOKS: [u16; 8] = [1, 2, 3, 5, 8, 13, 20, 30];
 /// How many minutes ahead of its being due it is thought of.
 const AHEAD: u16 = 15;
 
@@ -337,7 +338,9 @@ fn turns(routines: &[(Routine, i64)]) -> Option<u16> {
             })
     };
     (1..=AHEAD).find(|turn| {
-        (1..=ANSWERED).any(|ago| due(i64::from(*turn) - i64::from(ago)))
+        LOOKS
+            .iter()
+            .any(|ago| due(i64::from(*turn) - i64::from(*ago)))
     })
 }
 
@@ -345,12 +348,14 @@ fn turns(routines: &[(Routine, i64)]) -> Option<u16> {
 mod test {
     use super::*;
 
+    use std::iter;
+
     use stepanova_core::routine::Days;
     use stepanova_core::routine::Hours;
     use stepanova_core::session::Params;
 
     #[test]
-    fn an_answer_is_looked_for_each_minute_once_a_routine_was_due() {
+    fn an_answer_is_looked_for_less_and_less_once_a_routine_was_due() {
         let sundays = Routine {
             hours: Hours::At(vec![DAY - 3]),
             session: DocID::new([1; 16]),
@@ -367,7 +372,8 @@ mod test {
             .unwrap();
         let at = (sunday + 1) * i64::from(DAY) - 3;
         let turns = |at: i64| super::turns(&[(sundays.clone(), at)]);
-        let (ahead, answered) = (i64::from(AHEAD), i64::from(ANSWERED));
+        let last = LOOKS[LOOKS.len() - 1];
+        let (ahead, last) = (i64::from(AHEAD), i64::from(last));
         assert_eq!(turns(at - ahead), None, "it is not due soon");
         assert_eq!(
             turns(at + 1 - ahead),
@@ -375,9 +381,22 @@ mod test {
             "a minute after"
         );
         assert_eq!(turns(at), Some(1));
-        assert_eq!(turns(at + 5), Some(1), "on Monday");
-        assert_eq!(turns(at + answered - 1), Some(1));
-        assert_eq!(turns(at + answered), None, "not for ever");
+        assert_eq!(turns(at + 5), Some(3), "on Monday");
+        assert_eq!(turns(at + last - 1), Some(1));
+        assert_eq!(turns(at + last), None, "not for ever");
         assert_eq!(super::turns(&[]), None);
+        let often = Routine {
+            hours: Hours::Every(30, 0, DAY - 1),
+            ..sundays.clone()
+        };
+        let next = |at: &i64| {
+            super::turns(&[(often.clone(), *at)])
+                .map(|turns| at + i64::from(turns))
+        };
+        let noon = sunday * i64::from(DAY) + 720;
+        let looks = iter::successors(Some(noon), next)
+            .take_while(|at| *at < noon + 60)
+            .count();
+        assert_eq!(looks, 16, "of the sixty minutes of an hour");
     }
 }

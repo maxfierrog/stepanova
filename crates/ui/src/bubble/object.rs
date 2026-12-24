@@ -112,6 +112,8 @@ const STRIDE: u16 = 7;
 /// The size of what says most of when a job runs, and the gap to the rest.
 const HOURS: f32 = 1.5;
 const UNDER: f32 = 0.2;
+/// What is said of a job that does not run, before when it would.
+const PAUSED: &str = "Paused";
 /// The bar of an hour in a day, across and down, and the gap to the next.
 const BAR: (f32, f32) = (0.55, 1.2);
 const NARROW: f32 = 0.35;
@@ -560,6 +562,15 @@ impl Object {
     ) -> Object {
         let em = kit.em;
         let (head, rest) = routine.pace(kit.clock);
+        let paused = routine
+            .on
+            .is_none()
+            .then_some(PAUSED);
+        let rest = paused
+            .into_iter()
+            .chain((!rest.is_empty()).then_some(&*rest))
+            .collect::<Vec<&str>>()
+            .join(" \u{b7} ");
         let hand = lit.hand(HOURS * em, align);
         let kind = Type::new(FINE * em, REGULAR);
         let longest = span(&head, hand.0).max(span(&rest, kind));

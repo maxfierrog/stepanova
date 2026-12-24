@@ -148,7 +148,9 @@ impl Item {
     /// where these do, and not its room.
     fn ends(&self) -> (f32, f32) {
         let (look, (x, _, wide, _)) = match self {
-            Item::Text(flow, _, (x, _)) => return (*x, x + flow.reach()),
+            Item::Text(flow, _, (x, _)) => {
+                return (x + flow.start(), x + flow.reach());
+            },
             Item::Look(look, frame) => (look, *frame),
         };
         let Look::Label {

@@ -169,6 +169,19 @@ struct Style {
 /* IMPLEMENTATIONS */
 
 impl Flow {
+    /// How far from the left it begins: where the first of its figures is, or
+    /// at the left if it has words.
+    pub fn start(&self) -> f32 {
+        self.marks
+            .iter()
+            .map(|mark| match mark {
+                Mark::Figure { area, .. } => area.x(),
+                Mark::Text { .. } | Mark::Bar { .. } => 0.0,
+            })
+            .reduce(f32::min)
+            .unwrap_or_default()
+    }
+
     /// How far to the right its marks go.
     pub fn reach(&self) -> f32 {
         self.marks

@@ -188,7 +188,7 @@ impl Hours {
     pub fn whole(&self) -> bool {
         matches!(
             self,
-            Hours::Every(step, from, to) if from < step && *to + 1 >= DAY
+            Hours::Every(step, from, to) if from < step && *to >= DAY - 1
         )
     }
 
@@ -343,8 +343,9 @@ impl Routine {
     }
 
     /// The ticket of its run for `device` at minute `minute` of day `day`,
-    /// counted since 1970 by the clock it goes by: the same however often it
-    /// is made, and wherever the tablet is taken meanwhile, so it runs once.
+    /// counted since 1970 by the clock it goes by, which is part of it: the
+    /// same however often it is made, and wherever the tablet is taken
+    /// meanwhile, so it runs once.
     pub fn ticket(&self, device: DeviceID, (day, minute): (i64, u16)) -> Hash {
         let mut w = Writer::new();
         w.str("routine");
@@ -352,7 +353,19 @@ impl Routine {
         w.uint(self.id.into());
         w.raw(&day.to_le_bytes());
         w.uint(minute.into());
+        if !self.zone.is_empty() {
+            w.str(&self.zone);
+        }
         Hash::of(&w.finish())
+    }
+
+    /// The ticket the same run had while nothing said by whose clock it goes.
+    pub fn former(&self, device: DeviceID, of: (i64, u16)) -> Hash {
+        let bare = Routine {
+            zone: String::new(),
+            ..self.clone()
+        };
+        bare.ticket(device, of)
     }
 }
 

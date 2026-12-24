@@ -640,6 +640,9 @@ fn scaled(told: &Told) -> bool {
 
 /// Which of the words of the first differ from those of the second.
 fn fresh([own, old]: [Vec<&str>; 2]) -> Range<usize> {
+    if own == old {
+        return 0..0;
+    }
     let same = |(own, old): &(&&str, &&str)| own == old;
     let head = own
         .iter()

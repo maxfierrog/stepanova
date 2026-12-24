@@ -240,8 +240,22 @@ impl Service {
     }
 
     /// Fails if `applet` does not show all that a tap on it would bring on
-    /// tablet `device`: the person is to see what they agree to.
+    /// tablet `device`, or has it too small to read: the person is to see what
+    /// they agree to.
     fn shown(&self, applet: &Applet, device: DeviceID) -> Result<()> {
+        let least = applet
+            .parts
+            .iter()
+            .map(|part| smallest(part, 1.0))
+            .fold(1.0, f64::min);
+        if least < SIZES.0 - 0.001 {
+            bail!(
+                "Sizes within sizes multiply, and some of it comes to \
+                 {least:.2} of the size of an answer: too small to read. Keep \
+                 all of it at {} or more.",
+                SIZES.0
+            );
+        }
         let missing = unshown(applet, &self.things(applet, device));
         let missing: Vec<String> = missing
             .iter()
@@ -1018,6 +1032,18 @@ fn aligned(given: &Json, word: &str) -> Result<Option<Place>> {
         .transpose()
 }
 
+/// How small the smallest of `part` is, what is around it being `size`.
+fn smallest(part: &Part, size: f64) -> f64 {
+    let own = match part {
+        Part::Group(group) => size * f64::from(group.size) / f64::from(EM),
+        _ => size,
+    };
+    part.parts()
+        .into_iter()
+        .map(|part| smallest(part, own))
+        .fold(own, f64::min)
+}
+
 /// What `given` says under `word`, a number of ems from `least` to `most`, in
 /// hundredths of one, if it does.
 fn measure(
@@ -1558,6 +1584,12 @@ pub(crate) mod test {
             (with(json!([])), "at least one"),
             (with(json!([{ "form": "Name" }])), "A part is"),
             (with(json!([nested])), "nest deeper"),
+            (
+                with(json!([{
+                    "row": [{ "text": "Tiny.", "size": 0.7 }], "size": 0.7
+                }])),
+                "too small to read",
+            ),
             (with(json!(many)), "at most"),
             (
                 with(json!([{ "view": "all" }])),

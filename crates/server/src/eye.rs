@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use anyhow::Result;
+use anyhow::bail;
 use anyhow::ensure;
 use stepanova_core::applet::Applet;
 use stepanova_core::applet::Facet;
@@ -73,6 +74,8 @@ const SCREEN: f32 = 1_300.0;
 /// The most of them it may take, and how tall a picture of it is at most: a
 /// model takes no larger one among many.
 const LONGEST: f32 = 7_000.0;
+/// How narrow, in ems, what a view shows is too small to see.
+const SLIGHT: f32 = 1.2;
 const SEEN: f32 = 2_500.0;
 /// How many ems a bubble may grow by a tap before that is told.
 const GROWTH: f32 = 3.0;
@@ -178,6 +181,20 @@ impl Service {
             "It is too long for a bubble. Say in the answer what need not be \
              hidden, and the rest in fewer words."
         );
+        let slight = laid
+            .pieces
+            .iter()
+            .find(|((_, _, wide, tall), name)| {
+                name.starts_with("the view of")
+                    && *tall > 0.0
+                    && *wide < SLIGHT * em
+            });
+        if let Some((_, name)) = slight {
+            bail!(
+                "The user is to see what they agree to, and {name} is too \
+                 narrow for that. Give it more of the width."
+            );
+        }
         let figure = |object: Hash| {
             let bytes = self.objects.read(&object).ok()?;
             Drawing::read(&bytes).map(Arc::new)

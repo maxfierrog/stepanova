@@ -180,7 +180,7 @@ impl Tools {
     /// The tools, as the protocol lists them: those for interactive bubbles
     /// only if the tablet that waits shows them.
     fn offered(&self) -> Value {
-        let shown = self.job.device().is_some();
+        let shown = self.job.bubbles().is_some();
         let tools: Vec<&Value> = listed()
             .filter(|tool| {
                 let name = tool["name"].as_str();
@@ -654,7 +654,7 @@ impl Tools {
     /// The tablet that waits for the answer, if it shows bubbles.
     fn waits(&self) -> Result<DeviceID> {
         self.job
-            .device()
+            .bubbles()
             .context("The tablet cannot show an interactive bubble yet.")
     }
 
@@ -1081,6 +1081,7 @@ pub(crate) mod test {
         Asker {
             device: DeviceID::new([4; 16]),
             behind: behind.to_vec(),
+            shows: true,
         }
     }
 

@@ -55,6 +55,15 @@ const WORDS: usize = 100_000;
 /// What is said of the days and the hours of one that says neither which
 /// they are.
 const ROUND: [&str; 3] = ["every", "from", "to"];
+/// What an interval of days, and one of the day, is said in, each with how
+/// many of the first it is.
+const SPANS: [(&str, u16); 2] = [("day", 1), ("week", 7)];
+const UNITS: [(&str, u16); 4] = [
+    ("minute", 1),
+    ("min", 1),
+    ("hour", 60),
+    ("hr", 60),
+];
 /// What is said of a job.
 const SAYS: [Kind; 1] = [(
     "job",
@@ -331,16 +340,25 @@ fn dates(given: &Value) -> Option<u32> {
 
 /// Every so many days, as `given` says it, from the day it does, or `today`.
 fn every(given: &Value, today: i64) -> Result<Days> {
-    let step = count(&given["every"])
-        .and_then(|step| u16::try_from(step).ok())
+    let step = total(&given["every"], &SPANS)
         .filter(|step| (1..=MOST).contains(step))
         .with_context(|| {
-            format!("runs every so many days, from 1 to {MOST}.")
+            format!(
+                "runs every so many days or weeks, up to {MOST} days, not \
+                 {}; for months, give the dates.",
+                given["every"]
+            )
         })?;
-    let from = match said(given, "from") {
-        Some(from) => dated(from).with_context(|| {
-            format!("counts from a day such as \"2026-12-24\", not {from:?}.")
-        })?,
+    let from = match given
+        .get("from")
+        .filter(|from| !from.is_null())
+    {
+        Some(from) => from
+            .as_str()
+            .and_then(dated)
+            .with_context(|| {
+                format!("counts from a day such as \"2026-12-24\", not {from}.")
+            })?,
         None => today,
     };
     Ok(match step {
@@ -369,6 +387,38 @@ fn count(given: &Value) -> Option<u64> {
         .next()
         .and_then(|word| word.parse().ok());
     given.as_u64().or(first)
+}
+
+/// How many of the first of `units` `given` comes to, a whole number of them:
+/// a number of those, or words such as "1 hour 30 minutes".
+fn total(given: &Value, units: &[(&str, u16)]) -> Option<u16> {
+    let words = given.as_str().unwrap_or_default();
+    let plain = given
+        .as_f64()
+        .or(words.trim().parse().ok());
+    let words = words.to_lowercase();
+    let summed = || {
+        let (sum, left) = words
+            .split([' ', ','])
+            .filter(|word| !word.is_empty() && *word != "and")
+            .try_fold((0.0, None), |(sum, many), word| {
+                if let Ok(more) = word.parse::<f64>() {
+                    return many
+                        .is_none()
+                        .then_some((sum, Some(more)));
+                }
+                let one = word.trim_end_matches('s');
+                let (_, size) = units
+                    .iter()
+                    .find(|(unit, _)| *unit == one)?;
+                Some((sum + many.unwrap_or(1.0) * f64::from(*size), None))
+            })?;
+        left.is_none().then_some(sum)
+    };
+    let all = plain.or_else(summed)?;
+    let whole =
+        all.fract() == 0.0 && (0.0..=f64::from(u16::MAX)).contains(&all);
+    whole.then_some(all as u16)
 }
 
 /// The minute of the day `time` is, as "07:00" is.
@@ -430,29 +480,30 @@ fn round(given: &Value) -> Result<Hours> {
         bail!("has times that say {other:?}, beside every, from and to.");
     }
     let every = &given["every"];
-    let words = every
-        .as_str()
-        .unwrap_or("minutes")
-        .to_lowercase();
-    let size = match words {
-        words if words.contains("hour") => 60,
-        words if words.contains("minute") => 1,
-        _ => bail!("runs every so many minutes or hours, not {every}."),
-    };
-    let step = count(every)
-        .unwrap_or(1)
-        .checked_mul(size)
-        .and_then(|step| u16::try_from(step).ok())
+    let step = total(every, &UNITS)
+        .with_context(|| {
+            format!(
+                "runs every so many minutes or hours, such as \"90 minutes\" \
+                 or \"2 hours\", not {every}."
+            )
+        })
+        .map(Some)?
         .filter(|step| (LEAST..DAY).contains(step))
         .with_context(|| {
             format!("runs at most every {LEAST} minutes, and once a day.")
         })?;
     let at = |name: &str| {
-        said(given, name)
+        given
+            .get(name)
+            .filter(|time| !time.is_null())
             .map(|time| {
-                minute(time).with_context(|| {
-                    format!("runs {name} a time such as \"09:00\".")
-                })
+                time.as_str()
+                    .and_then(minute)
+                    .with_context(|| {
+                        format!(
+                            "runs {name} a time such as \"09:00\", not {time}."
+                        )
+                    })
             })
             .transpose()
     };
@@ -559,8 +610,23 @@ mod test {
                 "Every hour from 09:00 to 17:00 on weekdays, Paris time",
             ),
             (
+                json!({ "times": { "every": "1 hour 30 minutes" } }),
+                "Every 90 minutes from 00:00, New York time",
+            ),
+            (
+                json!({ "times": { "every": "1.5 hours", "from": null } }),
+                "Every 90 minutes from 00:00, New York time",
+            ),
+            (
                 json!({ "times": seven, "days": { "every": 3 } }),
                 "Every 3 days at 07:00, New York time",
+            ),
+            (
+                json!({
+                    "days": { "every": "2 weeks", "from": "2026-12-25" },
+                    "times": seven
+                }),
+                "Every other Friday at 07:00, New York time",
             ),
             (
                 json!({
@@ -583,6 +649,11 @@ mod test {
             json!({ "times": { "every": "2 minutes" } }),
             json!({ "times": { "every": "50 minutes" } }),
             json!({ "times": { "every": "5 moons" } }),
+            json!({ "times": { "every": "two hours" } }),
+            json!({ "times": { "every": "half an hour" } }),
+            json!({ "times": { "every": "1 hour", "from": 9, "to": 17 } }),
+            json!({ "times": seven, "days": { "every": "1 month" } }),
+            json!({ "times": seven, "days": { "every": 2, "from": 20 } }),
             json!({ "times": { "every": "1 hour", "till": "09:00" } }),
             json!({ "times": { "every": "6 hours", "to": "05:00" } }),
             json!({ "times": seven, "days": { "every": 0 } }),

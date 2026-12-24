@@ -106,18 +106,20 @@ pub(crate) const SPENT: &str =
 
 /* API STRUCTURES */
 
-/// A tablet that waits for an answer, and shows interactive bubbles.
+/// A tablet that waits for an answer, and shows drawings.
 #[derive(Clone, Debug)]
 pub struct Asker {
     /// The documents it has changes to that it could not send.
     pub behind: Vec<DocID>,
     /// Which it is.
     pub device: DeviceID,
+    /// Whether it shows interactive bubbles as they are made now.
+    pub shows: bool,
 }
 
 /// A job running: what takes it back, when it began, the step it is on,
 /// with whether the agent named one itself, the tablet that waits for it, if
-/// that shows interactive bubbles, those left so far, and the drawings made.
+/// that shows drawings, the bubbles left so far, and the drawings made.
 pub struct Job {
     step: Mutex<(String, bool)>,
     asker: Option<Asker>,
@@ -138,7 +140,7 @@ pub(crate) struct Begun {
 /* IMPLEMENTATIONS */
 
 impl Job {
-    /// One that begins now, for `asker`, if that shows interactive bubbles.
+    /// One that begins now, for `asker`, if that shows drawings.
     pub fn begun(asker: Option<Asker>) -> Self {
         Job {
             step: Mutex::new(("Thinking".into(), false)),
@@ -150,10 +152,18 @@ impl Job {
         }
     }
 
-    /// The tablet that waits for it, if that shows interactive bubbles.
+    /// The tablet that waits for it, if that shows drawings.
     pub fn device(&self) -> Option<DeviceID> {
         self.asker
             .as_ref()
+            .map(|asker| asker.device)
+    }
+
+    /// The same, if it shows interactive bubbles too.
+    pub fn bubbles(&self) -> Option<DeviceID> {
+        self.asker
+            .as_ref()
+            .filter(|asker| asker.shows)
             .map(|asker| asker.device)
     }
 
@@ -258,14 +268,16 @@ impl Service {
     /// without the tables, which other requests go on using meanwhile; they are
     /// checked again before the job is recorded, in case the same question came
     /// twice. The question is drawn, and answered, on the job's own thread, for
-    /// `asker`, if that shows interactive bubbles: the answer to any other has
-    /// none.
+    /// `asker`, if that shows drawings: the answer to one that shows no
+    /// interactive bubbles has none.
     pub(crate) fn ask(
         self: &Arc<Self>,
         ask: Asked,
         asker: Option<Asker>,
     ) -> Result<Response> {
-        let shows = asker.is_some();
+        let shows = asker
+            .as_ref()
+            .is_some_and(|asker| asker.shows);
         let state = self.asked(ask, asker)?;
         Ok(match (state, shows) {
             (Response::Job(JobState::Done(answer)), false) => {
@@ -1291,7 +1303,7 @@ pub(crate) mod test {
         let code = &answer.reply.blocks[1];
         assert!(matches!(code, Block::Code { .. }), "{code:?}");
         let ask = ask(&service, b"a tablet");
-        service.handle(Request::Pose {
+        service.handle(Request::Seek {
             device: DeviceID::new([4; 16]),
             behind: Vec::new(),
             ask,

@@ -16,12 +16,12 @@ use std::io::stdin;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Child;
-use std::process::ChildStdin;
 use std::process::Command;
 use std::process::Stdio;
 use std::process::exit;
 use std::sync::mpsc::Receiver;
 use std::sync::mpsc::RecvTimeoutError;
+use std::sync::mpsc::Sender;
 use std::sync::mpsc::channel;
 use std::thread;
 use std::time::Duration;
@@ -86,10 +86,11 @@ pub(crate) struct Aide {
 
 /* STRUCTURES */
 
-/// The program as it runs, with the lines it answers as they come.
+/// The program as it runs, with what it is told as it reads it, and the
+/// lines it answers as they come.
 struct Running {
     answers: Receiver<String>,
-    input: ChildStdin,
+    input: Sender<Vec<u8>>,
     family: Family,
     child: Child,
 }
@@ -188,7 +189,7 @@ impl Running {
             .stdin
             .take()
             .zip(child.stdout.take());
-        let (mut input, output) = pipes.context("It has no pipes.")?;
+        let (mut into, output) = pipes.context("It has no pipes.")?;
         let family = Family::of(child.id());
         let (told, answers) = channel();
         thread::spawn(move || {
@@ -198,7 +199,13 @@ impl Running {
                 .filter_map(|line| Some(line.split_once(MARK)?.1.to_owned()))
                 .try_for_each(|answer| told.send(answer))
         });
-        input.write_all(given)?;
+        let (input, words) = channel::<Vec<u8>>();
+        thread::spawn(move || {
+            words
+                .iter()
+                .try_for_each(|words| into.write_all(&words))
+        });
+        input.send(given.to_vec())?;
         Ok(Self {
             answers,
             family,
@@ -212,7 +219,9 @@ impl Running {
         question: &Value,
         (memory, time): Limits,
     ) -> Result<Value> {
-        writeln!(self.input, "{question}")?;
+        let _ = self
+            .input
+            .send(format!("{question}\n").into());
         let since = Instant::now();
         let answer = loop {
             match self.answers.recv_timeout(STEP) {
@@ -343,5 +352,16 @@ mod test {
         let _ = child.kill();
         let _ = child.wait();
         assert!(ended);
+    }
+
+    #[test]
+    fn a_program_that_reads_nothing_is_ended_in_time() {
+        let mut command = Command::new("/bin/sleep");
+        command.arg("8");
+        let limits = (u64::MAX, Duration::from_millis(500));
+        let mut aide = Aide::new(command, vec![0; 1 << 20], limits);
+        let since = Instant::now();
+        assert!(aide.ask(&json!("what?")).is_err());
+        assert!(since.elapsed() < Duration::from_secs(4));
     }
 }

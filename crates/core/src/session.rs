@@ -1504,4 +1504,16 @@ mod test {
         let bytes = w.finish();
         assert_eq!(Reader::new(&bytes).get::<Reply>(), Ok(reply));
     }
+
+    #[test]
+    fn a_cut_of_one_point_does_not_read() {
+        let params = Params::default();
+        let read = |line| {
+            let mut cut = Writer::new();
+            cut.put(&Cut { line, params });
+            Reader::new(&cut.finish()).get::<Cut>()
+        };
+        assert!(read(vec![Point::default(); 2]).is_ok());
+        assert_eq!(read(vec![Point::default()]), Err(Error::Range));
+    }
 }

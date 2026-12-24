@@ -1150,6 +1150,11 @@ impl Sheet {
             .offset(owner)
     }
 
+    /// Where `region`, in the space of glyph `owner`, is in the note's.
+    fn moved(&self, owner: GlyphID, region: &Rect) -> Option<Rect> {
+        Some(region.moved(self.corner(owner)?))
+    }
+
     /// Scrolls the note so that `part` of it, or for a glyph with no place
     /// of its own, what holds it, sits in the middle of a `size` screen, or
     /// at its top if it is taller; sideways too, if it is not already across
@@ -1159,10 +1164,14 @@ impl Sheet {
             return;
         }
         let region = match part {
-            Part::Region(owner, region) => self
-                .corner(*owner)
-                .map(|corner| region.moved(corner)),
-            Part::Passage(_) => None,
+            Part::Region(owner, region) => self.moved(*owner, region),
+            Part::Passage(span) => {
+                span.quads
+                    .first()
+                    .and_then(|(page, line)| {
+                        self.moved(GlyphID::page(*page), line)
+                    })
+            },
             Part::Glyph(owner) => {
                 let doc = self.shown().doc();
                 let up = |id: &GlyphID| {

@@ -325,6 +325,7 @@ mod test {
     use super::*;
 
     use crate::pack::letter;
+    use crate::pack::patterned;
     use crate::pack::sheets;
     use crate::pack::swelling;
 
@@ -412,5 +413,13 @@ mod test {
             .into_iter()
             .collect();
         assert_eq!(said, "Rivers end.");
+    }
+
+    #[test]
+    fn a_page_of_patterns_made_of_patterns_is_not_drawn() {
+        let bytes = Bytes::new(patterned());
+        let book = Book::open(bytes, Hash::of(b"patterned")).unwrap();
+        let drawn = book.render(0, 0.1, (0, 0, 60, 80), (0.0, 0.0));
+        assert!(drawn.is_none());
     }
 }

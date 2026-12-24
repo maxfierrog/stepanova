@@ -890,6 +890,17 @@ mod test {
         let disordered = [2, 4, 0, 2, 0];
         let out = Ext::decode(&mut Reader::new(&disordered));
         assert_eq!(out, Err(Error::Order));
+        let twice = [2, 2, 0, 2, 0];
+        let out = Ext::decode(&mut Reader::new(&twice));
+        assert_eq!(out, Err(Error::Order));
+    }
+
+    #[test]
+    fn a_truth_is_one_byte_of_two() {
+        let read = |byte| Reader::new(&[byte]).bool();
+        assert_eq!(read(0), Ok(false));
+        assert_eq!(read(1), Ok(true));
+        assert_eq!(read(2), Err(Error::Range));
     }
 
     #[test]

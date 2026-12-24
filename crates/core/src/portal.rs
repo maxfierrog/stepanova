@@ -228,6 +228,12 @@ mod test {
         );
         let into = Edit::insert(GlyphID(2), 0, ink(9));
         assert_eq!(doc.apply(&into), Err(Refusal::Frozen(GlyphID(2))));
+        let body = doc
+            .body(GlyphID(3))
+            .unwrap()
+            .clone();
+        let id = GlyphID(3);
+        assert_eq!(doc.apply(&Edit::Set { body, id }), frozen);
         assert!(
             doc.apply(&Edit::Remove { id: GlyphID(4) })
                 .is_ok()

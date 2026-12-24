@@ -6651,4 +6651,68 @@ mod test {
             "in search"
         );
     }
+
+    #[test]
+    fn a_link_in_a_book_is_followed_and_come_back_from() {
+        let (_dir, mut app) = stored();
+        let (reports, heard) = channel();
+        let device = DeviceID::new([1; 16]);
+        app.ports = app
+            .ports
+            .reporting(reports, device);
+        let page = format!(
+            "<p>Rain<a href='#n'><sup>7</sup></a> falls.</p><p>{}</p>\
+             <p id='n'>7. It <a href='#n'>does</a>.</p><p>{}</p>",
+            counted(3_000),
+            counted(900)
+        );
+        let bytes = pack::book(("A Book", "Ann"), &[&page], &[]);
+        let media = app.ports.put(bytes).unwrap();
+        let setting = Setting::default();
+        let content = Doc::new(Body::Epub(Epub { setting, media }));
+        let book = DocID::new([7; 16]);
+        let meta = Meta {
+            root: Root::Epub,
+            ..Meta::new("A Book".into(), Stamp(0))
+        };
+        app.ports
+            .fork(book, meta.clone(), content.tree(), content.next())
+            .unwrap();
+        let set = |app: &mut App| {
+            let set = heard
+                .iter()
+                .find(|report| matches!(report, Report::News(News::Set(_))))
+                .unwrap();
+            act(app, set);
+        };
+        app.follow(Outcome::Open(book.into(), Some(Box::new(meta))));
+        app.frame(Vec::new());
+        set(&mut app);
+        assert_eq!(app.desk.sheet.paging().unwrap().0, 1);
+        let lead = |app: &App| {
+            let spots = (0..270).flat_map(|y| (0..202).map(move |x| (x, y)));
+            spots
+                .filter_map(|(x, y)| app.hit(Point::new(x * 8, y * 8)))
+                .find(|id| matches!(id, Id::Canvas(desk::Id::Lead(_))))
+        };
+        let mark = lead(&app).expect("the mark leads");
+        tap(&mut app, mark);
+        let (at, of) = app.desk.sheet.paging().unwrap();
+        assert!(at > 5, "at the note: {at} of {of}");
+        assert!(lead(&app).is_some(), "the note's own link shows");
+        tap(&mut app, panels::Id::Type);
+        tap(&mut app, typography::Id::Turn(Dial::Size, 7));
+        set(&mut app);
+        tap(&mut app, typography::Id::Outside);
+        let (at, more) = app.desk.sheet.paging().unwrap();
+        assert!(more > of && at > 5, "{at} of {more}");
+        tap(&mut app, desk::Id::Return);
+        assert_eq!(app.desk.doc(), Some(book));
+        assert_eq!(
+            app.desk.sheet.paging().unwrap().0,
+            1,
+            "back at the mark"
+        );
+        assert!(lead(&app).is_some(), "which leads again");
+    }
 }

@@ -12,6 +12,7 @@ use stepanova_core::applet::Value;
 use stepanova_core::config::Piece;
 use stepanova_core::meta::Root;
 use stepanova_core::panels::Listed;
+use stepanova_core::panels::PARTS;
 use stepanova_core::panels::RIGHT;
 use stepanova_core::panels::RULE;
 use stepanova_core::panels::TOP;
@@ -79,6 +80,8 @@ const CELL: f32 = 1.55;
 const THIN: f32 = 0.6;
 const ICON: f32 = 0.72;
 const KEEP: f32 = 0.6;
+const BESIDE: f32 = 0.3;
+const SMALL: f32 = 0.8;
 /// What a text says that shows how large text is.
 const SAMPLE: &str = "Light bends as it enters water, and bends back as it \
                       leaves.";
@@ -217,11 +220,11 @@ impl Object {
         object
     }
 
-    /// A screen with `panels` where they are docked, `wide` ems wide.
-    fn screen(panels: &[Docked], lit: Lit, (kit, wide): (Kit, f32)) -> Object {
+    /// A screen with `panels` where they are docked.
+    fn screen(panels: &[Docked], lit: Lit, kit: Kit) -> Object {
         let em = kit.em;
-        let tall = wide * SCREEN.1 as f32 / SCREEN.0 as f32;
-        let mut object = Object::sized(wide * em, tall * em);
+        let tall = PANE * SCREEN.1 as f32 / SCREEN.0 as f32;
+        let mut object = Object::sized(PANE * em, tall * em);
         let frame = object.frame();
         object
             .laid
@@ -233,12 +236,19 @@ impl Object {
     }
 
     /// Draws `panel` on a screen, at its edge, as far along it as it is: its
-    /// items by their icons, and the page, which has none, as a number.
+    /// items by their icons, and the page, which has none, as a number. As on
+    /// the tablet, one at the top keeps between those on the sides, whether
+    /// they are there or not, and by the writing hand if it was never moved.
     fn panel(&mut self, panel: &Docked, lit: Lit, kit: Kit) {
         let (em, keep) = (kit.em, KEEP * kit.em);
+        let thick = STRIP * em;
         let across = panel.edge == TOP;
-        let side = if across { self.wide } else { self.laid.height };
-        let room = side - 2.0 * keep;
+        let (side, clear, home) = match (across, kit.hand) {
+            (true, Side::Right) => (self.wide, keep + thick + BESIDE * em, 1.0),
+            (true, Side::Left) => (self.wide, keep + thick + BESIDE * em, 0.0),
+            (false, _) => (self.laid.height, keep, 0.5),
+        };
+        let room = side - 2.0 * clear;
         let long: f32 = panel
             .items
             .iter()
@@ -249,9 +259,8 @@ impl Object {
         let whole = long * scale + 2.0 * pad;
         let along = panel
             .place
-            .map_or(0.5, |place| f32::from(place) / 1_000.0);
-        let from = keep + (room - whole).max(0.0) * along;
-        let thick = STRIP * em;
+            .map_or(home, |place| f32::from(place) / f32::from(PARTS));
+        let from = clear + (room - whole).max(0.0) * along;
         let right = (panel.edge == RIGHT) != (kit.hand == Side::Left);
         let frame = match (across, right) {
             (true, _) => (from, keep, whole, thick),
@@ -646,9 +655,7 @@ fn drawn(
     }
     if let Some(panels) = told.panels() {
         let own = panels.get(n)?;
-        let wide = PANE.min(room / em);
-        return (!own.is_empty())
-            .then(|| Object::screen(own, lit, (kit, wide)));
+        return (!own.is_empty()).then(|| Object::screen(own, lit, kit));
     }
     let Value::Config(piece) = told.states.get(n)? else {
         return None;
@@ -661,8 +668,12 @@ fn drawn(
         Piece::Locked(turns) => Object::tablet(*turns, lit, em),
         Piece::Clock(clock) => Object::clock(*clock, lit, em),
         Piece::Hand(hand) => {
-            let kit = Kit { hand: *hand, ..kit };
-            Object::screen(&standard(Root::Canvas), lit, (kit, PANE * 0.8))
+            let (hand, em) = (*hand, SMALL * em);
+            Object::screen(
+                &standard(Root::Canvas),
+                lit,
+                Kit { hand, em, ..kit },
+            )
         },
         Piece::Routine(_, Some(routine)) => {
             Object::time(routine, (lit, Align::Center), (room, kit))

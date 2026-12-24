@@ -268,9 +268,9 @@ impl Service {
             .collect();
         if !missing.is_empty() {
             bail!(
-                "A tap would change what the bubble does not show, and the \
-                 user is to see what they agree to. Add a view of each, or \
-                 leave the change out: {}.",
+                "A tap would change what the bubble does not show before it, \
+                 and the user is to see what they agree to. Have a view of \
+                 each there from the start, or leave the change out: {}.",
                 missing.join("; ")
             );
         }

@@ -178,19 +178,20 @@ impl Exhibit<'_> {
     }
 
     /// `told`, which is of no document, drawn as `view` has it, or in words if
-    /// there is no drawing of that.
+    /// there is no drawing of that. What is not there is drawn dashed, as it
+    /// would be, unless the view is of the state without it.
     fn thing(&self, told: &Told, view: &View) -> Laid {
         let sight = view.sight;
         let Some((n, lit)) = self.state(told, sight) else {
             return self.words(told, sight);
         };
-        let both = sight == Sight::Both;
         if scaled(told) {
-            return self.scale(told, (n, lit), both);
+            return self.scale(told, (n, lit), sight == Sight::Both);
         }
         if self.jobs(told) != [None, None] {
-            return self.job(told, (n, lit), (both, view));
+            return self.job(told, (n, lit), view);
         }
+        let turns = !matches!(sight, Sight::State(_));
         let room = (self.wide, self.kit);
         let is = object(told, n, (lit, room.0, room.1));
         let would = || {
@@ -200,7 +201,7 @@ impl Exhibit<'_> {
                 .checked_sub(n + 1)?;
             object(told, other, (Lit::Ghost, room.0, room.1))
         };
-        match is.or_else(|| both.then(would).flatten()) {
+        match is.or_else(|| turns.then(would).flatten()) {
             Some(object) => self.placed(object),
             None => self.words(told, sight),
         }
@@ -280,18 +281,16 @@ impl Exhibit<'_> {
 
     /// The job `told` is of, as state `n` has it: the side of it that `view`
     /// is of; or else all of it, or, if both states have one, what they differ
-    /// by. If `both`, it is dashed while it is not there, or does not run.
-    fn job(
-        &self,
-        told: &Told,
-        (n, lit): (usize, Lit),
-        (both, view): (bool, &View),
-    ) -> Laid {
+    /// by. It is dashed while it does not run, or is not there, unless `view`
+    /// is of the state without it.
+    fn job(&self, told: &Told, (n, lit): (usize, Lit), view: &View) -> Laid {
+        let both = view.sight == Sight::Both;
+        let turns = !matches!(view.sight, Sight::State(_));
         let em = self.kit.em;
         let jobs = self.jobs(told);
         let other = jobs[1 - n.min(1)];
         let one = match jobs[n.min(1)] {
-            None if both => other,
+            None if turns => other,
             one => one,
         };
         let Some(one) = one else {
@@ -469,29 +468,11 @@ impl Exhibit<'_> {
     fn lines(&self, marks: &[&Told], sight: Sight) -> Laid {
         let docs = documents(marks);
         let more = docs.len().saturating_sub(NAMED);
-        let chip = |told: &&Told| {
-            let is = flag(&told.is) == Some(true);
-            let lit = match sight {
-                Sight::Both => {
-                    if is {
-                        Lit::Is
-                    } else {
-                        Lit::Ghost
-                    }
-                },
-                Sight::Now => is.then_some(Lit::Is)?,
-                Sight::State(n) => {
-                    let state = told.states.get(usize::from(n))?;
-                    (flag(state) == Some(true)).then_some(Lit::is(is))?
-                },
-            };
-            Some((mark(told)?, lit))
-        };
         let lines = docs.iter().take(NAMED).map(|doc| {
             let chips: Vec<(String, Lit)> = marks
                 .iter()
                 .filter(|told| told.docs.contains(doc))
-                .filter_map(chip)
+                .filter_map(|told| chip(told, sight))
                 .collect();
             let is = marks
                 .iter()
@@ -722,6 +703,27 @@ fn mark(told: &Told) -> Option<String> {
         Value::Entry(_, Fact::Tag(tag, _)) => tag.clone(),
         value => value.name(),
     })
+}
+
+/// What a document is marked with by what `told` is of, if it is as `sight`
+/// has it: dashed if it is not, unless that is of a state without it.
+fn chip(told: &Told, sight: Sight) -> Option<(String, Lit)> {
+    let is = flag(&told.is) == Some(true);
+    let lit = match sight {
+        Sight::State(n) => {
+            let state = told.states.get(usize::from(n))?;
+            (flag(state) == Some(true)).then_some(Lit::is(is))?
+        },
+        _ if is => Lit::Is,
+        _ => Lit::Ghost,
+    };
+    Some((mark(told)?, lit))
+}
+
+/// Whether what `told` is of marks a document, and is left out of what is
+/// shown of that as `sight` has it.
+pub fn blank(told: &Told, sight: Sight) -> bool {
+    mark(told).is_some() && chip(told, sight).is_none()
 }
 
 /// The words of `text`, one by one: at least one, if it is blank.

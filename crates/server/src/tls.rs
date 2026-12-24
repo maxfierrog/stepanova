@@ -24,12 +24,8 @@ use rustls::pki_types::PrivatePkcs8KeyDer;
 use stepanova_core::hash::Hash;
 use stepanova_core::objects::replace;
 
-/* CONSTANTS */
-
-/// The file holding the server's certificate.
-const CERTIFICATE: &str = "tls.der";
-/// The file holding its private key.
-const KEY: &str = "tls.key";
+use crate::folder::CERTIFICATE;
+use crate::folder::SECRET;
 
 /* IMPLEMENTATIONS */
 
@@ -43,7 +39,7 @@ pub(crate) fn kept(dir: &Path) -> Result<(Arc<ServerConfig>, Hash)> {
         Err(e) if e.kind() == ErrorKind::NotFound => made(dir)?,
         Err(e) => bail!("{} cannot be read: {e}", path.display()),
         Ok(certificate) => {
-            let path = dir.join(KEY);
+            let path = dir.join(SECRET);
             let key = fs::read(&path).with_context(|| {
                 format!("{} cannot be read", path.display())
             })?;
@@ -76,7 +72,7 @@ fn made(dir: &Path) -> Result<(Vec<u8>, Vec<u8>)> {
     let made = generate_simple_self_signed(vec!["stepanova".into()])?;
     let key = made.key_pair.serialize_der();
     let certificate = made.cert.der().to_vec();
-    replace(&dir.join(KEY), &key)?;
+    replace(&dir.join(SECRET), &key)?;
     replace(&dir.join(CERTIFICATE), &certificate)?;
     Ok((certificate, key))
 }

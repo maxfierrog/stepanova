@@ -24,6 +24,7 @@ mod family;
 mod fetch;
 #[cfg(target_os = "linux")]
 mod filter;
+mod folder;
 mod gate;
 pub mod harness;
 pub mod http;
@@ -111,7 +112,10 @@ use crate::claude::Claude;
 use crate::claude::Completion;
 use crate::claude::Models;
 use crate::db::Db;
-use crate::db::TABLES;
+use crate::folder::ID;
+use crate::folder::LOCK;
+use crate::folder::OBJECTS;
+use crate::folder::TABLES;
 use crate::harness::Harness;
 use crate::harness::forget;
 use crate::import::drafted;
@@ -237,7 +241,7 @@ impl Service {
                 dir.display()
             ));
         }
-        let lock = File::create(dir.join("LOCK"))?;
+        let lock = File::create(dir.join(LOCK))?;
         let free = (0..TRIES).any(|n| {
             thread::sleep(STEP * n.min(1));
             lock.try_lock().is_ok()
@@ -245,13 +249,13 @@ impl Service {
         if !free {
             bail!("Another server is keeping {}.", dir.display());
         }
-        let path = dir.join("id");
+        let path = dir.join(ID);
         let id = identity(&path)
             .with_context(|| format!("No identity in {}.", path.display()))?;
         let db = Db::open(&dir.join(TABLES))?;
         let (tls, key) = tls::kept(dir)?;
         let service = Service {
-            objects: Objects::open(&dir.join("objects"))?,
+            objects: Objects::open(&dir.join(OBJECTS))?,
             running: Mutex::default(),
             seen: Mutex::default(),
             composing: Mutex::default(),

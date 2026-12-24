@@ -9,6 +9,7 @@
 
 use std::env;
 use std::fs;
+use std::io;
 use std::io::BufRead;
 use std::io::BufReader;
 use std::io::Read;
@@ -41,6 +42,7 @@ use serde_json::json;
 
 use crate::confine::sealed;
 use crate::family::Family;
+use crate::folder;
 use crate::log;
 use crate::opener;
 use crate::sketch;
@@ -126,16 +128,19 @@ impl Task {
 /// Has what is run apart from now on be a copy of this program in `dir`:
 /// another installed in its place may answer otherwise.
 pub fn settle(dir: &Path) {
-    let path = dir.join("apart");
-    let copied = || {
-        let new = path.with_extension("new");
-        fs::copy(env::current_exe()?, &new)?;
-        fs::rename(new, &path)
-    };
-    match copied() {
-        Ok(_) => drop(COPY.set(path)),
+    match copied(dir) {
         Err(e) => log(format_args!("no copy of the program: {e}")),
+        Ok(path) => drop(COPY.set(path)),
     }
+}
+
+/// A copy of this program in `dir`.
+pub(crate) fn copied(dir: &Path) -> io::Result<PathBuf> {
+    let path = dir.join(folder::APART);
+    let new = path.with_extension("new");
+    fs::copy(env::current_exe()?, &new)?;
+    fs::rename(new, &path)?;
+    Ok(path)
 }
 
 impl Aide {

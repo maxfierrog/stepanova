@@ -38,14 +38,13 @@ use stepanova_core::wire::Item;
 use stepanova_core::wire::JobState;
 use stepanova_core::wire::Spent;
 
+use crate::folder::TABLES;
 use crate::log;
 use crate::search::CLOSE;
 use crate::search::OPEN;
 
 /* CONSTANTS */
 
-/// The file holding the tables, in the library's folder.
-pub const TABLES: &str = "server.db";
 /// The layout of the tables, which `PRAGMA user_version` records.
 const LAYOUT: i64 = 1;
 

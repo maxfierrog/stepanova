@@ -32,6 +32,8 @@ use stepanova_core::version::Head;
 use stepanova_core::version::Stamp;
 
 use crate::db::Db;
+use crate::folder::ID;
+use crate::folder::OBJECTS;
 use crate::opener::Reader;
 
 /* CONSTANTS */
@@ -72,8 +74,8 @@ pub fn import(dir: &Path, path: &Path) -> Result<Filed> {
                 stem.to_string_lossy().into_owned()
             })
     });
-    let objects = Objects::beside(&dir.join("objects"));
-    let device = identity(&dir.join("id"))?;
+    let objects = Objects::beside(&dir.join(OBJECTS));
+    let device = identity(&dir.join(ID))?;
     let work = Work {
         authors: author.iter().cloned().collect(),
         ..Work::default()

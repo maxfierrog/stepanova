@@ -201,6 +201,12 @@ impl Look {
     }
 }
 
+impl<I: Copy + Eq + Hash> Default for Scene<I> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl<I: Copy + Eq + Hash> Scene<I> {
     /// A scene showing nothing.
     pub fn new() -> Self {

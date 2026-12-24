@@ -25,13 +25,13 @@ use crate::widget::wrap;
 
 /* CONSTANTS */
 
-/// How tall a line of words is, and the size of small ones.
+/// How tall a line of words is, next to them.
 pub const LINE: f32 = 1.45;
 /// The size of small words.
 pub const FINE: f32 = 0.9;
 /// How round corners are.
 pub const CORNER: f32 = 0.4;
-/// The weights of words, and of those that stand out.
+/// The weight of most words.
 pub const REGULAR: f32 = 400.0;
 /// The weight of words that stand out.
 pub const STRONG: f32 = 500.0;

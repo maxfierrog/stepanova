@@ -1873,12 +1873,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "derive_more",
- "harfrust",
  "hypher",
  "libc",
  "memmap2",
  "rustls",
- "skrifa 0.50.0",
  "stepanova-core",
  "stepanova-draw",
  "stepanova-epub",

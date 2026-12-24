@@ -1597,6 +1597,14 @@ impl App {
             panes::Id::Period(period) => self.settings.period = period,
             panes::Id::Jobs(page) => self.settings.spot.page = page,
             panes::Id::Job(id) => {
+                self.settings.spot.shown = Some((id, 0));
+            },
+            panes::Id::Asks(page) => {
+                let shown = &mut self.settings.spot.shown;
+                *shown = shown.map(|(id, _)| (id, page));
+            },
+            panes::Id::Whole => self.settings.spot.shown = None,
+            panes::Id::Session(id) => {
                 let routines = &self.settings.profile.routines;
                 let job = routines
                     .iter()
@@ -2671,7 +2679,7 @@ fn runs(id: Id) -> bool {
             | Id::Pane(panes::Id::Wifi(wifi::Id::More(_)))
             | Id::Library(shelf::Id::Screen(_))
             | Id::Picker(picker::Id::Turn(..))
-            | Id::Pane(panes::Id::Jobs(_))
+            | Id::Pane(panes::Id::Jobs(_) | panes::Id::Asks(_))
     )
 }
 
@@ -6000,6 +6008,14 @@ mod test {
             "asks no more"
         );
         tap(&mut app, panes::Id::Job(1));
+        assert!(
+            shows(&app, panes::Id::Runs(1, true)),
+            "of its own"
+        );
+        assert!(!shows(&app, panes::Id::Job(1)), "not in the list");
+        tap(&mut app, panes::Id::Whole);
+        tap(&mut app, panes::Id::Job(1));
+        tap(&mut app, panes::Id::Session(1));
         assert_eq!(
             (app.view, app.desk.doc()),
             (View::Note, Some(doc))
@@ -6011,6 +6027,7 @@ mod test {
         tap(&mut app, panes::Id::Bin(1));
         assert_eq!(app.settings.profile.routines, []);
         assert_eq!(app.ports.past().len(), versions + 1);
+        assert!(!shows(&app, panes::Id::Whole), "nothing to leave");
     }
 
     #[test]

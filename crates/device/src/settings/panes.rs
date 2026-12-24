@@ -116,8 +116,12 @@ pub(crate) enum Id {
     Period(Period),
     /// A page of the scheduled jobs.
     Jobs(usize),
-    /// Opens the session of a scheduled job.
+    /// A page of what the scheduled job shown asks.
+    Asks(usize),
+    /// Shows a scheduled job by itself.
     Job(u16),
+    /// Opens the session of a scheduled job.
+    Session(u16),
     /// A choice of whether a scheduled job runs, for this tablet.
     Runs(u16, bool),
     /// Asks whether to do away with a scheduled job, then does.
@@ -126,6 +130,8 @@ pub(crate) enum Id {
     Unload(DocID),
     /// Has a document unloaded come back.
     Recall(DocID),
+    /// Leaves a scheduled job, back to all of the pane.
+    Whole,
     Shutdown,
     Restart,
     /// Everything that only informs.
@@ -242,6 +248,7 @@ impl Settings {
         let wish = left
             .then(|| self.leave())
             .flatten();
+        self.spot.shown = None;
         self.group = group;
         wish
     }
@@ -936,6 +943,7 @@ mod test {
     use crate::ui::geom::Point;
     use stepanova_core::routine::DAILY;
     use stepanova_core::routine::Routine;
+    use stepanova_core::session::Effort;
     use stepanova_core::session::Params;
 
     fn facts() -> Facts {
@@ -1221,7 +1229,6 @@ mod test {
                         shown(Id::Runs(*id, true))
                             && shown(Id::Runs(*id, false))
                     }));
-                    assert!(!shown(Id::Job(2)), "it leads nowhere");
                     let top = |id| scene.find(id).unwrap().y;
                     let cost = top(Id::Period(Period::Month));
                     assert_eq!(cost, spent, "spending stays on top");
@@ -1236,6 +1243,95 @@ mod test {
                 assert_eq!(seen, Vec::from_iter(1..=9), "{size:?}");
                 assert!(pages > 1);
             });
+    }
+
+    #[test]
+    fn a_job_by_itself_shows_all_it_asks_and_how() {
+        let mine = Some(DeviceID::new([1; 16]));
+        let mut settings = Settings::new(Profile::default());
+        settings.choose(Group::Agent);
+        settings.agent = Some(costing());
+        let lines: Vec<String> = (0..90)
+            .map(|n| format!("Line {n} of what it asks."))
+            .collect();
+        settings.profile.routines = vec![Routine {
+            session: DocID::new([1; 16]),
+            params: Params {
+                effort: Effort::High,
+                tier: Tier::Strongest,
+            },
+            words: lines.join("\n\n"),
+            title: "Rivers".into(),
+            times: vec![420],
+            days: DAILY,
+            on: mine,
+            id: 1,
+        }];
+        let jobs = settings.jobs(mine, |_| Some("On rivers".to_owned()));
+        let lost = settings.jobs(mine, |_| None);
+        [(1620, 2160), (2160, 1620)]
+            .into_iter()
+            .for_each(|size| {
+                settings.spot.shown = Some((1, 0));
+                let mut told: Vec<String> = Vec::new();
+                loop {
+                    let mut scene: Scene<Id> = Scene::new();
+                    settings.view(&mut scene, size, (&facts(), &jobs, &[]));
+                    let feet = scene
+                        .nodes()
+                        .iter()
+                        .filter(|node| !matches!(node.id, Id::Sidebar(_)))
+                        .filter_map(|node| Some(node.area.bounds()?.3));
+                    assert!(feet.max().unwrap() < size.1 - 20, "{size:?}");
+                    told.extend(
+                        scene
+                            .nodes()
+                            .iter()
+                            .filter_map(|node| match &node.look {
+                                Look::Label { text, .. } => {
+                                    Some(text.to_string())
+                                },
+                                _ => None,
+                            }),
+                    );
+                    let page = settings.spot.shown.unwrap().1 + 1;
+                    if scene
+                        .find(Id::Asks(page))
+                        .is_none()
+                    {
+                        break;
+                    }
+                    settings.spot.shown = Some((1, page));
+                }
+                let all = lines
+                    .iter()
+                    .all(|line| told.contains(line));
+                assert!(all, "{size:?}: {told:?}");
+                ["Rivers", "Every day, 07:00", "Strongest", "High"]
+                    .into_iter()
+                    .for_each(|is| {
+                        let has = told.iter().any(|word| word == is);
+                        assert!(has, "{is}: {told:?}");
+                    });
+            });
+        let leads = |jobs: &[Job]| {
+            let mut scene: Scene<Id> = Scene::new();
+            settings.view(&mut scene, (1620, 2160), (&facts(), jobs, &[]));
+            [
+                Id::Session(1),
+                Id::Whole,
+                Id::Runs(1, false),
+                Id::Bin(1),
+            ]
+            .map(|id| scene.find(id).is_some())
+        };
+        assert_eq!(leads(&jobs), [true; 4]);
+        assert_eq!(leads(&lost), [false, true, true, true]);
+        assert_eq!(
+            leads(&[]),
+            [false; 4],
+            "it is gone: the whole pane"
+        );
     }
 
     #[test]

@@ -12,6 +12,8 @@ use std::collections::BTreeMap;
 use std::mem;
 
 use crate::codec::tagged;
+use crate::config::LOST;
+use crate::config::Says;
 use crate::meta::Card;
 use crate::meta::Last;
 use crate::meta::Work;
@@ -125,9 +127,26 @@ impl Fact {
         name.to_owned()
     }
 
-    /// What it says, in a few words.
+    /// What it says, in a few words, a word also where that is nothing.
     pub fn told(&self) -> String {
+        match (self, self.says()) {
+            (Fact::Tag(..) | Fact::Hidden(_) | Fact::Locked(_), Some(_)) => {
+                "Yes".into()
+            },
+            (Fact::Tag(..) | Fact::Hidden(_) | Fact::Locked(_), None) => {
+                "No".into()
+            },
+            (_, says) => says.unwrap_or_else(|| "None".into()),
+        }
+    }
+
+    /// What it says, in a few words: nothing if what it is of is not there,
+    /// and no words if all there is to say is that it is.
+    pub fn says(&self) -> Says {
         let text = match self {
+            Fact::Tag(_, is) | Fact::Hidden(is) | Fact::Locked(is) => {
+                return is.then(String::new);
+            },
             Fact::Publisher(text)
             | Fact::Language(text)
             | Fact::Edition(text)
@@ -136,18 +155,20 @@ impl Fact {
             | Fact::Title(text)
             | Fact::Date(text)
             | Fact::Id(text) => text.clone(),
-            Fact::Tag(_, true) | Fact::Hidden(true) | Fact::Locked(true) => {
-                "Yes".into()
-            },
-            Fact::Tag(..) | Fact::Hidden(_) | Fact::Locked(_) => "No".into(),
             Fact::Authors(authors) => authors.join(", "),
             Fact::Created(created) => created.0.to_string(),
             Fact::Last(Some(_)) => "Elsewhere".into(),
             Fact::Last(None) => String::new(),
         };
-        match text.is_empty() {
-            true => "None".into(),
-            false => text,
+        (!text.is_empty()).then_some(text)
+    }
+
+    /// What became of what it is of, once that is not there any more.
+    pub fn lost(&self) -> &'static str {
+        match self {
+            Fact::Locked(_) => "Unlocked",
+            Fact::Hidden(_) => "Shown",
+            _ => LOST,
         }
     }
 }

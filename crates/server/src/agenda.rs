@@ -37,7 +37,7 @@ use crate::work::unseen;
 /// the words of one.
 const JOBS: usize = 20;
 const TITLE: usize = 60;
-const WORDS: usize = 2_000;
+const WORDS: usize = 100_000;
 /// What is said of a job.
 const SAYS: [Kind; 1] = [(
     "job",
@@ -346,7 +346,7 @@ mod test {
             "{other}"
         );
         let long = why(json!({ "words": "я".repeat(WORDS + 1) }));
-        assert!(long.contains("2001 characters"), "{long}");
+        assert!(long.contains("100001 characters"), "{long}");
         assert!(made(json!({ "words": "я".repeat(WORDS) })).is_ok());
     }
 

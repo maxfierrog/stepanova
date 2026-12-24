@@ -108,7 +108,8 @@ impl Period {
 /// told of its `agent`, what that cost in `period`; what new questions start
 /// with and how large answers are, as `profile` has it; and the scheduled
 /// `jobs`, last, for there may be any number, as the person sees them from
-/// `spot`. Where they would lack room, the sample of an answer is left out.
+/// `spot`, or in place of all that the one of them they look at. Where they
+/// would lack room, the sample of an answer is left out.
 pub(super) fn view(
     scene: &mut Scene<Id>,
     ((y, floor), right): ((i32, i32), i32),
@@ -122,6 +123,16 @@ pub(super) fn view(
             pane,
             Area::sized(LEFT, y, right - LEFT, floor - y),
         );
+    }
+    let shown = spot.shown.and_then(|(id, page)| {
+        let job = jobs
+            .iter()
+            .find(|job| job.id == id)?;
+        Some((job, page))
+    });
+    if let Some((job, page)) = shown {
+        let going = spot.going == Some(job.id);
+        return job.view(scene, ((y, floor), right), page, going);
     }
     let costs = agent.map_or(&[][..], |agent| &agent.tiers[..]);
     let chosen = &profile.settings;
@@ -334,7 +345,7 @@ fn spent(
 
 /// A row at `y` saying that what is called `name` is `value`, which ends at
 /// `right`.
-fn fact(
+pub(super) fn fact(
     scene: &mut Scene<Id>,
     (y, right): (i32, i32),
     name: &str,

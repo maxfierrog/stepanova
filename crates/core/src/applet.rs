@@ -25,8 +25,10 @@ use crate::codec::bytes;
 use crate::codec::record;
 use crate::codec::tagged;
 use crate::codec::whole;
+use crate::config::LOST;
 use crate::config::Part as Of;
 use crate::config::Piece;
+use crate::config::Says;
 use crate::entry::Fact;
 use crate::glyph::Named;
 use crate::glyph::Opaque;
@@ -137,14 +139,16 @@ pub struct State {
 /// each of several, if they say the same of them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Told {
-    /// What each state says; if it was changed since, and is as none of them
-    /// say, only how it is, or nothing where that takes more than a few
-    /// words.
-    pub says: Vec<String>,
+    /// What each state says, as [`Value::says`] does; if it was changed
+    /// since, and is as none of them say, only how it is, or nothing where
+    /// that takes more than a few words.
+    pub says: Vec<Says>,
     /// The documents it is of, if it is of any.
     pub docs: Vec<DocID>,
     /// Which of them is how it is, if it is as one says.
     pub now: Option<usize>,
+    /// What became of the thing once it is not there.
+    pub lost: &'static str,
     /// What the thing is.
     pub name: String,
 }
@@ -389,27 +393,23 @@ impl Control {
             None => {
                 let told = says
                     .iter()
-                    .map(|says| says.told(clock));
+                    .map(|says| says.says(clock));
                 (says.first()?.name(), told.collect())
             },
         };
         let says = match (now, is) {
-            (Some(_), _) => match &told[..] {
-                [one, two] if one == two => ["As it was", "Rearranged"]
-                    .map(str::to_owned)
-                    .into(),
-                _ => told,
-            },
+            (Some(_), _) => told,
             (
                 None,
                 Value::Config(
                     Piece::Pages(_) | Piece::Layout(..) | Piece::Preset(..),
                 ),
             ) => Vec::new(),
-            (None, is) => vec![is.told(clock)],
+            (None, is) => vec![is.says(clock)],
         };
         Some(Told {
             docs: is.doc().into_iter().collect(),
+            lost: is.lost(),
             name,
             says,
             now,
@@ -554,7 +554,27 @@ impl Value {
         }
     }
 
-    /// What it says, in a few words, the hours as `clock` tells them.
+    /// What it says, in a few words, the hours as `clock` tells them: nothing
+    /// if what it is of is not there, and no words if all there is to say is
+    /// that it is.
+    pub fn says(&self, clock: Clock) -> Says {
+        match self {
+            Value::Config(piece) => piece.says(clock),
+            Value::Entry(_, fact) => fact.says(),
+            Value::Own(_, is) => Some(is.to_string()),
+        }
+    }
+
+    /// What became of what it is of, once that is not there any more.
+    pub fn lost(&self) -> &'static str {
+        match self {
+            Value::Config(_) | Value::Own(..) => LOST,
+            Value::Entry(_, fact) => fact.lost(),
+        }
+    }
+
+    /// What it says, in a few words, the hours as `clock` tells them, a word
+    /// also where that is nothing.
     pub fn told(&self, clock: Clock) -> String {
         match self {
             Value::Config(piece) => piece.timed(clock),
@@ -932,7 +952,7 @@ pub(crate) mod test {
         assert_eq!(is.name, "Library page “Rivers”");
         assert_eq!(
             (is.says, is.now),
-            (vec!["No".into(), "Yes".into()], Some(1))
+            (vec![None, Some(String::new())], Some(1))
         );
         world
             .profile
@@ -1008,11 +1028,12 @@ pub(crate) mod test {
         let told = |world: &World| {
             world.applet.controls()[0].told(&|value| world.now(value))
         };
-        let of = |name: &str, says: &[&str], docs: &[u8], now| Told {
+        let of = |name: &str, says: &[Option<&str>], docs: &[u8], now| Told {
             says: says
                 .iter()
-                .map(|says| (*says).into())
+                .map(|says| says.map(str::to_owned))
                 .collect(),
+            lost: LOST,
             docs: docs
                 .iter()
                 .map(|n| doc(*n))
@@ -1021,12 +1042,14 @@ pub(crate) mod test {
             now,
         };
         let vision = "Tag \u{201c}Vision\u{201d}";
+        let has = [None, Some("")];
         let answers = &Piece::Answers(Size::Small).name();
+        let sizes = ["Medium", "Large"].map(Some);
         assert_eq!(
             told(&world),
             [
-                of(vision, &["No", "Yes"], &[1, 2, 3], Some(0)),
-                of(answers, &["Medium", "Large"], &[], Some(0)),
+                of(vision, &has, &[1, 2, 3], Some(0)),
+                of(answers, &sizes, &[], Some(0)),
             ]
         );
         let mut since = world;
@@ -1034,9 +1057,9 @@ pub(crate) mod test {
         assert_eq!(
             told(&since),
             [
-                of(vision, &["No", "Yes"], &[1, 3], Some(0)),
-                of(vision, &["No", "Yes"], &[2], Some(1)),
-                of(answers, &["Small"], &[], None),
+                of(vision, &has, &[1, 3], Some(0)),
+                of(vision, &has, &[2], Some(1)),
+                of(answers, &[Some("Small")], &[], None),
             ],
             "and what was changed since, as it is"
         );
@@ -1069,7 +1092,7 @@ pub(crate) mod test {
             assert_eq!(told[0].name, "Preset “Reading”");
             let items =
                 "Highlighter, Eraser, Previous document, Undo and 11 more";
-            assert_eq!(told[0].says, ["None", items]);
+            assert_eq!(told[0].says, [None, Some(items.to_owned())]);
             assert_eq!(told[0].now, Some(now));
         });
     }
@@ -1095,10 +1118,10 @@ pub(crate) mod test {
                 },
                 _ => Some(is.clone()),
             };
-            control.told(&now)[0].says.concat()
+            control.told(&now)[0].says[0].clone()
         };
-        assert_eq!(told(Clock::Full), "Every day, 07:00");
-        assert_eq!(told(Clock::Half), "Every day, 7:00 AM");
+        assert_eq!(told(Clock::Full).unwrap(), "Every day, 07:00");
+        assert_eq!(told(Clock::Half).unwrap(), "Every day, 7:00 AM");
     }
 
     #[test]

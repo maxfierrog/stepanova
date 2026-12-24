@@ -3,12 +3,14 @@
 //! An interactive bubble laid out: its text as an answer's is, and its controls
 //! in the interface's own shapes, sized with the text. What a control would
 //! change outside the bubble is told under it, in the tablet's words and not
-//! the agent's, whose labels could mislead: every thing, from what to what,
-//! and, darker, how it is; of many states that take many words, only how it is.
-//! A thing changed since is told as such, and a control whose things all were
-//! does nothing. A button that made its change offers to undo it, and says
-//! beside that what it was. Positions are in the pixels of the answers' layout,
-//! from the bubble's text corner; the session scales them with the view.
+//! the agent's, whose labels could mislead: of a new thing what it is, of any
+//! other from what to what, and, darker, how it is; of many states that take
+//! many words, only how it is. What a scheduled job asks shows as far as a few
+//! lines hold it: Settings has the whole. A thing changed since is told as
+//! such, and a control whose things all were does nothing. A button that made
+//! its change offers to undo it, and says beside that what it was. Positions
+//! are in the pixels of the answers' layout, from the bubble's text corner; the
+//! session scales them with the view.
 
 use std::collections::BTreeMap;
 
@@ -19,8 +21,10 @@ use stepanova_core::applet::Part;
 use stepanova_core::applet::Told;
 use stepanova_core::applet::UNDO;
 use stepanova_core::applet::Value;
+use stepanova_core::config::Piece;
 use stepanova_core::hash::DocID;
 use stepanova_core::richtext::Block;
+use stepanova_core::richtext::Inline;
 
 use crate::ui::flow::Flow;
 use crate::ui::flow::flow;
@@ -80,6 +84,11 @@ const LINES: usize = 4;
 const SHORT: usize = 60;
 /// How many of the documents a control changes alike are named.
 const NAMED: usize = 6;
+/// How many lines of what a job asks show, and more characters than they hold.
+const ASKED: usize = 3;
+const PLENTY: usize = 800;
+/// What stands between what a thing is and what it is to be.
+const TO: &str = "→";
 
 /* TYPE ALIASES */
 
@@ -258,6 +267,7 @@ impl Setter<'_> {
             },
             Part::Control(control) => self.control(control, room),
             Part::Text(blocks) => {
+                let blocks = &self.brief(blocks, wide);
                 let flow = flow(blocks, wide, self.em);
                 let foot = y + flow.height;
                 let plain = blocks
@@ -335,7 +345,7 @@ impl Setter<'_> {
             .filter(|told| !echoed(control, told))
             .fold(foot, |foot, told| {
                 let top = foot + UNDER * self.em;
-                let words = self.worded(told);
+                let words = self.worded(&control.label, told);
                 self.say(&words, (x, top, wide))
             })
     }
@@ -618,30 +628,63 @@ impl Setter<'_> {
             });
     }
 
-    /// What `told` says, in words: the thing, from what to what it changes,
-    /// how it is standing out, or only that if the rest is long; whether it
-    /// was changed since; and the documents it is of.
-    fn worded(&self, told: &Told) -> Vec<Words> {
-        let two = told.says.len() == 2;
-        let between = if two { "→" } else { "/" };
-        let long: usize = told
-            .says
-            .iter()
-            .map(String::len)
-            .sum();
-        let all = two || long <= SHORT;
-        let is = |n: usize| told.now.is_none_or(|now| now == n);
-        let says = told
-            .says
-            .iter()
-            .enumerate()
-            .filter(|(n, _)| all || is(*n))
-            .flat_map(|(n, says)| {
-                let apart = (all && n > 0).then(|| (between.to_owned(), false));
-                apart
-                    .into_iter()
-                    .chain([(says.clone(), is(n))])
-            });
+    /// `blocks` as they show in `wide` pixels: all of them, but of what a
+    /// scheduled job asks its first lines.
+    fn brief(&self, blocks: &[Block], wide: f32) -> Vec<Block> {
+        let quote = |words: &str| {
+            let words = Inline::Text(words.to_owned());
+            Block::Quote(vec![Block::Para(vec![words])])
+        };
+        let asked = self
+            .applet
+            .controls()
+            .into_iter()
+            .flat_map(|control| &control.states)
+            .flat_map(|state| &state.says)
+            .filter_map(|value| match value {
+                Value::Config(Piece::Routine(_, Some(job))) => Some(&job.words),
+                _ => None,
+            })
+            .find(|words| blocks.first() == Some(&quote(words)));
+        let tall = |words: &str| flow(&[quote(words)], wide, self.em).height;
+        let most = tall("…") * (ASKED as f32 + 0.5);
+        let Some(words) =
+            asked.filter(|words| words.len() > PLENTY || tall(words) > most)
+        else {
+            return blocks.to_vec();
+        };
+        let cut = |end: usize| {
+            let head = &words[..end];
+            let whole = head
+                .rsplit_once(char::is_whitespace)
+                .map_or(head, |(whole, _)| whole);
+            format!("{}…", whole.trim_end())
+        };
+        let ends: Vec<usize> = words
+            .char_indices()
+            .map(|(at, _)| at)
+            .take(PLENTY)
+            .collect();
+        let fit = ends.partition_point(|end| tall(&cut(*end)) <= most);
+        let end = ends[fit.saturating_sub(1)];
+        [&[quote(&cut(end))], &blocks[1..]].concat()
+    }
+
+    /// What `told` says, in words, under a control that reads `label`: the
+    /// thing, unless the label names it and there is more to say; what is
+    /// said of it; whether it was changed since; and the documents it is of.
+    fn worded(&self, label: &str, told: &Told) -> Vec<Words> {
+        let says = stated(told);
+        let bare = told
+            .now
+            .and_then(|now| told.says.get(now)?.as_deref())
+            == Some("");
+        let colon = match says.first() {
+            Some((first, _)) if first != TO => ":",
+            _ => "",
+        };
+        let name = (says.is_empty() || !heard(label, &told.name))
+            .then(|| (format!("{}{colon}", told.name), bare));
         let since = told
             .now
             .is_none()
@@ -663,8 +706,7 @@ impl Setter<'_> {
         };
         let of = (!titles.is_empty() || !more.is_empty())
             .then(|| (format!("· {}{more}", titles.join("; ")), false));
-        [(told.name.clone(), false)]
-            .into_iter()
+        name.into_iter()
             .chain(says)
             .chain(since)
             .chain(of)
@@ -723,6 +765,62 @@ impl Setter<'_> {
     }
 }
 
+/// What `told` says of its thing, in words, how it is standing out: only what
+/// it is of a new one, or from what to what; of more than two states each, or
+/// only how it is if they are long.
+fn stated(told: &Told) -> Vec<Words> {
+    let is = |n: usize| told.now.is_none_or(|now| now == n);
+    let says: Vec<Option<&str>> = told
+        .says
+        .iter()
+        .map(Option::as_deref)
+        .collect();
+    let long: usize = says
+        .iter()
+        .flatten()
+        .map(|says| says.len())
+        .sum();
+    let words = match says[..] {
+        [says] => vec![(says.unwrap_or(told.lost), true)],
+        [None, Some(new)] => vec![(new, is(1))],
+        [Some(old), new] => {
+            let new = new.unwrap_or(told.lost);
+            vec![(old, is(0)), (TO, false), (new, is(1))]
+        },
+        _ if long == 0 => Vec::new(),
+        _ => says
+            .iter()
+            .enumerate()
+            .filter(|(n, _)| long <= SHORT || is(*n))
+            .flat_map(|(n, says)| {
+                let apart = long <= SHORT && n > 0;
+                let says = (says.unwrap_or("None"), is(n));
+                apart
+                    .then_some(("/", false))
+                    .into_iter()
+                    .chain([says])
+            })
+            .collect(),
+    };
+    words
+        .into_iter()
+        .filter(|(word, _)| !word.is_empty())
+        .map(|(word, out)| (word.to_owned(), out))
+        .collect()
+}
+
+/// Whether `label`, a control's, says already what `name` does: what the
+/// person calls the thing, if they do.
+fn heard(label: &str, name: &str) -> bool {
+    let own = name
+        .split(['\u{201c}', '\u{201d}'])
+        .nth(1)
+        .unwrap_or(name);
+    label
+        .to_lowercase()
+        .contains(&own.to_lowercase())
+}
+
 /// Whether `control` shows all that `told` says already: its words are what
 /// that is of, and its options are what each makes of it.
 fn echoed(control: &Control, told: &Told) -> bool {
@@ -730,11 +828,15 @@ fn echoed(control: &Control, told: &Told) -> bool {
     let labels = control
         .states
         .iter()
-        .map(|state| &state.label);
+        .map(|state| Some(&*state.label));
     options
         && told.docs.is_empty()
         && told.name == control.label
-        && told.says.iter().eq(labels)
+        && told
+            .says
+            .iter()
+            .map(Option::as_deref)
+            .eq(labels)
 }
 
 /// Where boxes as wide as `wides` say stand beside one another in the room
@@ -776,14 +878,16 @@ pub(super) mod test {
     use super::*;
 
     use stepanova_core::applet::State;
-    use stepanova_core::config::Piece;
     use stepanova_core::entry::Fact;
+    use stepanova_core::hash::DeviceID;
     use stepanova_core::meta::Root;
     use stepanova_core::panels::standard;
     use stepanova_core::profile::Clock;
     use stepanova_core::profile::Preset;
     use stepanova_core::profile::Size;
-    use stepanova_core::richtext::Inline;
+    use stepanova_core::routine::DAILY;
+    use stepanova_core::routine::Routine;
+    use stepanova_core::session::Params;
 
     const WIDE: f32 = 800.0;
     const EM: f32 = 30.0;
@@ -884,7 +988,9 @@ pub(super) mod test {
         assert_eq!(choices(&shown), [(0, 1)], "makes the change");
         let told = joined(&shown);
         assert!(
-            told.contains("No → Yes · On Lakes Text of answers Medium → Large"),
+            told.contains(
+                "Tag “Rivers” · On Lakes Text of answers: Medium → Large"
+            ),
             "{told}"
         );
         let dark: Vec<String> = read(&shown)
@@ -893,7 +999,7 @@ pub(super) mod test {
             .filter(|(_, color)| *color == TEXT_PRIMARY)
             .map(|(text, _)| text)
             .collect();
-        assert_eq!(dark, ["No", "Medium"], "what is so now");
+        assert_eq!(dark, ["Medium"], "what is so now");
         let foot = shown
             .items
             .iter()
@@ -952,19 +1058,19 @@ pub(super) mod test {
             assert_eq!(foot, shown.height);
             joined(&shown)
         };
-        let told = "Text of answers Medium → Large";
+        let told = "Text of answers: Medium → Large";
         assert_eq!(
             button([Size::Medium, Size::Large]),
             format!("Easier to read {told}")
         );
-        let told = "Text of answers Small → Medium";
+        let told = "Text of answers: Small → Medium";
         assert_eq!(
             button([Size::Small, Size::Medium]),
             format!("Easier to read Undo {told}")
         );
         assert_eq!(
             button([Size::Small, Size::Large]),
-            "Easier to read Text of answers Medium · changed since"
+            "Easier to read Text of answers: Medium · changed since"
         );
     }
 
@@ -989,7 +1095,7 @@ pub(super) mod test {
         let shown = joined(&laid(vec![Part::Control(choice)], &things));
         assert!(
             shown.ends_with(
-                "2 Preset “Mine” Pen, Highlighter, Eraser, Paste and 12 more"
+                "2 Preset “Mine”: Pen, Highlighter, Eraser, Paste and 12 more"
             ),
             "{shown}"
         );
@@ -1029,7 +1135,7 @@ pub(super) mod test {
         assert_eq!(plain, "Text of answers Small Medium Large");
         let other = named(["Large", "Medium", "Small"]);
         assert!(
-            other.ends_with("Text of answers Small / Medium / Large"),
+            other.ends_with("Large Medium Small Small / Medium / Large"),
             "words that say something else: {other}"
         );
     }
@@ -1121,10 +1227,112 @@ pub(super) mod test {
         let control = control(Shown::Check, states.into());
         let shown = laid(vec![Part::Control(control)], &things);
         let told = joined(&shown);
-        assert_eq!(told.matches('→').count(), 1, "{told}");
+        assert_eq!(told.matches("Tag").count(), 1, "{told}");
         assert!(
             told.ends_with("Part 5; Part 6 and 3 more"),
             "{told}"
         );
+    }
+
+    fn job(words: &str) -> Value {
+        let job = Routine {
+            on: Some(DeviceID::new([4; 16])),
+            params: Params::default(),
+            title: "Rivers".into(),
+            words: words.into(),
+            times: vec![420],
+            session: doc(1),
+            days: DAILY,
+            id: 1,
+        };
+        Value::Config(Piece::Routine(1, Some(job)))
+    }
+
+    #[test]
+    fn a_new_thing_is_told_by_what_it_is_and_one_that_goes_as_removed() {
+        let none = Value::Config(Piece::Routine(1, None));
+        let told = |label: &str, [was, is]: [&Value; 2]| {
+            let states = [was, is].map(|value| vec![value.clone()]);
+            let mut button = control(Shown::Switch, states.into());
+            button.label = label.into();
+            let things = Things {
+                values: vec![was.clone()],
+                ..Things::default()
+            };
+            let shown = laid(vec![Part::Control(button)], &things);
+            let told = joined(&shown);
+            told.trim_start_matches(label)
+                .trim()
+                .to_owned()
+        };
+        let job = job("News?");
+        [
+            ("Daily rivers", [&none, &job], "Every day, 07:00"),
+            (
+                "News",
+                [&none, &job],
+                "Job “Rivers”: Every day, 07:00",
+            ),
+            (
+                "Rivers",
+                [&job, &none],
+                "Every day, 07:00 → Removed",
+            ),
+            (
+                "Tag it",
+                [&tag(1, true), &tag(1, false)],
+                "→ Removed",
+            ),
+        ]
+        .into_iter()
+        .for_each(|(label, states, says)| {
+            let told = told(label, states);
+            assert!(
+                told.starts_with(says) || told.contains(says),
+                "{told}"
+            );
+            assert!(!told.contains("None"), "{told}");
+        });
+    }
+
+    #[test]
+    fn of_what_a_job_asks_a_bubble_shows_three_lines() {
+        let quote = |words: &str| {
+            let words = Inline::Text(words.to_owned());
+            Block::Quote(vec![Block::Para(vec![words])])
+        };
+        let shown = |asks: &str, says: &str| {
+            let states = [Value::Config(Piece::Routine(1, None)), job(asks)];
+            let states = states.map(|value| vec![value]);
+            let switch = control(Shown::Switch, states.into());
+            let parts = vec![
+                Part::Control(switch),
+                Part::Text(vec![quote(says)]),
+            ];
+            let shown = laid(parts, &Things::default());
+            let (flow, plain, _) = shown.texts().next().unwrap();
+            (plain.to_owned(), flow.height)
+        };
+        let long = "What is new in the study of rivers? ".repeat(50);
+        let (_, line) = shown("?", "?");
+        let (words, tall) = shown(&long, &long);
+        assert_eq!((tall / line).round(), 3.0, "{words}");
+        let head = words
+            .trim_end()
+            .trim_end_matches('…');
+        assert!(head.len() < words.trim_end().len(), "{words}");
+        assert!(
+            long.starts_with(head) && head.len() > 60,
+            "{words}"
+        );
+        assert!(
+            long[head.len()..].starts_with(' '),
+            "a whole word"
+        );
+        let whole = |(words, _): (String, f32)| words.trim_end().to_owned();
+        assert_eq!(whole(shown("News?", "News?")), "News?");
+        assert_eq!(whole(shown("News?", &long)), long.trim_end());
+        let (one, _) = shown(&"a".repeat(3_000), &"a".repeat(3_000));
+        assert!(one.contains('…') && one.len() < 1_000, "{one}");
     }
 }

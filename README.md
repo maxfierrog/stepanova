@@ -45,11 +45,10 @@ Cross-compilation, the emulator, and deploying to a device are covered in
    Copyrights and Licenses*.
 2. Start the server on your computer, on the USB link's address. Keep its
    library out of folders that are synced or backed up while it runs, as
-   that copies files half written; [`docs/hosting.md`](docs/hosting.md)
-   says how to back it up. With `ANTHROPIC_API_KEY` set, AI sessions are
-   answered, by Claude Code in a sandbox if it is installed (on macOS; see
-   [`docs/hosting.md`](docs/hosting.md)); `--daily-tokens` caps what they
-   spend in a day:
+   that copies files half written: `--vault` keeps a second copy, as
+   [`docs/hosting.md`](docs/hosting.md) says. With `ANTHROPIC_API_KEY` set,
+   AI sessions are answered, by Claude Code in a sandbox if it is installed;
+   `--daily-tokens` caps what they spend in a day:
 
    ```sh
    cargo run --release -p stepanova-server -- serve \

@@ -1,41 +1,157 @@
 # Hosting the server
 
-How to keep a Stepanova server on a machine of your own on the internet, so
-that the tablet backs up and asks questions from any network. For a server
-on your computer, on the USB link or the same Wi-Fi, see the
-[README](../README.md).
-
-Before you start:
+How to keep a Stepanova server where the tablet reaches it from any network,
+with a second copy of all it holds that a server on any other machine can
+start from. For a server on your computer, on the USB link or the same Wi-Fi,
+see the [README](../README.md).
 
 - **Whoever controls the machine can read your notes.** They are encrypted on
-  the way, not on its disk. Choose a machine and a company you trust.
-- Do not put a reverse proxy or a CDN in front. The server speaks TLS itself,
-  with a certificate of its own that the tablet trusts by pairing; the tablet
+  the way and in the vault, not on the machine's disk. Choose a machine and a
+  company you trust.
+- Put no reverse proxy or CDN in front. The server speaks TLS itself, with a
+  certificate of its own that the tablet trusts by pairing; the tablet
   refuses any other. No domain name is needed, though one makes the address
-  easier to type.
-- A small machine does: one or two cores, and 2 GB of memory to build the
-  server (it runs in far less). These steps are for Debian or Ubuntu.
+  easier to type and lets the server move without the tablet being told.
+- A small machine does: one or two cores and 2 GB of memory. The server uses
+  little; each question runs a Claude Code of its own beside it.
+- Building needs more, about 4 GB: build the image elsewhere if the machine
+  has less, and take it there with `docker save` and `docker load`.
 
-## Install
+## The vault
+
+A vault is a second copy of the whole library: every document and version,
+who is paired, the server's certificate, and what sessions worked on. It is
+kept by [restic](https://restic.net) (0.18 or later), encrypted before it
+leaves the machine, and brought up to date within about five minutes of any
+change, and once more as the server ends. Each copy holds only what is new.
+It can be anywhere restic can write:
+
+| Place                      | `STEPANOVA_VAULT`                             |
+| -------------------------- | --------------------------------------------- |
+| Any S3-compatible bucket   | `s3:https://HOST/BUCKET`                      |
+| Google Drive, through rclone | `rclone:drive:Stepanova`                    |
+| A disk, or a mounted share | `/mnt/stepanova`                              |
+| A machine you reach by SSH | `sftp:user@host:/stepanova`                   |
+
+A bucket is the least to look after. Give the server a key to that bucket
+alone, and have the bucket keep what is deleted for some weeks, so that
+whoever breaks into the server cannot empty the vault for good. Google Drive
+works too, but takes a client of your own at Google first, as
+[rclone](https://rclone.org/drive/#making-your-own-client-id) says; while
+that is only being *tested*, Google ends its access after seven days.
+
+What a server starts from is two lines:
 
 ```sh
-sudo apt install build-essential pkg-config libssl-dev git curl
-curl https://sh.rustup.rs -sSf | sh && . ~/.cargo/env
-git clone https://github.com/maxfierrog/stepanova && cd stepanova
+stepanova-server recovery --dir DIR
+```
+
+```
+STEPANOVA_VAULT=s3:https://...
+STEPANOVA_VAULT_KEY=...
+```
+
+**Keep them where neither the server nor the vault is**, such as in a
+password manager, with the bucket's own key. Without them, nobody can read
+the vault, you included.
+
+## On a machine on the internet
+
+With Docker, on Debian or Ubuntu, from this repository:
+
+```sh
+install -m 600 /dev/null stepanova.env
+$EDITOR stepanova.env
+docker compose up -d --build
+docker compose logs
+```
+
+`stepanova.env` is all the server is told. Leave out the lines of the vault's
+key to begin a new vault, and `recovery` prints it; leave out the first to
+keep a library without AI sessions:
+
+```sh
+ANTHROPIC_API_KEY=...
+STEPANOVA_VAULT=s3:https://HOST/BUCKET
+STEPANOVA_VAULT_KEY=...
+AWS_ACCESS_KEY_ID=...
+AWS_SECRET_ACCESS_KEY=...
+```
+
+It answers on port 443, as many public networks let nothing else through.
+Let that through the company's firewall, if it has one in front; SSH needs a
+key rather than a password, and nothing else needs to be open.
+
+The container may make namespaces of its own, which Docker otherwise forbids:
+the sandbox that Claude Code runs in is made of them. On Ubuntu 24.04 and
+later, whose AppArmor forbids it too, first:
+
+```sh
+echo kernel.apparmor_restrict_unprivileged_userns=0 \
+  | sudo tee /etc/sysctl.d/60-stepanova.conf && sudo sysctl --system
+```
+
+The server says as it starts whether questions run `in a sandbox`. Where it
+cannot make one, it still answers them, with no shell.
+
+### Pair the tablet
+
+On the tablet, open *Settings*, *Server*, choose *Another address*, and type
+the machine's address with `:443` after it. Then, on the machine:
+
+```sh
+docker compose exec stepanova stepanova-server pair --dir /library
+```
+
+Type the code it prints on the tablet within ten minutes. A lost tablet is cut
+off with `revoke` in place of `pair`; `devices` lists them.
+
+## Moving to another machine
+
+From anywhere to anywhere, whichever system each runs: a Mac at home, a rented
+machine, another company's.
+
+1. End the server that runs. It brings the vault up to date first.
+2. Start one on the new machine with the same two lines, and an empty library
+   folder. It fills that from the vault, and goes on as the same server.
+3. On the tablet, open *Settings*, *Server*, *Change address*, and type the
+   new one. Nothing is paired again, as the certificate is the same.
+
+If the old machine is lost, begin at the second step: what is lost is what
+reached the server since its last copy, and the tablet sends that again, as
+it sees that the server went back. Import nothing into the library until each
+tablet has synced once.
+
+A vault has one server at a time. One that finds another has started from its
+vault since writes nothing more, and ends. To go back to that machine, give
+its server a new, empty folder.
+
+## On a Mac at home
+
+```sh
+brew install restic
+export STEPANOVA_VAULT=s3:https://HOST/BUCKET   # and the rest, as above
+stepanova-server serve --dir ~/Stepanova --address 0.0.0.0:7830
+```
+
+At home, the tablet reaches it at the Mac's address on the network. From
+elsewhere it needs a way in: have the router pass a port on to the Mac, or
+use a relay that passes TLS on unopened. The Mac has to stay awake.
+
+## Without Docker
+
+Install `bubblewrap`, `socat`, `restic` and `nodejs` (Debian 13 has all four
+recent enough), Claude Code with `sudo npm install -g
+@anthropic-ai/claude-code`, and the server:
+
+```sh
 cargo build --release -p stepanova-server
 sudo install target/release/stepanova-server /usr/local/bin/
 sudo useradd --system stepanova
 ```
 
-Put your API key in `/etc/stepanova.env`, readable by root alone, for the
-server to answer AI sessions; leave the file empty for backup only:
-
-```sh
-sudo install -m 600 /dev/null /etc/stepanova.env
-sudoedit /etc/stepanova.env       # ANTHROPIC_API_KEY=...
-```
-
-Write `/etc/systemd/system/stepanova.service`:
+With the same lines in `/etc/stepanova.env`, readable by root alone, write
+`/etc/systemd/system/stepanova.service`:
 
 ```ini
 [Unit]
@@ -44,12 +160,15 @@ Wants=network-online.target
 After=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/stepanova-server serve --dir /var/lib/stepanova --address 0.0.0.0:7830
+ExecStart=/usr/local/bin/stepanova-server serve --dir /var/lib/stepanova --address 0.0.0.0:443
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 EnvironmentFile=/etc/stepanova.env
 User=stepanova
 StateDirectory=stepanova
 StateDirectoryMode=0700
 Restart=on-failure
+TimeoutStopSec=5min
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
@@ -59,65 +178,21 @@ PrivateTmp=true
 WantedBy=multi-user.target
 ```
 
-Start it, and let port 7830 through the machine's firewall, and through the
-company's, if it has one in front:
-
-```sh
-sudo systemctl enable --now stepanova
-journalctl -u stepanova           # "stepanova-server ... on 0.0.0.0:7830"
-sudo ufw allow OpenSSH && sudo ufw allow 7830/tcp && sudo ufw enable
-```
-
-## Pair the tablet
-
-On the tablet, open *Settings*, *Server*, choose *Another address*, and type
-the machine's address or name. Then, on the machine:
-
-```sh
-sudo -u stepanova stepanova-server pair --dir /var/lib/stepanova
-```
-
-Type the code it prints on the tablet within ten minutes. Always run the
-server's commands as its user, as here, so that it can still open its files.
-A lost tablet is cut off with `revoke` in place of `pair`; `devices` lists
-them.
-
-To move a library you already have, stop its server, copy its whole folder to
-`/var/lib/stepanova`, make it the server's (`sudo chown -R stepanova:
-/var/lib/stepanova`), start the server, and pair the tablet again at the new
-address: it sends only what the copy lacks.
-
-## Back it up
-
-The server may hold the only copy of what you unloaded from the tablet, so
-keep a second one. Copy the folder while the server is stopped, so that no
-file is caught half written; the tablet waits, and sends what it could not
-once the server is back:
-
-```sh
-sudo systemctl stop stepanova
-sudo tar -czf stepanova-$(date +%F).tar.gz --exclude=stepanova/agent \
-  -C /var/lib stepanova
-sudo systemctl start stepanova
-```
-
-`agent` holds only what Claude Code worked on in each session. Keep the copy
-elsewhere, and as private as the notes: it holds the server's key. If you go
-back to a copy, import nothing into it until each tablet has synced: a tablet
-sees that the server went back by its having less than before, and then sends
-what is missing.
+`ProtectKernelTunables`, `ProtectProc` and `RestrictNamespaces` would keep the
+sandbox from starting. Always run the server's commands as its user, so that
+it can still open its files: `sudo -u stepanova stepanova-server pair --dir
+/var/lib/stepanova`.
 
 ## What answers questions
 
 With an API key, questions go to Claude in one of two ways, and the server
 says which when it starts:
 
-- **Claude Code**, if its program is installed for the server's user, as with
-  `sudo npm install -g @anthropic-ai/claude-code`. It reads the library,
-  follows what a question links to, searches and reads the web, and, once you
-  say yes, adds PDFs and EPUBs to the library. Where the system can confine
-  it, which only macOS can so far, it runs code too; elsewhere, as on the
-  machine above, it is given no shell and opens no file.
+- **Claude Code**, if its program is installed for the server's user. It reads
+  the library, follows what a question links to, searches and reads the web,
+  and, once you say yes, adds PDFs and EPUBs to the library. Where the system
+  can confine it, as macOS can, and Linux with `bubblewrap` and `socat`, it
+  runs code too; elsewhere it is given no shell and opens no file.
 - **Claude directly**, without it, or with `--agent direct`. It answers from
   the session alone.
 
@@ -163,7 +238,7 @@ that holds nothing else you would miss.
 ## Update
 
 ```sh
-git pull && cargo build --release -p stepanova-server
-sudo install target/release/stepanova-server /usr/local/bin/
-sudo systemctl restart stepanova
+git pull && docker compose up -d --build
 ```
+
+The server updates first, then the tablets: older ones go on working with it.

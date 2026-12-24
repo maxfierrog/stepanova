@@ -58,10 +58,12 @@ use crate::routines::now;
 
 /* CONSTANTS */
 
-/// What the server finds the vault's key under in its environment, if it is
-/// given one.
+/// What the server finds the vault's place under in its environment, if the
+/// command line says none.
+pub const PLACE: &str = "STEPANOVA_VAULT";
+/// What it finds the vault's key under there, if it is given one.
 pub const KEY: &str = "STEPANOVA_VAULT_KEY";
-/// What it finds the key to the model under, which the vault has no use for.
+/// What it finds the key to the model under, which restic has no use for.
 const MODEL: &str = "ANTHROPIC_API_KEY";
 const PROGRAM: &str = "restic";
 /// The oldest restic that says apart what went wrong, and leaves out what

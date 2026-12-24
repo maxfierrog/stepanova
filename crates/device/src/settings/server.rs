@@ -8,8 +8,10 @@
 //! and a line under the code says how that goes. Once paired: the server's
 //! address, whether it is in reach (or why not), its version, when its vault
 //! last had all it holds, if it has one, the fingerprint of the certificate
-//! the device pinned, how many documents wait to be sent, Sync now, and
-//! Unpair, which acts at once and offers Undo while the pane shows.
+//! the device pinned, how many documents wait to be sent, Sync now, Change
+//! address, for a server that moved, which the certificate still tells from
+//! any other, and Unpair, which acts at once and offers Undo while the pane
+//! shows.
 
 use std::hash::Hash;
 
@@ -64,6 +66,8 @@ pub(crate) enum Id {
     /// typing it.
     Typed,
     Unpair,
+    /// Starts typing the address the server paired with is at now.
+    Moved,
     Undo,
     Sync,
     /// How many documents wait to be sent: their list is to come.
@@ -80,9 +84,9 @@ pub(crate) enum Pairing {
         /// The code, as typed.
         code: String,
     },
-    /// Back up to the server a bond names again, as before Unpair, its
-    /// token and pinned certificate kept.
-    Undo(Bond),
+    /// Back up to the server a bond names, its token and pinned certificate
+    /// kept: again, as before Unpair, or at another address.
+    Keep(Bond),
     /// Stop backing up, and forget the token.
     Unpair,
     /// Back up, and take in what changed on the server, now.
@@ -193,6 +197,7 @@ impl Server {
             _ if self.paired.is_none() => "Not paired",
             (Reach::Unheard(_), _) => "Not usable",
             (Reach::Refused(_), _) => "Refused",
+            (Reach::Gated, _) => "Sign in first",
             (Reach::Down, _) => "Offline",
             _ if self.syncing => "Syncing…",
             (Reach::Up, Some(_)) => "Not all sent",
@@ -253,7 +258,14 @@ impl Server {
                 let bond = self.undo.take()?;
                 self.paired = Some(bond.clone());
                 self.typing.rest();
-                Some(Pairing::Undo(bond))
+                Some(Pairing::Keep(bond))
+            },
+            Id::Moved => {
+                let bond = self.paired.as_ref()?;
+                self.typed = bond.address.shown();
+                self.addressing = true;
+                self.typing.open(true);
+                None
             },
             Id::Sync => {
                 self.sync();
@@ -307,9 +319,13 @@ impl Server {
     /// asks to pair.
     fn press(&mut self, key: Key) -> Option<Pairing> {
         if self.addressing {
-            self.typing
+            let typed = self
+                .typing
                 .press(key, &mut self.typed);
-            return None;
+            return match typed {
+                Typed::Done => self.moved(),
+                _ => None,
+            };
         }
         let key = match key {
             Key::Char(c) if !c.is_ascii_alphabetic() => return None,
@@ -335,6 +351,18 @@ impl Server {
         let code = self.code.clone();
         self.sent.clone_from(&code);
         Some(Pairing::Pair { address, code })
+    }
+
+    /// Has the server paired with, if any, backed up to at the address
+    /// typed, if that is another.
+    fn moved(&mut self) -> Option<Pairing> {
+        let address = self.typed()?;
+        let bond = self
+            .paired
+            .take_if(|bond| bond.address != address)?;
+        let bond = Bond { address, ..bond };
+        self.paired = Some(bond.clone());
+        Some(Pairing::Keep(bond))
     }
 
     /// The three steps, from `y` down to `right`.
@@ -369,7 +397,7 @@ impl Server {
         widget::radio(scene, id, (area, INDENT), row);
         y = at + 68 + 8;
         if self.chosen == another {
-            y = self.field(scene, (y, right));
+            y = self.field(scene, (y, right), LEFT + INDENT);
         }
         y = step(scene, (y, pane), 2, "Run on the server");
         let wide = right - LEFT - INDENT;
@@ -386,27 +414,33 @@ impl Server {
         widget::text(scene, pane, line, said, BODY, TEXT_SECONDARY);
     }
 
-    /// The server chosen: one listed, or the address typed, if it parses,
-    /// reached over TLS however it was typed, as every server is.
+    /// The server chosen: one listed, or the address typed, if it parses.
     fn address(&self) -> Option<Address> {
-        let typed = || {
-            let address = Address::parse(&self.typed)?;
-            Some(Address {
-                secure: true,
-                ..address
-            })
-        };
         match self.addresses.get(self.chosen) {
             Some(address) => Some(address.clone()),
-            None => typed(),
+            None => self.typed(),
         }
     }
 
-    /// The field the address is typed in, from `y` down to `right`, its
-    /// hint shown until something is typed; where what follows starts.
-    fn field(&self, scene: &mut Scene<Id>, (y, right): (i32, i32)) -> i32 {
+    /// The address typed, if it parses, reached over TLS however it was
+    /// typed.
+    fn typed(&self) -> Option<Address> {
+        let address = Address::parse(&self.typed)?;
+        Some(Address {
+            secure: true,
+            ..address
+        })
+    }
+
+    /// The field the address is typed in, from `y` down and `x` to `right`,
+    /// its hint shown until something is typed; where what follows starts.
+    fn field(
+        &self,
+        scene: &mut Scene<Id>,
+        (y, right): (i32, i32),
+        x: i32,
+    ) -> i32 {
         let id = Id::Typed;
-        let x = LEFT + INDENT;
         let area = Area::sized(x, y, right - x, 71);
         let ring = match self.addressing && self.typing.up() {
             true => LINE_STRONG,
@@ -516,7 +550,19 @@ impl Server {
             pane,
             (top + 6 + 42 * rows.count() as i32, right),
         );
-        widget::button(scene, Id::Unpair, (LEFT, low + 8), "Unpair");
+        let x = match bond.pin {
+            Some(_) => {
+                let at = (LEFT, low + 8);
+                let label = "Change address";
+                LEFT + widget::button(scene, Id::Moved, at, label) + 16
+            },
+            None => LEFT,
+        };
+        widget::button(scene, Id::Unpair, (x, low + 8), "Unpair");
+        if self.addressing && self.typing.up() {
+            self.field(scene, (low + 103, right), LEFT);
+            return;
+        }
         let noun = match self.away {
             0 => return,
             1 => "1 document".to_owned(),
@@ -533,6 +579,7 @@ impl Server {
 fn said(reach: &Reach) -> &str {
     match reach {
         Reach::Unheard(why) | Reach::Refused(why) => why,
+        Reach::Gated => "This network wants a sign-in first.",
         Reach::Down => "Offline",
         Reach::Up => "Online",
     }
@@ -657,11 +704,42 @@ mod test {
         server.paired(Ok(paired.clone()));
         assert_eq!(server.paired, Some(paired.clone()));
         assert_eq!(server.tap(Id::Unpair), Some(Pairing::Unpair));
-        let undone = Pairing::Undo(paired);
+        let undone = Pairing::Keep(paired);
         assert_eq!(server.tap(Id::Undo), Some(undone), "undone");
         server.tap(Id::Unpair);
         server.leave();
         assert_eq!(server.tap(Id::Undo), None, "not once left");
+    }
+
+    #[test]
+    fn a_server_that_moved_is_kept_at_its_new_address() {
+        let pin = Some(Pin::of(b"the server's certificate"));
+        let mut server = Server::new(Some(bond(usb(), Some("token"), pin)));
+        let typed = |server: &mut Server, text: &str| {
+            server.tap(Id::Moved);
+            while !server.typed.is_empty() {
+                server.tap(Id::Key(Key::Back));
+            }
+            text.chars().for_each(|c| {
+                server.tap(Id::Key(Key::Char(c)));
+            });
+            server.tap(Id::Key(Key::Action))
+        };
+        assert_eq!(
+            typed(&mut server, "10.11.99.2"),
+            None,
+            "where it was"
+        );
+        assert_eq!(typed(&mut server, "no server"), None);
+        let home = Address::parse("home.example:443").unwrap();
+        let moved = bond(home, Some("token"), pin);
+        assert_eq!(
+            typed(&mut server, "home.example:443"),
+            Some(Pairing::Keep(moved.clone())),
+            "its token and certificate kept"
+        );
+        assert_eq!(server.paired, Some(moved));
+        assert!(!server.typing.up());
     }
 
     #[test]

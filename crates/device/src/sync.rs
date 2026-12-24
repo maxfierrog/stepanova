@@ -90,6 +90,7 @@ use crate::os::net::Key;
 use crate::os::net::PARTED;
 use crate::os::net::Refused;
 use crate::os::net::Remote;
+use crate::os::net::UNTRUSTED;
 use crate::os::net::again;
 use crate::os::net::lost;
 use crate::os::net::told;
@@ -640,12 +641,15 @@ impl Mirror {
     }
 
     /// Tells the app what a pass that failed with `e` says: whether the
-    /// server is out of reach, cannot be talked to, or refuses the device.
+    /// server is out of reach, cannot be talked to, or refuses the device; or
+    /// whether the network answers in its place.
     fn fell(&self, e: &Error) {
         let refused = e
             .downcast_ref::<Refused>()
             .filter(|refused| refused.again == Again::Allowed);
+        let foreign = refused.is_some_and(|refused| refused.why == UNTRUSTED);
         let reach = match (refused, e.downcast_ref::<Unheard>()) {
+            _ if (foreign || lost(e)) && self.remote.gated() => Reach::Gated,
             (Some(refused), _) => Reach::Refused(refused.why.clone()),
             (_, Some(Unheard(why))) => Reach::Unheard(why.clone()),
             _ if lost(e) => Reach::Down,

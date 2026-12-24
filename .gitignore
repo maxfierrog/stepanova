@@ -15,6 +15,7 @@ flamegraph.svg
 # Local development data and environment
 /dev
 /env.sh
+/stepanova.env
 .env
 
 # Proprietary reMarkable firmware, SDKs, and device dumps (never commit these)

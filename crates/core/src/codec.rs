@@ -30,6 +30,10 @@ use crate::hash::NewsID;
 pub const REVISION: u32 = 31;
 
 const CRITICAL: u16 = 1;
+/// How much memory the lists of what is read may take: this much, and as many
+/// bytes for each it is read from.
+const ROOM: usize = 32 << 20;
+const SWELL: usize = 16;
 
 /* TYPE ALIASES */
 
@@ -111,6 +115,8 @@ pub struct Writer {
 #[derive(Clone, Debug)]
 pub struct Reader<'a> {
     bytes: &'a [u8],
+    /// How much memory the lists it is yet to read may take.
+    room: usize,
 }
 
 /// The extension map that ends a record: tags (bit 0 marks a critical
@@ -332,7 +338,22 @@ impl Writer {
 impl<'a> Reader<'a> {
     /// A reader over `bytes`.
     pub fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes }
+        let room = ROOM + bytes.len().saturating_mul(SWELL);
+        Self { bytes, room }
+    }
+
+    /// What `read` makes of `bytes`, which were read here: its lists take of
+    /// the same room.
+    pub fn within<T>(
+        &mut self,
+        bytes: &[u8],
+        read: impl FnOnce(&mut Reader<'_>) -> T,
+    ) -> T {
+        let room = self.room;
+        let mut r = Reader { bytes, room };
+        let value = read(&mut r);
+        self.room = r.room;
+        value
     }
 
     /// Whether every byte has been read.
@@ -398,12 +419,18 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// A list: its count, then each item as `item` reads it.
+    /// A list: its count, then each item as `item` reads it. One of more
+    /// items than there is room for is refused before any is read: an item
+    /// of a byte may take a hundred.
     pub fn list<T>(
         &mut self,
         mut item: impl FnMut(&mut Self) -> Result<T>,
     ) -> Result<Vec<T>> {
         let count = self.count()?;
+        self.room = count
+            .checked_mul(size_of::<T>())
+            .and_then(|takes| self.room.checked_sub(takes))
+            .ok_or(Error::Range)?;
         (0..count)
             .map(|_| item(self))
             .collect()
@@ -910,5 +937,22 @@ mod test {
             Err(Error::Truncated)
         );
         assert_eq!(Reader::new(&[2, 1, 2]).count(), Ok(2));
+    }
+
+    #[test]
+    fn a_list_takes_no_more_room_than_there_is_shared_or_not() {
+        const WIDE: usize = 1 << 16;
+        let wide = |r: &mut Reader<'_>| r.list(|r| r.byte().map(|n| [n; WIDE]));
+        let within = |r: &mut Reader<'_>| {
+            r.within(&[1, 7], wide)
+                .map(|read| read.len())
+        };
+        let mut r = Reader::new(&[]);
+        assert!((0..ROOM / WIDE).all(|_| within(&mut r) == Ok(1)));
+        assert_eq!(
+            within(&mut r),
+            Err(Error::Range),
+            "all of it is taken"
+        );
     }
 }

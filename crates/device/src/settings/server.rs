@@ -693,10 +693,10 @@ mod test {
         };
         assert_eq!(typed.last(), Some(&Some(asked)), "letters only");
         assert!(!server.typing.up());
-        server.paired(Err("That is not the code.".to_owned()));
+        server.paired(Err("That code does not hold.".to_owned()));
         assert_eq!(
             server.said.as_deref(),
-            Some("That is not the code.")
+            Some("That code does not hold.")
         );
         assert!(server.code.is_empty(), "typed again");
         let pin = Some(Pin::of(b"the server's certificate"));
@@ -878,7 +878,7 @@ mod test {
         });
         key(Key::Back);
         key(Key::Back);
-        server.paired(Err("That is not the code.".into()));
+        server.paired(Err("That code does not hold.".into()));
         assert_eq!(server.code, "KQMXAB");
     }
 

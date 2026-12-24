@@ -1,7 +1,8 @@
 //! # Flow Module
 //!
 //! Rich text laid out at a width, as replies are set in the session design:
-//! each block below the one before, each paragraph broken into lines word by
+//! each block below the one before, a heading nearer to what it is over than
+//! to what it is under, each paragraph broken into lines word by
 //! word, a word that would pass the width starting the next line. Words are
 //! shaped one by one in Literata; emphasis is italic, strong text heavier, code
 //! in JetBrains Mono. Headings are in Inter, as in the interface. A formula
@@ -43,7 +44,13 @@ use crate::token::LINE_SUBTLE;
 /// Scaled points in the 12 points a figure is measured for.
 const MEASURE: f32 = 12.0 * 65_536.0;
 /// The gap between blocks, in ems.
-const GAP: f32 = 0.8;
+const GAP: f32 = 1.1;
+/// The gap above a heading and the one below it, in ems: it belongs to what
+/// it is over.
+const HEADED: (f32, f32) = (1.9, 0.7);
+/// What a figure has above it besides, in ems: a line of text has as much
+/// above its letters, so that the gaps look even.
+const BARE: f32 = 0.3;
 /// The distance between baselines, in ems.
 const LEADING: f32 = 1.5;
 /// How far quotes are indented, in ems.
@@ -58,7 +65,7 @@ const LEAST: f32 = 0.75;
 /// The size of code to that of the text around it, its letters being tall.
 const CODE: f32 = 0.86;
 /// The gap between list items, in ems.
-const ITEMS: f32 = 0.4;
+const ITEMS: f32 = 0.6;
 /// The weight of strong text.
 const HEAVY: f32 = 650.0;
 /// The weight of headings.
@@ -358,7 +365,10 @@ fn stack(
         .iter()
         .enumerate()
         .fold((0.0, at), |(top, at), (n, block)| {
-            let gap = if n == 0 { 0.0 } else { GAP * ems.text };
+            let above = n
+                .checked_sub(1)
+                .and_then(|n| blocks.get(n));
+            let gap = above.map_or(0.0, |above| gap(above, block) * ems.text);
             let mut placed = Vec::new();
             let tall = one(block, (left, right), (ems, at), &mut placed);
             marks.extend(
@@ -369,6 +379,20 @@ fn stack(
             (top + gap + tall, at + chars(&block.plain()))
         })
         .0
+}
+
+/// The gap between block `above` and `below`, the one after it, in ems.
+fn gap(above: &Block, below: &Block) -> f32 {
+    let bare = match below {
+        Block::Image(_) | Block::Math(_) => BARE,
+        _ => 0.0,
+    };
+    let gap = match (above, below) {
+        (Block::Heading { .. }, _) => HEADED.1,
+        (_, Block::Heading { .. }) => HEADED.0,
+        _ => GAP,
+    };
+    gap + bare
 }
 
 /// Lays `block` out between `left` and `right`, from the top. Returns its
@@ -1200,6 +1224,48 @@ mod test {
         let vast = areas(&[apart(10.0), apart(400.0)], 20.0);
         assert!(near(vast[0].height(), 20.0 * LEAST), "{vast:?}");
         assert!(near(vast[1].width(), 1000.0), "{vast:?}");
+    }
+
+    #[test]
+    fn gaps_look_even_and_a_heading_is_nearest_to_what_it_is_over() {
+        let em = 65_536.0 * 12.0;
+        let para = || Block::Para(vec![text("Hill")]);
+        let blocks = [
+            para(),
+            para(),
+            Block::Heading {
+                text: vec![text("Hill")],
+                level: 2,
+            },
+            para(),
+            Block::Math(Figure {
+                object: Hash::of(b"svg"),
+                height: Sp(em as i64),
+                width: Sp(em as i64),
+            }),
+            para(),
+        ];
+        let laid = flow(&blocks, 1000.0, 100.0);
+        let ys: Vec<f32> = texts(&laid)
+            .into_iter()
+            .map(|(_, y)| y + 80.0)
+            .collect();
+        let step = |n: usize| ys[n + 1] - ys[n];
+        assert!(step(1) > step(0) && step(0) > step(2), "{ys:?}");
+        let area = laid
+            .marks
+            .iter()
+            .find_map(|mark| match mark {
+                Mark::Figure { area, .. } => Some(*area),
+                _ => None,
+            })
+            .unwrap();
+        let above = area.bottom() - area.height() - ys[3];
+        let below = ys[4] - 70.0 - area.bottom();
+        assert!(
+            (above - below).abs() < 15.0,
+            "{above} and {below}"
+        );
     }
 
     #[test]

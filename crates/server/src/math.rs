@@ -182,6 +182,19 @@ mod test {
         let ruled = one("\\begin{array}{c|c}a&b\\end{array}").unwrap();
         let apart = one("\\begin{array}{cc}a&b\\end{array}").unwrap();
         assert!(ruled.svg.len() > apart.svg.len(), "with its line");
+        let stretched = [
+            "\\underbrace{a + b + c + d + e + f + g}_{h}",
+            "\\xrightarrow{\\text{and so on}}",
+        ];
+        stretched.iter().for_each(|tex| {
+            let drawn = Drawing::read(&one(tex).unwrap().svg).unwrap();
+            let ink = drawn.shapes[0].path.bounds();
+            let wide = drawn.size.0;
+            assert!(
+                ink.left() >= -1.0 && ink.right() <= wide + 1.0,
+                "{tex} runs past its sides: {ink:?} in {wide}"
+            );
+        });
         let numbered = one("a = b \\tag{1}").unwrap();
         let bare = one("a = b").unwrap();
         assert!(

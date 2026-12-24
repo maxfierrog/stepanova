@@ -77,6 +77,7 @@ use crate::canvas::session::test::stroke;
 use crate::library::shelf::Shelf;
 use crate::os::random::fresh;
 use crate::ports::Loaded;
+use crate::ports::News;
 use crate::ports::Ports;
 use crate::ports::Reach;
 use crate::ports::Report;
@@ -344,7 +345,10 @@ impl Tablet {
         self.pass()
             .into_iter()
             .rfind(|told| {
-                matches!(told, Report::Synced(..) | Report::Stuck(..))
+                matches!(
+                    told,
+                    Report::News(News::Synced(..) | News::Stuck(..))
+                )
             })
     }
 
@@ -413,7 +417,7 @@ impl Tablet {
 
     /// Whether a pass says that all is synced.
     fn synced(&self) -> bool {
-        matches!(self.sync(), Some(Report::Synced(..)))
+        matches!(self.sync(), Some(Report::News(News::Synced(..))))
     }
 
     /// A new note titled `title` holding `bytes`, closed.
@@ -1000,12 +1004,12 @@ impl World {
         let told = self.tablets[n].sync();
         self.far.cut(|| None);
         let said = match &told {
-            Some(Report::Stuck(_, why)) => why,
+            Some(Report::News(News::Stuck(_, why))) => why,
             Some(_) => "synced",
             None => "nothing",
         };
         self.note(n, format!("syncs, losing 1 in {odds}: {said}"));
-        if let Some(Report::Synced(..)) = told {
+        if let Some(Report::News(News::Synced(..))) = told {
             self.adrift.remove(&n);
             self.agrees(n);
         }
@@ -1365,7 +1369,7 @@ fn a_note_deleted_elsewhere_goes_once_it_is_closed() {
     let gone = one
         .heard
         .try_iter()
-        .filter(|told| matches!(told, Report::Gone(doc) if *doc == pair.doc));
+        .filter(|told| matches!(told, Report::News(News::Gone(doc)) if *doc == pair.doc));
     assert_eq!(gone.count(), 1, "the app is told, once");
     pair.agree();
     assert_eq!(pair.shown(), None, "a new title keeps no note");
@@ -1813,14 +1817,17 @@ fn settings_that_cannot_be_sent_are_never_told_as_synced() {
     one.set(6);
     let place = one.root.join("config");
     fs::set_permissions(&place, Permissions::from_mode(0o000)).unwrap();
-    assert!(matches!(one.sync(), Some(Report::Stuck(None, _))));
+    assert!(matches!(
+        one.sync(),
+        Some(Report::News(News::Stuck(None, _)))
+    ));
     one.write(pair.doc, b"second");
     let _ = one
         .mirror
         .pass(Command::Look, &mut Pace::default());
     let told: Vec<Report> = one.heard.try_iter().collect();
     assert!(
-        matches!(told[..], [.., Report::Rested]),
+        matches!(told[..], [.., Report::News(News::Rested)]),
         "nor by a look"
     );
 }
@@ -1850,7 +1857,7 @@ fn a_sweep_during_a_push_takes_nothing_it_sends() {
             }
             None
         });
-        let stuck = matches!(one.sync(), Some(Report::Stuck(..)));
+        let stuck = matches!(one.sync(), Some(Report::News(News::Stuck(..))));
         pair.far.cut(|| None);
         assert!(!stuck, "at request {at}");
     });
@@ -1892,7 +1899,8 @@ fn a_pass_that_failed_is_done_whole_whatever_is_asked_next() {
         ..
     } = one;
     let sync = mirror.spawn();
-    let down = |told: &Report| matches!(told, Report::Link(Reach::Down));
+    let down =
+        |told: &Report| matches!(told, Report::News(News::Link(Reach::Down)));
     assert!(
         heard
             .iter()
@@ -1900,7 +1908,7 @@ fn a_pass_that_failed_is_done_whole_whatever_is_asked_next() {
     );
     far.cut(|| None);
     sync.send(Command::Look).unwrap();
-    let synced = |told: &Report| matches!(told, Report::Synced(..));
+    let synced = |told: &Report| matches!(told, Report::News(News::Synced(..)));
     assert!(
         heard
             .iter()

@@ -82,7 +82,7 @@ impl Destinations {
         tab: (i32, i32),
         rows: &[Row],
     ) {
-        let (shown, (page, pages)) = list::leaf(rows, PAGE, self.page);
+        let (shown, (page, pages)) = list::page(rows, PAGE, self.page);
         let paged = pages > 1;
         let wide = shown
             .iter()

@@ -92,6 +92,7 @@ use crate::os::device::Disk;
 use crate::os::log::say;
 use crate::os::map::map;
 use crate::os::random::fresh;
+use crate::ports::News;
 use crate::ports::Report;
 use crate::store::backup::Bond;
 use crate::store::gc;
@@ -1382,9 +1383,9 @@ impl Store {
     }
 
     /// Tells the app `report`, if it listens.
-    pub(super) fn tell(&self, report: Report) {
+    pub(super) fn tell(&self, news: News) {
         if let Some(telling) = &self.telling {
-            let _ = telling.send(report);
+            let _ = telling.send(news.into());
         }
     }
 
@@ -1482,7 +1483,7 @@ impl Store {
             true => "the device is full",
             false => "the device could not write it",
         };
-        self.tell(Report::Saving(doc, Some(why.to_owned())));
+        self.tell(News::Saving(doc, Some(why.to_owned())));
     }
 
     /// Takes records for `doc` again, all being saved up to record `seq`,
@@ -1491,7 +1492,7 @@ impl Store {
         let refused = self.blocked.get(&doc);
         if refused.is_some_and(|refused| *refused <= seq) {
             self.blocked.remove(&doc);
-            self.tell(Report::Saving(doc, None));
+            self.tell(News::Saving(doc, None));
         }
     }
 
@@ -2823,7 +2824,7 @@ pub(crate) mod test {
         store.want(doc, true).unwrap();
         assert!(matches!(
             heard.try_recv(),
-            Ok(Report::Landed(of, Ok(()))) if of == doc
+            Ok(Report::News(News::Landed(of, Ok(())))) if of == doc
         ));
         assert_eq!(store.load(doc).unwrap().doc.tree(), content);
         parted(&mut store, doc);
@@ -3425,7 +3426,7 @@ pub(crate) mod test {
         let heard: Vec<_> = heard
             .try_iter()
             .map(|report| match report {
-                Report::Saving(doc, why) => (doc, why),
+                Report::News(News::Saving(doc, why)) => (doc, why),
                 _ => panic!("only that"),
             })
             .collect();
@@ -3534,7 +3535,9 @@ pub(crate) mod test {
             doc,
         });
         let told = |heard: &Receiver<Report>| match heard.try_recv() {
-            Ok(Report::Saving(of, why)) => Some((of, why.is_some())),
+            Ok(Report::News(News::Saving(of, why))) => {
+                Some((of, why.is_some()))
+            },
             _ => None,
         };
         assert_eq!(told(&heard), Some((doc, true)), "said");
@@ -3643,7 +3646,7 @@ pub(crate) mod test {
         assert!(store.exists(doc));
         assert!(matches!(
             heard.try_recv(),
-            Ok(Report::Filed(of, _)) if of == doc
+            Ok(Report::News(News::Filed(of, _))) if of == doc
         ));
     }
 

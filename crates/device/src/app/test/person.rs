@@ -132,7 +132,7 @@ impl Person {
                     .shelf
                     .file(doc, meta, None);
             });
-        person.act([Report::Link(Reach::Up)]);
+        person.act([Report::News(News::Link(Reach::Up))]);
         person
     }
 
@@ -277,9 +277,9 @@ impl Person {
         let near = |a: Point, b: Point| (a.x - b.x).abs() + (a.y - b.y).abs();
         told.iter()
             .filter_map(|report| match report {
-                Report::Stroke(_, ink) | Report::Snap { wet: ink, .. } => {
-                    Some(ink)
-                },
+                Report::Pen(
+                    Pen::Stroke(_, ink) | Pen::Snap { wet: ink, .. },
+                ) => Some(ink),
                 _ => None,
             })
             .flat_map(|ink| ink.spots())
@@ -443,7 +443,7 @@ impl Person {
         };
         self.done
             .push(format!("answers {asked}: {state:?}"));
-        self.act([Report::Answered(asked, state)]);
+        self.act([Report::News(News::Answered(asked, state))]);
     }
 
     /// A control of up to two things: of how they are, as the server has the
@@ -644,7 +644,7 @@ impl Person {
         assert_eq!(self.cards(), before.1, "started again");
         self.slate
             .told(Cmd::Turn(Facing::Up));
-        self.act([Report::Link(Reach::Up)]);
+        self.act([Report::News(News::Link(Reach::Up))]);
     }
 }
 

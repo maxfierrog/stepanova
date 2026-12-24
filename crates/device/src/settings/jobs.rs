@@ -91,7 +91,7 @@ pub(super) fn view(
     let pane = Id::Pane;
     label(scene, pane, y, HEAD, "Scheduled jobs");
     let fits = fits(jobs.len(), floor - y);
-    let (shown, at) = list::leaf(jobs, fits, page);
+    let (shown, at) = list::page(jobs, fits, page);
     widget::pager(scene, (pane, Id::Jobs), (right - PAGER, y), at);
     shown
         .iter()

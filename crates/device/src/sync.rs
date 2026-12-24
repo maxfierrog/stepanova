@@ -91,6 +91,7 @@ use crate::os::net::Remote;
 use crate::os::net::again;
 use crate::os::net::lost;
 use crate::os::net::told;
+use crate::ports::News;
 use crate::ports::Reach;
 use crate::ports::Report;
 use crate::store::away::Distant;
@@ -521,9 +522,9 @@ impl Mirror {
             tolerate(self.strays(), "versions linked")?;
         }
         self.tell(match left.why.clone() {
-            Some((doc, why)) => Report::Stuck(doc, why),
-            None if left.waits || !self.owed()?.is_empty() => Report::Rested,
-            None => Report::Synced(self.remote.key(), theirs.version),
+            Some((doc, why)) => News::Stuck(doc, why),
+            None if left.waits || !self.owed()?.is_empty() => News::Rested,
+            None => News::Synced(self.remote.key(), theirs.version),
         });
         Ok(left)
     }
@@ -650,7 +651,7 @@ impl Mirror {
             .linked
             .replace(Some(reach.clone()));
         if before.as_ref() != Some(&reach) {
-            self.tell(Report::Link(reach));
+            self.tell(News::Link(reach));
         }
     }
 
@@ -708,7 +709,7 @@ impl Mirror {
                         Err((told(&e), again))
                     },
                 };
-                self.tell(Report::Landed(doc, landed));
+                self.tell(News::Landed(doc, landed));
                 Ok(())
             })
     }
@@ -782,7 +783,7 @@ impl Mirror {
         if !fresh.is_empty() {
             fresh
                 .into_iter()
-                .for_each(|asked| self.tell(Report::Backing(asked, true)));
+                .for_each(|asked| self.tell(News::Backing(asked, true)));
             self.sent(left)?;
             listed = list()?;
         }
@@ -814,7 +815,7 @@ impl Mirror {
         };
         if refused.again == Again::Never {
             let failed = JobState::Failed(refused.why.clone());
-            self.tell(Report::Answered(asked, failed));
+            self.tell(News::Answered(asked, failed));
         }
     }
 
@@ -853,7 +854,7 @@ impl Mirror {
         if !tolerate(held, format_args!("hold {asked}"))? {
             return Ok(false);
         }
-        self.tell(Report::Answered(asked, state));
+        self.tell(News::Answered(asked, state));
         self.late.set(Command::Sync);
         Ok(false)
     }
@@ -865,7 +866,7 @@ impl Mirror {
         let waits = !self
             .missing(vec![version])?
             .is_empty();
-        self.tell(Report::Backing(asked, waits));
+        self.tell(News::Backing(asked, waits));
         if waits {
             tolerate(self.push(doc), format_args!("push {doc}"))?;
         }
@@ -881,7 +882,7 @@ impl Mirror {
         if let Ok(Response::Doing { what, secs }) = told
             && !what.is_empty()
         {
-            self.tell(Report::Doing(asked, (secs, what)));
+            self.tell(News::Doing(asked, (secs, what)));
         }
     }
 
@@ -1440,7 +1441,7 @@ impl Mirror {
             return Ok(());
         }
         match self.need(UNKEPT, move |store| store.cede(doc))? {
-            Fate::Gone => self.tell(Report::Gone(doc)),
+            Fate::Gone => self.tell(News::Gone(doc)),
             Fate::Kept => return self.settle(Owed::Doc(doc), left),
             Fate::Open => left.waits = true,
         }
@@ -1821,7 +1822,7 @@ impl Mirror {
     /// Tells the app of `doc`'s entry, if it changed: `meta`.
     fn filed(&self, doc: DocID, meta: Option<Meta>) {
         if let Some(meta) = meta {
-            self.tell(Report::Filed(doc, Box::new(meta)));
+            self.tell(News::Filed(doc, Box::new(meta)));
         }
     }
 
@@ -1897,9 +1898,9 @@ impl Mirror {
 
     /// Tells the app `report`, unless a sync thread has started since this
     /// one, or backing up stopped.
-    fn tell(&self, report: Report) {
+    fn tell(&self, news: News) {
         if !self.stale() {
-            let _ = self.reports.send(report);
+            let _ = self.reports.send(news.into());
         }
     }
 
@@ -2631,7 +2632,7 @@ mod test {
     fn told(answers: &Receiver<Report>) -> bool {
         answers
             .try_iter()
-            .any(|report| matches!(report, Report::Answered(..)))
+            .any(|report| matches!(report, Report::News(News::Answered(..))))
     }
 
     /// The first of `reports` to come that `of` makes something of.
@@ -2656,7 +2657,9 @@ mod test {
             answers
                 .try_iter()
                 .find_map(|report| match report {
-                    Report::Answered(asked, state) => Some((asked, state)),
+                    Report::News(News::Answered(asked, state)) => {
+                        Some((asked, state))
+                    },
                     _ => None,
                 })
         })
@@ -2841,11 +2844,14 @@ mod test {
         let early: Vec<Report> = answers
             .try_iter()
             .filter(|report| {
-                !matches!(report, Report::Synced(..) | Report::Link(_))
+                !matches!(
+                    report,
+                    Report::News(News::Synced(..) | News::Link(_))
+                )
             })
             .collect();
         let waits = |report: &Report| match report {
-            Report::Backing(at, waits) => *at == asked && *waits,
+            Report::News(News::Backing(at, waits)) => *at == asked && *waits,
             _ => false,
         };
         assert!(waits(&early[0]), "it is said to wait");
@@ -3290,7 +3296,10 @@ mod test {
             .recv_timeout(Duration::from_secs(10))
             .ok();
         assert!(
-            matches!(link, Some(Report::Link(Reach::Unheard(_)))),
+            matches!(
+                link,
+                Some(Report::News(News::Link(Reach::Unheard(_))))
+            ),
             "cannot be talked to"
         );
     }
@@ -3306,7 +3315,9 @@ mod test {
         let search = Query::Search("outer".into());
         let answer = || {
             first(&heard, |report| match report {
-                Report::Queried(query, answer, _) => Some((query, answer)),
+                Report::News(News::Queried(query, answer, _)) => {
+                    Some((query, answer))
+                },
                 _ => None,
             })
         };
@@ -3372,7 +3383,9 @@ mod test {
         let code = code(&dir.path().join("server")).unwrap();
         ports.query(Query::Pair(base, code));
         let paired = first(&heard, |report| match report {
-            Report::Queried(_, Ok(Response::Grant { .. }), key) => Some(key),
+            Report::News(News::Queried(_, Ok(Response::Grant { .. }), key)) => {
+                Some(key)
+            },
             _ => None,
         });
         assert_eq!(
@@ -3676,8 +3689,8 @@ mod test {
         );
         assert!(left.again, "tried again");
         let told = |report: &Report| match report {
-            Report::Stuck(doc, why) => Some((*doc, why.clone())),
-            Report::Synced(..) => panic!("not all is synced"),
+            Report::News(News::Stuck(doc, why)) => Some((*doc, why.clone())),
+            Report::News(News::Synced(..)) => panic!("not all is synced"),
             _ => None,
         };
         let stuck = heard
@@ -3882,9 +3895,13 @@ mod test {
         let _ = passed(&mirror, Command::Sync);
         let _ = passed(&mirror, Command::Look);
         let told: Vec<Report> = heard.try_iter().collect();
-        let synced = |told: &Report| matches!(told, Report::Synced(..));
+        let synced =
+            |told: &Report| matches!(told, Report::News(News::Synced(..)));
         assert!(!told.iter().any(synced), "{}", told.len());
-        assert!(matches!(told.last(), Some(Report::Stuck(..))));
+        assert!(matches!(
+            told.last(),
+            Some(Report::News(News::Stuck(..)))
+        ));
     }
 
     #[test]
@@ -3993,7 +4010,7 @@ mod test {
         let (mirror, reports) = hearing(&base, &tasks, device);
         let _commands = mirror.spawn();
         let filed = first(&reports, |report| match report {
-            Report::Filed(_, meta) => Some(meta.title),
+            Report::News(News::Filed(_, meta)) => Some(meta.title),
             _ => None,
         });
         assert_eq!(filed.as_deref(), Some("Rivers"));
@@ -4167,7 +4184,7 @@ mod test {
             current: Arc::new(AtomicU64::new(1)),
             ..Mirror::new(remote, tasks.clone(), reports, device)
         };
-        replaced.tell(Report::Link(Reach::Up));
+        replaced.tell(News::Link(Reach::Up));
         assert!(heard.try_recv().is_err(), "the app told nothing");
     }
 
@@ -4224,7 +4241,7 @@ mod test {
         passed(&mirror, Command::Sync).unwrap();
         assert_eq!(waiting(), 0, "taken");
         let version = first(&heard, |report| match report {
-            Report::Synced(_, version) => Some(version),
+            Report::News(News::Synced(_, version)) => Some(version),
             _ => None,
         });
         assert_eq!(
@@ -4380,7 +4397,7 @@ mod test {
         };
         let landed = || {
             first(&heard, |report| match report {
-                Report::Landed(of, landed) => Some((of, landed)),
+                Report::News(News::Landed(of, landed)) => Some((of, landed)),
                 _ => None,
             })
         };
@@ -4451,7 +4468,7 @@ mod test {
         let landed: BTreeSet<DocID> = heard
             .try_iter()
             .filter_map(|report| match report {
-                Report::Landed(doc, Ok(())) => Some(doc),
+                Report::News(News::Landed(doc, Ok(()))) => Some(doc),
                 _ => None,
             })
             .collect();
@@ -4473,7 +4490,7 @@ mod test {
             .unwrap();
         passed(mirror, Command::Look).unwrap();
         first(heard, |report| match report {
-            Report::Landed(_, landed) => Some(landed),
+            Report::News(News::Landed(_, landed)) => Some(landed),
             _ => None,
         })
         .expect("told")
@@ -4593,7 +4610,7 @@ mod test {
         assert_eq!(card(last).as_deref(), Some("New"), "sent");
         let told = heard
             .try_iter()
-            .filter(|told| matches!(told, Report::Filed(..)));
+            .filter(|told| matches!(told, Report::News(News::Filed(..))));
         assert_eq!(told.count(), 0, "nothing older than it came in");
         assert!(
             outbox(&tasks, last).is_none(),
@@ -4625,7 +4642,7 @@ mod test {
                 .changed(news, &mut Pace::default(), &mut left)
                 .unwrap();
             heard.try_iter().any(
-                |told| matches!(told, Report::Landed(at, Ok(())) if at == doc),
+                |told| matches!(told, Report::News(News::Landed(at, Ok(()))) if at == doc),
             )
         };
         assert!(!came(), "nobody asked");
@@ -4685,7 +4702,7 @@ mod test {
         );
         passed(&mirror, Command::Sync).unwrap();
         let meta = first(&filed, |report| match report {
-            Report::Filed(_, meta) => Some(meta),
+            Report::News(News::Filed(_, meta)) => Some(meta),
             _ => None,
         })
         .expect("restored");
@@ -4820,7 +4837,7 @@ mod test {
             .unwrap();
         passed(&mirror, Command::Look).unwrap();
         let landed = first(&heard, |report| match report {
-            Report::Landed(of, landed) => Some((of, landed)),
+            Report::News(News::Landed(of, landed)) => Some((of, landed)),
             _ => None,
         });
         assert_eq!(landed, Some((doc, Ok(()))));
@@ -4847,7 +4864,7 @@ mod test {
         let (moved, heard) = hearing(&second, &tasks, device);
         passed(&moved, Command::Sync).unwrap();
         let landed = first(&heard, |report| match report {
-            Report::Landed(_, landed) => Some(landed),
+            Report::News(News::Landed(_, landed)) => Some(landed),
             _ => None,
         });
         assert!(
@@ -4907,7 +4924,7 @@ mod test {
         let back = filed
             .try_iter()
             .find_map(|report| match report {
-                Report::Filed(_, meta) => Some(meta.title),
+                Report::News(News::Filed(_, meta)) => Some(meta.title),
                 _ => None,
             });
         assert_eq!(back, None, "the deleted note came back");
@@ -4971,8 +4988,8 @@ mod test {
         heard
             .try_iter()
             .filter_map(|report| match report {
-                Report::Stuck(doc, why) => Some(Some((doc, why))),
-                Report::Synced(..) => Some(None),
+                Report::News(News::Stuck(doc, why)) => Some(Some((doc, why))),
+                Report::News(News::Synced(..)) => Some(None),
                 _ => None,
             })
             .last()
@@ -5071,7 +5088,10 @@ mod test {
         let (mirror, heard) = hearing(&base, &tasks, device);
         passed(&mirror, Command::Sync).unwrap();
         let told = heard.try_iter().last();
-        assert!(!matches!(told, Some(Report::Stuck(..))));
+        assert!(!matches!(
+            told,
+            Some(Report::News(News::Stuck(..)))
+        ));
         let pending = made(&tasks, |store| Ok(store.pending()));
         assert_eq!(pending, Some(Vec::new()));
     }
@@ -5135,7 +5155,7 @@ mod test {
         let (mirror, filed) = hearing(&base, &tasks, other);
         let _sync = mirror.spawn();
         let (restored, meta) = first(&filed, |report| match report {
-            Report::Filed(doc, meta) => Some((doc, meta)),
+            Report::News(News::Filed(doc, meta)) => Some((doc, meta)),
             _ => None,
         })
         .expect("restored");
@@ -5161,7 +5181,7 @@ mod test {
         heard
             .try_iter()
             .filter_map(|report| match report {
-                Report::Link(reach) => Some(reach),
+                Report::News(News::Link(reach)) => Some(reach),
                 _ => None,
             })
             .collect()

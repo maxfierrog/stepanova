@@ -137,7 +137,7 @@ fn shelve(
     }
     let (across, down) = grid.fits;
     let some = (across * down).max(2) - 1;
-    let (shown, turned) = list::leaf(templates, some, page);
+    let (shown, turned) = list::page(templates, some, page);
     shown
         .iter()
         .zip(1..)

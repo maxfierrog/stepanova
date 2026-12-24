@@ -365,7 +365,12 @@ fn answered(tablet: &Tablet) -> bool {
     tablet
         .heard
         .try_iter()
-        .any(|told| matches!(told, Report::Answered(_, JobState::Done(_))))
+        .any(|told| {
+            matches!(
+                told,
+                Report::News(News::Answered(_, JobState::Done(_)))
+            )
+        })
 }
 
 /// Does `work` on the server and the two tablets of every older revision,

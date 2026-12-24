@@ -97,8 +97,10 @@ use crate::ports::Cue;
 use crate::ports::Landed;
 use crate::ports::Leaf;
 use crate::ports::Location;
+use crate::ports::News;
 use crate::ports::Outcome;
 use crate::ports::Outline;
+use crate::ports::Pen;
 use crate::ports::Ports;
 use crate::ports::Query;
 use crate::ports::Reach;
@@ -223,7 +225,7 @@ pub(crate) struct App {
     asleep: Option<Arc<AtomicBool>>,
     awaited: Option<Awaited>,
     /// What moves the page on view, until nothing touches it.
-    late: Vec<Report>,
+    late: Vec<News>,
     /// Whether a bubble on it shows how things were, until then too.
     behind: bool,
     /// Where and when a tap last changed what another would take back.
@@ -402,10 +404,9 @@ impl App {
         self.shelf.name(&self.ports);
         (self.rests, self.touched) = (clock::instant(), None);
         let late = mem::take(&mut self.late);
-        late.into_iter()
-            .for_each(|report| {
-                self.report(report);
-            });
+        late.into_iter().for_each(|news| {
+            self.news(news);
+        });
         self.forget();
         if let Some(Wish::Ask(Errand::Forget(name))) = self.settings.leave() {
             self.ports.forget(&name);
@@ -481,7 +482,7 @@ impl App {
     fn due(&mut self) {
         if self.waits() && self.still() {
             let late = mem::take(&mut self.late);
-            self.step(late);
+            self.step(late.into_iter().map(Report::News));
         }
         if self
             .ticks()
@@ -559,7 +560,7 @@ impl App {
             },
             Report::Input(Event::Turn(turn)) => return self.turned(*turn),
             Report::Input(Event::Tap(at) | Event::Press(at))
-            | Report::Tap(at) => *at,
+            | Report::Pen(Pen::Tap(at)) => *at,
             _ => return None,
         };
         let Some(Id::Lock(id)) = self.hit(at) else {
@@ -646,13 +647,17 @@ impl App {
             Report::Input(event) => {
                 Report::Input(event.seen(self.turn, self.panel))
             },
+            Report::News(news) => return self.news(news),
             report => report,
         };
-        let person = matches!(report, Report::Input(_) | Report::Tap(_));
+        let person = matches!(
+            report,
+            Report::Input(_) | Report::Pen(Pen::Tap(_))
+        );
         if person || self.moves(&report) {
             self.used = clock::instant();
         }
-        self.pen(&report);
+        self.feel(&report);
         if self.asleep.is_some() && person {
             return self.stir(&report);
         }
@@ -662,90 +667,102 @@ impl App {
         if self.shelf.undoable() && self.moves(&report) {
             self.forget();
         }
-        if self.shifts(&report) && !self.still() {
-            self.late.push(report);
-            return None;
-        }
         match report {
-            Report::Down(leaf) => {
+            Report::Input(event) => self.input(event),
+            Report::Pen(pen) => self.pen(pen),
+            Report::News(_) | Report::Quit => None,
+        }
+    }
+
+    /// Does what the fingers did, or a button, is for.
+    fn input(&mut self, event: Event) -> Damage {
+        match event {
+            Event::Swipe(side, [from, to]) => self.swipe(side, from, to),
+            Event::Dragging { from, to } => self.dragging(from, to),
+            Event::Pinching { from, to } => self.landing(from, to),
+            Event::Power | Event::Cover(true) => self.sleep(),
+            Event::Pinch { from, to } => self.pinch(from, to),
+            Event::Drag { from, to } => self.drag(from, to),
+            Event::Turn(turn) => self.turned(turn),
+            Event::Fingers(0) => self.release(),
+            Event::Press(at) => self.press(at),
+            Event::Tap(at) => self.tap(at),
+            Event::Dab(at) => self.dab(at),
+            Event::Palm => {
+                self.loosen();
+                self.clear();
+                self.flash = false;
+                None
+            },
+            _ => None,
+        }
+    }
+
+    /// Does what the pen did.
+    fn pen(&mut self, pen: Pen) -> Damage {
+        match pen {
+            Pen::Down(leaf) => {
                 self.strays = leaf != self.leaf;
                 self.awaited = None;
                 None
             },
-            Report::Stroke(seq, _) | Report::Snap { seq, .. }
-                if self.strays =>
-            {
+            Pen::Stroke(seq, _) | Pen::Snap { seq, .. } if self.strays => {
                 self.ports.show(Cmd::Retire(seq));
                 Some((self.area(), Class::Page))
             },
-            Report::Erase(_)
-            | Report::Erased
-            | Report::Place(_)
-            | Report::Placed
+            Pen::Erase(_) | Pen::Erased | Pen::Place(_) | Pen::Placed
                 if self.strays =>
             {
                 None
             },
-            Report::Stroke(seq, stroke) => {
+            Pen::Stroke(seq, stroke) => {
                 self.awaited = None;
                 Some(
                     self.desk
                         .retire(seq, stroke, &self.ports, self.size),
                 )
             },
-            Report::Snap { shape, wet, seq } => {
+            Pen::Snap { shape, wet, seq } => {
                 Some(
                     self.desk
                         .snap(seq, (wet, shape), &self.ports, self.size),
                 )
             },
-            Report::Input(Event::Tap(at)) | Report::Tap(at) => self.tap(at),
-            Report::Input(Event::Pinch { from, to }) => self.pinch(from, to),
-            Report::Input(Event::Pinching { from, to }) => {
-                self.landing(from, to)
-            },
-            Report::Input(Event::Dragging { from, to }) => {
-                self.dragging(from, to)
-            },
-            Report::Input(Event::Fingers(0)) => self.release(),
-            Report::Input(Event::Dab(at)) => self.dab(at),
-            Report::Input(Event::Turn(turn)) => self.turned(turn),
-            Report::Input(Event::Power | Event::Cover(true)) => self.sleep(),
-            Report::Input(Event::Palm) => {
-                self.loosen();
-                self.clear();
-                self.flash = false;
-                None
-            },
-            Report::Input(Event::Drag { from, to }) => self.drag(from, to),
-            Report::Input(Event::Swipe(side, [from, to])) => {
-                self.swipe(side, from, to)
-            },
-            Report::Input(Event::Press(at)) => self.press(at),
-            Report::Placed => {
+            Pen::Erase(at) => Some(self.desk.erase(at)),
+            Pen::Place(at) => self.placing(at),
+            Pen::Tap(at) => self.tap(at),
+            Pen::Placed => {
                 self.cover();
                 self.desk.put(self.size)
             },
-            Report::Place(at) => self.placing(at),
-            Report::Erase(at) => Some(self.desk.erase(at)),
-            Report::Erased => {
+            Pen::Erased => {
                 self.desk.lift();
                 None
             },
-            Report::Rendered(done) => {
+        }
+    }
+
+    /// Takes `news`, once nothing touches the page if it would move that.
+    fn news(&mut self, news: News) -> Damage {
+        if self.shifts(&news) && !self.still() {
+            self.late.push(news);
+            return None;
+        }
+        match news {
+            News::Rendered(done) => {
                 let shown = self.desk.sheet.accept(done);
                 let quiet = |(area, _)| (area, Class::Ui);
                 let shown = if self.quick { shown.map(quiet) } else { shown };
                 shown.filter(|_| self.view == View::Note)
             },
-            Report::Set(edition) => {
+            News::Set(edition) => {
                 let shown = self
                     .desk
                     .sheet
                     .bind(edition, self.size);
                 shown.filter(|_| self.view == View::Note)
             },
-            Report::Filed(doc, meta) => {
+            News::Filed(doc, meta) => {
                 self.desk.filed(doc, &meta);
                 if meta.home == Home::Wanted {
                     self.awaited
@@ -760,24 +777,24 @@ impl App {
                     .as_ref()
                     .is_some_and(cited);
                 match waits && !self.shelf.away(doc) {
-                    true => self.report(Report::Landed(doc, Ok(()))),
+                    true => self.news(News::Landed(doc, Ok(()))),
                     false => self.refile(doc),
                 }
             },
-            Report::Landed(doc, landed) => self.landed(doc, landed),
-            Report::Gone(doc) => self.gone(doc),
-            Report::Answered(asked, state) => self.answered(&asked, state),
-            Report::Backing(Asked { doc, turn, .. }, false) => {
+            News::Landed(doc, landed) => self.landed(doc, landed),
+            News::Gone(doc) => self.gone(doc),
+            News::Answered(asked, state) => self.answered(&asked, state),
+            News::Backing(Asked { doc, turn, .. }, false) => {
                 self.desk.backed((doc, turn));
                 None
             },
-            Report::Backing(asked, true) => {
+            News::Backing(asked, true) => {
                 let told = Told::Unbacked(asked.ticket);
                 self.desk
                     .hear((asked.doc, asked.turn), Some(told));
                 None
             },
-            Report::Doing(asked, far) => {
+            News::Doing(asked, far) => {
                 let progress = Progress::new(asked.ticket, far);
                 self.desk.hear(
                     (asked.doc, asked.turn),
@@ -785,11 +802,11 @@ impl App {
                 );
                 None
             },
-            Report::Link(reach) => {
+            News::Link(reach) => {
                 self.reach(reach);
                 None
             },
-            Report::Synced(key, version) => {
+            News::Synced(key, version) => {
                 let time = clock::now().time(self.chosen().clock);
                 let print = key.as_ref().map(Hash::fingerprint);
                 self.settings
@@ -801,11 +818,11 @@ impl App {
                 }
                 None
             },
-            Report::Rested => {
+            News::Rested => {
                 self.settings.server.rested();
                 None
             },
-            Report::Stuck(doc, why) => {
+            News::Stuck(doc, why) => {
                 let entry = doc.and_then(|doc| self.entry(doc));
                 let what = match entry {
                     Some(entry) => format!("“{}” waits", entry.title),
@@ -819,16 +836,14 @@ impl App {
                 }
                 None
             },
-            Report::Queried(query, answer, key) => {
-                self.heard(query, answer, key)
-            },
-            Report::Saving(doc, why) => {
+            News::Queried(query, answer, key) => self.heard(query, answer, key),
+            News::Saving(doc, why) => {
                 self.desk
                     .saving(doc, why, &self.ports);
                 None
             },
-            Report::Zoned(zone) => self.zoned(zone),
-            Report::Versioned => {
+            News::Zoned(zone) => self.zoned(zone),
+            News::Versioned => {
                 self.ports.sync();
                 if self.settings.group == Group::History {
                     let past = self.ports.past();
@@ -836,13 +851,13 @@ impl App {
                 }
                 None
             },
-            Report::Older(from, told) => {
+            News::Older(from, told) => {
                 self.settings
                     .history
                     .heard(from, told);
                 None
             },
-            Report::Wifi(air, joined) => {
+            News::Wifi(air, joined) => {
                 let shown = self.airing();
                 self.settings
                     .wifi
@@ -854,48 +869,36 @@ impl App {
                 self.relook();
                 None
             },
-            Report::Input(_) | Report::Quit => None,
         }
     }
 
-    /// Whether `report` moves the page on view, or puts another there, which
-    /// nothing may under a pen or a finger.
-    fn shifts(&self, report: &Report) -> bool {
-        match report {
-            Report::Landed(doc, Ok(())) => self
+    /// Whether `news` moves the page on view, or puts another there, which
+    /// nothing may under a pen or a finger: the rest only fills in what is on
+    /// view, or says how things stand.
+    fn shifts(&self, news: &News) -> bool {
+        match news {
+            News::Landed(doc, Ok(())) => self
                 .awaited
                 .as_ref()
                 .is_some_and(|awaited| awaited.waits(*doc)),
-            Report::Answered(asked, _) => self.desk.sheet.holds(asked.doc),
-            Report::Set(_) => self.view == View::Note,
-            // What the person does is done at once.
-            Report::Snap { .. }
-            | Report::Stroke(..)
-            | Report::Input(_)
-            | Report::Erase(_)
-            | Report::Place(_)
-            | Report::Down(_)
-            | Report::Tap(_)
-            | Report::Erased
-            | Report::Placed => false,
-            // What only fills in what is on view, or says how things stand.
-            Report::Landed(_, Err(_))
-            | Report::Rendered(_)
-            | Report::Backing(..)
-            | Report::Queried(..)
-            | Report::Synced(..)
-            | Report::Saving(..)
-            | Report::Doing(..)
-            | Report::Stuck(..)
-            | Report::Filed(..)
-            | Report::Older(..)
-            | Report::Zoned(_)
-            | Report::Wifi(..)
-            | Report::Link(_)
-            | Report::Gone(_)
-            | Report::Versioned
-            | Report::Rested
-            | Report::Quit => false,
+            News::Answered(asked, _) => self.desk.sheet.holds(asked.doc),
+            News::Set(_) => self.view == View::Note,
+            News::Landed(_, Err(_))
+            | News::Rendered(_)
+            | News::Backing(..)
+            | News::Queried(..)
+            | News::Synced(..)
+            | News::Saving(..)
+            | News::Versioned
+            | News::Doing(..)
+            | News::Stuck(..)
+            | News::Filed(..)
+            | News::Older(..)
+            | News::Zoned(_)
+            | News::Wifi(..)
+            | News::Link(_)
+            | News::Gone(_)
+            | News::Rested => false,
         }
     }
 
@@ -918,7 +921,7 @@ impl App {
     /// Takes from `report` whether a finger is doing something on the page,
     /// or the pen is writing, erasing or placing, or did a moment ago. A tap
     /// says it is done.
-    fn pen(&mut self, report: &Report) {
+    fn feel(&mut self, report: &Report) {
         match report {
             Report::Input(
                 Event::Dragging { .. }
@@ -938,12 +941,13 @@ impl App {
             _ => {},
         }
         let more = match report {
-            Report::Stroke(..)
-            | Report::Snap { .. }
-            | Report::Placed
-            | Report::Erased => REST,
-            Report::Input(Event::Tap(_)) | Report::Tap(_) => Duration::ZERO,
-            Report::Down(_) => HOLD,
+            Report::Pen(
+                Pen::Stroke(..) | Pen::Snap { .. } | Pen::Placed | Pen::Erased,
+            ) => REST,
+            Report::Input(Event::Tap(_)) | Report::Pen(Pen::Tap(_)) => {
+                Duration::ZERO
+            },
+            Report::Pen(Pen::Down(_)) => HOLD,
             _ => return,
         };
         self.rests = clock::instant() + more;
@@ -2008,16 +2012,11 @@ impl App {
         let floater = [select::Id::Undo, select::Id::Bar].map(Id::from);
         match report {
             Report::Input(Event::Tap(at) | Event::Press(at))
-            | Report::Tap(at) => !self
+            | Report::Pen(Pen::Tap(at)) => !self
                 .hit(*at)
                 .is_some_and(|id| floater.contains(&id)),
-            Report::Stroke(..)
-            | Report::Snap { .. }
-            | Report::Place(_)
-            | Report::Placed
-            | Report::Erase(_)
-            | Report::Erased
-            | Report::Input(Event::Swipe(..)) => true,
+            Report::Input(Event::Swipe(..)) => true,
+            Report::Pen(pen) => !matches!(pen, Pen::Down(_)),
             _ => false,
         }
     }
@@ -2796,7 +2795,7 @@ mod test {
         let (dir, mut app) = stored();
         act(&mut app, swiped(Side::Right));
         act(&mut app, Event::Tap(BLANK).into());
-        act(&mut app, Report::Stroke(1, stroke()));
+        act(&mut app, Report::Pen(Pen::Stroke(1, stroke())));
         (dir, app)
     }
 
@@ -2837,7 +2836,7 @@ mod test {
         ];
         act(
             app,
-            Report::Stroke(seq, drawn(Width::Thin, &around)),
+            Report::Pen(Pen::Stroke(seq, drawn(Width::Thin, &around))),
         );
     }
 
@@ -2845,8 +2844,8 @@ mod test {
     fn paste(app: &mut App, y: i32) {
         tap(app, panels::Id::Tool(Tool::Paste));
         let at = spot(app, (500, y));
-        act(app, Report::Place(at));
-        act(app, Report::Placed);
+        act(app, Report::Pen(Pen::Place(at)));
+        act(app, Report::Pen(Pen::Placed));
     }
 
     fn act(app: &mut App, report: Report) {
@@ -2872,7 +2871,7 @@ mod test {
     fn note() -> (App, Receiver<Input>, Receiver<Task>) {
         let (mut app, rx, tasks) = app();
         act(&mut app, swiped(Side::Right));
-        act(&mut app, Report::Tap(BLANK));
+        act(&mut app, Report::Pen(Pen::Tap(BLANK)));
         while rx.try_recv().is_ok() {}
         (app, rx, tasks)
     }
@@ -2891,7 +2890,7 @@ mod test {
 
     fn library() -> (App, Receiver<Task>) {
         let (mut app, _rx, tasks) = note();
-        act(&mut app, Report::Stroke(1, stroke()));
+        act(&mut app, Report::Pen(Pen::Stroke(1, stroke())));
         act(&mut app, swiped(Side::Left));
         while tasks.try_recv().is_ok() {}
         (app, tasks)
@@ -2908,7 +2907,7 @@ mod test {
         let id = id.into();
         let at = find(app, id).unwrap_or_else(|| panic!("{id:?}"));
         app.flipped = None;
-        act(app, Report::Tap(at));
+        act(app, Report::Pen(Pen::Tap(at)));
         at
     }
 
@@ -3008,7 +3007,7 @@ mod test {
         assert!(kept, "kept as it is made");
         act(&mut app, swiped(Side::Left));
         act(&mut app, swiped(Side::Right));
-        act(&mut app, Report::Tap(BLANK));
+        act(&mut app, Report::Pen(Pen::Tap(BLANK)));
         assert!(!arranging(&app), "the editor stays with its note");
         let lasso = Some(Id::from(panels::Id::Tool(lasso)));
         assert_eq!(first(&app), lasso, "another note wears it");
@@ -3023,14 +3022,14 @@ mod test {
         tap(&mut app, pen);
         tap(&mut app, pen);
         tap(&mut app, editor::Id::Close);
-        act(&mut app, Report::Stroke(1, stroke()));
+        act(&mut app, Report::Pen(Pen::Stroke(1, stroke())));
         let doc = app.desk.doc().expect("written in");
         assert_eq!(app.settings.worn(doc), Some(1));
         let pen = Some(Id::from(panels::Id::Tool(Tool::Pen)));
         assert_ne!(first(&app), pen, "without its pen");
         act(&mut app, swiped(Side::Left));
         act(&mut app, swiped(Side::Right));
-        act(&mut app, Report::Tap(BLANK));
+        act(&mut app, Report::Pen(Pen::Tap(BLANK)));
         assert_eq!(first(&app), pen, "others have theirs");
     }
 
@@ -3147,7 +3146,7 @@ mod test {
     #[test]
     fn sections_are_outlined_where_they_will_be_while_they_are_resized() {
         let (mut app, rx, _tasks) = note();
-        act(&mut app, Report::Stroke(1, stroke()));
+        act(&mut app, Report::Pen(Pen::Stroke(1, stroke())));
         act(&mut app, swiped(Side::Left));
         let blank = Point::new(1200, 1900);
         act(&mut app, Event::Press(blank).into());
@@ -3181,7 +3180,7 @@ mod test {
     #[test]
     fn the_screen_turns_as_the_tablet_is_held_unless_it_is_locked() {
         let (mut app, rx, tasks) = note();
-        act(&mut app, Report::Stroke(1, stroke()));
+        act(&mut app, Report::Pen(Pen::Stroke(1, stroke())));
         while rx.try_recv().is_ok() {}
         act(&mut app, Event::Turn(Facing::Right).into());
         assert_eq!(app.size, (2160, 1620), "laid out wide");
@@ -3241,7 +3240,10 @@ mod test {
             looked: true,
             ..Air::default()
         };
-        act(&mut app, Report::Wifi(Some(air), None));
+        act(
+            &mut app,
+            Report::News(News::Wifi(Some(air), None)),
+        );
         assert!(app.look.is_some(), "on none, it looks again");
         tap(&mut app, wifi::Id::Network(0));
         assert!(shows(&app, wifi::Id::Password), "without leaving");
@@ -3307,7 +3309,7 @@ mod test {
         app.due();
         assert!(app.asleep.is_none(), "never");
         app.settings.profile.settings.idle = 20;
-        act(&mut app, Report::Stroke(1, stroke()));
+        act(&mut app, Report::Pen(Pen::Stroke(1, stroke())));
         app.due();
         assert!(app.asleep.is_none(), "written in just now");
         clock::pass(long);
@@ -3321,7 +3323,7 @@ mod test {
     #[test]
     fn with_a_passcode_waking_asks_for_it_and_nothing_goes_round_it() {
         let (mut app, _rx, tasks) = note();
-        act(&mut app, Report::Stroke(1, stroke()));
+        act(&mut app, Report::Pen(Pen::Stroke(1, stroke())));
         app.ask(Aim::Change);
         app.frame(Vec::new());
         let typed = |app: &mut App, code: &str| {
@@ -3331,7 +3333,7 @@ mod test {
                     .scene
                     .find(digit)
                     .expect("the pad");
-                act(app, Report::Tap(at));
+                act(app, Report::Pen(Pen::Tap(at)));
             });
         };
         typed(&mut app, "0417");
@@ -3379,7 +3381,7 @@ mod test {
         let loaded = app.ports.load(doc).unwrap();
         assert_eq!((loaded.kept, loaded.seq), (1, 1), "checkpointed");
         act(&mut app, Event::Power.into());
-        act(&mut app, Report::Stroke(2, line(800)));
+        act(&mut app, Report::Pen(Pen::Stroke(2, line(800))));
         act(&mut app, swiped(Side::Left));
         let loaded = app.ports.load(doc).unwrap();
         assert_eq!(
@@ -3392,7 +3394,7 @@ mod test {
     #[test]
     fn asleep_the_tablet_hides_all_and_wakes_where_it_was() {
         let (mut app, rx, _) = note();
-        act(&mut app, Report::Stroke(1, stroke()));
+        act(&mut app, Report::Pen(Pen::Stroke(1, stroke())));
         let undo = Id::from(panels::Id::Undo);
         assert!(app.scene.find(undo).is_some());
         act(&mut app, Event::Power.into());
@@ -3402,7 +3404,7 @@ mod test {
         );
         while rx.try_recv().is_ok() {}
         act(&mut app, Event::Tap(UNDO).into());
-        act(&mut app, Report::Tap(UNDO));
+        act(&mut app, Report::Pen(Pen::Tap(UNDO)));
         act(&mut app, swiped(Side::Left));
         assert_eq!(app.desk.len(), 1, "nothing is worked");
         assert!(rx.try_recv().is_err(), "nor drawn");
@@ -3422,7 +3424,7 @@ mod test {
     #[test]
     fn a_dab_beside_the_pen_works_buttons_and_never_the_page() {
         let (mut app, _rx, _tasks) = note();
-        act(&mut app, Report::Stroke(1, stroke()));
+        act(&mut app, Report::Pen(Pen::Stroke(1, stroke())));
         act(&mut app, Event::Dab(Point::new(800, 1500)).into());
         assert_eq!(app.desk.len(), 1);
         act(&mut app, Event::Dab(UNDO).into());
@@ -3458,7 +3460,7 @@ mod test {
         app.shelf
             .choose(select::Id::Done, &app.ports);
         act(&mut app, swiped(Side::Right));
-        act(&mut app, Report::Tap(BLANK));
+        act(&mut app, Report::Pen(Pen::Tap(BLANK)));
         assert!(app.shelf.shown() == 0);
     }
 
@@ -3470,9 +3472,9 @@ mod test {
             app.ports = Ports::new(channel().0, store, channel().0);
             ((), tasks)
         };
-        act(&mut app, Report::Stroke(2, stroke()));
+        act(&mut app, Report::Pen(Pen::Stroke(2, stroke())));
         let at = spot(&app, (600, 510));
-        act(&mut app, Report::Erase(at));
+        act(&mut app, Report::Pen(Pen::Erase(at)));
         act(&mut app, swiped(Side::Right));
         assert!(
             tasks
@@ -3484,11 +3486,17 @@ mod test {
     #[test]
     fn a_note_left_for_settings_is_come_back_to_and_then_filed() {
         let (mut app, _rx, _tasks) = note();
-        act(&mut app, Report::Stroke(1, stroke()));
-        act(&mut app, Report::Tap(Point::new(1575, 31)));
+        act(&mut app, Report::Pen(Pen::Stroke(1, stroke())));
+        act(
+            &mut app,
+            Report::Pen(Pen::Tap(Point::new(1575, 31))),
+        );
         tap(&mut app, quick::Id::Tile(quick::Tile::Settings));
         assert_eq!(app.view, View::Settings);
-        act(&mut app, Report::Tap(Point::new(1552, 84)));
+        act(
+            &mut app,
+            Report::Pen(Pen::Tap(Point::new(1552, 84))),
+        );
         assert_eq!(app.view, View::Settings, "no close button");
         act(&mut app, swiped(Side::Right));
         assert_eq!(app.view, View::Note);
@@ -3501,10 +3509,13 @@ mod test {
     #[test]
     fn a_note_left_for_the_picker_and_settings_is_come_back_to() {
         let (mut app, _rx, _tasks) = note();
-        act(&mut app, Report::Stroke(1, stroke()));
+        act(&mut app, Report::Pen(Pen::Stroke(1, stroke())));
         act(&mut app, swiped(Side::Right));
         assert_eq!(app.view, View::Picker);
-        act(&mut app, Report::Tap(Point::new(1575, 31)));
+        act(
+            &mut app,
+            Report::Pen(Pen::Tap(Point::new(1575, 31))),
+        );
         tap(&mut app, quick::Id::Tile(quick::Tile::Settings));
         assert_eq!(app.view, View::Settings);
         act(&mut app, swiped(Side::Right));
@@ -3518,7 +3529,7 @@ mod test {
         let (_dir, mut app, rx) = shown();
         act(&mut app, swiped(Side::Right));
         act(&mut app, Event::Tap(BLANK).into());
-        act(&mut app, Report::Stroke(1, stroke()));
+        act(&mut app, Report::Pen(Pen::Stroke(1, stroke())));
         lasso(&mut app, 2);
         tap(&mut app, Act::Link);
         paste(&mut app, 1200);
@@ -3556,35 +3567,38 @@ mod test {
         let (_dir, mut app, rx) = shown();
         act(&mut app, swiped(Side::Right));
         act(&mut app, Event::Tap(BLANK).into());
-        act(&mut app, Report::Stroke(1, stroke()));
+        act(&mut app, Report::Pen(Pen::Stroke(1, stroke())));
         let first = app.desk.doc().unwrap();
         act(&mut app, swiped(Side::Left));
         act(&mut app, swiped(Side::Right));
         act(&mut app, Event::Tap(BLANK).into());
-        act(&mut app, Report::Stroke(2, line(800)));
+        act(&mut app, Report::Pen(Pen::Stroke(2, line(800))));
         let here = app.leaf;
         app.shelf
             .house(&[first], Home::Server);
         app.follow(Outcome::Open(first.into(), None));
         assert!(app.awaited.is_some());
         clock::pass(REST);
-        act(&mut app, Report::Landed(first, Ok(())));
+        act(
+            &mut app,
+            Report::News(News::Landed(first, Ok(()))),
+        );
         assert_eq!(app.desk.doc(), Some(first));
         let strokes = app.desk.len();
         let _ = rx.try_iter().count();
-        act(&mut app, Report::Down(here));
+        act(&mut app, Report::Pen(Pen::Down(here)));
         let at = spot(&app, (550, 500));
-        act(&mut app, Report::Erase(at));
-        act(&mut app, Report::Erased);
-        act(&mut app, Report::Stroke(3, line(1200)));
+        act(&mut app, Report::Pen(Pen::Erase(at)));
+        act(&mut app, Report::Pen(Pen::Erased));
+        act(&mut app, Report::Pen(Pen::Stroke(3, line(1200))));
         assert_eq!(app.desk.len(), strokes, "nothing came or went");
         let retired = rx
             .try_iter()
             .any(|input| matches!(input, Input::Cmd(Cmd::Retire(3))));
         assert!(retired, "the screen lets go of it");
         let leaf = app.leaf;
-        act(&mut app, Report::Down(leaf));
-        act(&mut app, Report::Stroke(4, line(1200)));
+        act(&mut app, Report::Pen(Pen::Down(leaf)));
+        act(&mut app, Report::Pen(Pen::Stroke(4, line(1200))));
         assert_eq!(app.desk.len(), strokes + 1);
     }
 
@@ -3595,14 +3609,17 @@ mod test {
         act(&mut app, swiped(Side::Left));
         act(&mut app, swiped(Side::Right));
         act(&mut app, Event::Tap(BLANK).into());
-        act(&mut app, Report::Stroke(2, line(800)));
+        act(&mut app, Report::Pen(Pen::Stroke(2, line(800))));
         let here = app.desk.doc();
         app.shelf
             .house(&[first], Home::Server);
         app.follow(Outcome::Open(first.into(), None));
         let leaf = app.leaf;
-        act(&mut app, Report::Down(leaf));
-        act(&mut app, Report::Landed(first, Ok(())));
+        act(&mut app, Report::Pen(Pen::Down(leaf)));
+        act(
+            &mut app,
+            Report::News(News::Landed(first, Ok(()))),
+        );
         assert_eq!(app.desk.doc(), here, "before the pen has lifted");
     }
 
@@ -3665,7 +3682,7 @@ mod test {
     #[test]
     fn a_page_dragged_out_and_back_leaves_no_outline() {
         let (mut app, _rx, _tasks) = note();
-        act(&mut app, Report::Stroke(1, stroke()));
+        act(&mut app, Report::Pen(Pen::Stroke(1, stroke())));
         let (from, to) = (Point::new(800, 1000), Point::new(800, 1300));
         act(&mut app, Event::Fingers(1).into());
         act(&mut app, Event::Dragging { from, to }.into());
@@ -3761,7 +3778,7 @@ mod test {
             "nothing changed since 0.1.0"
         );
         tap(&mut app, version(versions::Id::Close));
-        act(&mut app, Report::Stroke(2, stroke()));
+        act(&mut app, Report::Pen(Pen::Stroke(2, stroke())));
         tap(&mut app, panels::Id::Undo);
         tap(&mut app, panels::Id::Version);
         assert!(
@@ -3769,12 +3786,12 @@ mod test {
             "an edit undone changes nothing"
         );
         tap(&mut app, version(versions::Id::Close));
-        act(&mut app, Report::Stroke(3, stroke()));
+        act(&mut app, Report::Pen(Pen::Stroke(3, stroke())));
         assert_eq!(app.desk.len(), 2);
         tap(&mut app, panels::Id::Version);
         tap(&mut app, version(versions::Id::Version(0)));
         tap(&mut app, version(versions::Id::Close));
-        act(&mut app, Report::Stroke(4, stroke()));
+        act(&mut app, Report::Pen(Pen::Stroke(4, stroke())));
         assert_eq!(app.desk.len(), 2, "a past version takes no ink");
         assert!(!shows(&app, panels::Id::Undo));
         tap(&mut app, panels::Id::Version);
@@ -3798,7 +3815,7 @@ mod test {
             let at = find(app, id).unwrap_or_else(|| panic!("{id:?}"));
             let report = match held {
                 true => Event::Press(at).into(),
-                false => Report::Tap(at),
+                false => Report::Pen(Pen::Tap(at)),
             };
             act(app, report);
         };
@@ -3830,7 +3847,7 @@ mod test {
         let (mut app, _rx, _tasks) = app();
         act(&mut app, swiped(Side::Right));
         act(&mut app, Event::Tap(BLANK).into());
-        act(&mut app, Report::Stroke(1, stroke()));
+        act(&mut app, Report::Pen(Pen::Stroke(1, stroke())));
         lasso(&mut app, 2);
         assert_eq!(app.desk.len(), 1, "a lasso writes nothing");
         tap(&mut app, Act::Delete);
@@ -3876,7 +3893,7 @@ mod test {
         let (_dir, mut app, rx) = shown();
         act(&mut app, swiped(Side::Right));
         act(&mut app, Event::Tap(BLANK).into());
-        act(&mut app, Report::Stroke(1, stroke()));
+        act(&mut app, Report::Pen(Pen::Stroke(1, stroke())));
         lasso(&mut app, 2);
         tap(&mut app, Act::Copy);
         tap(&mut app, panels::Id::Tool(Tool::Paste));
@@ -3884,7 +3901,7 @@ mod test {
         [(500, 900), (600, 1000)]
             .map(|at| spot(&app, at))
             .into_iter()
-            .for_each(|at| act(&mut app, Report::Place(at)));
+            .for_each(|at| act(&mut app, Report::Pen(Pen::Place(at))));
         let shown = outlines(&rx);
         assert!(
             matches!(
@@ -3893,7 +3910,7 @@ mod test {
             ),
             "{shown:?}"
         );
-        act(&mut app, Report::Placed);
+        act(&mut app, Report::Pen(Pen::Placed));
         assert_eq!(
             outlines(&rx),
             [Outline::Drop],
@@ -3937,10 +3954,10 @@ mod test {
             "back to the working copy, where the link sits"
         );
         assert!(shows(&app, returns), "from there back too");
-        act(&mut app, Report::Stroke(4, line(1700)));
-        act(&mut app, Report::Stroke(5, line(1800)));
+        act(&mut app, Report::Pen(Pen::Stroke(4, line(1700))));
+        act(&mut app, Report::Pen(Pen::Stroke(5, line(1800))));
         tap(&mut app, panels::Id::Tool(Tool::Pen));
-        act(&mut app, Report::Stroke(6, line(1900)));
+        act(&mut app, Report::Pen(Pen::Stroke(6, line(1900))));
         assert!(
             !shows(&app, returns),
             "until something is written"
@@ -3975,7 +3992,7 @@ mod test {
             "the note itself, as it was linked"
         );
         tap(&mut app, panels::Id::Tool(Tool::Pen));
-        act(&mut app, Report::Stroke(7, line(1700)));
+        act(&mut app, Report::Pen(Pen::Stroke(7, line(1700))));
         act(&mut app, swiped(Side::Left));
         act(&mut app, Event::Tap(Point::new(560, 300)).into());
         assert_eq!(app.desk.doc(), Some(holder));
@@ -4073,7 +4090,7 @@ mod test {
             (View::Note, Some(doc))
         );
         assert!(app.awaited.is_some(), "it says so");
-        act(&mut app, Report::Stroke(2, line(900)));
+        act(&mut app, Report::Pen(Pen::Stroke(2, line(900))));
         assert!(app.awaited.is_none(), "until one goes on");
         assert_eq!(app.desk.len(), 2, "and it can be written on");
     }
@@ -4089,7 +4106,10 @@ mod test {
             locked: true,
             ..app.shelf.filed(doc).unwrap()
         };
-        act(&mut app, Report::Filed(doc, Box::new(theirs)));
+        act(
+            &mut app,
+            Report::News(News::Filed(doc, Box::new(theirs))),
+        );
         act(&mut app, swiped(Side::Left));
         assert_eq!(app.view, View::Library);
         let after = app.shelf.filed(doc).unwrap();
@@ -4107,8 +4127,11 @@ mod test {
             locked: true,
             ..Meta::new("Note".into(), stamp())
         };
-        act(&mut app, Report::Filed(doc, Box::new(theirs)));
-        act(&mut app, Report::Stroke(2, stroke()));
+        act(
+            &mut app,
+            Report::News(News::Filed(doc, Box::new(theirs))),
+        );
+        act(&mut app, Report::Pen(Pen::Stroke(2, stroke())));
         let strokes = app.desk.len();
         assert_eq!(strokes, 1);
     }
@@ -4121,7 +4144,7 @@ mod test {
         let doc = app.shelf.docs()[0];
         app.shelf
             .house(&[doc], Home::Server);
-        act(&mut app, Report::Tap(THUMB));
+        act(&mut app, Report::Pen(Pen::Tap(THUMB)));
         assert_eq!(app.view, View::Library, "nothing to open yet");
         assert!(shows(&app, awaited::Id::Stop));
         (dir, app, doc)
@@ -4131,7 +4154,7 @@ mod test {
     fn a_document_on_the_server_opens_once_it_has_come_back() {
         let (_dir, mut app, doc) = sought();
         let later = Err(("The server is busy.".to_owned(), true));
-        act(&mut app, Report::Landed(doc, later));
+        act(&mut app, Report::News(News::Landed(doc, later)));
         assert!(
             app.awaited
                 .as_ref()
@@ -4139,7 +4162,7 @@ mod test {
                 .why
                 .is_none()
         );
-        act(&mut app, Report::Landed(doc, Ok(())));
+        act(&mut app, Report::News(News::Landed(doc, Ok(()))));
         assert_eq!(app.view, View::Note);
         assert_eq!(app.desk.doc(), Some(doc));
         assert!(!shows(&app, awaited::Id::Stop));
@@ -4151,7 +4174,7 @@ mod test {
         let (_dir, mut app, doc) = sought();
         tap(&mut app, awaited::Id::Stop);
         assert!(!shows(&app, awaited::Id::Stop));
-        act(&mut app, Report::Landed(doc, Ok(())));
+        act(&mut app, Report::News(News::Landed(doc, Ok(()))));
         assert_eq!(app.view, View::Library);
     }
 
@@ -4159,7 +4182,7 @@ mod test {
     fn a_document_the_server_refuses_says_why_and_stays_away() {
         let (_dir, mut app, doc) = sought();
         let gone = Err(("It is not there.".to_owned(), false));
-        act(&mut app, Report::Landed(doc, gone));
+        act(&mut app, Report::News(News::Landed(doc, gone)));
         let why = app
             .awaited
             .as_ref()
@@ -4294,7 +4317,7 @@ mod test {
         assert_eq!(app.shelf.docs(), [template], "left as it was");
         act(&mut app, swiped(Side::Right));
         tap(&mut app, picker::Id::Template(template));
-        act(&mut app, Report::Stroke(1, stroke()));
+        act(&mut app, Report::Pen(Pen::Stroke(1, stroke())));
         let doc = app
             .desk
             .doc()
@@ -4347,7 +4370,10 @@ mod test {
         tap(&mut app, picker::Id::Template(template));
         assert_eq!(app.view, View::Picker, "until it has come");
         assert!(shows(&app, awaited::Id::Stop));
-        act(&mut app, Report::Landed(template, Ok(())));
+        act(
+            &mut app,
+            Report::News(News::Landed(template, Ok(()))),
+        );
         assert_eq!(app.view, View::Note);
         assert!(app.desk.doc().is_none() && app.desk.len() == 1);
     }
@@ -4382,7 +4408,7 @@ mod test {
         let typed = |app: &mut App, text: &str| {
             text.chars().for_each(|c| {
                 let at = find(app, key(c)).unwrap();
-                act(app, Report::Tap(at));
+                act(app, Report::Pen(Pen::Tap(at)));
             });
         };
         let row = |app: &App, n| {
@@ -4398,9 +4424,9 @@ mod test {
         assert!(row(&app, 0).is_none(), "nothing matches nitezz");
         let done = Id::from(search::Id::Key(Key::Action));
         let at = find(&app, done).unwrap();
-        act(&mut app, Report::Tap(at));
+        act(&mut app, Report::Pen(Pen::Tap(at)));
         let one = find(&app, Id::Library(shelf::Id::Screen(1))).unwrap();
-        act(&mut app, Report::Tap(one));
+        act(&mut app, Report::Pen(Pen::Tap(one)));
         assert_eq!(app.scene.hit(cell), grid, "back on the grid");
         let left = Event::Drag {
             from: Point::new(1200, 1000),
@@ -4444,9 +4470,9 @@ mod test {
             .scene
             .find(Id::from(editor::Id::Close))
             .unwrap();
-        app.report(Report::Tap(close));
-        app.report(Report::Stroke(1, stroke()));
-        app.report(Report::Tap(UNDO));
+        app.report(Report::Pen(Pen::Tap(close)));
+        app.report(Report::Pen(Pen::Stroke(1, stroke())));
+        app.report(Report::Pen(Pen::Tap(UNDO)));
         assert_eq!(
             app.desk.len(),
             0,
@@ -4586,27 +4612,36 @@ mod test {
                 })
                 .last()
         };
-        act(&mut app, Report::Zoned(None));
-        act(&mut app, Report::Zoned(Some("Not/A_Zone".into())));
+        act(&mut app, Report::News(News::Zoned(None)));
+        act(
+            &mut app,
+            Report::News(News::Zoned(Some("Not/A_Zone".into()))),
+        );
         assert_eq!(kept(&tasks), None);
         let zone = "Etc/UTC".to_owned();
-        act(&mut app, Report::Zoned(Some(zone.clone())));
+        act(
+            &mut app,
+            Report::News(News::Zoned(Some(zone.clone()))),
+        );
         assert_eq!(
             kept(&tasks),
             Some(zone),
             "remembered while offline"
         );
         app.settings.profile.settings.roams = false;
-        act(&mut app, Report::Zoned(Some("Asia/Tokyo".into())));
+        act(
+            &mut app,
+            Report::News(News::Zoned(Some("Asia/Tokyo".into()))),
+        );
         assert_eq!(kept(&tasks), None, "fixed: it stays");
     }
 
     #[test]
     fn a_locked_note_takes_no_undo() {
         let (mut app, _rx, _tasks) = note();
-        act(&mut app, Report::Stroke(1, stroke()));
+        act(&mut app, Report::Pen(Pen::Stroke(1, stroke())));
         app.desk.lock();
-        act(&mut app, Report::Tap(UNDO));
+        act(&mut app, Report::Pen(Pen::Tap(UNDO)));
         assert_eq!(app.desk.len(), 1);
     }
 
@@ -4639,7 +4674,7 @@ mod test {
         let job: Job = queue.recv().unwrap();
         let rendered = || {
             let book = job.source.open().unwrap();
-            Report::Rendered(job.done(&book.press()).unwrap())
+            Report::News(News::Rendered(job.done(&book.press()).unwrap()))
         };
         app.view = View::Picker;
         assert!(
@@ -4674,7 +4709,7 @@ mod test {
         let set = |app: &mut App| {
             let set = heard
                 .iter()
-                .find(|report| matches!(report, Report::Set(_)))
+                .find(|report| matches!(report, Report::News(News::Set(_))))
                 .unwrap();
             act(app, set);
         };
@@ -4699,7 +4734,7 @@ mod test {
         let still = [(700, 1000), (701, 1000)];
         act(
             &mut app,
-            Report::Stroke(1, drawn(Width::Thin, &still)),
+            Report::Pen(Pen::Stroke(1, drawn(Width::Thin, &still))),
         );
         tap(&mut app, Act::Link);
         act(&mut app, swiped(Side::Right));
@@ -4736,18 +4771,18 @@ mod test {
     #[test]
     fn the_eraser_takes_what_it_was_seen_on_as_the_page_moves() {
         let (_dir, mut app) = written();
-        act(&mut app, Report::Stroke(2, line(900)));
+        act(&mut app, Report::Pen(Pen::Stroke(2, line(900))));
         let before = app.told.0;
         let (from, to) = (Point::new(800, 1200), Point::new(800, 800));
         app.step([
             Event::Drag { from, to }.into(),
-            Report::Down(before.number),
-            Report::Erase(
+            Report::Pen(Pen::Down(before.number)),
+            Report::Pen(Pen::Erase(
                 before
                     .view
                     .sp(Point::new(600, 510)),
-            ),
-            Report::Erased,
+            )),
+            Report::Pen(Pen::Erased),
         ]);
         assert_ne!(app.told.0.view, before.view, "the page has moved");
         let doc = app.desk.doc().unwrap();
@@ -4785,7 +4820,7 @@ mod test {
             .and_then(|node| node.area.bounds())
             .map(|(x, y, _, _)| Point::new(x + 4, y + 4))
             .unwrap();
-        act(&mut app, Report::Tap(bar));
+        act(&mut app, Report::Pen(Pen::Tap(bar)));
         assert!(
             app.shelf.undoable(),
             "a tap on the summary keeps Undo"
@@ -4876,7 +4911,7 @@ mod test {
     #[test]
     fn a_note_that_cannot_be_saved_says_so_while_it_cannot() {
         let (mut app, _rx, tasks) = note();
-        act(&mut app, Report::Stroke(1, stroke()));
+        act(&mut app, Report::Pen(Pen::Stroke(1, stroke())));
         let doc = app.desk.doc().unwrap();
         let held = || {
             tasks
@@ -4894,18 +4929,18 @@ mod test {
         let full = Some("the device is full".to_owned());
         act(
             &mut app,
-            Report::Saving(DocID::new([7; 16]), full.clone()),
+            Report::News(News::Saving(DocID::new([7; 16]), full.clone())),
         );
         assert!(!shown(&app), "another note's");
         assert_eq!(held(), 0);
-        act(&mut app, Report::Saving(doc, full));
+        act(&mut app, Report::News(News::Saving(doc, full)));
         assert!(shown(&app), "its own");
         assert_eq!(held(), 1, "the store has it at once");
-        act(&mut app, Report::Stroke(2, stroke()));
+        act(&mut app, Report::Pen(Pen::Stroke(2, stroke())));
         let soon = clock::instant() + Duration::from_secs(5);
         let due = app.desk.due();
         assert!(due.is_some_and(|due| due <= soon), "and again");
-        act(&mut app, Report::Saving(doc, None));
+        act(&mut app, Report::News(News::Saving(doc, None)));
         assert!(!shown(&app), "saved again");
     }
 
@@ -4915,7 +4950,10 @@ mod test {
         app.settings
             .choose(sidebar::Group::Server);
         while tasks.try_recv().is_ok() {}
-        act(&mut app, Report::Synced(None, String::new()));
+        act(
+            &mut app,
+            Report::News(News::Synced(None, String::new())),
+        );
         let asked = tasks
             .try_iter()
             .any(|task| matches!(task, Task::Tell(_)));
@@ -4926,14 +4964,18 @@ mod test {
     fn what_other_threads_report_keeps_undo() {
         let (mut app, tasks) = deleted();
         let reports = [
-            Report::Link(Reach::Up),
-            Report::Synced(None, String::new()),
-            Report::Queried(Query::Agent, Err("Offline".into()), None),
-            Report::Queried(
+            Report::News(News::Link(Reach::Up)),
+            Report::News(News::Synced(None, String::new())),
+            Report::News(News::Queried(
+                Query::Agent,
+                Err("Offline".into()),
+                None,
+            )),
+            Report::News(News::Queried(
                 Query::Search("outer".into()),
                 Ok(Response::Hits(Vec::new())),
                 None,
-            ),
+            )),
         ];
         reports
             .into_iter()
@@ -4951,11 +4993,11 @@ mod test {
         let Ok(Task::Delete { doc, .. }) = tasks.try_recv() else {
             panic!("nothing deleted");
         };
-        act(&mut app, Report::Gone(doc));
+        act(&mut app, Report::News(News::Gone(doc)));
         let (mut app, tasks) = library();
         let doc = app.shelf.docs()[0];
         act(&mut app, Event::Press(THUMB).into());
-        act(&mut app, Report::Gone(doc));
+        act(&mut app, Report::News(News::Gone(doc)));
         assert_eq!(app.shelf.shown(), 0);
         assert!(app.shelf.filed(doc).is_none());
         let delete = select::Id::Toggle(select::Action::Delete);
@@ -4986,11 +5028,11 @@ mod test {
     fn tools_and_undo_work_in_a_note() {
         let (mut app, rx, _tasks) = note();
         let highlighter = Point::new(PEN.x, PEN.y + 62);
-        act(&mut app, Report::Tap(highlighter));
+        act(&mut app, Report::Pen(Pen::Tap(highlighter)));
         let cmds: Vec<Cmd> = commands(&rx);
         let mark = Mark::highlight(Width::Medium, Color::Yellow);
         assert!(matches!(cmds[0], Cmd::Nib(Nib::Mark(m)) if m == mark));
-        app.report(Report::Stroke(1, stroke()));
+        app.report(Report::Pen(Pen::Stroke(1, stroke())));
         let undone = app.tap(UNDO);
         let inside =
             |(area, _): (Area, Class)| area.contains(Point::new(600, 510));
@@ -5029,7 +5071,7 @@ mod test {
         app.view = View::Note;
         let (reports, inbox) = channel();
         reports
-            .send(Report::Stroke(1, stroke()))
+            .send(Report::Pen(Pen::Stroke(1, stroke())))
             .unwrap();
         reports
             .send(Event::Leave.into())
@@ -5061,8 +5103,8 @@ mod test {
     fn in_a_session_a_copy_pastes_into_the_open_turn() {
         let (_dir, mut app) = stored();
         app.session();
-        act(&mut app, Report::Link(Reach::Up));
-        act(&mut app, Report::Stroke(1, line(500)));
+        act(&mut app, Report::News(News::Link(Reach::Up)));
+        act(&mut app, Report::Pen(Pen::Stroke(1, line(500))));
         lasso(&mut app, 2);
         tap(&mut app, Act::Copy);
         paste(&mut app, 1200);
@@ -5098,8 +5140,8 @@ mod test {
         let (dir, mut app) = written();
         let note = app.desk.doc().unwrap();
         app.session();
-        act(&mut app, Report::Link(Reach::Up));
-        act(&mut app, Report::Stroke(1, line(500)));
+        act(&mut app, Report::News(News::Link(Reach::Up)));
+        act(&mut app, Report::Pen(Pen::Stroke(1, line(500))));
         tap(&mut app, panels::Id::Prompt);
         app.ports.flush();
         let listed = fs::read_to_string(dir.path().join("asking")).unwrap();
@@ -5115,7 +5157,7 @@ mod test {
             context: Hash::of(b"context"),
             applets: Vec::new(),
         };
-        let done = Report::Answered(asked, JobState::Done(answer));
+        let done = Report::News(News::Answered(asked, JobState::Done(answer)));
         (dir, app, note, done)
     }
 
@@ -5125,7 +5167,8 @@ mod test {
         parts: impl FnOnce(DocID) -> Vec<Part>,
     ) -> (Stocked, App, DocID, GlyphID) {
         let (dir, mut app, note, done) = asked();
-        let Report::Answered(asked, JobState::Done(answer)) = done else {
+        let Report::News(News::Answered(asked, JobState::Done(answer))) = done
+        else {
             panic!("an answer");
         };
         let applet = Applet {
@@ -5136,7 +5179,10 @@ mod test {
             applets: vec![applet],
             ..answer
         });
-        act(&mut app, Report::Answered(asked, done));
+        act(
+            &mut app,
+            Report::News(News::Answered(asked, done)),
+        );
         app.ports.flush();
         let doc = app.desk.doc().unwrap();
         let content = app.ports.load(doc).unwrap().doc;
@@ -5216,8 +5262,8 @@ mod test {
     fn a_bubble_tags_a_document_and_gives_the_tag_a_page_and_takes_it_back() {
         let (_dir, mut app) = stored();
         app.session();
-        act(&mut app, Report::Link(Reach::Up));
-        act(&mut app, Report::Stroke(1, line(500)));
+        act(&mut app, Report::News(News::Link(Reach::Up)));
+        act(&mut app, Report::Pen(Pen::Stroke(1, line(500))));
         let here = app.desk.doc().unwrap();
         let rivers = Shelves::Section(Section {
             filter: Filter::Tag("Rivers".into()),
@@ -5261,8 +5307,8 @@ mod test {
     fn a_bubble_names_the_session_it_is_in_before_that_is_left() {
         let (_dir, mut app) = stored();
         app.session();
-        act(&mut app, Report::Link(Reach::Up));
-        act(&mut app, Report::Stroke(1, line(500)));
+        act(&mut app, Report::News(News::Link(Reach::Up)));
+        act(&mut app, Report::Pen(Pen::Stroke(1, line(500))));
         let here = app.desk.doc().unwrap();
         assert!(
             app.shelf.filed(here).is_none(),
@@ -5348,11 +5394,11 @@ mod test {
         let (_dir, mut app, _, done) = asked();
         let before = app.told.0.view;
         let leaf = app.leaf;
-        act(&mut app, Report::Down(leaf));
+        act(&mut app, Report::Pen(Pen::Down(leaf)));
         act(&mut app, done);
         app.due();
         assert_eq!(app.told.0.view, before, "not under the pen");
-        act(&mut app, Report::Erased);
+        act(&mut app, Report::Pen(Pen::Erased));
         app.due();
         assert_eq!(app.told.0.view, before, "nor just after it");
         clock::pass(REST);
@@ -5378,7 +5424,10 @@ mod test {
             .0
             .view
             .sp(Point::new(0, 0));
-        act(app, Report::Stroke(seq, line(y).moved(corner)));
+        act(
+            app,
+            Report::Pen(Pen::Stroke(seq, line(y).moved(corner))),
+        );
     }
 
     /// How the questions waiting in the session on view are asked.
@@ -5475,7 +5524,7 @@ mod test {
             .view
             .sp(Point::new(0, 0));
         let shape = drawn(Width::Thin, &around).moved(corner);
-        act(&mut app, Report::Stroke(10, shape));
+        act(&mut app, Report::Pen(Pen::Stroke(10, shape)));
         let before = find(&app, Act::Copy).expect("a menu");
         clock::pass(REST);
         let report = ran(&app, doc, b"monday");
@@ -5561,7 +5610,7 @@ mod test {
     fn printed_paper_goes_with_a_link_and_not_under_copied_ink() {
         let (_dir, mut app, template) = offering();
         tap(&mut app, picker::Id::Template(template));
-        act(&mut app, Report::Stroke(1, line(600)));
+        act(&mut app, Report::Pen(Pen::Stroke(1, line(600))));
         tap(&mut app, panels::Id::Tool(Tool::Lasso));
         let around = |low| {
             let at = [
@@ -5573,13 +5622,13 @@ mod test {
             ];
             drawn(Width::Thin, &at)
         };
-        act(&mut app, Report::Stroke(2, around(700)));
+        act(&mut app, Report::Pen(Pen::Stroke(2, around(700))));
         tap(&mut app, Act::Copy);
         assert_eq!(printed_rows(&app), None, "just the ink");
-        act(&mut app, Report::Stroke(3, around(700)));
+        act(&mut app, Report::Pen(Pen::Stroke(3, around(700))));
         tap(&mut app, Act::Link);
         assert!(printed_rows(&app).is_some_and(|rows| rows > 100));
-        act(&mut app, Report::Stroke(4, around(500)));
+        act(&mut app, Report::Pen(Pen::Stroke(4, around(500))));
         assert!(!shows(&app, Act::Delete), "it is not written");
         tap(&mut app, Act::Copy);
         assert!(printed_rows(&app).is_some_and(|rows| rows > 60));
@@ -5589,7 +5638,7 @@ mod test {
     fn a_template_that_does_not_read_leaves_what_is_open() {
         let (dir, mut app, template) = offering();
         act(&mut app, Event::Tap(BLANK).into());
-        act(&mut app, Report::Stroke(1, stroke()));
+        act(&mut app, Report::Pen(Pen::Stroke(1, stroke())));
         let doc = app.desk.doc().unwrap();
         app.ports.flush();
         act(&mut app, swiped(Side::Right));
@@ -5612,20 +5661,20 @@ mod test {
     fn again(app: &mut App, at: Point) {
         let (there, _) = app.flipped.unwrap();
         app.flipped = Some((there, clock::instant()));
-        act(app, Report::Tap(at));
+        act(app, Report::Pen(Pen::Tap(at)));
     }
 
     #[test]
     fn a_question_sent_with_two_taps_is_not_called_back() {
         let (_dir, mut app) = stored();
         app.session();
-        act(&mut app, Report::Link(Reach::Up));
-        act(&mut app, Report::Stroke(1, line(500)));
+        act(&mut app, Report::News(News::Link(Reach::Up)));
+        act(&mut app, Report::Pen(Pen::Stroke(1, line(500))));
         let at = tap(&mut app, panels::Id::Prompt);
         again(&mut app, at);
         assert_eq!(waiting(&app).len(), 1);
         clock::pass(TWICE.0);
-        act(&mut app, Report::Tap(at));
+        act(&mut app, Report::Pen(Pen::Tap(at)));
         assert!(
             waiting(&app).is_empty(),
             "a tap made later is meant"
@@ -5668,7 +5717,10 @@ mod test {
         let before = at(&app);
         let mut meta = app.shelf.filed(note).unwrap();
         meta.work.tags.push("New".into());
-        act(&mut app, Report::Filed(note, Box::new(meta)));
+        act(
+            &mut app,
+            Report::News(News::Filed(note, Box::new(meta))),
+        );
         assert!(app.waits());
         assert_eq!(at(&app), before, "not while writing");
         clock::pass(REST);
@@ -5701,7 +5753,7 @@ mod test {
             label: "balanced · medium".into(),
             applets: Vec::new(),
         };
-        Report::Answered(asked, JobState::Done(answer))
+        Report::News(News::Answered(asked, JobState::Done(answer)))
     }
 
     /// What is listed as awaiting its answer by the store in `dir`, once it
@@ -5724,7 +5776,7 @@ mod test {
         let page = |app: &App| app.desk.sheet.last().page.unwrap();
         let report = ran(&app, doc, b"sunday");
         assert!(awaits(&app, &dir).contains(&doc.to_string()));
-        let Report::Answered(asked, state) = report else {
+        let Report::News(News::Answered(asked, state)) = report else {
             panic!("an answer");
         };
         let (area, _) = app
@@ -5753,7 +5805,7 @@ mod test {
             .view
             .sp(Point::new(0, 0));
         let ink = line(200).moved(corner);
-        act(&mut app, Report::Stroke(9, ink));
+        act(&mut app, Report::Pen(Pen::Stroke(9, ink)));
         let before = app.desk.sheet.last();
         let report = ran(&app, doc, b"tuesday");
         act(&mut app, report);
@@ -5799,7 +5851,7 @@ mod test {
     fn what_a_routine_asked_is_answered_into_its_session_once_left() {
         let (dir, mut app) = written();
         app.session();
-        act(&mut app, Report::Stroke(1, line(500)));
+        act(&mut app, Report::Pen(Pen::Stroke(1, line(500))));
         let doc = app.desk.doc().unwrap();
         app.leave(false);
         app.go(View::Library);
@@ -5813,11 +5865,14 @@ mod test {
         assert_eq!((left.page, left.origin.y), (Some(0), Sp(0)));
         assert_eq!(awaits(&app, &dir), "");
         let report = ran(&app, doc, b"tuesday");
-        let Report::Answered(asked, _) = report else {
+        let Report::News(News::Answered(asked, _)) = report else {
             panic!("an answer");
         };
         let failed = JobState::Failed("The server knows of none.".into());
-        act(&mut app, Report::Answered(asked, failed));
+        act(
+            &mut app,
+            Report::News(News::Answered(asked, failed)),
+        );
         assert_eq!(awaits(&app, &dir), "", "there is none to come");
         app.open(doc.into());
         assert_eq!(
@@ -5831,7 +5886,7 @@ mod test {
     fn a_job_is_switched_off_and_leads_to_its_session_in_settings() {
         let (_dir, mut app) = written();
         app.session();
-        act(&mut app, Report::Stroke(1, line(500)));
+        act(&mut app, Report::Pen(Pen::Stroke(1, line(500))));
         let doc = app.desk.doc().unwrap();
         let (reports, _heard) = channel();
         let device = DeviceID::new([4; 16]);
@@ -5913,7 +5968,10 @@ mod test {
         tap(&mut app, desk::Id::Lead(Goal::Doc(note)));
         assert_eq!(app.desk.doc(), session, "it is not here yet");
         assert!(shows(&app, awaited::Id::Stop));
-        act(&mut app, Report::Filed(note, Box::new(meta)));
+        act(
+            &mut app,
+            Report::News(News::Filed(note, Box::new(meta))),
+        );
         assert_eq!(app.desk.doc(), Some(note));
         assert!(!shows(&app, awaited::Id::Stop));
         assert!(shows(&app, desk::Id::Return), "the way back");
@@ -5923,11 +5981,11 @@ mod test {
     fn a_question_sent_is_answered_into_its_session_once_left() {
         let (dir, mut app) = stored();
         app.session();
-        act(&mut app, Report::Link(Reach::Up));
-        act(&mut app, Report::Stroke(1, line(500)));
+        act(&mut app, Report::News(News::Link(Reach::Up)));
+        act(&mut app, Report::Pen(Pen::Stroke(1, line(500))));
         tap(&mut app, panels::Id::Tool(Tool::Cutoff));
         let across = drawn(Width::Medium, &[(150, 900), (1440, 905)]);
-        act(&mut app, Report::Stroke(2, across));
+        act(&mut app, Report::Pen(Pen::Stroke(2, across)));
         let doc = app.desk.doc().unwrap();
         app.ports.load(doc).unwrap();
         let listed = fs::read_to_string(dir.path().join("asking")).unwrap();
@@ -5959,7 +6017,8 @@ mod test {
             context: Hash::of(b"context"),
             applets: Vec::new(),
         };
-        let answered = Report::Answered(asked, JobState::Done(answer));
+        let answered =
+            Report::News(News::Answered(asked, JobState::Done(answer)));
         let damage = app.report(answered);
         assert!(
             damage.is_none(),
@@ -6021,8 +6080,8 @@ mod test {
     #[test]
     fn undo_lets_go_of_what_is_chosen() {
         let (mut app, _rx, _tasks) = note();
-        act(&mut app, Report::Stroke(1, line(500)));
-        act(&mut app, Report::Stroke(2, line(600)));
+        act(&mut app, Report::Pen(Pen::Stroke(1, line(500))));
+        act(&mut app, Report::Pen(Pen::Stroke(2, line(600))));
         lasso(&mut app, 3);
         assert!(shows(&app, Act::Delete));
         tap(&mut app, panels::Id::Undo);
@@ -6038,9 +6097,9 @@ mod test {
         let (_dir, mut app) = stored();
         act(&mut app, swiped(Side::Right));
         act(&mut app, Event::Tap(BLANK).into());
-        act(&mut app, Report::Stroke(1, line(500)));
+        act(&mut app, Report::Pen(Pen::Stroke(1, line(500))));
         mint(&mut app);
-        act(&mut app, Report::Stroke(2, line(900)));
+        act(&mut app, Report::Pen(Pen::Stroke(2, line(900))));
         tap(&mut app, panels::Id::Version);
         tap(&mut app, versions::Id::Version(0));
         tap(&mut app, versions::Id::Close);
@@ -6051,7 +6110,7 @@ mod test {
         tap(&mut app, versions::Id::Working);
         tap(&mut app, versions::Id::Close);
         if let Some(at) = find(&app, Id::from(Act::Delete)) {
-            act(&mut app, Report::Tap(at));
+            act(&mut app, Report::Pen(Pen::Tap(at)));
         }
         let len = app.desk.len();
         assert_eq!(
@@ -6069,7 +6128,7 @@ mod test {
         tap(&mut app, versions::Id::Key(Key::Char('d')));
         let q = Id::from(versions::Id::Key(Key::Char('q')));
         let gap = Point::new(176, find(&app, q).unwrap().y);
-        act(&mut app, Report::Tap(gap));
+        act(&mut app, Report::Pen(Pen::Tap(gap)));
         let open = shows(&app, versions::Id::Working);
         let typing = shows(&app, q);
         tap(&mut app, versions::Id::Bump(Bump::Minor));
@@ -6088,7 +6147,7 @@ mod test {
     fn choosing_a_version_puts_the_keyboard_away() {
         let (_dir, mut app) = written();
         mint(&mut app);
-        act(&mut app, Report::Stroke(2, stroke()));
+        act(&mut app, Report::Pen(Pen::Stroke(2, stroke())));
         tap(&mut app, panels::Id::Version);
         tap(&mut app, versions::Id::Message);
         tap(&mut app, versions::Id::Version(0));
@@ -6102,9 +6161,9 @@ mod test {
         let (_dir, mut app) = stored();
         act(&mut app, swiped(Side::Right));
         act(&mut app, Event::Tap(BLANK).into());
-        act(&mut app, Report::Stroke(1, line(500)));
+        act(&mut app, Report::Pen(Pen::Stroke(1, line(500))));
         tap(&mut app, panels::Id::Version);
-        act(&mut app, Report::Stroke(2, line(900)));
+        act(&mut app, Report::Pen(Pen::Stroke(2, line(900))));
         tap(&mut app, versions::Id::Bump(Bump::Minor));
         let doc = app.desk.doc().unwrap();
         tap(&mut app, versions::Id::Close);
@@ -6140,7 +6199,7 @@ mod test {
         let at = find(&app, doc(0)).unwrap();
         act(&mut app, Event::Press(at).into());
         let about = find(&app, Id::from(select::Id::About)).unwrap();
-        act(&mut app, Report::Tap(about));
+        act(&mut app, Report::Pen(Pen::Tap(about)));
         let close = Id::from(about::Id::Close);
         assert!(shows(&app, close), "the About card is up");
         let up = Event::Drag {
@@ -6150,7 +6209,7 @@ mod test {
         act(&mut app, up.into());
         assert!(shows(&app, close), "the card stays");
         let shut = find(&app, close).unwrap();
-        act(&mut app, Report::Tap(shut));
+        act(&mut app, Report::Pen(Pen::Tap(shut)));
         assert_eq!(find(&app, doc(0)), Some(at), "the grid stays");
     }
 
@@ -6160,15 +6219,15 @@ mod test {
         act(&mut app, swiped(Side::Right));
         act(&mut app, Event::Tap(BLANK).into());
         (1..=3).for_each(|n| {
-            act(&mut app, Report::Stroke(n, stroke()));
+            act(&mut app, Report::Pen(Pen::Stroke(n, stroke())));
             tap(&mut app, panels::Id::Version);
             tap(&mut app, versions::Id::Bump(Bump::Minor));
             tap(&mut app, versions::Id::Close);
         });
-        act(&mut app, Report::Stroke(4, stroke()));
+        act(&mut app, Report::Pen(Pen::Stroke(4, stroke())));
         tap(&mut app, panels::Id::Version);
         let at = tap(&mut app, versions::Id::Bump(Bump::Minor));
-        act(&mut app, Report::Tap(at));
+        act(&mut app, Report::Pen(Pen::Tap(at)));
         tap(&mut app, versions::Id::Close);
         let writable = shows(&app, panels::Id::Undo);
         assert!(
@@ -6232,7 +6291,7 @@ mod test {
         app.frame(vec![(app.area(), Class::Page)]);
         act(&mut app, swiped(Side::Right));
         act(&mut app, Event::Tap(BLANK).into());
-        act(&mut app, Report::Stroke(1, stroke()));
+        act(&mut app, Report::Pen(Pen::Stroke(1, stroke())));
         app.ports.flush();
         let doc = app.desk.doc().unwrap();
         let docs = dir.path().join("docs");
@@ -6260,7 +6319,7 @@ mod test {
             .checkpoint(&app.ports);
         app.ports.flush();
         mode(0o555);
-        act(&mut app, Report::Stroke(2, line(700)));
+        act(&mut app, Report::Pen(Pen::Stroke(2, line(700))));
         app.ports.flush();
         let told: Vec<Report> = heard.try_iter().collect();
         told.into_iter()
@@ -6306,7 +6365,7 @@ mod test {
         let mut app = shelved(3);
         let (doc, _) = chosen(&mut app);
         tap(&mut app, select::Id::About);
-        act(&mut app, Report::Gone(doc));
+        act(&mut app, Report::News(News::Gone(doc)));
         assert!(!app.shelf.selecting(), "nothing is chosen");
         assert!(!shows(&app, about::Id::Card));
         let (from, to) = (Point::new(1200, 1000), Point::new(400, 1010));
@@ -6324,7 +6383,10 @@ mod test {
             title: "Filled in".into(),
             ..meta
         };
-        act(&mut app, Report::Filed(doc, Box::new(newer)));
+        act(
+            &mut app,
+            Report::News(News::Filed(doc, Box::new(newer))),
+        );
         assert!(!shows(&app, grid::Id::Doc(doc)));
         tap(&mut app, select::Id::Undo);
         let back = app.shelf.filed(doc).unwrap();
@@ -6345,7 +6407,10 @@ mod test {
             locked: true,
             ..meta
         };
-        act(&mut app, Report::Filed(doc, Box::new(newer)));
+        act(
+            &mut app,
+            Report::News(News::Filed(doc, Box::new(newer))),
+        );
         tap(&mut app, select::Id::Undo);
         let now = app.shelf.filed(doc).unwrap();
         assert_eq!((&*now.title, now.locked), ("Filled in", false));
@@ -6361,7 +6426,10 @@ mod test {
             title: "Filled in".into(),
             ..meta
         };
-        act(&mut app, Report::Filed(doc, Box::new(newer)));
+        act(
+            &mut app,
+            Report::News(News::Filed(doc, Box::new(newer))),
+        );
         tap(&mut app, about::Id::Close);
         let now = app.shelf.filed(doc).unwrap();
         assert_eq!(now.title, "Filled in");
@@ -6391,7 +6459,10 @@ mod test {
         tap(&mut app, desk::Id::Lead(Goal::Doc(note)));
         let from = find(&app, panels::Id::Tool(Tool::Highlighter)).unwrap();
         act(&mut app, Event::Press(from).into());
-        act(&mut app, Report::Filed(note, Box::new(meta)));
+        act(
+            &mut app,
+            Report::News(News::Filed(note, Box::new(meta))),
+        );
         assert_ne!(app.desk.doc(), Some(note), "not under a finger");
         clock::pass(HAND);
         app.due();
@@ -6426,7 +6497,7 @@ mod test {
         act(&mut app, swiped(Side::Left));
         act(&mut app, swiped(Side::Right));
         act(&mut app, Event::Tap(BLANK).into());
-        act(&mut app, Report::Stroke(1, stroke()));
+        act(&mut app, Report::Pen(Pen::Stroke(1, stroke())));
         let two = app.desk.doc().unwrap();
         assert!(
             app.shelf.filed(two).is_none(),
@@ -6434,8 +6505,8 @@ mod test {
         );
         app.go(View::Settings);
         let why = || Some("the device is full".to_owned());
-        act(&mut app, Report::Saving(one, why()));
-        act(&mut app, Report::Saving(two, why()));
+        act(&mut app, Report::News(News::Saving(one, why())));
+        act(&mut app, Report::News(News::Saving(two, why())));
         let mut seen: Vec<DocID> = iter::from_fn(|| {
             app.stays()
                 .then(|| app.desk.doc().unwrap())
@@ -6445,9 +6516,9 @@ mod test {
         let mut both = vec![one, two];
         both.sort();
         assert_eq!(seen, both);
-        act(&mut app, Report::Saving(one, None));
+        act(&mut app, Report::News(News::Saving(one, None)));
         assert!(!app.stays());
-        act(&mut app, Report::Saving(one, why()));
+        act(&mut app, Report::News(News::Saving(one, why())));
         assert!(app.stays(), "a failure since is shown, too");
     }
 
@@ -6458,10 +6529,10 @@ mod test {
         act(&mut app, swiped(Side::Left));
         act(&mut app, swiped(Side::Right));
         act(&mut app, Event::Tap(BLANK).into());
-        act(&mut app, Report::Stroke(1, stroke()));
+        act(&mut app, Report::Pen(Pen::Stroke(1, stroke())));
         assert!(shows(&app, panels::Id::Back));
         app.ports.delete(one);
-        act(&mut app, Report::Gone(one));
+        act(&mut app, Report::News(News::Gone(one)));
         let back = app
             .scene
             .find(Id::from(panels::Id::Back));
@@ -6512,7 +6583,7 @@ mod test {
         let ends = [(over.x, over.y + 900), (over.x, over.y - 60)];
         let line = inked(app.desk.seen(), Width::Medium, &ends);
         let (area, _) = app
-            .report(Report::Stroke(2, line))
+            .report(Report::Pen(Pen::Stroke(2, line)))
             .unwrap();
         assert!(area.contains(over));
     }
@@ -6524,11 +6595,11 @@ mod test {
             find(&app, desk::Id::Lead(Goal::Doc(note))).unwrap();
         let view = app.desk.seen();
         let to = |end| inked(view, Width::Medium, &[(x, y), end]);
-        let snap = Report::Snap {
+        let snap = Report::Pen(Pen::Snap {
             shape: to((x + 200, y + 300)),
             wet: to((x + 200, y)),
             seq: 2,
-        };
+        });
         let (area, _) = app.report(snap).unwrap();
         assert!(area.contains(Point::new(x + 199, y + 299)));
     }

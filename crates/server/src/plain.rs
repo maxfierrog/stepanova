@@ -34,6 +34,7 @@ use usvg::Resolvers;
 use usvg::Stroke;
 use usvg::Tree;
 use usvg::roxmltree::Document;
+use usvg::roxmltree::ParsingOptions;
 
 /* CONSTANTS */
 
@@ -70,7 +71,11 @@ struct Type;
 /// What `svg`, as someone wrote it, draws, as [`plain`] has it, or why it
 /// cannot be: also where something of it would be left out unsaid.
 pub(crate) fn whole(svg: &str) -> Result<Drawing> {
-    let doc = Document::parse(svg).context(UNREAD)?;
+    let options = ParsingOptions {
+        allow_dtd: true,
+        ..ParsingOptions::default()
+    };
+    let doc = Document::parse_with_options(svg, options).context(UNREAD)?;
     let left = doc.descendants().find_map(|node| {
         let name = node.tag_name().name();
         LEFT.iter()
@@ -416,5 +421,20 @@ mod test {
         assert!(why(words).contains("<text>"));
         assert_eq!(why("<text y=\"30\">&lt;image&gt;</text>"), "");
         assert!(whole("<svg").is_err());
+    }
+
+    #[test]
+    fn a_drawing_may_say_what_kind_of_file_it_is() {
+        let drawing = "<!DOCTYPE svg PUBLIC '-//W3C//DTD SVG 1.1//EN' \
+                       'http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd'>\
+                       <svg xmlns='http://www.w3.org/2000/svg' width='10' \
+                       height='10'><rect width='5' height='5'/></svg>";
+        assert_eq!(
+            whole(drawing)
+                .unwrap()
+                .shapes
+                .len(),
+            1
+        );
     }
 }

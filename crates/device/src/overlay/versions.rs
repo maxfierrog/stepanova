@@ -279,10 +279,18 @@ impl Versions {
             - MARGIN / 2
     }
 
+    /// Where it is held, while a `size` screen has it whole.
+    fn kept(&self, size: (i32, i32)) -> Option<Area> {
+        self.held.filter(|card| {
+            card.bounds()
+                .is_some_and(|(_, _, x, y)| x <= size.0 && y <= size.1)
+        })
+    }
+
     /// Where the card sits on a `size` screen: where it was held, or
     /// centred, above the keyboard if it is up, as tall as its rows.
     fn card(&self, size: (i32, i32), timeline: &Timeline) -> Area {
-        if let Some(card) = self.held {
+        if let Some(card) = self.kept(size) {
             return card;
         }
         let actions = self.room(timeline);
@@ -306,7 +314,7 @@ impl Versions {
         let acts = timeline.changed && timeline.past.is_none();
         let actions = self.room(timeline);
         let bottom = self.bottom(size);
-        let room = match self.held {
+        let room = match self.kept(size) {
             Some(card) => card.size().1 - HEADER - actions - 2 * TOP,
             None => bottom - MARGIN - HEADER - actions - 2 * TOP,
         };

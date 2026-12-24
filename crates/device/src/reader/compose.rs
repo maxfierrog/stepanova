@@ -10,6 +10,8 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
+use std::panic::AssertUnwindSafe;
+use std::panic::catch_unwind;
 use std::thread;
 
 use hypher::Lang;
@@ -35,6 +37,8 @@ use crate::ui::text::Sort;
 
 /* CONSTANTS */
 
+/// What stands in for a paragraph that cannot be set.
+const LOST: &str = "A paragraph that cannot be shown.";
 /// The room above the text and below it, clear of a panel at the top.
 const HEAD: f32 = 118.0;
 const FOOT: f32 = 96.0;
@@ -167,7 +171,7 @@ pub(crate) fn compose(
                     paras
                         .iter()
                         .take_while(|_| wanted())
-                        .map(|para| setter.block(para))
+                        .map(|para| setter.sure(para))
                         .collect::<Vec<Block>>()
                 })
             })
@@ -339,6 +343,16 @@ impl Block {
 /* Utilities for Setter */
 
 impl Setter<'_> {
+    /// `para`, set, or said to be lost: one that cannot be costs the book no
+    /// other.
+    fn sure(&mut self, para: &Para) -> Block {
+        let set = catch_unwind(AssertUnwindSafe(|| self.block(para)));
+        set.unwrap_or_else(|_| Block {
+            rows: self.note(LOST.to_owned(), para.chars.clone()),
+            ..Block::default()
+        })
+    }
+
     /// `para`, set.
     fn block(&mut self, para: &Para) -> Block {
         let em = self.measure.size;
@@ -916,7 +930,7 @@ impl Leaf {
 
 impl Row {
     /// Whether it is only room, with nothing in it.
-    fn blank(&self) -> bool {
+    pub(super) fn blank(&self) -> bool {
         matches!(&self.held, Held::Words(words, None) if words.is_empty())
     }
 

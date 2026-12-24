@@ -504,7 +504,7 @@ impl Sheet {
 
     /// Whether `head` is the version on view, or the working copy is if
     /// none.
-    pub(super) fn shows(&self, head: Option<Digest>) -> bool {
+    pub(crate) fn shows(&self, head: Option<Digest>) -> bool {
         self.viewing
             .past()
             .map(|past| past.head)
@@ -1037,14 +1037,20 @@ impl Sheet {
 
     /// Goes to `goal`, where words on view lead: nowhere if that is on the
     /// page in focus already, as a note at its foot is.
-    pub(super) fn follow(&self, goal: Goal) -> Outcome {
+    pub(super) fn follow(&self, goal: Goal, size: (i32, i32)) -> Outcome {
         let to = match goal {
             Goal::Doc(to) => self
                 .cited(to)
                 .map(|title| Outcome::Cited(to, title)),
             Goal::Place(at) => self
                 .spot(at)
-                .filter(|_| !self.focused(at))
+                .filter(|to| {
+                    let seen = match &to.part {
+                        Some(Part::Passage(span)) => self.sees(span, size),
+                        _ => true,
+                    };
+                    !(self.focused(at) && seen)
+                })
                 .map(|to| Outcome::Open(to, None)),
         };
         to.unwrap_or(Outcome::Drawn(None))
@@ -1061,7 +1067,7 @@ impl Sheet {
     }
 
     /// Place `at` in the book on view, in the version on view.
-    pub(super) fn spot(&self, at: u32) -> Option<Location> {
+    pub(crate) fn spot(&self, at: u32) -> Option<Location> {
         let reading = self.beneath().book()?;
         Some(Location {
             version: self

@@ -1282,6 +1282,7 @@ read journals set aside or `.old` files.
 | `server.db`  | SQLite tables, with its write-ahead log files   |
 | `id`         | the server's identity: 16 raw random bytes      |
 | `tls.der`    | its self-signed TLS certificate, DER            |
+| `apart`      | a copy of the program, run apart; none on Linux |
 | `tls.key`    | the certificate's private key, PKCS#8 DER, 0600 |
 | `LOCK`       | empty, locked by the one server running on it   |
 | `agent/`     | what Claude Code works in, below                |

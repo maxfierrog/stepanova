@@ -18,6 +18,9 @@ const SEARCH: u64 = 10_000;
 /// A prompt longer than this costs more from some models.
 const LONG: u64 = 100_000;
 const MILLION: u64 = 1_000_000;
+/// How many tokens read again count as one: each costs a tenth of one read
+/// afresh.
+const AGAIN: u64 = 10;
 
 /// Each model's prices, by how its name starts: a model takes the first
 /// line it matches.
@@ -181,8 +184,9 @@ impl Usage {
         .for_each(|(count, said)| *count = said.as_u64().unwrap_or(*count));
     }
 
-    /// What it comes to, from `model`: every token read and written, and
-    /// their price.
+    /// What it comes to, from `model`: every token read and written, those
+    /// read again counted as the part of one that they cost, and their
+    /// price.
     pub fn spent(&self, model: &str) -> Spent {
         let read = self.fresh + self.cached + self.again;
         let price = price(model).unwrap_or_else(dearest);
@@ -198,7 +202,7 @@ impl Usage {
             + hour * price.hour;
         Spent {
             micros: (tokens * times).div_ceil(MILLION) + self.searches * SEARCH,
-            tokens: read + self.wrote,
+            tokens: self.fresh + self.cached + self.again / AGAIN + self.wrote,
         }
     }
 }
@@ -295,7 +299,7 @@ mod test {
         }));
         usage.hear(&json!({ "output_tokens": 800 }));
         let spent = usage.spent("claude-sonnet-5-5");
-        assert_eq!(spent.tokens, 3_000 + 10_000 + 500 + 800);
+        assert_eq!(spent.tokens, 3_000 + 10_000 / 10 + 500 + 800);
         let tokens = 2_000 * 25 / 10 + 1_000 * 4 + 1_000 + 500 * 2 + 8_000;
         assert_eq!(spent.micros, tokens + 20_000);
         let unknown = usage.spent("another");
@@ -308,5 +312,21 @@ mod test {
             .spent("claude-haiku-5-5")
             .micros;
         assert_eq!(costs, 50_001, "five times as much");
+    }
+
+    #[test]
+    fn what_is_read_again_counts_as_what_it_costs() {
+        let usage = Usage {
+            again: 100_000,
+            cached: 2_000,
+            wrote: 500,
+            ..Usage::default()
+        };
+        assert_eq!(
+            usage
+                .spent("claude-opus-5-6")
+                .tokens,
+            12_500
+        );
     }
 }

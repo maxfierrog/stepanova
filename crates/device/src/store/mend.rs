@@ -32,7 +32,9 @@ use crate::store::journal::Journal;
 /* IMPLEMENTATIONS */
 
 impl Store {
-    /// Puts right what it can of every document, saying what it cannot.
+    /// Puts right what it can of every document, saying what it cannot. A
+    /// journal of one whose content is on the server alone was left by its
+    /// unloading, as a checkpoint held all of it by then.
     pub(super) fn mend(&mut self) {
         let Ok(folders) = fs::read_dir(self.root.join("docs")) else {
             return;
@@ -46,8 +48,12 @@ impl Store {
             if let Err(e) = self.whole_again(doc) {
                 say!("store: {doc} is left as it is: {e:#}");
             }
-            if Journal::left(&self.dir(doc).join("journal")) {
-                self.behind.insert(doc);
+            let dir = self.dir(doc).join("journal");
+            let here = self.here(doc).is_ok();
+            match Journal::left(&dir) {
+                true if here => drop(self.behind.insert(doc)),
+                true => drop(fs::remove_dir_all(&dir)),
+                false => {},
             }
         });
     }
@@ -62,6 +68,8 @@ impl Store {
         if loaded.seq > loaded.kept {
             let (tree, next) = (loaded.doc.tree(), loaded.doc.next());
             self.roomy(|store| store.checkpoint(doc, loaded.seq, &tree, next))?;
+        } else {
+            Journal::new(&self.dir(doc).join("journal")).prune()?;
         }
         self.behind.remove(&doc);
         Ok(())

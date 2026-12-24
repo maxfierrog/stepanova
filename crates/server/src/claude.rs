@@ -37,6 +37,7 @@ use crate::agent::Part;
 use crate::agent::Prompt;
 use crate::agent::SYSTEM;
 use crate::agent::Speaker;
+use crate::jobs::DECLINED;
 use crate::locked;
 use crate::prices::Usage;
 
@@ -439,9 +440,7 @@ fn read(events: impl BufRead, stop: &AtomicBool) -> Result<Completion> {
             model: said.model,
             spent,
         }),
-        (true, Some("refusal")) => {
-            unanswered("The model declined the question.")
-        },
+        (true, Some("refusal")) => unanswered(DECLINED),
         (true, other) => {
             unanswered(&format!("The answer ended early: {other:?}."))
         },
@@ -619,7 +618,7 @@ mod test {
     #[test]
     fn the_answer_is_read_from_the_stream() {
         let stream = "event: message_start\n\
-            data: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-opus-5-5\",\"usage\":{\"input_tokens\":10,\"cache_read_input_tokens\":5,\"output_tokens\":1}}}\n\n\
+            data: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-opus-5-5\",\"usage\":{\"input_tokens\":10,\"cache_read_input_tokens\":20,\"output_tokens\":1}}}\n\n\
             event: content_block_delta\n\
             data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"\"}}\n\n\
             data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"It is \"}}\n\n\
@@ -631,8 +630,8 @@ mod test {
         assert_eq!(answer.markdown, "It is $4$.");
         assert_eq!(answer.model, "claude-opus-5-5");
         let spent = Spent {
-            micros: 10 * 4 + 1 + 7 * 20,
-            tokens: 10 + 5 + 7,
+            micros: 10 * 4 + 4 + 7 * 20,
+            tokens: 10 + 2 + 7,
         };
         assert_eq!(answer.spent, spent, "read, cached, written");
         let refused = stream.replace("end_turn", "refusal");

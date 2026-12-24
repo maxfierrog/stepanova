@@ -224,6 +224,11 @@ impl Book {
 }
 
 impl Press<'_> {
+    /// As [`Book::area`].
+    pub fn area(&self, n: usize) -> Option<Rect> {
+        self.book.area(n)
+    }
+
     /// As [`Book::render`], with the fonts and glyphs decoded for earlier
     /// pages at hand.
     pub fn render(
@@ -327,6 +332,7 @@ mod test {
     use crate::pack::letter;
     use crate::pack::patterned;
     use crate::pack::sheets;
+    use crate::pack::stamped;
     use crate::pack::swelling;
 
     #[test]
@@ -415,11 +421,46 @@ mod test {
         assert_eq!(said, "Rivers end.");
     }
 
+    /// Whether the page of the file of `bytes` is drawn.
+    fn drawn(bytes: Vec<u8>) -> bool {
+        let book = Book::open(Bytes::new(bytes), Hash::of(b"one")).unwrap();
+        book.render(0, 0.1, (0, 0, 60, 80), (0.0, 0.0))
+            .is_some()
+    }
+
     #[test]
     fn a_page_of_patterns_made_of_patterns_is_not_drawn() {
-        let bytes = Bytes::new(patterned());
-        let book = Book::open(bytes, Hash::of(b"patterned")).unwrap();
-        let drawn = book.render(0, 0.1, (0, 0, 60, 80), (0.0, 0.0));
-        assert!(drawn.is_none());
+        assert!(drawn(patterned(2)), "a few within another");
+        assert!(!drawn(patterned(7)), "too many marks");
+        assert!(!drawn(patterned(12)), "too deep");
+    }
+
+    #[test]
+    fn a_page_is_drawn_by_what_its_glyphs_and_images_cost() {
+        let image = |side: u32, data: &str| {
+            format!(
+                "q 1000 0 0 1000 0 0 cm BI /W {side} /H {side} /IM true \
+                 /BPC 1 /D [1 0] ID {data} EI Q"
+            )
+        };
+        let small = image(8, "\x18<f~~f<\x18");
+        assert!(
+            drawn(stamped(25_000, &small)),
+            "a scan's many letters"
+        );
+        let marks = "0 0 9 9 re f ".repeat(1_000);
+        assert!(
+            !drawn(stamped(25_000, &marks)),
+            "each of many marks"
+        );
+        assert!(
+            !drawn(stamped(20, &image(20_000, "x"))),
+            "too large"
+        );
+        let own = "BT /F 9 Tf (a) Tj ET";
+        assert!(
+            !drawn(stamped(20, own)),
+            "a letter that draws itself"
+        );
     }
 }

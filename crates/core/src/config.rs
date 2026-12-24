@@ -505,7 +505,7 @@ impl Piece {
             .collect::<Option<Vec<&[Page]>>>();
         if let Some(pages) = pages {
             let count = pages.len();
-            let graft = Graft::new(pages)?;
+            let graft = Graft::new(pages, Page::kin)?;
             let own = (0..count).map(|n| titled(graft.own(n)));
             return Some(own.collect());
         }

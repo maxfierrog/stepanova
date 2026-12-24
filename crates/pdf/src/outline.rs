@@ -141,7 +141,12 @@ impl Reading<'_> {
 
     /// The page an explicit destination's first element refers to.
     fn first(&self, array: &Array<'_>) -> Option<usize> {
-        let page = array.iter::<Dict>().next()?;
+        let Some(page) = array.iter::<Dict>().next() else {
+            let n = array.iter::<i32>().next()?;
+            return usize::try_from(n)
+                .ok()
+                .filter(|n| *n < self.pages.len());
+        };
         self.pages
             .get(&page.obj_id()?)
             .copied()
@@ -215,6 +220,15 @@ fn text(bytes: &[u8]) -> String {
                 .collect();
             String::from_utf16_lossy(&units)
         },
+        [0xff, 0xfe, rest @ ..] => {
+            let units: Vec<u16> = rest
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| u16::from_le_bytes(*pair))
+                .collect();
+            String::from_utf16_lossy(&units)
+        },
         _ => bytes
             .iter()
             .map(|b| doc(*b))
@@ -268,24 +282,29 @@ mod test {
         let catalog = "/Outlines 7 0 R /Dests << /sec [5 0 R /XYZ 0 0 0] >> \
                        /Names << /Dests << /Names [(two) [6 0 R /Fit]] >> >>";
         let extra = [
-            "<< /Type /Outlines /First 8 0 R /Last 10 0 R /Count 3 >>",
+            "<< /Type /Outlines /First 8 0 R /Last 11 0 R /Count 5 >>",
             "<< /Title (Chapter 1) /Parent 7 0 R /Next 10 0 R /First 9 0 R \
              /Last 9 0 R /Dest [4 0 R /Fit] >>",
             "<< /Title (Section) /Parent 8 0 R /Dest /sec >>",
             "<< /Title <FEFF0043006800200032> /Parent 7 0 R /Prev 8 0 R \
-             /A << /S /GoTo /D (two) >> >>",
+             /Next 11 0 R /A << /S /GoTo /D (two) >> >>",
+            "<< /Title (By number) /Parent 7 0 R /Next 12 0 R \
+             /Dest [1 /Fit] >>",
+            "<< /Title (Past the end) /Parent 7 0 R /Dest [3 /Fit] >>",
         ];
         let bytes = Bytes::new(document(3, (612, 792), catalog, &extra));
         let book = Book::open(bytes, Hash::of(b"outline")).unwrap();
         let entry = |title: &str, page, depth| Heading {
             title: title.to_owned(),
-            at: Some(page),
+            at: page,
             depth,
         };
         let expected = [
-            entry("Chapter 1", 0, 0),
-            entry("Section", 1, 1),
-            entry("Ch 2", 2, 0),
+            entry("Chapter 1", Some(0), 0),
+            entry("Section", Some(1), 1),
+            entry("Ch 2", Some(2), 0),
+            entry("By number", Some(1), 0),
+            entry("Past the end", None, 0),
         ];
         assert_eq!(book.outline(), expected);
     }
@@ -293,6 +312,7 @@ mod test {
     #[test]
     fn titles_read_as_utf16_utf8_or_pdf_doc_encoding() {
         assert_eq!(text(b"\xfe\xff\x00M\x00\xe9"), "Mé");
+        assert_eq!(text(b"\xff\xfeM\x00\xe9\x00"), "Mé");
         assert_eq!(
             text(b"\xef\xbb\xbfMesure \xe2\x80\x94 \xc3\xa9"),
             "Mesure — é"

@@ -18,10 +18,21 @@ use stepanova_pdf::book::Book;
 use stepanova_pdf::book::Bytes;
 use stepanova_pdf::book::Press as Sheets;
 use stepanova_pdf::text::Layer;
+use tiny_skia::Color;
+use tiny_skia::Paint;
+use tiny_skia::PathBuilder;
 use tiny_skia::Pixmap;
+use tiny_skia::Stroke;
+use tiny_skia::Transform;
 
 use crate::reader::edition::Edition;
 use crate::reader::edition::Galley;
+use crate::reader::edition::bitmap;
+use crate::ui::token::TEXT_SECONDARY;
+
+/* CONSTANTS */
+
+const BP: f32 = 65_536.0;
 
 /* ENUMERATIONS */
 
@@ -187,7 +198,8 @@ impl Press<'_> {
     /// The window `(x, y, w, h)` of page `n` rendered at `scale` pixels per
     /// point, `(x, y)` from the page's top left pixel, with the page moved
     /// by `shift`, a fraction of a pixel, so its pixels fall where strokes
-    /// on it do.
+    /// on it do. A page of a PDF that cannot be drawn is crossed out, not to
+    /// be taken for an empty one.
     pub(crate) fn render(
         &self,
         n: usize,
@@ -197,16 +209,78 @@ impl Press<'_> {
     ) -> Option<Bitmap> {
         match self {
             Press::Epub(galley) => galley.render(n, scale, window, shift),
-            Press::Pdf(press) => press.render(n, scale, window, shift),
+            Press::Pdf(press) => press
+                .render(n, scale, window, shift)
+                .or_else(|| crossed(press.area(n)?, scale, window, shift)),
         }
     }
+}
+
+/* Utilities for Press */
+
+/// The `window` of a page of `area` with a line from each of its corners to
+/// the one across, at `scale` and moved by `shift`.
+fn crossed(
+    area: Rect,
+    scale: f32,
+    (x, y, w, h): (i32, i32, i32, i32),
+    shift: (f32, f32),
+) -> Option<Bitmap> {
+    let size = (u32::try_from(w).ok()?, u32::try_from(h).ok()?);
+    let mut sheet = Pixmap::new(size.0, size.1)?;
+    sheet.fill(Color::WHITE);
+    let (wide, tall) = (
+        (area.max.x - area.min.x).0 as f32 / BP,
+        (area.max.y - area.min.y).0 as f32 / BP,
+    );
+    let mut lines = PathBuilder::new();
+    lines.move_to(0.0, 0.0);
+    lines.line_to(wide, tall);
+    lines.move_to(wide, 0.0);
+    lines.line_to(0.0, tall);
+    let (dx, dy) = (shift.0 - x as f32, shift.1 - y as f32);
+    let at = Transform::from_row(scale, 0.0, 0.0, scale, dx, dy);
+    let shade = TEXT_SECONDARY;
+    let mut grey = Paint::default();
+    grey.set_color_rgba8(shade, shade, shade, 255);
+    sheet.stroke_path(
+        &lines.finish()?,
+        &grey,
+        &Stroke::default(),
+        at,
+        None,
+    );
+    Some(bitmap(&sheet, (x, y), shift))
 }
 
 #[cfg(test)]
 mod test {
     use super::*;
 
+    use stepanova_pdf::pack::patterned;
+
     use crate::reader::edition::test::set;
+
+    #[test]
+    fn a_page_that_cannot_be_drawn_is_crossed_out() {
+        let bytes = Bytes::new(patterned(12));
+        let volume = Source::Pdf(bytes, Hash::of(b"bad"))
+            .open()
+            .unwrap();
+        let window = (0, 396, 306, 396);
+        let page = volume
+            .press()
+            .render(0, 1.0, window, (0.0, 0.0));
+        let page = page.unwrap();
+        assert_eq!((page.at, page.size), ((0, 396), (306, 396)));
+        let ink = |x: usize, y: usize| page.pixels[y * 306 + x] & 0xff < 200;
+        assert!(ink(304, 2), "where the two lines meet");
+        assert!(
+            (151..155).any(|x| ink(x, 198)),
+            "along one of them"
+        );
+        assert!(!ink(20, 20));
+    }
 
     #[test]
     fn a_page_of_an_epub_is_told_from_the_same_page_set_otherwise() {

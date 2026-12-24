@@ -36,6 +36,7 @@ use crate::hash::Hash;
 use crate::meta::Card;
 use crate::profile::Clock;
 use crate::richtext::Block;
+use crate::shelves::PAGES;
 use crate::shelves::Page;
 
 /* CONSTANTS */
@@ -442,6 +443,17 @@ impl Control {
         })
     }
 
+    /// Whether the library has room for the pages of each state, `is` being
+    /// how the thing at `at` is now.
+    fn fits(&self, at: usize, is: &Value) -> bool {
+        let (Some(graft), Value::Config(Piece::Pages(now))) =
+            (self.graft(at), is)
+        else {
+            return true;
+        };
+        (0..self.states.len()).all(|to| graft.moved(to, now).len() <= PAGES)
+    }
+
     /// The library's pages as its states have them, if those are what is at
     /// `at`, and they differ by some of them only.
     fn graft(&self, at: usize) -> Option<Graft<'_, Page>> {
@@ -453,12 +465,12 @@ impl Control {
                 _ => None,
             })
             .collect::<Option<Vec<&[Page]>>>()?;
-        Graft::new(lists)
+        Graft::new(lists, Page::kin)
     }
 
     /// The things it is still of, each by its place in what the states say,
     /// and how it is now: the applet's own values, and what is as one of its
-    /// states says.
+    /// states says, if there is room for what the others do.
     fn free(&self, now: Now) -> Vec<(usize, Value)> {
         let count = self
             .states
@@ -469,7 +481,7 @@ impl Control {
                 let is = now(self.states.first()?.says.get(at)?)?;
                 let own = matches!(is, Value::Own(..));
                 let free = own || self.alike(at, &is).contains(&true);
-                free.then_some((at, is))
+                (free && self.fits(at, &is)).then_some((at, is))
             })
             .collect()
     }

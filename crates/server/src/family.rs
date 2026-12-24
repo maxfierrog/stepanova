@@ -243,10 +243,11 @@ mod test {
         let mut family = Family::of(child.id());
         let since = Instant::now();
         while family.members.len() < 3 {
-            assert!(family.note() > 0, "it uses some memory");
+            family.note();
             assert!(since.elapsed() < Duration::from_secs(10));
             thread::sleep(Duration::from_millis(50));
         }
+        assert!(family.note() > 0, "they use some memory");
         let groups = running()
             .into_iter()
             .filter(|p| family.holds(p.id) && p.id == p.group);

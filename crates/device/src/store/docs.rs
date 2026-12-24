@@ -468,9 +468,19 @@ impl Store {
         self.kept("buffer")
     }
 
-    /// The device's profile, or a fresh one if there is none yet.
+    /// The device's profile; where that does not read, as its latest version
+    /// has it, or a fresh one if there is none yet.
     pub(crate) fn profile(&self) -> Result<Profile> {
-        self.kept(PROFILE)
+        let latest = || {
+            let past = self.past().unwrap_or_default();
+            past.into_iter()
+                .next()
+                .map(|past| past.profile)
+        };
+        Ok(self
+            .sound(PROFILE)?
+            .or_else(latest)
+            .unwrap_or_default())
     }
 
     /// The passcode the tablet asks for, if one is set. A file that cannot
@@ -709,7 +719,12 @@ impl Store {
                 tree,
                 next,
                 doc,
-            } => reply.send(self.fork(doc, &meta, tree, next)),
+            } => {
+                let fork = |store: &mut Self| {
+                    store.fork(doc, &meta, tree.clone(), next)
+                };
+                reply.send(self.roomy(fork))
+            },
             Task::Unload { reply, cover, doc } => {
                 let cover = cover.as_deref();
                 reply.send(self.roomy(|store| store.unload(doc, cover)))
@@ -934,7 +949,7 @@ impl Store {
             number,
             head,
         });
-        self.file(doc, &meta)?;
+        self.roomy(|store| store.file(doc, &meta))?;
         Ok(meta.mints)
     }
 
@@ -3143,12 +3158,18 @@ pub(crate) mod test {
             doc,
         };
         store.ran(asked).unwrap();
+        let known = store
+            .objects
+            .put(b"a figure known")
+            .unwrap();
+        let figures = [Hash::of(b"a figure"), known];
         store
-            .hold(asked.ticket, &[b"a figure".to_vec()])
+            .hold(asked.ticket, &figures, &[b"a figure".to_vec()])
             .unwrap();
         store.task(Task::Buffer(Buffer::default()));
         assert!(
-            there(&mut store, b"a figure"),
+            there(&mut store, b"a figure")
+                && there(&mut store, b"a figure known"),
             "its answer is to come"
         );
         store.taken(asked.ticket).unwrap();

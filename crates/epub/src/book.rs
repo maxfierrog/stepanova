@@ -332,6 +332,52 @@ mod test {
     }
 
     #[test]
+    fn a_part_named_without_a_link_leads_where_its_first_chapter_does() {
+        let nav = "<html xmlns:epub='e'><body><nav epub:type='toc'><ol>\
+            <li><a href='p0.xhtml'>Preface</a></li>\
+            <li><span>Part One</span><ol>\
+            <li><a href='p1.xhtml'>Rain</a></li></ol></li>\
+            </ol></nav></body></html>";
+        let pages = ["<p>a</p>", "<p>b</p>"];
+        let bytes = book(BY, &pages, &[("toc.ncx", nav.as_bytes())]);
+        let text = Epub::open(&bytes).unwrap().text();
+        let heads: Vec<_> = text
+            .heads
+            .iter()
+            .map(|head| (head.title.as_str(), head.at, head.depth))
+            .collect();
+        assert_eq!(
+            heads,
+            [
+                ("Preface", Some(0), 0),
+                ("Part One", Some(2), 0),
+                ("Rain", Some(2), 1),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_link_ends_with_its_words_and_leads_nowhere_if_its_note_is_missing() {
+        let page = "<p>a <a href='#gone'>1</a> b <a href='#'>2</a></p>\
+                    <pre>see <a href='#n'>word     </a></pre>\
+                    <p id='n'>Next</p>";
+        let text = text(&[page], "");
+        let [lead] = &text.leads[..] else {
+            panic!("one link: {:?}", text.leads);
+        };
+        let says: String = text
+            .slice(lead.chars.clone())
+            .iter()
+            .collect();
+        assert_eq!(says, "word");
+        let next: String = text
+            .slice(lead.to..lead.to + 4)
+            .iter()
+            .collect();
+        assert_eq!(next, "Next");
+    }
+
+    #[test]
     fn words_in_a_line_do_not_say_how_it_is_set() {
         let css = "p { text-align: left } \
                    .label { text-align: right; text-indent: 2em }";

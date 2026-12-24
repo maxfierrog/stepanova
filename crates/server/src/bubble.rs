@@ -51,6 +51,8 @@ use crate::work::facts;
 
 /* CONSTANTS */
 
+/// What sets something of a document names it by, and what may go with that.
+const NAMES: [Kind; 2] = [("doc", &TAKES), ("docs", &TAKES)];
 /// The most parts one has, the most states a control has, the most things a
 /// control changes, the most characters of a label, and the most of what is
 /// quoted back to the agent.
@@ -101,12 +103,14 @@ const OPTION: [Kind; 1] = [("label", &["set"])];
 
 /* STRUCTURES */
 
-/// How things are, or are to be: how the tablet is set, if it has told, and
-/// what the library says of the documents looked at so far.
+/// How things are, or are to be: how the tablet is set, if it has told, with
+/// the sessions its jobs answer in that are gone, and what the library says
+/// of the documents looked at so far.
 #[derive(Clone, Default)]
 struct World {
     cards: BTreeMap<DocID, Card>,
     profile: Option<Profile>,
+    gone: Vec<DocID>,
 }
 
 /// Makes an applet of what the agent wrote.
@@ -138,7 +142,12 @@ impl Service {
             let spent = self.tables().spent(asker.0)?;
             profile.spent = profile.spent.max(spent);
         }
+        let gone = profile
+            .as_ref()
+            .map(|profile| self.gone(profile))
+            .transpose()?;
         let now = World {
+            gone: gone.unwrap_or_default(),
             cards: BTreeMap::new(),
             profile,
         };
@@ -233,7 +242,10 @@ impl Composer<'_> {
         let given = &fits(given, &SAYS)?;
         if let Some(text) = said(given, "text") {
             let text = self.job.placed(text);
-            return Ok(Part::Text(self.service.set(&text, true)?));
+            return Ok(Part::Text(
+                self.service
+                    .set(&text, Some(self.job))?,
+            ));
         }
         if given.get("row").is_some() {
             return Ok(Part::Row(self.all(&given["row"], deep + 1)?));
@@ -307,10 +319,12 @@ impl Composer<'_> {
                     .iter()
                     .map(|option| {
                         let option = fits(option, &OPTION)?;
-                        let name = said(&option, "label")
-                            .or(option.as_str())
+                        let name = option
+                            .get("label")
+                            .unwrap_or(&option);
+                        let name = plainly(name)
                             .context("Each option needs a label.")?;
-                        Ok((labelled(name, false)?, option["set"].clone()))
+                        Ok((labelled(&name, false)?, option["set"].clone()))
                     })
                     .collect::<Result<Vec<(String, Json)>>>()
             })
@@ -502,7 +516,7 @@ impl Composer<'_> {
 
     /// Finds what the library says of the documents `item` names.
     fn look_up(&mut self, item: &Json) -> Result<()> {
-        documents(item)?
+        documents(&fits(item, &NAMES)?)?
             .into_iter()
             .try_for_each(|doc| {
                 if self.now.cards.contains_key(&doc) {
@@ -545,7 +559,7 @@ impl World {
         item: &Json,
         asker: (DeviceID, DocID),
     ) -> Result<Vec<Value>> {
-        let item = &fits(item, &[("doc", &TAKES), ("docs", &TAKES)])?;
+        let item = &fits(item, &NAMES)?;
         let docs = documents(item)?;
         if docs.is_empty()
             && let Some(value) = self.arrange(item, asker)?
@@ -593,7 +607,7 @@ impl World {
         let Some(profile) = &mut self.profile else {
             bail!("cannot be: the tablet has not told how it is set.");
         };
-        let part = settings::set(profile, item, asker)?;
+        let part = settings::set(profile, item, asker, &self.gone)?;
         Ok(part.map(|part| Value::Config(profile.piece(part))))
     }
 }
@@ -660,9 +674,21 @@ fn documents(item: &Json) -> Result<Vec<DocID>> {
 fn place(states: &[State], at: &Json) -> Option<usize> {
     match at {
         Json::Bool(on) if states.len() == 2 => Some(usize::from(*on)),
-        Json::String(label) => states
-            .iter()
-            .position(|state| state.label == label.trim()),
+        at => {
+            let label = plainly(at)?;
+            let label = labelled(&label, false).ok()?;
+            states
+                .iter()
+                .position(|state| state.label == label)
+        },
+    }
+}
+
+/// The words of `given`, which may be a number.
+fn plainly(given: &Json) -> Option<String> {
+    match given {
+        Json::Number(n) => Some(n.to_string()),
+        Json::String(words) => Some(words.clone()),
         _ => None,
     }
 }
@@ -1132,7 +1158,7 @@ pub(crate) mod test {
         let mut profile = Profile::default();
         profile.put(Piece::Routine(1, Some(routine.clone())));
         set_so(&service, &profile);
-        let told = settings::told(&profile, DEVICE);
+        let told = settings::told(&profile, DEVICE, &[]);
         let line = format!(
             "- \"Rivers\", on: Mondays and Thursdays, 07:00 and 18:30, fast · \
              medium, answered in the session {SESSION}, asked: \"What is new \
@@ -1322,5 +1348,34 @@ pub(crate) mod test {
         assert!(told_of.contains(": not pressed"), "{told_of}");
         let gone = told(&applet, &|_| None);
         assert!(gone.contains("no longer does"), "{gone}");
+    }
+
+    #[test]
+    fn a_document_or_an_option_may_be_written_in_other_ways() {
+        let (_dir, service, [rivers, lakes]) = served();
+        let tags = |docs: Json| {
+            let set = json!([{ "docs": docs, "tag": "Water" }]);
+            let parts = json!([{ "switch": "Tag water", "set": set }]);
+            let applet = made(&service, parts).unwrap();
+            applet.controls()[0].states[1]
+                .says
+                .len()
+        };
+        let both = json!([rivers.to_string(), lakes.to_string()]);
+        assert_eq!(tags(json!(rivers.to_string())), 1);
+        assert_eq!(tags(json!(both.to_string())), 2);
+        let quiz = |options: Json, at: Json| {
+            let parts = json!([
+                { "choice": "Order", "name": "n", "options": options,
+                  "start": at },
+                { "when": { "n": at }, "parts": [{ "text": "Yes." }] },
+            ]);
+            made(&service, parts).is_ok()
+        };
+        let words = json!(["It grows.", "It shrinks."]);
+        assert!(quiz(words, json!("It shrinks.")));
+        assert!(quiz(json!([1, 2, 3]), json!("2")));
+        assert!(quiz(json!(["1", "2", "3"]), json!(2)));
+        assert!(!quiz(json!(["1", "2", "3"]), json!(4)));
     }
 }

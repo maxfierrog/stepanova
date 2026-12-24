@@ -510,12 +510,32 @@ impl Galley<'_> {
 /* Utilities for Edition */
 
 impl Edition {
-    /// As [`Edition::leads`], of page `n`, which holds `chars`.
+    /// As [`Edition::leads`], of page `n`, which holds `chars`: the images
+    /// that lead elsewhere, or what stands for them, come after the words.
     fn led(&self, chars: &Range<u32>, n: usize) -> Leads {
         let on = |lead: &&Lead| {
             lead.chars.start < chars.end && chars.start < lead.chars.end
         };
         let leads = &self.tome.text().leads;
+        let rows = self
+            .leaves
+            .get(n)
+            .into_iter()
+            .flat_map(|leaf| &leaf.rows);
+        let plates = rows
+            .filter(|row| row.chars.is_empty() && !row.blank())
+            .filter_map(|row| {
+                let over = |lead: &&Lead| {
+                    lead.chars
+                        .contains(&row.chars.start)
+                };
+                let (x, y, w, h) = row.area;
+                let area = Rect {
+                    min: Point::new(sp(x), sp(y)),
+                    max: Point::new(sp(x + w), sp(y + h)),
+                };
+                Some((area, leads.iter().find(over)?.to))
+            });
         leads
             .iter()
             .filter(on)
@@ -525,6 +545,7 @@ impl Edition {
             })
             .filter(|(page, _)| *page == n)
             .map(|(_, lead)| lead)
+            .chain(plates)
             .collect()
     }
 
@@ -711,19 +732,7 @@ impl Galley<'_> {
             .for_each(|line| {
                 sheet.fill_rect(line, &grey, at, None);
             });
-        let pixels = sheet
-            .data()
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|[r, g, b, _]| u32::from_be_bytes([255, *r, *g, *b]))
-            .collect();
-        Some(Bitmap {
-            size: (w, h),
-            at: (x, y),
-            pixels,
-            shift,
-        })
+        Some(bitmap(&sheet, (x, y), shift))
     }
 
     /// Draws `row` on `sheet` through `at`, which takes the page's pixels
@@ -830,6 +839,27 @@ fn sp(pixels: f32) -> Sp {
 /// A length in page space, in pixels of the screen.
 fn px(length: Sp) -> f32 {
     (length.0 as f64 / UNIT) as f32
+}
+
+/// `sheet` as the window at `at` of a page moved by `shift`.
+pub(super) fn bitmap(
+    sheet: &Pixmap,
+    at: (i32, i32),
+    shift: (f32, f32),
+) -> Bitmap {
+    let pixels = sheet
+        .data()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|[r, g, b, _]| u32::from_be_bytes([255, *r, *g, *b]))
+        .collect();
+    Bitmap {
+        size: (sheet.width() as i32, sheet.height() as i32),
+        pixels,
+        shift,
+        at,
+    }
 }
 
 #[cfg(test)]
@@ -1001,5 +1031,21 @@ pub(crate) mod test {
                 .max();
             assert!(far < Some(0x20), "row {y}: {far:?}");
         });
+    }
+
+    #[test]
+    fn an_image_that_is_a_link_leads_on_from_all_of_it() {
+        let page = "<p>word</p><p><a href='#n'><img src='cover.png'/></a></p>\
+                    <p id='n'>Next</p>";
+        let edition = set(&[page], 3);
+        let [(area, to)] = edition.leads(0) else {
+            panic!("one link");
+        };
+        assert_eq!(*to, sought(&edition, "Next").start);
+        let alone = |row: &&Row| row.chars.is_empty() && !row.blank();
+        let mut rows = edition.leaves[0].rows.iter();
+        let (x, y, w, h) = rows.find(alone).unwrap().area;
+        assert_eq!((area.min.x, area.min.y), (sp(x), sp(y)));
+        assert_eq!((area.max.x, area.max.y), (sp(x + w), sp(y + h)));
     }
 }

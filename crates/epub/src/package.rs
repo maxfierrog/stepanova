@@ -6,6 +6,8 @@
 //! Names are looked for by their own part alone, whatever stands before
 //! them, so that packages of every version read alike.
 
+use std::collections::BTreeMap;
+
 use roxmltree::Node;
 
 use crate::archive::Archive;
@@ -181,6 +183,11 @@ fn described(text: &str, path: &str) -> Option<Package> {
         .children()
         .filter_map(|node| item(node, path))
         .collect();
+    let listed: BTreeMap<&str, &Item> = items
+        .iter()
+        .rev()
+        .map(|item| (item.id, item))
+        .collect();
     let spine = first(root, "spine")?;
     let authors: Vec<String> = said("creator").take(4).collect();
     Some(Package {
@@ -192,11 +199,7 @@ fn described(text: &str, path: &str) -> Option<Package> {
         spine: spine
             .children()
             .filter_map(|node| node.attribute("idref"))
-            .filter_map(|id| {
-                items
-                    .iter()
-                    .find(|item| item.id == id)
-            })
+            .filter_map(|id| listed.get(id))
             .map(|item| item.path.clone())
             .take(SPINE)
             .collect(),
@@ -294,9 +297,18 @@ fn lines(list: Node, path: &str, depth: u8, out: &mut Vec<Entry>) {
         if let (Some(label), Some(href)) = (label, href) {
             enter(words(label), resolve(path, href), depth, out);
         }
+        let mut under = Vec::new();
         if let (Some(list), true) = (named("ol"), depth < DEPTH) {
-            lines(list, path, depth + 1, out);
+            lines(list, path, depth + 1, &mut under);
         }
+        let first = under
+            .first()
+            .map(|entry: &Entry| entry.to.clone());
+        if let (None, Some(name), Some(to)) = (label, named("span"), first) {
+            enter(words(name), to, depth, out);
+        }
+        let room = ENTRIES.saturating_sub(out.len());
+        out.extend(under.into_iter().take(room));
     });
 }
 

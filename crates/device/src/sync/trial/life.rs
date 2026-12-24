@@ -599,6 +599,41 @@ fn whatever_happens_each_answer_is_in_its_session_once() {
     (1..7).for_each(led);
 }
 
+#[test]
+fn a_job_answers_at_once_in_a_session_whose_content_is_on_the_server() {
+    let mut life = Life::new(1);
+    life.create(0);
+    let session = *life.owners.keys().next().unwrap();
+    life.ink(0, session);
+    let device = life.world.tablets[0].mirror.device;
+    life.profiles[0].routines = vec![Routine {
+        words: "What is new?".into(),
+        params: Params::default(),
+        title: "News".into(),
+        on: Some(device),
+        times: vec![700],
+        days: DAILY,
+        id: 1,
+        session,
+    }];
+    life.set(0);
+    life.heard(0);
+    life.unload(0, session);
+    life.heard(0);
+    let home = |life: &Life| life.world.tablets[0].docs()[&session].home;
+    assert_eq!(home(&life), Home::Server);
+    life.now += 2 * 86_400;
+    let mut keeper = routines::Keeper::new(life.world.far.service());
+    while keeper.look(life.now) > 0 {
+        thread::yield_now();
+    }
+    let told = life.world.tablets[0].pass();
+    assert_eq!(home(&life), Home::Device, "it came back");
+    let answered =
+        |told: &Report| matches!(told, Report::News(News::Answered(..)));
+    assert!(told.iter().any(answered), "and has its answer");
+}
+
 /// For a change to how questions, jobs or sessions sync: `SEED` says where
 /// it starts, and `WORLDS` how many it tries.
 #[test]

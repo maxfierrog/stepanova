@@ -7,6 +7,8 @@
 
 use std::hash::Hash;
 
+use stepanova_core::hash::DocID;
+
 use crate::ports::Location;
 use crate::ui::geom::Area;
 use crate::ui::scene::Scene;
@@ -63,6 +65,12 @@ impl Trail {
     /// Where the last link was followed from, which is let go of.
     pub(crate) fn pop(&mut self) -> Option<Trace> {
         self.traces.pop()
+    }
+
+    /// Lets go of what was followed from `docs`, which are gone.
+    pub(crate) fn forget(&mut self, docs: &[DocID]) {
+        self.traces
+            .retain(|trace| !docs.contains(&trace.to.doc));
     }
 
     /// Whether there is nowhere to go back to.

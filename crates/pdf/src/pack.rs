@@ -128,12 +128,9 @@ pub fn printed(texts: &[&str]) -> Vec<u8> {
 }
 
 /// A PDF whose first page says `text`, and whose second is made to be
-/// drawn for ever: a form of ten forms, each of ten others, and so on.
+/// drawn for ever: a form of ten forms and some marks, each of ten others, and
+/// so on.
 pub fn swelling(text: &str) -> Vec<u8> {
-    let stream = |head: &str, drawn: &str| {
-        let size = drawn.len();
-        format!("<< {head} /Length {size} >>\nstream\n{drawn}\nendstream")
-    };
     let page = |n: usize| {
         format!(
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
@@ -147,7 +144,8 @@ pub fn swelling(text: &str) -> Vec<u8> {
              /Resources << /XObject << /X {} 0 R >> >>",
             9 + n
         );
-        stream(&next, &"/X Do ".repeat(10))
+        let marks = "0 0 1 1 re f ".repeat(100);
+        stream(&next, &format!("{}{marks}", "/X Do ".repeat(10)))
     };
     let objects: Vec<String> = [
         "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
@@ -168,12 +166,8 @@ pub fn swelling(text: &str) -> Vec<u8> {
 }
 
 /// A PDF of one page made to be drawn for ever: filled with a pattern whose
-/// ten marks are filled with another, and so on.
-pub fn patterned() -> Vec<u8> {
-    let stream = |head: &str, drawn: &str| {
-        let size = drawn.len();
-        format!("<< {head} /Length {size} >>\nstream\n{drawn}\nendstream")
-    };
+/// ten marks are filled with another, and so on `count` times.
+pub fn patterned(count: usize) -> Vec<u8> {
     let held = |n: usize| format!("/Resources << /Pattern << /P {n} 0 R >> >>");
     let tile = |n: usize| {
         let head = format!(
@@ -196,9 +190,36 @@ pub fn patterned() -> Vec<u8> {
         stream("", "/Pattern cs /P scn 0 0 600 700 re f"),
     ]
     .into_iter()
-    .chain((0..12).map(tile))
+    .chain((0..count).map(tile))
     .collect();
     file(&objects)
+}
+
+/// A PDF of one page that says "a" `count` times, in a font whose glyphs
+/// are images, as of a scan or an old print, whose "a" is drawn by `glyph`.
+pub fn stamped(count: usize, glyph: &str) -> Vec<u8> {
+    let rows = "(aaaaaaaaaaaaaaaaaaaa) Tj 0 -1 Td ".repeat(count / 20);
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
+         /Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R >>"
+            .to_owned(),
+        stream("", &format!("BT /F 5 Tf 72 700 Td {rows} ET")),
+        "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] \
+         /FontMatrix [0.001 0 0 0.001 0 0] /FirstChar 97 /LastChar 97 \
+         /Widths [1000] /CharProcs << /a 6 0 R >> \
+         /Encoding << /Type /Encoding /Differences [97 /a] >> >>"
+            .to_owned(),
+        stream("", &format!("1000 0 d0 {glyph}")),
+    ];
+    file(&objects)
+}
+
+/// The object of `head` that holds `drawn`.
+fn stream(head: &str, drawn: &str) -> String {
+    let size = drawn.len();
+    format!("<< {head} /Length {size} >>\nstream\n{drawn}\nendstream")
 }
 
 /// A PDF file of `objects`, numbered from 1, the first its catalog.

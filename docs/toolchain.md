@@ -189,8 +189,8 @@ A question reads its session up to about `--budget` tokens (100,000 unless
 given), its earliest turns left out past that, and `--long-cache` keeps
 what it reads cached an hour rather than five minutes, which pays when a
 session's questions come minutes apart. `--daily-tokens` caps what the
-tiers spend in a day (UTC), all told: 5,000,000 tokens unless given, and
-0 for no cap. Past it, a question fails at once, saying why, and can be
+tiers spend in a day (UTC), all told: 5,000,000 tokens unless given, ten
+read from the cache counting as one, and 0 for no cap. Past it, a question fails at once, saying why, and can be
 sent again after midnight; the Agent pane shows each tier's spending.
 
 To try sessions on a device or the emulator without spending API credit,

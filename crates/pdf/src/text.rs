@@ -8,6 +8,7 @@
 //! whenever they, or the engine, would read a page differently.
 
 use hayro::hayro_interpret::BlendMode;
+use hayro::hayro_interpret::CacheKey;
 use hayro::hayro_interpret::ClipPath;
 use hayro::hayro_interpret::Context;
 use hayro::hayro_interpret::Device;
@@ -36,6 +37,8 @@ use stepanova_core::path::Extractor;
 use stepanova_core::path::Quote;
 use stepanova_core::path::Span;
 
+use std::collections::HashMap;
+use std::mem;
 use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
 use std::panic::resume_unwind;
@@ -58,11 +61,20 @@ const DESCENT: f64 = -200.0;
 const CONTEXT: usize = 32;
 const ASCENT: f64 = 800.0;
 const SPACE: f64 = 0.15;
+/// How many drawings a page may have within one another, each a glyph, the
+/// tile of a pattern or a mask: one that draws itself has no end.
+const DEEP: usize = 8;
 /// What an image, or the tile of a pattern, takes to draw, in glyphs and
-/// paths.
-const IMAGE: usize = 100;
-/// What a form, or a cut to a shape, takes.
-const CLIP: usize = 4;
+/// paths, besides its pixels.
+const IMAGE: usize = 20;
+/// How many pixels of an image take as much as a glyph or a path. All of
+/// them are held at once as it is drawn.
+const PIXELS: u64 = 100;
+/// How many pixels an image may have: more than a poster scanned finely.
+const LARGEST: u64 = 100_000_000;
+/// What a form, or a cut to a shape, takes: each mark of a plot of half a
+/// million is a form.
+const CLIP: usize = 2;
 const BP: f64 = 65_536.0;
 
 /* API STRUCTURES */
@@ -82,8 +94,13 @@ pub struct Layer {
 #[derive(Default)]
 struct Reading {
     glyphs: Vec<(char, Frame)>,
+    /// What each drawing within it asks for, by its key and that of the
+    /// pattern it is painted with.
+    costs: HashMap<(u128, u128), usize>,
     /// How much it asked to be drawn, in glyphs and paths.
     asked: usize,
+    /// How many drawings it is itself within.
+    deep: usize,
 }
 
 /// A layer being laid out, with the box of the character last added.
@@ -243,14 +260,18 @@ impl<'a> Device<'a> for Reading {
         _: &DrawMode,
     ) {
         self.ask(run.glyphs().len());
+        self.mask(props.soft_mask.as_ref());
         run.glyphs()
             .iter()
             .for_each(|glyph| match &**glyph {
                 Glyph::Outline(_) => self.fill(&props.paint),
-                Glyph::Type3(drawn) => self.within(|inner| {
-                    let at = Affine::IDENTITY;
-                    drawn.interpret(inner, at, at, &props.paint);
-                }),
+                Glyph::Type3(drawn) => {
+                    let key = (drawn.cache_key(), painted(&props.paint));
+                    self.within(key, |inner| {
+                        let at = Affine::IDENTITY;
+                        drawn.interpret(inner, at, at, &props.paint);
+                    });
+                },
             });
         run.glyphs()
             .iter()
@@ -274,6 +295,7 @@ impl<'a> Device<'a> for Reading {
 
     fn draw_path(&mut self, _: &BezPath, props: DrawProps<'a>, _: &DrawMode) {
         self.ask(1);
+        self.mask(props.soft_mask.as_ref());
         self.fill(&props.paint);
     }
 
@@ -284,15 +306,19 @@ impl<'a> Device<'a> for Reading {
     fn push_transparency_group(
         &mut self,
         _: f32,
-        _: Option<SoftMask<'a>>,
+        mask: Option<SoftMask<'a>>,
         _: BlendMode,
         _: bool,
         _: bool,
     ) {
+        self.mask(mask.as_ref());
     }
 
-    fn draw_image(&mut self, _: Image<'a, '_>, _: ImageDrawProps<'a>) {
-        self.ask(IMAGE);
+    fn draw_image(&mut self, image: Image<'a, '_>, props: ImageDrawProps<'a>) {
+        let pixels = u64::from(image.width()) * u64::from(image.height());
+        let work = usize::try_from(pixels / PIXELS).unwrap_or(WORK);
+        self.ask(IMAGE + if pixels > LARGEST { WORK } else { work });
+        self.mask(props.soft_mask.as_ref());
     }
 
     fn pop_clip(&mut self) {}
@@ -339,18 +365,41 @@ impl Reading {
             return;
         };
         self.ask(IMAGE);
-        self.within(|inner| {
+        self.within((pattern.cache_key(), 0), |inner| {
             tile.interpret(inner, Affine::IDENTITY);
         });
     }
 
-    /// Asks for all that `draw` draws, none of whose text is the page's.
-    fn within(&mut self, draw: impl FnOnce(&mut Self)) {
+    /// Asks for what `mask` takes, drawn anew for each thing it masks.
+    fn mask(&mut self, mask: Option<&SoftMask<'_>>) {
+        let Some(mask) = mask else {
+            return;
+        };
+        self.ask(IMAGE);
+        self.within((mask.cache_key(), 0), |inner| {
+            mask.interpret(inner)
+        });
+    }
+
+    /// Asks for all that `draw` draws, known by `key`, none of whose text is
+    /// the page's. It is drawn to be weighed only once.
+    fn within(&mut self, key: (u128, u128), draw: impl FnOnce(&mut Self)) {
+        if let Some(cost) = self.costs.get(&key).copied() {
+            return self.ask(cost);
+        }
+        if self.deep == DEEP {
+            self.ask(WORK);
+        }
         let mut inner = Self {
+            costs: mem::take(&mut self.costs),
+            deep: self.deep + 1,
+            glyphs: Vec::new(),
             asked: self.asked,
-            ..Self::default()
         };
         draw(&mut inner);
+        self.costs = inner.costs;
+        self.costs
+            .insert(key, inner.asked - self.asked);
         self.asked = inner.asked;
     }
 
@@ -369,6 +418,14 @@ impl Reading {
                 (c, Frame::new(x, frame.y0, x + share, frame.y1))
             });
         self.glyphs.extend(glyphs);
+    }
+}
+
+/// What tells the pattern of `paint` from others; 0 if it is a color.
+fn painted(paint: &Paint<'_>) -> u128 {
+    match paint {
+        Paint::Pattern(pattern) => pattern.cache_key(),
+        Paint::Color(_) => 0,
     }
 }
 

@@ -43,6 +43,7 @@ use stepanova_server::DAILY;
 use stepanova_server::Service;
 use stepanova_server::agent::Prompt;
 use stepanova_server::apart::Task;
+use stepanova_server::apart::settle;
 use stepanova_server::claude::Claude;
 use stepanova_server::claude::Completion;
 use stepanova_server::claude::Models;
@@ -206,8 +207,9 @@ struct Serve {
     /// link no one else is on, so only at an address of such a link.
     #[arg(long)]
     open: bool,
-    /// The most tokens the tiers may spend in a day (UTC), all told;
-    /// past it, questions fail until midnight. 0 sets no limit.
+    /// The most tokens the tiers may spend in a day (UTC), all told, ten
+    /// read from the cache counting as one; past it, questions fail until
+    /// midnight. 0 sets no limit.
     #[arg(long, default_value_t = DAILY)]
     daily_tokens: u64,
     /// What answers questions. Without this, Claude Code does if it is
@@ -270,6 +272,7 @@ impl Serve {
         ensure!(!self.open || near(self.address.ip()), OPEN);
         let vault = self.vaulted()?;
         let service = Service::open(&self.dir)?;
+        settle(&self.dir.canonicalize()?);
         let service = match self.open {
             true => service.opened(),
             false => service,

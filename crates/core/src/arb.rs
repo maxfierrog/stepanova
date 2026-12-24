@@ -30,6 +30,7 @@ use crate::codec::Object;
 use crate::codec::open;
 use crate::codec::seal;
 use crate::config::Part as Of;
+use crate::config::Piece;
 use crate::edit::Edit;
 use crate::entry::Fact;
 use crate::epub::Epub;
@@ -62,6 +63,7 @@ use crate::portal::Stamped;
 use crate::profile::Profile;
 use crate::session::Session;
 use crate::session::Turn;
+use crate::shelves::Page;
 use crate::version::Head;
 use crate::version::Refs;
 use crate::version::Semver;
@@ -502,10 +504,29 @@ proptest! {
                 .iter()
                 .any(|state| state.says.contains(value))
         };
+        let pages = |value: &Value| match value {
+            Value::Config(Piece::Pages(pages)) => pages.clone(),
+            _ => Vec::new(),
+        };
+        let theirs: Vec<Page> = states
+            .iter()
+            .flat_map(|state| &state.says)
+            .flat_map(pages)
+            .collect();
+        let others = |value: &Value| {
+            let mut pages = pages(value);
+            pages.retain(|page| !theirs.iter().any(|one| one.kin(page)));
+            pages
+        };
         let_be.iter().for_each(|value| {
             let is = of(&since, value).unwrap();
             let own = matches!(is, Value::Own(..));
-            assert!(own || known(&is), "changed since, and let be: {is:?}");
+            let shelves = matches!(is, Value::Config(Piece::Pages(_)));
+            let beside = shelves && others(&is) == others(value);
+            assert!(
+                own || known(&is) || beside,
+                "changed since, and let be: {is:?}"
+            );
         });
     }
 }

@@ -49,6 +49,7 @@ use crate::agent::snapped;
 use crate::agent::words;
 use crate::locked;
 use crate::opener::Reader;
+use crate::opener::UNREAD;
 use crate::reply::SCHEME;
 use crate::sight::Reel;
 use crate::sight::Scene;
@@ -217,7 +218,8 @@ impl Volume {
     /// reply's.
     fn text(&self, n: usize) -> Option<String> {
         if let Some(book) = &self.book {
-            return Some(book.text(n));
+            let text = book.said(n);
+            return Some(text.unwrap_or_else(|_| UNREAD.into()));
         }
         let turn = self.part(n);
         self.doc
@@ -416,8 +418,15 @@ impl Service {
         })
     }
 
+    /// Closes the books that are not worth keeping open.
+    pub(crate) fn shut(&self) {
+        let mut books = locked(&self.books);
+        books.retain(|book| book.serves());
+    }
+
     /// The book stored as `media`, kept open with the last few read.
     fn book(&self, media: Hash) -> Result<Arc<Reader>> {
+        self.shut();
         let kept = locked(&self.books)
             .iter()
             .find(|book| book.media() == media)
@@ -820,13 +829,19 @@ impl Service {
         ))
     }
 
-    /// Where `volume` says `text`, whatever its capitals and accents, by part.
-    pub(crate) fn sought(&self, volume: &Volume, text: &str) -> String {
+    /// Where `volume` says `text`, whatever its capitals and accents, by
+    /// part, and which of its parts cannot be read.
+    pub(crate) fn sought(&self, volume: &Volume, sought: &str) -> String {
         let unit = volume.unit();
+        let mut unread = Vec::new();
         let lines: Vec<String> = (0..volume.len())
             .filter_map(|n| {
-                let held: Vec<char> = volume.text(n)?.chars().collect();
-                let places = found(&held, text);
+                let text = volume.text(n)?;
+                if text == UNREAD {
+                    unread.push((n + 1).to_string());
+                }
+                let held: Vec<char> = text.chars().collect();
+                let places = found(&held, sought);
                 let first = places.first()?;
                 let from = first.start.saturating_sub(SNIPPET);
                 let to = held.len().min(first.end + SNIPPET);
@@ -841,9 +856,24 @@ impl Service {
             })
             .take(FOUND)
             .collect();
-        match lines.is_empty() {
-            true => format!("\"{}\" does not say \"{text}\".", volume.title),
-            false => lines.join("\n"),
+        let title = &volume.title;
+        let told = match (lines.is_empty(), unread.is_empty()) {
+            (true, false) => format!("\"{title}\": \"{sought}\" not found."),
+            (true, true) => {
+                format!("\"{title}\" does not say \"{sought}\".")
+            },
+            (false, _) => lines.join("\n"),
+        };
+        match unread.len() {
+            0 => told,
+            n => {
+                unread.truncate(LISTED);
+                let unread = unread.join(", ");
+                format!(
+                    "{told}\n{n} {unit}(s) cannot be read, so this may say \
+                     too little: {unread}"
+                )
+            },
         }
     }
 }
@@ -944,6 +974,8 @@ pub(crate) fn before(text: &str, at: usize) -> usize {
 pub(crate) mod test {
     use super::*;
 
+    use std::time::Duration;
+
     use stepanova_core::capture::Source;
     use stepanova_core::capture::capture;
     use stepanova_core::capture::paste;
@@ -975,6 +1007,7 @@ pub(crate) mod test {
     use stepanova_epub::pack;
     use stepanova_epub::text::READER;
     use stepanova_pdf::pack::printed;
+    use stepanova_pdf::pack::swelling;
     use tempfile::TempDir;
     use tempfile::tempdir;
     use tiny_skia::Pixmap;
@@ -1615,5 +1648,31 @@ pub(crate) mod test {
             panic!("a text");
         };
         assert!(given.contains("Then they grow."), "{given}");
+    }
+
+    #[test]
+    fn a_book_that_cannot_all_be_read_is_not_said_to_lack_words() {
+        let (_dir, service) = served();
+        let bytes = swelling("Rivers end.");
+        let doc = service
+            .file(&bytes, ("On Rivers", Work::default()))
+            .unwrap();
+        let hasty = (1 << 30, Duration::from_secs(2));
+        let hasty = Reader::within(&bytes, Hash::of(&bytes), hasty).unwrap();
+        locked(&service.books).insert(0, Arc::new(hasty));
+        let seeks = |text: &str| {
+            let volume = service
+                .volume(doc, Edition::Latest)
+                .unwrap();
+            service.sought(&volume, text)
+        };
+        let lacks = "\"On Rivers\": \"lakes\" not found.\n1 page(s) cannot be \
+                     read, so this may say too little: 2";
+        assert_eq!(seeks("lakes"), lacks);
+        assert!(seeks("rivers").starts_with("- page 1, 1 time(s)"));
+        assert!(
+            seeks("rivers").starts_with("- page 1, 1 time(s)"),
+            "opened anew once it was ended twice"
+        );
     }
 }

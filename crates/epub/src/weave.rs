@@ -102,8 +102,20 @@ pub(crate) fn weave(archive: &mut Archive, package: &Package) -> Text {
     let listed = package.contents(archive);
     let (mut text, places) = (weaver.text, weaver.places);
     let heads = contents(listed, &places);
-    let lead = |(chars, to)| {
-        let to = led(&to, &places)?;
+    let lead = |(chars, to): (Range<u32>, Target)| {
+        let whole = places.get(&(to.0.clone(), None));
+        let own = whole.is_some_and(|whole| {
+            let next = places
+                .iter()
+                .filter(|((_, name), at)| name.is_none() && *at > whole)
+                .map(|(_, at)| *at)
+                .min();
+            (*whole..next.unwrap_or(u32::MAX)).contains(&chars.start)
+        });
+        let to = match own {
+            true => places.get(&to).copied(),
+            false => led(&to, &places),
+        }?;
         Some(Lead { chars, to })
     };
     text.leads = weaver
@@ -226,8 +238,13 @@ impl Weaver {
             .attribute("href")
             .filter(|_| anchor && !chars.is_empty());
         if let Some(href) = href {
-            let to = resolve(&self.file, href);
-            self.leads.push((chars, to));
+            let (file, name) = resolve(&self.file, href);
+            let name = match name {
+                None if file == self.file => Some(String::new()),
+                name => name,
+            };
+            self.leads
+                .push((chars, (file, name)));
         }
         self.path.pop();
     }
@@ -443,6 +460,12 @@ impl Weaver {
             para.runs
                 .retain(|run| !run.chars.is_empty());
         }
+        let end = self.text.plain.len() as u32;
+        self.leads
+            .iter_mut()
+            .rev()
+            .take_while(|(chars, _)| chars.end > end)
+            .for_each(|(chars, _)| chars.end = end);
     }
 
     /// Closes the paragraph that is open, if one is: one with nothing in it

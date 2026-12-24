@@ -57,12 +57,14 @@ mod work;
 
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::fmt::Display;
 use std::fs;
 use std::fs::DirBuilder;
 use std::fs::File;
 use std::fs::Permissions;
 use std::io;
 use std::io::ErrorKind;
+use std::io::Write;
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -125,7 +127,7 @@ use crate::routines::now;
 /// the server is told otherwise: within the fast tier's cheaper prices.
 pub const BUDGET: u64 = 100_000;
 /// How many tokens the tiers may spend in a day, all told, unless the
-/// server is told otherwise.
+/// server is told otherwise: those of four or five of the dearest questions.
 pub const DAILY: u64 = 5_000_000;
 
 /// How many versions of a line are told at once.
@@ -229,10 +231,10 @@ impl Service {
             .mode(0o700)
             .create(dir)?;
         if fs::set_permissions(dir, Permissions::from_mode(0o700)).is_err() {
-            eprintln!(
-                "stepanova-server: {} may be open to all",
+            log(format_args!(
+                "{} may be open to all",
                 dir.display()
-            );
+            ));
         }
         let lock = File::create(dir.join("LOCK"))?;
         let free = (0..TRIES).any(|n| {
@@ -353,7 +355,7 @@ impl Service {
             let dir = self.dir.clone();
             thread::spawn(move || {
                 forget(&dir, doc).inspect_err(|e| {
-                    eprintln!("stepanova-server: the folder of {doc}: {e}");
+                    log(format_args!("the folder of {doc}: {e}"));
                 })
             });
         }
@@ -741,6 +743,16 @@ pub fn revoke(dir: &Path, prefix: &str) -> Result<String> {
     };
     db.revoke(device)?;
     Ok(device.to_string())
+}
+
+/// Writes `what` to the server's log, if that can be written: one on a full
+/// disk ends nothing.
+pub(crate) fn log(what: impl Display) {
+    let line = format!("stepanova-server: {what}");
+    match cfg!(test) {
+        false => drop(writeln!(io::stderr(), "{line}")),
+        true => eprintln!("{line}"),
+    }
 }
 
 /// What `mutex` holds, locked, as a panic left it, if one did.

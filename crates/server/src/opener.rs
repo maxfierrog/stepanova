@@ -33,7 +33,10 @@ use crate::apart::given;
 use crate::ink::Mark;
 use crate::ink::Painter;
 use crate::locked;
+use crate::shelf::clipped;
 use crate::tome::Tome;
+use crate::work::SHORT;
+use crate::work::flat;
 
 /* CONSTANTS */
 
@@ -56,6 +59,8 @@ pub(crate) const UNREAD: &str = "(This cannot be read.)";
 pub(crate) struct Reader {
     contents: Vec<(usize, String)>,
     aide: Mutex<(Aide, usize, Instant)>,
+    /// Its title, and who wrote it, if it says.
+    says: [Option<String>; 2],
     kind: [String; 2],
     media: Hash,
     len: usize,
@@ -95,6 +100,12 @@ impl Reader {
             let word = said["kind"][n].as_str();
             word.unwrap_or_default().to_owned()
         };
+        let named = |n: usize| {
+            let named = said["says"][n]
+                .as_str()
+                .map(flat)?;
+            (!named.is_empty()).then(|| clipped(&named, SHORT))
+        };
         let contents = list(&said["contents"])
             .iter()
             .filter_map(|head| Some((count(&head[0])?, head[1].as_str()?)))
@@ -103,6 +114,7 @@ impl Reader {
         Ok(Self {
             len: count(&said["len"]).unwrap_or(0),
             aide: Mutex::new((aide, 0, Instant::now())),
+            says: [named(0), named(1)],
             kind: [word(0), word(1)],
             contents,
             media,
@@ -122,6 +134,11 @@ impl Reader {
     /// The hash its file is stored under.
     pub(crate) fn media(&self) -> Hash {
         self.media
+    }
+
+    /// Its title, and who wrote it, if it says.
+    pub(crate) fn says(&self) -> &[Option<String>; 2] {
+        &self.says
     }
 
     /// How many parts it has.
@@ -223,7 +240,7 @@ pub(crate) fn attend() -> Result<()> {
     answer(|question| {
         let tome = tome
             .as_ref()
-            .context("It is damaged: it cannot be read.")?;
+            .context("It is damaged, or no PDF or EPUB.")?;
         said(tome, question).ok_or_else(|| anyhow!("It cannot be read."))
     })
 }
@@ -235,6 +252,7 @@ fn said(tome: &Tome, question: &Value) -> Option<Value> {
         "about" => Some(json!({
             "contents": tome.contents(),
             "kind": tome.kind(),
+            "says": tome.says(),
             "len": tome.len(),
         })),
         "marks" => Some(

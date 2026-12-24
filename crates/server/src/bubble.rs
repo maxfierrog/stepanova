@@ -5,7 +5,10 @@
 //! it back, or that only change what the bubble shows. The agent says what
 //! is to be; what is now, and so what taking it back is, the server fills
 //! in from what the tablet and the library last said, never the agent. A
-//! change of nothing is refused, and so is one of what is not there.
+//! change of nothing is refused, and so is one of what is not there. The
+//! words a scheduled job is to ask stand under the control that makes or
+//! changes it, set by the server as they are: they are what the user agrees
+//! to by a tap.
 
 use std::collections::BTreeMap;
 use std::iter;
@@ -34,6 +37,8 @@ use stepanova_core::hash::DocID;
 use stepanova_core::meta::Card;
 use stepanova_core::profile::Clock;
 use stepanova_core::profile::Profile;
+use stepanova_core::richtext::Block;
+use stepanova_core::richtext::Inline;
 use stepanova_core::version::Line;
 
 use crate::Service;
@@ -48,6 +53,7 @@ use crate::tools::said;
 use crate::tools::word;
 use crate::work::TAKES;
 use crate::work::facts;
+use crate::work::flat;
 
 /* CONSTANTS */
 
@@ -119,6 +125,9 @@ struct Composer<'a> {
     named: BTreeMap<String, Vec<State>>,
     service: &'a Service,
     own: Vec<u16>,
+    /// What the jobs ask that the controls made so far set, to stand under
+    /// them.
+    asks: Vec<Part>,
     parts: usize,
     job: &'a Job,
     now: World,
@@ -154,6 +163,7 @@ impl Service {
         let mut composer = Composer {
             named: BTreeMap::new(),
             own: Vec::new(),
+            asks: Vec::new(),
             service: self,
             parts: 0,
             asker,
@@ -210,6 +220,33 @@ impl World {
         value.now(|doc| self.cards.get(&doc).cloned(), piece)
     }
 
+    /// What each job that `control` makes, or has ask something else or
+    /// otherwise than it does, asks, and how.
+    fn asked(&self, control: &Control) -> Vec<Part> {
+        let routine = |value: Option<&Value>| match value {
+            Some(Value::Config(Piece::Routine(_, routine))) => routine.clone(),
+            _ => None,
+        };
+        control
+            .states
+            .iter()
+            .flat_map(|state| &state.says)
+            .filter_map(|value| {
+                let job = routine(Some(value))?;
+                let is = routine(self.says(value).as_ref());
+                let known = is.is_some_and(|is| {
+                    (&is.words, is.params) == (&job.words, job.params)
+                });
+                (!known).then_some(job)
+            })
+            .map(|job| {
+                let para = |text| Block::Para(vec![Inline::Text(text)]);
+                let words = Block::Quote(vec![para(job.words)]);
+                Part::Text(vec![words, para(job.params.label())])
+            })
+            .collect()
+    }
+
     /// How the tablet tells hours.
     fn clock(&self) -> Clock {
         self.profile
@@ -219,8 +256,24 @@ impl World {
 }
 
 impl Composer<'_> {
-    /// The parts `given` lists, `deep` levels down.
+    /// The parts `given` lists, `deep` levels down, each with what the jobs it
+    /// sets ask under it.
     fn all(&mut self, given: &Json, deep: u8) -> Result<Vec<Part>> {
+        let parts = self.listed(given, deep, |composer, part| {
+            iter::once(part)
+                .chain(composer.asks.drain(..))
+                .collect::<Vec<Part>>()
+        });
+        Ok(parts?.concat())
+    }
+
+    /// The parts `given` lists, `deep` levels down, each as `with` has it.
+    fn listed<T>(
+        &mut self,
+        given: &Json,
+        deep: u8,
+        with: impl Fn(&mut Self, Part) -> T,
+    ) -> Result<Vec<T>> {
         let parts = given
             .as_array()
             .filter(|parts| !parts.is_empty())
@@ -230,7 +283,10 @@ impl Composer<'_> {
         }
         parts
             .iter()
-            .map(|part| self.part(part, deep))
+            .map(|part| {
+                let part = self.part(part, deep)?;
+                Ok(with(self, part))
+            })
             .collect()
     }
 
@@ -248,7 +304,8 @@ impl Composer<'_> {
             ));
         }
         if given.get("row").is_some() {
-            return Ok(Part::Row(self.all(&given["row"], deep + 1)?));
+            let parts = self.listed(&given["row"], deep + 1, |_, part| part);
+            return Ok(Part::Row(parts?));
         }
         if given.get("when").is_some() {
             let values = self.when(&given["when"])?;
@@ -273,6 +330,8 @@ impl Composer<'_> {
         let control = self
             .control(given, (*look, label.clone()))
             .with_context(|| format!("The {kind} \"{label}\""))?;
+        self.asks
+            .extend(self.now.asked(&control));
         if let Some(name) = said(given, "name") {
             self.named
                 .insert(name.to_owned(), control.states.clone());
@@ -367,6 +426,15 @@ impl Composer<'_> {
             true => self.changing(&states, picks)?,
             false => self.showing(states, &given["start"])?,
         };
+        let picks =
+            states.len() > 2 || matches!(look, Look::Choice | Look::Slider);
+        if picks
+            && states
+                .iter()
+                .any(|state| state.says.iter().any(asks))
+        {
+            bail!("sets a job, which only a button, a switch or a check does.");
+        }
         Ok(Control {
             states,
             label,
@@ -612,6 +680,11 @@ impl World {
     }
 }
 
+/// Whether `value` is of a scheduled job.
+fn asks(value: &Value) -> bool {
+    matches!(value, Value::Config(Piece::Routine(..)))
+}
+
 /// The highest id that anything `applet` would make has, so that no other
 /// is given it: 0 if it makes nothing.
 fn given(applet: &Applet) -> u16 {
@@ -633,7 +706,8 @@ fn given(applet: &Applet) -> u16 {
 /// `label` as a control shows it, or an option of one unless it is `whole`:
 /// refused if it is long, or does not say what the control does.
 fn labelled(label: &str, whole: bool) -> Result<String> {
-    let label = label.trim().trim_end_matches('.');
+    let label = &flat(label);
+    let label = label.trim_end_matches('.');
     let long = label.chars().count();
     if long > LABEL {
         bail!(
@@ -1155,6 +1229,19 @@ pub(crate) mod test {
             (Some(DEVICE), SESSION)
         );
         assert_eq!(routine.params.tier, Tier::Fast);
+        let asks = |applet: &Applet| match &applet.parts[..] {
+            [Part::Control(_), Part::Text(said), ..] => said
+                .iter()
+                .map(Block::plain)
+                .collect(),
+            _ => String::new(),
+        };
+        let said = asks(&applet);
+        assert!(
+            said.contains("What is new in rivers?")
+                && said.contains("fast · medium"),
+            "{said}"
+        );
         let mut profile = Profile::default();
         profile.put(Piece::Routine(1, Some(routine.clone())));
         set_so(&service, &profile);
@@ -1173,6 +1260,7 @@ pub(crate) mod test {
                 "remove": true } },
         ]);
         let applet = made(&service, parts).unwrap();
+        assert_eq!(applet.parts.len(), 3, "none asks anything else");
         let after = |control| pieces(&applet, control)[1].clone();
         let Piece::Routine(1, Some(daily)) = after(0) else {
             panic!("the same one, changed");
@@ -1181,6 +1269,26 @@ pub(crate) mod test {
         assert_eq!(daily.words, routine.words, "as it was");
         assert_eq!(after(1).told(), "Off");
         assert_eq!(after(2), Piece::Routine(1, None));
+        let other = json!({ "job": "Rivers", "words": "And <!-- lakes -->?" });
+        let button = json!({ "button": "Lakes too", "set": other });
+        let applet = made(&service, json!([{ "row": [button] }])).unwrap();
+        let [Part::Row(_), Part::Text(said)] = &applet.parts[..] else {
+            panic!("the words under the row: {applet:?}");
+        };
+        let said: String = said
+            .iter()
+            .map(Block::plain)
+            .collect();
+        assert!(
+            said.contains("And <!-- lakes -->?"),
+            "all of them: {said}"
+        );
+        let choice = json!([{ "choice": "News", "options": [
+            { "label": "Short", "set": { "job": "Rivers", "words": "?" } },
+            { "label": "Long", "set": other },
+        ] }]);
+        let why = made(&service, choice).unwrap_err();
+        assert!(why.contains("only a button"), "{why}");
     }
 
     #[test]

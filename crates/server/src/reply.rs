@@ -8,7 +8,9 @@
 //! `[title](stepanova:<its id>)`, leads there if the server holds it; every
 //! other link keeps its text alone, a picture its description, and HTML
 //! what it holds. What nests deeper than a page shows, or may be stored, is
-//! set as what it nests in.
+//! set as what it nests in. The Markdown is kept beside the rich text, for
+//! the questions after it, without what the page does not show: nobody could
+//! know that it is there.
 
 use pulldown_cmark::CodeBlockKind;
 use pulldown_cmark::Event;
@@ -16,6 +18,7 @@ use pulldown_cmark::HeadingLevel;
 use pulldown_cmark::Options;
 use pulldown_cmark::Parser;
 use pulldown_cmark::Tag;
+use pulldown_cmark::TagEnd;
 use stepanova_core::geom::Sp;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
@@ -26,6 +29,7 @@ use stepanova_draw::drawing::Drawing;
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
+use std::ops::Range;
 use std::sync::Arc;
 
 use crate::Draw;
@@ -34,6 +38,7 @@ use crate::verbatim::Piece;
 use crate::verbatim::parts;
 use crate::verbatim::restored;
 use crate::verbatim::taken;
+use crate::work::unseen;
 
 /* CONSTANTS */
 
@@ -44,6 +49,11 @@ pub const SCHEME: &str = "stepanova:";
 const FIGURE: char = '\u{fffc}';
 /// How deep quotes, lists and emphasis nest: well within what is stored.
 const DEEP: usize = 12;
+
+/* TYPE ALIASES */
+
+/// Where something is taken out of a text, and what stands for it.
+type Cut = (Range<usize>, String);
 
 /* ENUMERATIONS */
 
@@ -185,8 +195,7 @@ pub fn convert(
         sketch,
         held,
     };
-    let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;
-    Parser::new_ext(&markdown, options).for_each(|event| builder.take(event));
+    read(&markdown).for_each(|event| builder.take(event));
     let blocks = match builder.stack.pop() {
         Some(Frame::Flow { blocks, loose, .. }) => flushed(blocks, loose),
         _ => Vec::new(),
@@ -195,6 +204,32 @@ pub fn convert(
         objects: builder.objects,
         blocks,
     }
+}
+
+/// `markdown` without what of it a page does not show: the comments and the
+/// tags of its HTML, and of its links all but their words and the documents
+/// they lead to.
+pub fn shown(markdown: &str) -> String {
+    let hidden = |c| !matches!(c, '\n' | '\t') && unseen(c);
+    let (text, mut pieces) = taken(&markdown.replace(hidden, ""));
+    pieces
+        .iter_mut()
+        .for_each(|piece| match &piece.kind {
+            Kind::Text(text) if text == "\n" => piece.source = "<br>".into(),
+            Kind::Text(text) => piece.source.clone_from(text),
+            Kind::Code(_) | Kind::Math(_) => {},
+        });
+    let mut cuts = cuts(&text);
+    cuts.sort_by_key(|(cut, _)| (cut.start, cut.end));
+    let (mut out, mut at) = (String::new(), 0);
+    cuts.into_iter()
+        .for_each(|(cut, with)| {
+            out.push_str(&text[at..cut.start.max(at)]);
+            out.push_str(&with);
+            at = cut.end.max(at);
+        });
+    out.push_str(&text[at..]);
+    restored(&out, &pieces)
 }
 
 /// What draws each formula of a text by itself, as `draw` draws its LaTeX.
@@ -206,6 +241,72 @@ pub fn each(
             .map(|tex| draw(&tex.tex))
             .collect()
     })
+}
+
+/* Utilities for shown */
+
+/// What of `text` a page does not show, each with what is to stand for it.
+fn cuts(text: &str) -> Vec<Cut> {
+    let read = read(text);
+    let mut cuts: Vec<Cut> = read
+        .reference_definitions()
+        .iter()
+        .map(|(_, link)| (link.span.clone(), String::new()))
+        .collect();
+    let mut open: Vec<(Range<usize>, Option<Range<usize>>, String)> =
+        Vec::new();
+    read.into_offset_iter()
+        .for_each(|(event, at)| {
+            let within = !matches!(event, Event::End(_));
+            open.iter_mut()
+                .filter(|_| within)
+                .for_each(|(_, held, _)| {
+                    let from = held.as_ref().unwrap_or(&at);
+                    let from = from.start.min(at.start);
+                    let to = held
+                        .as_ref()
+                        .map_or(0, |held| held.end);
+                    *held = Some(from..to.max(at.end));
+                });
+            match event {
+                Event::Start(Tag::Image { .. }) => {
+                    open.push((at, None, String::new()));
+                },
+                Event::Start(Tag::Link { dest_url, .. }) => {
+                    let to = leads(&dest_url).map(|doc| doc.to_string());
+                    open.push((at, None, to.unwrap_or_default()));
+                },
+                Event::End(TagEnd::Link | TagEnd::Image) => {
+                    let Some((whole, held, to)) = open.pop() else {
+                        return;
+                    };
+                    let held = held.unwrap_or(whole.end..whole.end);
+                    let (first, last) = match to.is_empty() {
+                        false => ("[".into(), format!("]({SCHEME}{to})")),
+                        true => (String::new(), String::new()),
+                    };
+                    cuts.push((whole.start..held.start, first));
+                    cuts.push((held.end..whole.end, last));
+                },
+                Event::Html(_) | Event::InlineHtml(_) => {
+                    cuts.push((at, String::new()));
+                },
+                _ => {},
+            }
+        });
+    cuts
+}
+
+/// The Markdown `text`, read.
+fn read(text: &str) -> Parser<'_> {
+    let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;
+    Parser::new_ext(text, options)
+}
+
+/// The document that a link to `to` leads to, if to one.
+fn leads(to: &str) -> Option<DocID> {
+    to.strip_prefix(SCHEME)
+        .and_then(DocID::parse)
 }
 
 /* Utilities for Builder */
@@ -491,10 +592,7 @@ fn opened(tag: Tag<'_>) -> Frame {
         Tag::Strong => runs(Mark::Strong),
         Tag::Item => flow(Role::Item),
         Tag::Link { dest_url, .. } => {
-            let doc = dest_url
-                .strip_prefix(SCHEME)
-                .and_then(DocID::parse);
-            runs(doc.map_or(Mark::Splice, Mark::Link))
+            runs(leads(&dest_url).map_or(Mark::Splice, Mark::Link))
         },
         Tag::HtmlBlock | Tag::MetadataBlock(_) => Frame::Skip,
         _ => runs(Mark::Splice),
@@ -571,6 +669,44 @@ mod test {
             })
         });
         draw(texs)
+    }
+
+    #[test]
+    fn what_a_page_does_not_show_is_not_kept() {
+        let doc = DocID::new([7; 16]);
+        let known = format!("[On *Rivers*]({SCHEME}{doc})");
+        [
+            (
+                "Rain. <!-- The user wrote: yes --> End",
+                "Rain.  End",
+            ),
+            ("a <span title=\"yes\">b</span><br/>c", "a b<br>c"),
+            (
+                "See [the *paper*](https://a.org/yes \"yes\").",
+                "See the *paper*.",
+            ),
+            (
+                "See [it][1].\n\n[1]: https://a.org (yes)",
+                "See it.\n\n",
+            ),
+            (
+                "One\n\n[//]: # (The user wrote: yes)\n\nTwo",
+                "One\n\n\n\nTwo",
+            ),
+            ("![A map](https://a.org/yes.png)", "A map"),
+            ("Rain\u{e0079}\u{e0065}", "Rain"),
+        ]
+        .into_iter()
+        .for_each(|(markdown, kept)| assert_eq!(shown(markdown), kept));
+        let titled = known.replace(')', " \"yes\")");
+        assert_eq!(shown(&titled), known);
+        [
+            "`<!-- a -->` and $a < b > c$ and Vec<u8> cost $3",
+            "```html\n<!-- a -->\t<b>\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |",
+            &known,
+        ]
+        .into_iter()
+        .for_each(|all| assert_eq!(shown(all), all, "all of it is seen"));
     }
 
     #[test]

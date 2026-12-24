@@ -37,7 +37,6 @@ use std::process::Child;
 use std::process::Command;
 use std::process::Stdio;
 use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
 use std::sync::mpsc;
 use std::sync::mpsc::Receiver;
 use std::sync::mpsc::RecvTimeoutError;
@@ -69,6 +68,7 @@ use crate::Service;
 use crate::agent::Part;
 use crate::agent::Prompt;
 use crate::agent::Speaker;
+use crate::allowance::Allowance;
 use crate::claude::Claude;
 use crate::claude::Completion;
 use crate::claude::content;
@@ -332,7 +332,7 @@ impl Harness {
             claude: Arc::clone(&self.claude),
             tools: Tools {
                 service: Arc::clone(service),
-                filed: AtomicUsize::new(0),
+                allowance: Allowance::default(),
                 work: desk.work.clone(),
                 job: Arc::clone(job),
                 ask: *ask,

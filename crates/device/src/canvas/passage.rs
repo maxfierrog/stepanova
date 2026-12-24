@@ -21,6 +21,7 @@ use stepanova_core::geom::Sp;
 use stepanova_core::glyph::Body;
 use stepanova_core::glyph::GlyphID;
 use stepanova_core::meta::Root;
+use stepanova_core::path::Path;
 use stepanova_core::path::Selector;
 use stepanova_core::path::Span;
 
@@ -32,7 +33,6 @@ use crate::canvas::selection::Whole;
 use crate::canvas::sheet::Region;
 use crate::canvas::sheet::Sheet;
 use crate::overlay::typography;
-use crate::ports::Part;
 use crate::ports::Ports;
 use crate::reader::edition::Edition;
 use crate::ui::geom::Area;
@@ -127,17 +127,20 @@ impl Sheet {
         }
     }
 
-    /// Goes to `part`, if it is a passage of the EPUB on view, or a
+    /// Goes to `path`, if it leads to a passage of the EPUB on view, or a
     /// highlight in it: to the page it starts on, once the book is set.
-    /// Returns whether it is.
-    pub(super) fn seek(&mut self, part: &Part, size: (i32, i32)) -> bool {
-        let span = match part {
-            Part::Passage(span) => Some(span.clone()),
-            Part::Region(..) => None,
-            Part::Glyph(id) => match self.shown().doc().body(*id) {
-                Some(Body::Highlight(mark)) => Some(mark.span.clone()),
-                _ => None,
-            },
+    /// Returns whether it does.
+    pub(super) fn seek(&mut self, path: &Path, size: (i32, i32)) -> bool {
+        let span = match (
+            &path.sel,
+            self.shown()
+                .doc()
+                .body(path.leaf()),
+        ) {
+            (Selector::Passage(span), _) => Some(span.clone()),
+            (Selector::Shape(_), _) => None,
+            (_, Some(Body::Highlight(mark))) => Some(mark.span.clone()),
+            _ => None,
         };
         let view = self.note.view();
         let (true, Some(span)) = (self.flows(), span) else {
@@ -403,8 +406,15 @@ mod test {
 
     const SIZE: (i32, i32) = (1620, 2160);
 
+    const DOC: DocID = DocID::new([7; 16]);
+
     fn ports() -> Ports {
         Ports::new(channel().0, channel().0, channel().0)
+    }
+
+    /// The way to `span` of the book.
+    fn passed(span: Span) -> Path {
+        Path::new((DOC, GlyphID::ROOT), Selector::Passage(span))
     }
 
     /// The desk's sheet with a book of `pages` open, not set yet, and it.
@@ -517,7 +527,7 @@ mod test {
         let (mut sheet, tome) = open(&[&long()]);
         let span =
             edition(&sheet).span(sought(edition(&sheet), "word2000 word2001"));
-        assert!(sheet.seek(&Part::Passage(span.clone()), SIZE));
+        assert!(sheet.seek(&passed(span.clone()), SIZE));
         let shows = |sheet: &Sheet| {
             let (at, _) = page(sheet);
             let chars = edition(sheet).find(&span);
@@ -559,7 +569,7 @@ mod test {
         let body = "<p>Rain<a href='#n'><sup>7</sup></a> falls.</p>\
                     <p id='n'>7. It does.</p>";
         let (mut sheet, _) = open(&[body]);
-        sheet.entry.doc = Some(DocID::new([7; 16]));
+        sheet.entry.doc = Some(DOC);
         let [(_, goal)] = sheet.leads()[..] else {
             panic!("one mark leads");
         };
@@ -579,7 +589,7 @@ mod test {
             counted(900)
         );
         let (mut sheet, _) = open(&[&body]);
-        sheet.entry.doc = Some(DocID::new([7; 16]));
+        sheet.entry.doc = Some(DOC);
         let leads = sheet.leads();
         let [(area, goal)] = leads[..] else {
             panic!("one mark leads: {leads:?}");
@@ -591,7 +601,7 @@ mod test {
         let Outcome::Open(to, None) = sheet.follow(goal, (1620, 2160)) else {
             panic!("it goes nowhere");
         };
-        assert!(sheet.seek(to.part.as_ref().unwrap(), SIZE));
+        assert!(sheet.seek(&to.path, SIZE));
         let chars = sought(edition(&sheet), "7. It does.");
         let (at, _) = page(&sheet);
         assert_eq!(at - 1, edition(&sheet).leaf(chars.start));
@@ -638,7 +648,7 @@ mod test {
         sheet.dial(typography::Id::Turn(Dial::Size, 7));
         bind(&mut sheet, &tome, SIZE);
         on(&sheet);
-        assert!(sheet.seek(&Part::Glyph(id), SIZE));
+        assert!(sheet.seek(&Path::new((DOC, id), Selector::Whole), SIZE));
         let (from, _) = spots(&sheet, said);
         let rubber = Default::default();
         sheet.erase((from, from), rubber);
@@ -701,7 +711,7 @@ mod test {
     fn a_paragraph_begun_on_an_earlier_page_is_outlined_on_this_one() {
         let (mut sheet, _) = open(&[&long()]);
         let span = edition(&sheet).span(sought(edition(&sheet), "word900"));
-        assert!(sheet.seek(&Part::Passage(span), SIZE));
+        assert!(sheet.seek(&passed(span), SIZE));
         let (from, _) = spots(&sheet, "word900");
         let at = Point::new(from.x + 20, from.y);
         let chosen = tapped(&sheet, at).unwrap();

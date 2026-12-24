@@ -27,6 +27,8 @@ use stepanova_core::link::Key;
 use stepanova_core::link::Link;
 use stepanova_core::meta::Meta;
 use stepanova_core::meta::Root;
+use stepanova_core::path::Path;
+use stepanova_core::path::Selector;
 use stepanova_core::portal;
 use stepanova_core::portal::Form;
 use stepanova_core::portal::Origin;
@@ -95,7 +97,6 @@ use crate::ports::Goal;
 use crate::ports::Loaded;
 use crate::ports::Location;
 use crate::ports::Outcome;
-use crate::ports::Part;
 use crate::ports::Ports;
 use crate::ports::Visit;
 use crate::ui::geom::Area;
@@ -139,7 +140,6 @@ pub(crate) struct Desk {
     unsaved: BTreeMap<DocID, String>,
     editor: Option<Editor>,
     things: Things,
-    carried: Option<Carried>,
     rubbed: Option<geom::Point>,
     panels: Vec<Panel>,
     heard: BTreeMap<DocID, Heard>,
@@ -150,13 +150,22 @@ pub(crate) struct Desk {
     asks: Params,
     size: Size,
     online: bool,
+    /// The panel in hand: while one is, panels show only their places, that
+    /// one where it would dock.
+    pub(crate) held: Option<Held>,
     pub(crate) sheet: Sheet,
     kit: Kit,
 }
 
-/// The panel in hand: the edge it is docked to, and the points of the
-/// screen the finger took hold of it at and is at, once it moved.
-pub(crate) type Carried = (Edge, Option<(Point, Point)>);
+/// The panel in hand: the edge it is docked to, the points of the screen the
+/// finger took hold of it at and is at, and whether it moved.
+#[derive(Clone, Copy)]
+pub(crate) struct Held {
+    pub(crate) edge: Edge,
+    pub(crate) moved: bool,
+    pub(crate) from: Point,
+    pub(crate) at: Point,
+}
 
 /* ENUMERATIONS */
 
@@ -212,6 +221,16 @@ struct Tab {
 
 /* IMPLEMENTATIONS */
 
+impl Id {
+    /// Whether it leads elsewhere, to come back from.
+    pub(crate) fn leads(self) -> bool {
+        matches!(
+            self,
+            Id::Destinations(_) | Id::Forward(_) | Id::Back(_) | Id::Lead(_)
+        )
+    }
+}
+
 impl Desk {
     /// An empty desk with the pen in hand.
     pub(crate) fn new(asks: Params) -> Self {
@@ -221,7 +240,7 @@ impl Desk {
             heard: BTreeMap::new(),
             panels: panels::arranged(Root::Canvas),
             editor: None,
-            carried: None,
+            held: None,
             rubbed: None,
             buffer: Buffer::default(),
             recent: Vec::new(),
@@ -1014,7 +1033,7 @@ impl Desk {
             scene.push(outside, screen, Look::fill(PAPER, 0.0));
             scene.hole(screen);
             scene.target(outside, screen);
-            if self.carried.is_some() {
+            if self.held.is_some() {
                 self.places(scene, size);
                 return;
             }
@@ -1059,7 +1078,7 @@ impl Desk {
                 .filter_map(Area::bounds)
                 .for_each(|bounds| again(scene, bounds));
         }
-        match self.carried {
+        match self.held {
             Some(_) => self.places(scene, size),
             None => {
                 scene.nest(|scene| panels::view(scene, size, kit, &state));
@@ -1534,12 +1553,6 @@ impl Desk {
             })
     }
 
-    /// Has a panel in hand, or none: while one is, panels show only their
-    /// places, the one in hand where it would dock.
-    pub(crate) fn carry(&mut self, carried: Option<Carried>) {
-        self.carried = carried;
-    }
-
     /// Opens the panel on `from`, about to be docked where `to` is nearest
     /// on a `size` screen, and the one there, if either is shut and they are
     /// not the same.
@@ -1553,8 +1566,11 @@ impl Desk {
     /// The places of the panels on a `size` screen, with the one in hand.
     fn places(&self, scene: &mut Scene<Id>, size: (i32, i32)) {
         let moved = self
-            .carried
-            .and_then(|(edge, path)| self.docked(edge, path?, size));
+            .held
+            .filter(|held| held.moved)
+            .and_then(|held| {
+                self.docked(held.edge, (held.from, held.at), size)
+            });
         let panels = moved
             .as_deref()
             .unwrap_or(&self.panels);
@@ -1643,10 +1659,11 @@ impl Desk {
             },
             (None, None) => title.clone(),
         };
+        let sel = read.map_or(Selector::Whole, Selector::Passage);
+        let at = (self.sheet.doc()?, GlyphID::ROOT);
         let to = Location {
             version: past.map(|past| past.head),
-            doc: self.sheet.doc()?,
-            part: read.map(Part::Passage),
+            path: Path::new(at, sel),
         };
         Some(Trace {
             name,
@@ -1682,7 +1699,7 @@ impl Desk {
             },
             Paper::Note(_) => trace.view,
         };
-        if trace.to.part.is_some() {
+        if let Selector::Passage(_) = trace.to.path.sel {
             let (now, page) = (self.sheet.note.view(), self.sheet.paging());
             self.sheet.look(view);
             if self.sheet.paging() != page {
@@ -1701,7 +1718,7 @@ impl Desk {
         ports: &Ports,
     ) -> bool {
         self.sheet
-            .stands(head, to.part.as_ref(), ports)
+            .stands(head, &to.path, ports)
     }
 
     /// Puts `version`, a version of the note and its checkpoint, on view,
@@ -1859,8 +1876,10 @@ pub(crate) mod test {
     use std::sync::mpsc::channel;
     use std::thread;
 
+    use stepanova_core::codec::bytes;
     use stepanova_core::codec::open;
     use stepanova_core::codec::seal;
+    use stepanova_core::codec::whole;
     use stepanova_core::color::Color;
     use stepanova_core::edit::Edit;
     use stepanova_core::geom::Sp;
@@ -1871,8 +1890,8 @@ pub(crate) mod test {
     use stepanova_core::glyph::Tree;
     use stepanova_core::hash::DocID;
     use stepanova_core::hash::Hash;
-    use stepanova_core::path::Path;
-    use stepanova_core::path::Selector;
+    use stepanova_core::path::Extractor;
+    use stepanova_core::path::Span;
     use stepanova_core::portal::Portal;
     use stepanova_core::session::Answer;
     use stepanova_core::session::Effort;
@@ -1900,6 +1919,7 @@ pub(crate) mod test {
     use crate::reader::worker::Job;
     use crate::store::docs::Loaded;
     use crate::store::docs::Task;
+    use crate::store::docs::Written;
     use crate::store::docs::test::Stocked;
     use crate::sync::Command;
     use crate::ui::ink::Ink;
@@ -2343,7 +2363,7 @@ pub(crate) mod test {
             ..Meta::new("Measure".into(), Stamp(0))
         };
         let id = DocID::new([3; 16]);
-        ports.create(id, meta.clone(), (doc.tree(), doc.next()));
+        ports.create(id, meta.clone(), &doc);
         let loaded = ports.load(id).unwrap();
         let mut desk = Desk::new(Params::default());
         let paper = Paper::Book(Box::new(Reading::new(book)));
@@ -2590,7 +2610,7 @@ pub(crate) mod test {
             ..Meta::new("Alchemy".into(), Stamp(0))
         };
         let id = DocID::new([5; 16]);
-        ports.create(id, meta.clone(), (doc.tree(), doc.next()));
+        ports.create(id, meta.clone(), &doc);
         let loaded = ports.load(id).unwrap();
         let mut desk = Desk::new(Params::default());
         let paper = Paper::of(&loaded.doc, Size::Medium, &ports).unwrap();
@@ -3105,6 +3125,15 @@ pub(crate) mod test {
         assert_eq!(desk.len(), 1, "undo brings it back");
     }
 
+    /// What `sel` takes of `kid` of some document.
+    fn at(kid: GlyphID, sel: Selector) -> Path {
+        Path::new((DocID::new([1; 16]), kid), sel)
+    }
+
+    fn framed(region: geom::Rect) -> Selector {
+        Selector::Shape(geom::Shape::Rect(region))
+    }
+
     #[test]
     fn a_region_brought_into_view_is_on_the_screen() {
         let mut desk = blank();
@@ -3114,7 +3143,7 @@ pub(crate) mod test {
             max: view.sp(Point::new(3200, 1000)),
         };
         desk.sheet
-            .bring(&Part::Region(GlyphID::ROOT, region), SIZE);
+            .bring(&at(GlyphID::ROOT, framed(region)), SIZE);
         let view = desk.sheet.note.view();
         let (from, to) = (view.px(region.min), view.px(region.max));
         assert!(
@@ -3131,7 +3160,7 @@ pub(crate) mod test {
             max: view.sp(Point::new(600, 400)),
         };
         desk.sheet
-            .bring(&Part::Region(GlyphID::ROOT, region), SIZE);
+            .bring(&at(GlyphID::ROOT, framed(region)), SIZE);
         let at = desk.sheet.note.view().px(near);
         assert_eq!(
             at.x, 400,
@@ -3142,16 +3171,21 @@ pub(crate) mod test {
     #[test]
     fn a_passage_of_a_pdf_brought_into_view_is_on_the_screen() {
         let text = "BT /F1 20 Tf 72 40 Td (the last line) Tj ET";
-        let bytes = pages(&[text; 3]);
-        let mut desk = opened(bytes.clone());
-        let book = Book::open(Bytes::new(bytes), Hash::of(b"pdf")).unwrap();
+        let file = pages(&[text; 3]);
+        let mut desk = opened(file.clone());
+        let book = Book::open(Bytes::new(file), Hash::of(b"pdf")).unwrap();
         let said = book
             .text(2)
             .unwrap()
             .spans(2, |_, _| true);
         let line = said[0].quads[0].1;
-        let part = Part::Passage(said[0].clone());
-        desk.sheet.bring(&part, SIZE);
+        let bare = Span {
+            quads: Vec::new(),
+            ..said[0].clone()
+        };
+        let path = at(GlyphID::page(2), Selector::Passage(bare));
+        let kept: Path = whole(&bytes(&path)).unwrap();
+        desk.sheet.bring(&kept, SIZE);
         let corner = desk
             .sheet
             .corner(GlyphID::page(2))
@@ -3162,6 +3196,39 @@ pub(crate) mod test {
             .view()
             .px(line.moved(corner).min);
         assert!((0..SIZE.0).contains(&at.x), "across: {at:?}");
+        assert!((0..SIZE.1).contains(&at.y), "down: {at:?}");
+    }
+
+    #[test]
+    fn a_passage_that_is_nowhere_leads_to_what_held_it() {
+        let mut desk = blank();
+        let ink = stroke(&desk);
+        desk.sheet.note.add(ink);
+        let kid = desk
+            .sheet
+            .note
+            .doc()
+            .kids(GlyphID::ROOT)[0];
+        let held = desk.sheet.extent(kid).unwrap();
+        let away = desk
+            .sheet
+            .note
+            .view()
+            .top(held.min.y, 9000);
+        desk.sheet.look(away);
+        let span = Span {
+            extractor: Extractor {
+                version: 1,
+                engine: 9,
+            },
+            quote: Default::default(),
+            quads: Vec::new(),
+            from: 0,
+            to: 4,
+        };
+        desk.sheet
+            .bring(&at(kid, Selector::Passage(span)), SIZE);
+        let at = desk.sheet.note.view().px(held.min);
         assert!((0..SIZE.1).contains(&at.y), "down: {at:?}");
     }
 
@@ -3184,7 +3251,10 @@ pub(crate) mod test {
         let left = desk.leave(&ports, SIZE, Some(Open::First));
         assert!(matches!(
             tasks.try_recv(),
-            Ok(Task::Checkpoint { seq: 1, .. })
+            Ok(Task::Checkpoint {
+                written: Written { seq: 1, .. },
+                ..
+            })
         ));
         assert!(left.is_some_and(|(_, _, picture)| picture.is_some()));
         desk.leave(&ports, SIZE, Some(Open::First));
@@ -3210,12 +3280,10 @@ pub(crate) mod test {
         );
         assert_eq!(desk.arrange(), None, "once");
         desk.sheet.save(&ports);
-        let Ok(Task::Create {
-            tree, meta, next, ..
-        }) = tasks.try_recv()
-        else {
+        let Ok(Task::Create { written, meta, .. }) = tasks.try_recv() else {
             panic!("a session created");
         };
+        let Written { tree, next, .. } = written;
         assert_eq!(meta.root, Root::Session);
         let turns = desk.sheet.entry.meta.count;
         assert_eq!(turns, Some(1), "the question being written");
@@ -3696,13 +3764,13 @@ pub(crate) mod test {
         thread::spawn(move || {
             tasks.iter().for_each(|task| {
                 let tree = match task {
-                    Task::Stamp { reply, tree, .. } => {
+                    Task::Stamp { reply, written, .. } => {
                         let _ = reply.send(Ok(Digest::of(b"v")));
-                        tree
+                        written.tree
                     },
-                    Task::Fork { reply, tree, .. } => {
+                    Task::Fork { reply, written, .. } => {
                         let _ = reply.send(Ok(()));
-                        tree
+                        written.tree
                     },
                     _ => return,
                 };
@@ -4158,7 +4226,13 @@ pub(crate) mod test {
         let sent: Vec<Task> = tasks.try_iter().collect();
         assert!(matches!(sent[0], Task::Create { .. }));
         assert!(matches!(sent[1], Task::Journal { seq: 1, .. }));
-        assert!(matches!(sent[2], Task::Checkpoint { seq: 1, .. }));
+        assert!(matches!(
+            sent[2],
+            Task::Checkpoint {
+                written: Written { seq: 1, .. },
+                ..
+            }
+        ));
         assert_eq!(sent.len(), 3);
     }
 

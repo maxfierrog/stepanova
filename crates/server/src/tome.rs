@@ -20,9 +20,9 @@ use stepanova_core::geom::Rect;
 use stepanova_core::geom::Sp;
 use stepanova_core::hash::Hash;
 use stepanova_core::path::Extractor;
+use stepanova_core::path::find;
 use stepanova_epub::book::Epub;
 use stepanova_epub::plate;
-use stepanova_epub::text;
 use stepanova_epub::text::Kind;
 use stepanova_epub::text::Para;
 use stepanova_epub::text::READER;
@@ -205,7 +205,7 @@ impl Tome {
             Tome::Epub(prose) if by.engine == BOOK => prose,
             Tome::Epub(_) | Tome::Pdf(..) => return None,
         };
-        let from = text::find(&prose.plain, from, exact)
+        let from = find(&prose.plain, from, exact)
             .or((by.version == READER).then_some(from))?;
         prose
             .sections

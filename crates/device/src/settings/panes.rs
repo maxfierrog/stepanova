@@ -75,6 +75,7 @@ use crate::ui::token::STROKE_CHOSEN;
 use crate::ui::token::TEXT_PRIMARY;
 use crate::ui::token::TEXT_SECONDARY;
 use crate::ui::token::TITLE;
+use crate::ui::token::Type;
 use crate::ui::widget;
 
 /* CONSTANTS */
@@ -87,8 +88,9 @@ const TOP: i32 = 60;
 const GAP: i32 = 8;
 /// The height of a row of choices.
 pub(super) const CHOICES: i32 = 97;
-/// The height of a row of a document to unload.
-const ROW: i32 = 108;
+/// The height of a row of a list, two lines tall: a document to unload, a
+/// scheduled job, a version.
+pub(super) const ROW: i32 = 108;
 /* ENUMERATIONS */
 
 /// The widgets of Settings.
@@ -678,26 +680,11 @@ fn row(scene: &mut Scene<Id>, (y, right): (i32, i32), idle: &Idle) {
     };
     widget::text(scene, pane, at, &freed, BODY_STRONG, color);
     let room = edge - 28 - taken - 32 - LEFT;
-    let title = Area::sized(LEFT, y + 18, room, 36);
-    widget::text(
-        scene,
-        pane,
-        title,
-        &idle.title,
-        BODY_STRONG,
-        TEXT_PRIMARY,
-    );
-    let facts = Area::sized(LEFT, y + 58, room, 32);
-    widget::text(
-        scene,
-        pane,
-        facts,
-        &idle.facts,
-        SMALL,
-        TEXT_SECONDARY,
-    );
-    let line = Area::sized(LEFT, y + ROW - 1, right - LEFT, 2);
-    widget::divider(scene, pane, line);
+    let words = (&*idle.title, &*idle.facts);
+    let at = Area::sized(LEFT, y, room, ROW);
+    lines(scene, pane, at, words);
+    let area = Area::sized(LEFT, y, right - LEFT, ROW);
+    underline(scene, pane, area);
 }
 
 /// Power: the battery as a filled glyph with its charge and health, then
@@ -783,15 +770,10 @@ fn about(
         ("Address", system.air(link)),
         ("SSH", Some(ssh.to_owned())),
     ];
-    let end = listing(scene, (y + 113 + GAP + 12, right), &facts);
-    let y = rule(scene, Id::Pane, (end + GAP, right)) + GAP;
+    let below = listing(scene, (y + 113 + GAP + 12, right), &facts);
+    let y = rule(scene, Id::Pane, (below + GAP, right)) + GAP;
     label(scene, pane, y, 88, "Licences");
-    let look = Look::label(LICENCE, BODY, TEXT_SECONDARY, Align::End);
-    scene.push(
-        pane,
-        Area::sized(right - 400, y + 26, 400, 36),
-        look,
-    );
+    end(scene, pane, (right, y + 26), LICENCE, BODY);
 }
 
 /// The rest of Network: the Wi-Fi and USB addresses, and whether SSH is
@@ -909,6 +891,48 @@ where
     let area = Area::sized(LEFT, y + 24, right - LEFT, 2);
     widget::divider(scene, id, area);
     y + 50
+}
+
+/// The two lines of a list's row in `area`, as widget `id`, `strong` over
+/// `small`.
+pub(super) fn lines<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    area: Area,
+    (strong, small): (&str, &str),
+) where
+    I: Copy + Eq + Hash,
+{
+    let (x, y, _, _) = area.bounds().unwrap_or_default();
+    let (wide, _) = area.size();
+    let at = Area::sized(x, y + 18, wide, 36);
+    widget::text(scene, id, at, strong, BODY_STRONG, TEXT_PRIMARY);
+    let at = Area::sized(x, y + 58, wide, 32);
+    widget::text(scene, id, at, small, SMALL, TEXT_SECONDARY);
+}
+
+/// The rule at the foot of a list's row in `area`.
+pub(super) fn underline<I>(scene: &mut Scene<I>, id: I, area: Area)
+where
+    I: Copy + Eq + Hash,
+{
+    let (x, y, _, _) = area.bounds().unwrap_or_default();
+    let line = Area::sized(x, y + ROW - 1, area.size().0, 2);
+    widget::divider(scene, id, line);
+}
+
+/// `text` in grey, ending at `right`, its line from `y` down.
+pub(super) fn end<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    (right, y): (i32, i32),
+    text: &str,
+    kind: Type,
+) where
+    I: Copy + Eq + Hash,
+{
+    let look = Look::label(text, kind, TEXT_SECONDARY, Align::End);
+    scene.push(id, Area::sized(right - 500, y, 500, 36), look);
 }
 
 /// Adds a preset of `panels` to those of `profile`, under the first name

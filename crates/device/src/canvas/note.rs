@@ -496,27 +496,24 @@ impl Note {
                 .into_iter()
                 .reduce(geom::Rect::join);
         }
-        let up = |at: &GlyphID| {
-            (*at != GlyphID::ROOT)
-                .then(|| self.doc.up(*at))
-                .flatten()
-        };
         let extent = self.doc.extent(id)?;
-        let spot = iter::successors(Some(id), up)
-            .skip(1)
-            .fold(extent, |rect, at| match self.frame(at) {
-                Some(corner) => rect.moved(corner),
-                None => {
-                    let place = self
-                        .doc
-                        .place(at)
-                        .unwrap_or(Place::IDENTITY);
-                    geom::Rect {
-                        min: place.apply(rect.min),
-                        max: place.apply(rect.max),
-                    }
-                },
-            });
+        let spot =
+            self.doc
+                .above(id)
+                .skip(1)
+                .fold(extent, |rect, at| match self.frame(at) {
+                    Some(corner) => rect.moved(corner),
+                    None => {
+                        let place = self
+                            .doc
+                            .place(at)
+                            .unwrap_or(Place::IDENTITY);
+                        geom::Rect {
+                            min: place.apply(rect.min),
+                            max: place.apply(rect.max),
+                        }
+                    },
+                });
         Some(spot)
     }
 

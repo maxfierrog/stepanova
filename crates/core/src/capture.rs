@@ -371,13 +371,10 @@ fn moved(tree: &Tree, by: Point) -> Option<Tree> {
 
 /// The ids from the root's kid down to `id`.
 fn chain(doc: &Doc, id: GlyphID) -> Vec<GlyphID> {
-    let mut chain: Vec<GlyphID> = iter::successors(Some(id), |at| {
-        (*at != GlyphID::ROOT)
-            .then(|| doc.up(*at))
-            .flatten()
-    })
-    .take_while(|at| *at != GlyphID::ROOT)
-    .collect();
+    let mut chain: Vec<GlyphID> = doc
+        .above(id)
+        .take_while(|at| *at != GlyphID::ROOT)
+        .collect();
     chain.reverse();
     chain
 }

@@ -176,36 +176,6 @@ impl Length {
     }
 }
 
-/// Where in `plain`, a book's characters, `quote` stands: at `from`, or else
-/// the nearest place to it, as when another reader numbered the characters,
-/// or read less of the book; if it says something, and stands anywhere.
-pub fn find(plain: &[char], from: u32, quote: &str) -> Option<u32> {
-    let blank = |c: char| if c.is_whitespace() { ' ' } else { c };
-    let sought: Vec<char> = quote.chars().map(blank).collect();
-    if sought.is_empty() {
-        return None;
-    }
-    let says = |held: &[char]| {
-        held.len() >= sought.len()
-            && held
-                .iter()
-                .zip(&sought)
-                .all(|(held, sought)| blank(*held) == *sought)
-    };
-    if plain
-        .get(from as usize..)
-        .is_some_and(says)
-    {
-        return Some(from);
-    }
-    plain
-        .windows(sought.len())
-        .enumerate()
-        .filter(|(_, held)| says(held))
-        .map(|(at, _)| at as u32)
-        .min_by_key(|at| at.abs_diff(from))
-}
-
 impl Text {
     /// How many words it has: runs of characters with no space in them, but
     /// for those of signs alone.
@@ -232,27 +202,5 @@ impl Text {
         self.paras
             .partition_point(|para| para.chars.end < at)
             .min(self.paras.len().saturating_sub(1))
-    }
-}
-
-#[cfg(test)]
-mod test {
-    use super::*;
-
-    #[test]
-    fn a_quote_is_found_where_it_is_counted_or_else_the_nearest() {
-        let plain: Vec<char> = "one two\none two"
-            .chars()
-            .collect();
-        assert_eq!(find(&plain, 8, "one"), Some(8));
-        assert_eq!(find(&plain, 9, "one two"), Some(8));
-        assert_eq!(find(&plain, 1, "one"), Some(0));
-        assert_eq!(
-            find(&plain, 90, "two one"),
-            Some(4),
-            "over a line"
-        );
-        assert_eq!(find(&plain, 0, "three"), None);
-        assert_eq!(find(&plain, 3, ""), None, "it quotes nothing");
     }
 }

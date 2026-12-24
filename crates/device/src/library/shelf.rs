@@ -64,7 +64,6 @@ use crate::library::tags::Tags;
 use crate::os::device::volume;
 use crate::os::input::SLIP;
 use crate::ports::Arrival;
-use crate::ports::Location;
 use crate::ports::Outcome;
 use crate::ports::Ports;
 use crate::ports::Query;
@@ -468,10 +467,7 @@ impl Shelf {
             },
             Id::Search(id) => match self.search.tap(id) {
                 Some(Chosen::Doc(doc)) => Outcome::Open(doc.into(), None),
-                Some(Chosen::Place(path)) => {
-                    let to = Location::from(&path);
-                    Outcome::Open(to, None)
-                },
+                Some(Chosen::Place(path)) => Outcome::Open(path.into(), None),
                 Some(Chosen::Content(query)) => {
                     ports.query(Query::Search(query));
                     Outcome::Drawn(None)
@@ -775,6 +771,15 @@ impl Shelf {
         if let Some(selection) = &mut self.select {
             selection.refresh(&self.catalog);
         }
+    }
+
+    /// Has `docs`, whose content is on the server alone, come back once that
+    /// is in reach, if `wanted`, or stay there.
+    pub(crate) fn want(&mut self, docs: &[DocID], wanted: bool, ports: &Ports) {
+        docs.iter()
+            .for_each(|doc| ports.want(*doc, wanted));
+        let home = if wanted { Home::Wanted } else { Home::Server };
+        self.house(docs, home);
     }
 
     /// Unloads `doc`, keeping its preview. Returns whether it could be: the
@@ -1189,10 +1194,8 @@ impl Shelf {
         let (away, here): (Vec<DocID>, Vec<DocID>) = chosen
             .iter()
             .partition(|doc| self.away(**doc));
-        away.iter()
-            .for_each(|doc| ports.want(*doc, !unload));
         if !unload {
-            self.house(&away, Home::Wanted);
+            self.want(&away, true, ports);
             let says = format!("{} coming back", select::counted(away.len()));
             return (Vec::new(), vec![says]);
         }
@@ -1201,7 +1204,7 @@ impl Shelf {
             .filter_map(|doc| self.catalog.get(*doc))
             .filter(|meta| meta.home == Home::Wanted)
             .count();
-        self.house(&away, Home::Server);
+        self.want(&away, false, ports);
         let spare = ports.spare();
         let (ready, late): (Vec<DocID>, Vec<DocID>) = here
             .into_iter()

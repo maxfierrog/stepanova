@@ -38,7 +38,6 @@ use stepanova_core::glyph::Highlight;
 use stepanova_core::glyph::Stroke;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
-use stepanova_core::path::Quote;
 use stepanova_core::path::Span;
 use stepanova_core::profile::Size;
 use stepanova_core::richtext::Block;
@@ -144,8 +143,6 @@ const STEP: i64 = 36;
 const BUTTON: i64 = 260;
 /// How many of them there are at most.
 const LINES: usize = 5;
-/// How many characters a highlight quotes on either side of its text.
-const CONTEXT: usize = 32;
 
 /* TYPE ALIASES */
 
@@ -661,7 +658,7 @@ impl Turns {
                     .plain()
                     .chars()
                     .collect();
-                let span = span(&plain, (from, to));
+                let span = Span::of(&plain, from..to, PLAIN);
                 let paint = stroke.paint;
                 Some((id, Highlight { span, paint }))
             })
@@ -1426,30 +1423,6 @@ pub(crate) fn sample(text: &str, size: Size, width: i32) -> Flow {
     let shown = PANEL.0 as f32 / DESIGN as f32;
     let blocks = [Block::Para(vec![Inline::Text(text.into())])];
     flow(&blocks, width as f32, em(size) * shown)
-}
-
-/// The span of characters `from` up to `to` of `plain`, an answer's plain
-/// text, quoted with a little of the text around it, lines run together.
-fn span(plain: &[char], (from, to): (u32, u32)) -> Span {
-    let quote = |a: usize, b: usize| -> String {
-        plain[a.min(plain.len())..b.min(plain.len())]
-            .iter()
-            .map(|c| if *c == '\n' { ' ' } else { *c })
-            .collect()
-    };
-    let (a, b) = (from as usize, to as usize);
-    let quote = Quote {
-        before: quote(a.saturating_sub(CONTEXT), a),
-        after: quote(b, b + CONTEXT),
-        exact: quote(a, b),
-    };
-    Span {
-        quads: Vec::new(),
-        extractor: PLAIN,
-        quote,
-        from,
-        to,
-    }
 }
 
 /// The lowest point of the writing in turn `id` of `doc`, in the turn's

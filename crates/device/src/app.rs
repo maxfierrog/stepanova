@@ -46,6 +46,7 @@ use crate::canvas::applet::MANNERS;
 use crate::canvas::applet::Things;
 use crate::canvas::desk;
 use crate::canvas::desk::Desk;
+use crate::canvas::desk::Held;
 use crate::canvas::panels;
 use crate::canvas::paper::Paper;
 use crate::canvas::selection::Act;
@@ -222,7 +223,6 @@ enum View {
 
 /// The app's state.
 pub(crate) struct App {
-    grip: Option<Grip>,
     worn: Option<u16>,
     outlined: bool,
     flash: bool,
@@ -264,15 +264,6 @@ pub(crate) struct App {
     turn: Facing,
     view: View,
     desk: Desk,
-}
-
-/// A panel a finger holds by its grip, by its edge, and whether the finger
-/// has moved.
-#[derive(Clone, Copy)]
-struct Grip {
-    edge: Edge,
-    moved: bool,
-    at: Point,
 }
 
 /// The device facts the interface shows, as last read.
@@ -333,7 +324,6 @@ impl App {
             outlined: false,
             flash: false,
             worn: None,
-            grip: None,
             quick: false,
             online: false,
             after: None,
@@ -777,7 +767,7 @@ impl App {
                 if meta.home == Home::Wanted {
                     self.awaited
                         .iter_mut()
-                        .filter(|awaited| awaited.to.doc == doc)
+                        .filter(|awaited| awaited.to.path.doc == doc)
                         .for_each(Awaited::again);
                 }
                 self.shelf.file(doc, *meta, None);
@@ -1074,22 +1064,14 @@ impl App {
                 let outcome = self
                     .desk
                     .tap(id, &self.ports, self.size);
-                let paneled = matches!(id, desk::Id::Panel(_));
-                let follows = !paneled
-                    && matches!(
-                        outcome,
-                        Outcome::Open(_, None)
-                            | Outcome::Cited(..)
-                            | Outcome::Back(_)
-                    );
+                let went = !matches!(outcome, Outcome::Drawn(_));
+                let trace = trace.filter(|_| id.leads() && went);
                 let damage = self.follow(outcome);
                 match (trace, damage, &mut self.awaited) {
-                    (Some(trace), Some(_), _) if follows => {
-                        self.desk.mark(trace);
-                    },
-                    (trace, None, Some(awaited)) if follows => {
+                    (trace, None, Some(awaited)) if trace.is_some() => {
                         awaited.trace = trace;
                     },
+                    (Some(trace), Some(_), _) => self.desk.mark(trace),
                     _ => {},
                 }
                 damage
@@ -1150,7 +1132,10 @@ impl App {
     /// sections, or else the page on view, unless it is coming in from a
     /// side of the screen.
     fn dragging(&mut self, from: Point, to: Point) -> Damage {
-        let held = self.grip.map(|grip| grip.edge);
+        let held = self
+            .desk
+            .held
+            .map(|held| held.edge);
         if let Some(edge) = held.or_else(|| self.gripped(from)) {
             return self.hold(edge, (from, to), true);
         }
@@ -1192,9 +1177,12 @@ impl App {
         (from, at): (Point, Point),
         moved: bool,
     ) -> Damage {
-        self.grip = Some(Grip { edge, moved, at });
-        self.desk
-            .carry(Some((edge, moved.then_some((from, at)))));
+        self.desk.held = Some(Held {
+            edge,
+            moved,
+            from,
+            at,
+        });
         let frame = self.desk.framed(edge, self.size)?;
         if moved {
             let area = frame.shift(at.x - from.x, at.y - from.y);
@@ -1205,11 +1193,10 @@ impl App {
 
     /// Lets go of the panel in hand, if there is one: which, and all shows
     /// again as it is, without a trace of what moved.
-    fn loosen(&mut self) -> Option<Grip> {
-        self.desk.carry(None);
-        let grip = self.grip.take()?;
+    fn loosen(&mut self) -> Option<Held> {
+        let held = self.desk.held.take()?;
         self.flash = true;
-        Some(grip)
+        Some(held)
     }
 
     /// The fingers lifted without a gesture: a panel held and never moved
@@ -1217,12 +1204,12 @@ impl App {
     /// tapped.
     fn release(&mut self) -> Damage {
         self.clear();
-        let grip = self.loosen()?;
-        match (grip.moved, self.desk.editing()) {
+        let held = self.loosen()?;
+        match (held.moved, self.desk.editing()) {
             (true, _) => None,
             (false, true) => {
                 self.scene = self.view();
-                self.tap(grip.at)
+                self.tap(held.at)
             },
             (false, false) => self.edit(),
         }
@@ -1255,7 +1242,7 @@ impl App {
     /// to repaint.
     fn dock(&mut self, from: Point, to: Point) -> Option<Damage> {
         self.clear();
-        let held = self.loosen().map(|grip| grip.edge);
+        let held = self.loosen().map(|held| held.edge);
         let edge = held.or_else(|| self.gripped(from))?;
         let Some(panels) = self
             .desk
@@ -1332,7 +1319,7 @@ impl App {
             Outcome::Open(to, entry) => {
                 if let Some(meta) = entry {
                     self.shelf
-                        .file(to.doc, *meta, None);
+                        .file(to.path.doc, *meta, None);
                 }
                 self.open(to)
             },
@@ -1634,11 +1621,9 @@ impl App {
                 self.shelf
                     .develop(doc, &self.ports, self.size.0, &chosen);
                 match self.shelf.away(doc) {
-                    true => {
-                        self.ports.want(doc, false);
-                        self.shelf
-                            .house(&[doc], Home::Server);
-                    },
+                    true => self
+                        .shelf
+                        .want(&[doc], false, &self.ports),
                     false if self.shelf.unload(doc, &self.ports) => {
                         self.desk
                             .forget(&[doc], &self.ports);
@@ -1648,9 +1633,8 @@ impl App {
                 self.measure();
             },
             panes::Id::Recall(doc) => {
-                self.ports.want(doc, true);
                 self.shelf
-                    .house(&[doc], Home::Wanted);
+                    .want(&[doc], true, &self.ports);
             },
             panes::Id::Sidebar(sidebar::Id::Title) | panes::Id::Pane => {},
         }
@@ -2234,15 +2218,15 @@ impl App {
     /// alone, the reader stays where they are until it has come back.
     fn open(&mut self, to: Location) -> Damage {
         self.awaited = None;
-        if self.shelf.away(to.doc) {
+        if self.shelf.away(to.path.doc) {
             self.fetch(to);
             return None;
         }
-        let here = self.desk.doc() == Some(to.doc);
+        let here = self.desk.doc() == Some(to.path.doc);
         let damage = match (here, self.view) {
             (true, View::Note) => (self.area(), Class::Page),
             (true, _) => self.go(View::Note)?,
-            (false, _) => match self.load(to.doc) {
+            (false, _) => match self.load(to.path.doc) {
                 Some(damage) => damage,
                 None => return self.unread(to),
             },
@@ -2258,12 +2242,10 @@ impl App {
         let late = head.is_some() && version.is_none();
         self.desk
             .recall(version, self.size);
-        if let Some(part) = &to.part {
-            self.desk
-                .sheet
-                .bring(part, self.size);
-        }
-        if late && let Some(meta) = self.shelf.filed(to.doc) {
+        self.desk
+            .sheet
+            .bring(&to.path, self.size);
+        if late && let Some(meta) = self.shelf.filed(to.path.doc) {
             self.awaited = Some(Awaited::late(to, &meta.title));
         }
         Some(damage)
@@ -2272,7 +2254,7 @@ impl App {
     /// Says that the document of `to` does not read, if there is one: the
     /// reader stays where they are.
     fn unread(&mut self, to: Location) -> Damage {
-        let meta = self.shelf.filed(to.doc)?;
+        let meta = self.shelf.filed(to.path.doc)?;
         self.awaited = Some(Awaited::unread(to, &meta.title));
         None
     }
@@ -2291,14 +2273,13 @@ impl App {
     /// Has the document of `to` come back from the server, to go to `to`
     /// once it has.
     fn fetch(&mut self, to: Location) {
-        let Some(meta) = self.shelf.filed(to.doc) else {
+        let Some(meta) = self.shelf.filed(to.path.doc) else {
             return;
         };
-        let doc = to.doc;
+        let doc = to.path.doc;
         self.awaited = Some(Awaited::new(to, &meta.title));
         self.shelf
-            .house(&[doc], Home::Wanted);
-        self.ports.want(doc, true);
+            .want(&[doc], true, &self.ports);
     }
 
     /// Stops waiting for a document, which stays on the server if it has
@@ -2307,12 +2288,11 @@ impl App {
         let doc = self
             .awaited
             .take()
-            .map(|awaited| awaited.to.doc)
+            .map(|awaited| awaited.to.path.doc)
             .filter(|doc| self.shelf.away(*doc));
         if let Some(doc) = doc {
             self.shelf
-                .house(&[doc], Home::Server);
-            self.ports.want(doc, false);
+                .want(&[doc], false, &self.ports);
         }
     }
 
@@ -2369,11 +2349,9 @@ impl App {
         self.desk
             .ghost(origin, version, pages);
         let damage = self.go(View::Note);
-        if let Some(part) = &Location::from(origin).part {
-            self.desk
-                .sheet
-                .bring(part, self.size);
-        }
+        self.desk
+            .sheet
+            .bring(&origin.path, self.size);
         damage
     }
 
@@ -3759,7 +3737,7 @@ mod test {
             Event::Dragging { from, to: from }.into(),
         );
         act(&mut app, Event::Fingers(0).into());
-        assert!(app.grip.is_none());
+        assert!(app.desk.held.is_none());
         assert!(shows(&app, panels::Id::Tool(Tool::Pen)));
     }
 
@@ -4129,8 +4107,7 @@ mod test {
         act(&mut app, swiped(Side::Left));
         let to = Location {
             version: Some(Hash::of(b"gone")),
-            part: None,
-            doc,
+            path: doc.into(),
         };
         app.follow(Outcome::Open(to, None));
         assert_eq!(
@@ -4278,7 +4255,7 @@ mod test {
         meta.work.tags = vec!["Plans".into(), "Template".into()];
         meta.hidden = true;
         app.ports
-            .fork(doc, meta.clone(), content.tree(), content.next())
+            .fork(doc, meta.clone(), &content)
             .unwrap();
         app.shelf.file(doc, meta, None);
         act(&mut app, swiped(Side::Right));
@@ -4752,7 +4729,7 @@ mod test {
             ..Meta::new("A Book".into(), Stamp(0))
         };
         app.ports
-            .fork(book, meta.clone(), content.tree(), content.next())
+            .fork(book, meta.clone(), &content)
             .unwrap();
         let set = |app: &mut App| {
             let set = heard
@@ -6768,7 +6745,7 @@ mod test {
             ..Meta::new("A Book".into(), Stamp(0))
         };
         app.ports
-            .fork(book, meta.clone(), content.tree(), content.next())
+            .fork(book, meta.clone(), &content)
             .unwrap();
         let set = |app: &mut App| {
             let set = heard

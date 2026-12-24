@@ -14,11 +14,8 @@ use memmap2::Mmap;
 use stepanova_core::applet::Value;
 use stepanova_core::edit::Edit;
 use stepanova_core::geom;
-use stepanova_core::geom::Rect;
 use stepanova_core::glyph::Doc;
-use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Stroke;
-use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
@@ -27,8 +24,6 @@ use stepanova_core::meta::Change;
 use stepanova_core::meta::Meta;
 use stepanova_core::meta::Root;
 use stepanova_core::path::Path;
-use stepanova_core::path::Selector;
-use stepanova_core::path::Span;
 use stepanova_core::portal::Buffer;
 use stepanova_core::portal::Origin;
 use stepanova_core::profile::Profile;
@@ -104,6 +99,7 @@ use crate::ui::viewport::Viewport;
 
 pub(crate) use crate::store::docs::Loaded;
 pub(crate) use crate::store::docs::Minting;
+pub(crate) use crate::store::docs::Written;
 
 /* CONSTANTS */
 
@@ -328,17 +324,6 @@ pub(crate) enum Outcome {
     Shelve(Option<(Area, Class)>),
 }
 
-/// What of a document to bring into view.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Part {
-    /// This region, in the space of the glyph it lies in, such as a page.
-    Region(GlyphID, Rect),
-    /// This run of its text.
-    Passage(Span),
-    /// All of this glyph.
-    Glyph(GlyphID),
-}
-
 /// Where words on view lead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Goal {
@@ -350,13 +335,12 @@ pub(crate) enum Goal {
 
 /* API STRUCTURES */
 
-/// Where the reader can be: a document, the version of it on view, if not
-/// the working copy, and what to bring into view, if anything.
+/// Where the reader can be: what of which document to bring into view, and
+/// the version of it on view, if not the working copy.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Location {
-    pub(crate) part: Option<Part>,
     pub(crate) version: Option<Hash>,
-    pub(crate) doc: DocID,
+    pub(crate) path: Path,
 }
 
 /// A link held in another document, or in this one, to the document on
@@ -420,40 +404,24 @@ impl From<&Origin> for Location {
     fn from(origin: &Origin) -> Self {
         Self {
             version: Some(origin.version.head),
-            ..Location::from(&origin.path)
+            path: origin.path.clone(),
         }
     }
 }
 
-impl From<&Path> for Location {
-    /// Where `path` leads, in the working copy: to the region its shape
-    /// selects of its glyph, to the passage it selects, or to all of its
-    /// glyph, unless that is the whole document.
-    fn from(path: &Path) -> Self {
-        let leaf = path.chain.last().copied();
-        let part = match &path.sel {
-            Selector::Shape(shape) => {
-                let owner = leaf.unwrap_or(GlyphID::ROOT);
-                Some(Part::Region(owner, shape.bounds()))
-            },
-            Selector::Passage(span) => Some(Part::Passage(span.clone())),
-            Selector::Whole | Selector::Unknown { .. } => leaf.map(Part::Glyph),
-        };
+impl From<Path> for Location {
+    /// Where `path` leads, in the working copy.
+    fn from(path: Path) -> Self {
         Self {
-            doc: path.doc,
             version: None,
-            part,
+            path,
         }
     }
 }
 
 impl From<DocID> for Location {
     fn from(doc: DocID) -> Self {
-        Self {
-            version: None,
-            part: None,
-            doc,
-        }
+        Path::from(doc).into()
     }
 }
 
@@ -507,30 +475,16 @@ impl Ports {
         self.keep(Task::Journal { edit, doc, seq });
     }
 
-    /// Writes a new, empty note `doc`, filed as `meta`.
-    pub(crate) fn create(
-        &self,
-        doc: DocID,
-        meta: Meta,
-        (tree, next): (Tree, u64),
-    ) {
-        self.keep(Task::Create {
-            tree,
-            meta,
-            next,
-            doc,
-        });
+    /// Writes a new note `doc` holding `content`, filed as `meta`.
+    pub(crate) fn create(&self, doc: DocID, meta: Meta, content: &Doc) {
+        let written = Written::of(content, 0);
+        self.keep(Task::Create { written, meta, doc });
     }
 
     /// Checkpoints `doc` as `content` stands at journal record `seq`.
     pub(crate) fn checkpoint(&self, doc: DocID, content: &Doc, seq: u64) {
-        let (tree, next) = (content.tree(), content.next());
-        self.keep(Task::Checkpoint {
-            tree,
-            next,
-            seq,
-            doc,
-        });
+        let written = Written::of(content, seq);
+        self.keep(Task::Checkpoint { written, doc });
         self.back(Command::Sync);
     }
 
@@ -891,12 +845,10 @@ impl Ports {
         content: &Doc,
         seq: u64,
     ) -> Option<Hash> {
-        let (tree, next) = (content.tree(), content.next());
+        let written = Written::of(content, seq);
         let head = self.ask(|reply| Task::Stamp {
+            written,
             reply,
-            tree,
-            next,
-            seq,
             doc,
         })?;
         self.back(Command::Sync);
@@ -919,20 +871,18 @@ impl Ports {
         Some(mints)
     }
 
-    /// Writes a new document `doc`, filed as `meta`, holding `tree` and
-    /// handing out ids from `next`; nothing if it could not be written.
+    /// Writes a new document `doc` holding `content`, filed as `meta`;
+    /// nothing if it could not be written.
     pub(crate) fn fork(
         &self,
         doc: DocID,
         meta: Meta,
-        tree: Tree,
-        next: u64,
+        content: &Doc,
     ) -> Option<()> {
         self.ask(|reply| Task::Fork {
+            written: Written::of(content, 0),
             reply,
             meta,
-            tree,
-            next,
             doc,
         })?;
         self.back(Command::Sync);

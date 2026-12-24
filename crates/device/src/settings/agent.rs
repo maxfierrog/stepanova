@@ -22,12 +22,12 @@ use crate::settings::jobs::Spot;
 use crate::settings::panes::CHOICES;
 use crate::settings::panes::Id;
 use crate::settings::panes::LEFT;
+use crate::settings::panes::end;
 use crate::settings::panes::label;
 use crate::settings::panes::rule;
 use crate::settings::panes::setting;
 use crate::ui::flow::Mark;
 use crate::ui::geom::Area;
-use crate::ui::scene::Align;
 use crate::ui::scene::Look;
 use crate::ui::scene::Scene;
 use crate::ui::token::BODY;
@@ -43,7 +43,6 @@ use crate::ui::token::STROKE_CHOSEN;
 use crate::ui::token::STROKE_DEFAULT;
 use crate::ui::token::TEXT_PRIMARY;
 use crate::ui::token::TEXT_SECONDARY;
-use crate::ui::token::Type;
 use crate::ui::widget;
 
 /* CONSTANTS */
@@ -354,18 +353,6 @@ pub(super) fn fact(
     let pane = Id::Pane;
     label(scene, pane, y, CHOICES, name);
     end(scene, pane, (right, y + 30), value, BODY);
-}
-
-/// `text` in grey, ending at `right`, its line from `y` down.
-fn end(
-    scene: &mut Scene<Id>,
-    id: Id,
-    (right, y): (i32, i32),
-    text: &str,
-    kind: Type,
-) {
-    let look = Look::label(text, kind, TEXT_SECONDARY, Align::End);
-    scene.push(id, Area::sized(right - 500, y, 500, 36), look);
 }
 
 /// `tokens` in short: "1.2 M", "40 k", or "900".

@@ -13,7 +13,6 @@ use anyhow::Error;
 use anyhow::Result;
 use anyhow::bail;
 use stepanova_core::glyph::Doc;
-use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DocID;
 use stepanova_core::meta::Meta;
 
@@ -32,6 +31,7 @@ use crate::ports::News;
 use crate::store::docs::Loaded;
 use crate::store::docs::Store;
 use crate::store::docs::Why;
+use crate::store::docs::Written;
 
 /* CONSTANTS */
 
@@ -45,13 +45,11 @@ const LONG: Duration = Duration::from_secs(300);
 
 /* API STRUCTURES */
 
-/// What could not be saved of a document: all it holds, as of journal
-/// record `seq`, and its entry if the document itself could not be made.
+/// What could not be saved of a document: all it holds, and its entry if the
+/// document itself could not be made.
 pub(super) struct Unsaved {
     pub(super) entry: Option<Meta>,
-    pub(super) tree: Tree,
-    pub(super) next: u64,
-    pub(super) seq: u64,
+    written: Written,
 }
 
 /* IMPLEMENTATIONS */
@@ -93,40 +91,33 @@ impl Store {
         }
     }
 
-    /// Checkpoints `doc` as `unsaved` holds it, or makes it, if it could
-    /// not be made before. What cannot be saved is held, to be tried again.
-    pub(super) fn save(&mut self, doc: DocID, unsaved: Unsaved) -> Result<()> {
+    /// Checkpoints `doc` as `written`, or makes it, filed as `entry`, if it
+    /// could not be made before. What cannot be saved is held, to be tried
+    /// again.
+    pub(super) fn save(
+        &mut self,
+        doc: DocID,
+        written: Written,
+        entry: Option<Meta>,
+    ) -> Result<()> {
         let held = self.unsaved.remove(&doc);
-        let entry = unsaved
-            .entry
-            .or(held.and_then(|held| held.entry));
-        let unsaved = Unsaved { entry, ..unsaved };
-        if unsaved.entry.is_none() && !self.exists(doc) {
+        let entry = entry.or(held.and_then(|held| held.entry));
+        if entry.is_none() && !self.exists(doc) {
             bail!("There is no document {doc} to save.");
         }
-        self.guard(Why::Undo(doc), unsaved.tree.sourced());
-        let saved = self.roomy(|store| store.write(doc, &unsaved));
-        if let Err(e) = &saved {
-            self.hoard(doc, unsaved, e);
-        }
-        saved
-    }
-
-    /// Writes what `unsaved` holds of `doc`.
-    fn write(&mut self, doc: DocID, unsaved: &Unsaved) -> Result<()> {
-        let Unsaved {
-            entry, tree, next, ..
-        } = unsaved;
-        let seq = unsaved.seq;
-        match entry {
-            Some(meta) if !self.exists(doc) => {
-                let content = Doc::from(tree.clone(), *next)?;
-                self.found((doc, seq), meta, &content)?;
-                self.unblock(doc, seq);
+        self.guard(Why::Undo(doc), written.tree.sourced());
+        let saved = self.roomy(|store| match &entry {
+            Some(meta) if !store.exists(doc) => {
+                store.make(doc, meta, &written)?;
+                store.unblock(doc, written.seq);
                 Ok(())
             },
-            _ => self.checkpoint(doc, seq, tree, *next),
+            _ => store.checkpoint(doc, &written),
+        });
+        if let Err(e) = &saved {
+            self.hoard(doc, Unsaved { entry, written }, e);
         }
+        saved
     }
 
     /// Holds what is `unsaved` of `doc` as writing it failed with `e`,
@@ -183,10 +174,10 @@ impl Store {
 
     /// Tries once more to save what is held of `doc`, if anything is.
     pub(super) fn rescue(&mut self, doc: DocID) {
-        let Some(unsaved) = self.unsaved.remove(&doc) else {
+        let Some(Unsaved { written, entry }) = self.unsaved.remove(&doc) else {
             return;
         };
-        if let Err(e) = self.save(doc, unsaved) {
+        if let Err(e) = self.save(doc, written, entry) {
             say!("store: {doc} is not saved yet: {e:#}");
         }
     }
@@ -221,12 +212,12 @@ impl Store {
         let kept = self
             .refs(doc)
             .map_or(0, |refs| refs.seq);
-        let Some(unsaved) = self.unsaved.get(&doc) else {
+        let Some(Unsaved { written, .. }) = self.unsaved.get(&doc) else {
             return Ok(None);
         };
         Ok(Some(Loaded {
-            doc: Doc::from(unsaved.tree.clone(), unsaved.next)?,
-            seq: unsaved.seq,
+            doc: Doc::from(written.tree.clone(), written.next)?,
+            seq: written.seq,
             kept,
         }))
     }

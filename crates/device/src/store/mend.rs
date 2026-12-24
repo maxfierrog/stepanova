@@ -25,6 +25,7 @@ use crate::store::backup::UNTITLED;
 use crate::store::docs::META;
 use crate::store::docs::REFS;
 use crate::store::docs::Store;
+use crate::store::docs::Written;
 use crate::store::docs::stored;
 use crate::store::elsewhere::described;
 use crate::store::journal::Journal;
@@ -66,8 +67,8 @@ impl Store {
         }
         let loaded = self.opened(doc)?;
         if loaded.seq > loaded.kept {
-            let (tree, next) = (loaded.doc.tree(), loaded.doc.next());
-            self.roomy(|store| store.checkpoint(doc, loaded.seq, &tree, next))?;
+            let written = Written::of(&loaded.doc, loaded.seq);
+            self.roomy(|store| store.checkpoint(doc, &written))?;
         } else {
             Journal::new(&self.dir(doc).join("journal")).prune()?;
         }

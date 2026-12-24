@@ -119,7 +119,7 @@ impl Awaited {
 
     /// Whether it is `doc` that is waited for.
     pub(crate) fn waits(&self, doc: DocID) -> bool {
-        self.text.is_none() && self.to.doc == doc
+        self.text.is_none() && self.to.path.doc == doc
     }
 
     /// Adds the floater to a `size` screen, saying the document is on its

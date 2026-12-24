@@ -96,6 +96,8 @@ const GLANCE: Duration = Duration::from_secs(3);
 const IDLE: Duration = Duration::from_secs(30);
 /// The largest answer to a message, in bytes, as a server takes.
 const ENVELOPE: u64 = 16 << 20;
+/// The largest from one that has not shown yet whether it is the server.
+const STRANGE: u64 = 64 << 10;
 /// The largest checkpoint or tree, in bytes: files are streamed instead.
 const OBJECT: u64 = 256 << 20;
 
@@ -240,6 +242,10 @@ impl Remote {
             }
             .into());
         }
+        let most = match &request {
+            Request::Hello(..) | Request::Pair { .. } => STRANGE,
+            _ => ENVELOPE,
+        };
         let body = seal(&Message::Request(request));
         let url = format!("{}{MESSAGES}", self.base);
         let reply = self
@@ -247,7 +253,7 @@ impl Remote {
             .timeout(ANSWER)
             .send_bytes(&body)
             .map_err(|e| self.failed(denied(e)))?;
-        let answer = open::<Message>(&read(reply, ENVELOPE)?)?;
+        let answer = open::<Message>(&read(reply, most)?)?;
         let Message::Response(response, heard) = answer else {
             bail!("The server sent a request.");
         };

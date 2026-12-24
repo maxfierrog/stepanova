@@ -490,6 +490,12 @@ mod test {
             "http://127.0.0.1:9/",
             "http://localhost:9/",
             "http://[::1]:9/",
+            "http://2130706433:9/",
+            "http://0x7f.1:9/",
+            "http://0177.0.0.1:9/",
+            "http://127.1:9/",
+            "http://1.1.1.1@127.0.0.1:9/",
+            "http://[::ffff:a9fe:a9fe]:9/",
         ]
         .into_iter()
         .for_each(|url| {

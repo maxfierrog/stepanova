@@ -26,15 +26,19 @@ use tiny_skia::FillRule;
 
 use crate::apart::Aide;
 use crate::apart::Limits;
+use crate::confine::sealed;
 use crate::locked;
 use crate::log;
 use crate::plain::plain;
 use crate::reply::Formula;
 use crate::reply::Tex;
+use crate::shelf::clipped;
+use crate::work::SHORT;
 
 /* CONSTANTS */
 
 const SCRIPT: &str = include_str!("mathjax.js");
+const NODE: &str = "node";
 /// Scaled points per ex, in text set at 12 points.
 const EX: f64 = 6.0 * 65_536.0;
 /// The most memory Node may take, and how long a formula may to draw.
@@ -50,16 +54,36 @@ pub struct MathJax {
 /* IMPLEMENTATIONS */
 
 impl MathJax {
-    /// MathJax installed in the `node_modules` under `dir`.
+    /// MathJax installed in the `node_modules` under `dir`: in a sandbox if
+    /// Node draws there, which it does not where what is called so only
+    /// starts another.
     pub fn new(dir: PathBuf) -> Self {
-        let mut node = Command::new("node");
+        let whole = |path: PathBuf| path.canonicalize().ok();
         let path = env::var_os("PATH").unwrap_or_default();
-        node.args(["-e", SCRIPT])
-            .env_clear()
-            .env("PATH", path)
-            .env("NODE_PATH", dir.join("node_modules"));
+        let modules = dir.join("node_modules");
+        let modules = whole(modules.clone()).unwrap_or(modules);
+        let node = |mut command: Command| {
+            command
+                .args(["-e", SCRIPT])
+                .env_clear()
+                .env("PATH", &path)
+                .env("NODE_PATH", &modules);
+            Aide::new(command, Vec::new(), LIMITS)
+        };
+        let held = env::split_paths(&path)
+            .find_map(|folder| whole(folder.join(NODE)))
+            .and_then(|program| sealed(&program, &modules))
+            .map(node)
+            .and_then(|mut node| {
+                let tried = node.ask(&json!({ "tex": "x", "first": true }));
+                tried.is_ok().then_some(node)
+            });
+        let node = held.unwrap_or_else(|| {
+            log("formulas are drawn without a sandbox");
+            node(Command::new(NODE))
+        });
         Self {
-            node: Mutex::new(Aide::new(node, Vec::new(), LIMITS)),
+            node: Mutex::new(node),
         }
     }
 
@@ -75,7 +99,8 @@ impl MathJax {
                     json!({ "tex": tex, "display": display, "first": first });
                 let answer = node.ask(&question);
                 let answer = answer.inspect_err(|e| {
-                    log(format_args!("the formula {tex:.80}: {e:#}"));
+                    let start = clipped(tex, SHORT);
+                    log(format_args!("the formula {start:?}: {e:#}"));
                 });
                 described(&answer.ok()?)
             })

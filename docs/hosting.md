@@ -17,8 +17,8 @@ see the [README](../README.md).
   `rm-ssh-over-wlan on` on it; `off` closes it again.
 - A small machine does: one or two cores and 2 GB of memory. The server uses
   little; each question runs a Claude Code of its own beside it.
-- Building needs more, about 4 GB: build the image elsewhere if the machine
-  has less, and take it there with `docker save` and `docker load`.
+- Building needs more, about 4 GB: with less, have [another computer
+  build](#from-another-computer).
 
 ## The vault
 
@@ -105,8 +105,40 @@ echo kernel.apparmor_restrict_unprivileged_userns=0 \
   | sudo tee /etc/sysctl.d/60-stepanova.conf && sudo sysctl --system
 ```
 
+On any system, so that a command cannot look into the memory of the program
+it was started by:
+
+```sh
+echo kernel.yama.ptrace_scope=1 \
+  | sudo tee /etc/sysctl.d/61-stepanova.conf && sudo sysctl --system
+```
+
+Set a spending limit for the API key where you made it, too: the server's own
+limits hold what it asks, not what a key that got out does.
+
 The server says as it starts whether questions run `in a sandbox`. Where it
 cannot make one, it still answers them, with no shell.
+
+### From another computer
+
+A machine too small to build on is given the image as it is, over SSH, and
+needs only `compose.yaml` and `stepanova.env` in a folder there. In this
+repository on the other computer:
+
+```sh
+docker build --platform linux/amd64 -t stepanova .
+docker save stepanova | gzip | ssh MACHINE 'gunzip | docker load'
+ssh MACHINE mkdir -p stepanova && scp compose.yaml MACHINE:stepanova/
+```
+
+`linux/amd64` is most rented machines, `linux/arm64` those with ARM
+processors; `uname -m` on it says `x86_64` or `aarch64`. A Mac builds both,
+the first in half an hour rather than minutes. Then, on the machine, in that
+folder, now and at each update:
+
+```sh
+docker compose up -d --no-build
+```
 
 ### Pair the tablet
 
@@ -300,6 +332,7 @@ that holds nothing else you would miss.
 git pull && docker compose up -d --build
 ```
 
+Or [from another computer](#from-another-computer), the same way as at first.
 The server updates first, then the tablets: older ones go on working with it.
 
 Do this once a month too, though nothing changed here, as the image also has

@@ -33,9 +33,13 @@ use std::time::Instant;
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;
+use rustix::process::Pid;
+use rustix::process::Signal;
+use rustix::process::kill_process_group;
 use serde_json::Value;
 use serde_json::json;
 
+use crate::confine::sealed;
 use crate::family::Family;
 use crate::log;
 use crate::opener;
@@ -57,9 +61,6 @@ const APART: &str = "STEPANOVA_APART";
 const TEST: &str = "apart::test::does_what_it_is_given";
 const GIVEN: &str = "GIVEN";
 const BOOK: &str = "book";
-/// Where Linux keeps the program running, even once another was installed in
-/// its place, or none.
-const ITSELF: &str = "/proc/self/exe";
 /// The copy of this program, once [`settle`] has made it.
 static COPY: OnceLock<PathBuf> = OnceLock::new();
 
@@ -122,9 +123,8 @@ impl Task {
     }
 }
 
-/// Has what is run apart from now on be a copy of this program in `dir`, but
-/// on Linux, which keeps the program running: another installed in its place
-/// may answer otherwise.
+/// Has what is run apart from now on be a copy of this program in `dir`:
+/// another installed in its place may answer otherwise.
 pub fn settle(dir: &Path) {
     let path = dir.join("apart");
     let copied = || {
@@ -132,9 +132,6 @@ pub fn settle(dir: &Path) {
         fs::copy(env::current_exe()?, &new)?;
         fs::rename(new, &path)
     };
-    if cfg!(target_os = "linux") {
-        return;
-    }
     match copied() {
         Ok(_) => drop(COPY.set(path)),
         Err(e) => log(format_args!("no copy of the program: {e}")),
@@ -166,12 +163,12 @@ impl Aide {
         if env::var_os(APART).is_some() {
             bail!("It is apart already.");
         }
-        let program = match (cfg!(target_os = "linux"), COPY.get()) {
-            (true, _) => PathBuf::from(ITSELF),
-            (false, Some(copy)) => copy.clone(),
-            (false, None) => env::current_exe()?,
+        let program = match COPY.get() {
+            None => env::current_exe()?.canonicalize()?,
+            Some(copy) => copy.clone(),
         };
-        let mut command = Command::new(program);
+        let mut command = sealed(&program, &program)
+            .unwrap_or_else(|| Command::new(&program));
         command.env_clear().env(APART, "1");
         match cfg!(test) {
             true => command
@@ -271,7 +268,8 @@ impl Running {
 
 impl Drop for Running {
     fn drop(&mut self) {
-        let _ = self.child.kill();
+        let group = Pid::from_child(&self.child);
+        let _ = kill_process_group(group, Signal::KILL);
         let _ = self.child.wait();
     }
 }

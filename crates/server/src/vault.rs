@@ -244,6 +244,10 @@ impl Vault {
             copies => copies?.map(|mut copies| copies.pop()),
         };
         match &last {
+            Some(None) if given && fresh => bail!(
+                "The vault at {} holds no library that this server can read.",
+                shown(place)
+            ),
             Some(Some(last)) if fresh => vault.bring(last)?,
             None => vault
                 .run(&["init"], SOON)?
@@ -686,7 +690,8 @@ impl Held {
 }
 
 impl Copy {
-    /// The copy restic lists as `told`, if a server made it, of a `kind`.
+    /// The copy restic lists as `told`, if a server made it, of a `kind`:
+    /// one of an earlier server has no number, and comes before those that do.
     fn read(told: &Value, kind: &str) -> Option<Self> {
         let tag = |name: &str| {
             told["tags"]
@@ -697,7 +702,8 @@ impl Copy {
         };
         Some(Self {
             time: told["time"].as_str()?.to_owned(),
-            number: tag("number")?.parse().ok()?,
+            number: tag("number")
+                .map_or(Some(0), |number| number.parse().ok())?,
             library: tag(kind)?.to_owned(),
             id: told["id"].as_str()?.to_owned(),
             turn: Turn {
@@ -907,6 +913,37 @@ mod test {
         assert_eq!(count(&vault), 2, "as another program changed it");
         vault.tidy().unwrap();
         assert!(count(&vault) > 0);
+    }
+
+    #[test]
+    fn a_vault_of_an_earlier_server_is_read_and_one_unread_is_told() {
+        if !ready() {
+            return;
+        }
+        let trial = Trial::new();
+        let (first, mut vault) = trial.server("first", None);
+        vault.look(&first).unwrap();
+        let last = vault.last().unwrap().unwrap();
+        let tagged = |tags: &str| {
+            let ran = vault.run(&["tag", "--set", tags], SOON);
+            ran.unwrap().well().unwrap();
+        };
+        let key = trial.key("first");
+        tagged(&format!("library={},turn=1", last.library));
+        let second = trial.open("second", Some(&key));
+        assert!(
+            second.is_ok()
+                && trial
+                    .at("second")
+                    .join(TABLES)
+                    .exists()
+        );
+        tagged("other=1");
+        let third = trial
+            .open("third", Some(&key))
+            .err();
+        let why = third.unwrap().to_string();
+        assert!(why.contains("no library"), "{why}");
     }
 
     #[test]

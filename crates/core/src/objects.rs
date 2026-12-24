@@ -275,6 +275,10 @@ mod test {
         let path = dir.path().join("id");
         let first = identity(&path).unwrap();
         assert_eq!(identity(&path).unwrap(), first, "kept");
+        let own = fs::metadata(&path)
+            .unwrap()
+            .permissions();
+        assert_eq!(own.mode() & 0o777, 0o600, "its owner's alone");
         let mode = |m| fs::set_permissions(&path, Permissions::from_mode(m));
         mode(0o000).unwrap();
         let unread = identity(&path);

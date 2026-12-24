@@ -16,11 +16,15 @@
 //! so that socat, inside, carries what comes to a port there to the gate's
 //! socket. What it asks of the system itself goes through a filter (see the
 //! Filter module).
+//!
+//! What reads books, draws and sets formulas works on what nobody vouches for
+//! too, and needs less: it has a sandbox with no gate and no folder.
 
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::Command;
 use std::process::Stdio;
+use std::sync::OnceLock;
 
 use anyhow::Result;
 #[cfg(target_os = "linux")]
@@ -63,14 +67,14 @@ const OPENING: &str = "echo 1000 >/proc/self/oom_score_adj; \
     socat TCP-LISTEN:7831,bind=127.0.0.1,fork,reuseaddr \
     UNIX-CONNECT:/run/gate >/dev/null 2>&1 & ";
 /// What bubblewrap keeps from what it starts: all of the system it can, and
-/// the making of sandboxes within; it ends with the server.
-const APART: [&str; 5] = [
+/// the making of sandboxes within.
+const APART: [&str; 3] = [
     "--unshare-all",
     "--unshare-user",
     "--disable-userns",
-    "--die-with-parent",
-    "--new-session",
 ];
+/// Has it end with the thread that started it, and open no terminal.
+const TIED: [&str; 2] = ["--die-with-parent", "--new-session"];
 /// What it lets it read: the system's programs, and what they need to know
 /// of the system, as far as each is there.
 const SYSTEM: [&str; 17] = [
@@ -156,6 +160,31 @@ const PROFILE: &str = r#"
 (allow network-outbound (remote ip (param "GATE")))
 "#;
 
+/// What macOS allows a program that only works on what it is given.
+const SEALED: &str = r#"
+(version 1)
+(deny default)
+(import "system.sb")
+(deny sysctl-read (sysctl-name-prefix "kern.proc"))
+(deny process-info*)
+(allow process-info* (target self))
+(allow process-exec (literal (param "PROGRAM")))
+(allow file-read-metadata file-test-existence
+    (path-ancestors (param "PROGRAM"))
+    (path-ancestors (param "READS")))
+(allow file-read* file-test-existence file-map-executable
+    (literal (param "PROGRAM"))
+    (subpath (param "READS"))
+    (subpath "/opt/homebrew/Cellar")
+    (subpath "/opt/homebrew/opt")
+    (subpath "/usr"))
+(deny file-read*
+    (subpath "/usr/local/etc")
+    (subpath "/usr/local/var"))
+(allow file-read*
+    (regex #"^/(opt/homebrew|usr/local)/etc/openssl@?[0-9.]*(/|$)"))
+"#;
+
 /* API STRUCTURES */
 
 /// What a sandbox lets through.
@@ -209,11 +238,6 @@ impl Bounds<'_> {
 
     /// What macOS's sandbox is told, before the program it is to start.
     fn rules(&self) -> Vec<OsString> {
-        let given = |name: &str, value: &Path| {
-            let mut given = OsString::from(format!("{name}="));
-            given.push(value);
-            ["-D".into(), given]
-        };
         let gate = format!("GATE=localhost:{}", self.port);
         let rules = ["-p".into(), PROFILE.into()];
         rules
@@ -228,20 +252,11 @@ impl Bounds<'_> {
     /// What bubblewrap is told. What it does is done in turn, so that the
     /// folders it makes on the way to others can then be closed.
     fn bubble(&self) -> Vec<OsString> {
-        let bind = |how: &str, from: &Path, to: &Path| {
-            [how.into(), from.into(), to.into()]
-        };
         let own = |path| bind("--bind", path, path);
-        let system = SYSTEM
-            .iter()
-            .map(Path::new)
-            .flat_map(|path| bind("--ro-bind-try", path, path));
         let gate = self.run.join(GATE);
-        APART
-            .into_iter()
+        TIED.into_iter()
             .map(OsString::from)
-            .chain(system)
-            .chain(OWN.into_iter().map(OsString::from))
+            .chain(system())
             .chain(bind("--ro-bind", self.program, self.program))
             .chain(bind("--bind", self.run, Path::new("/tmp")))
             .chain(own(self.work))
@@ -253,13 +268,64 @@ impl Bounds<'_> {
     }
 }
 
+/// `program` in a sandbox with nothing but what it is given and what it
+/// says: it reaches no network, writes no file, starts no other program, but
+/// on Linux, and reads the system's programs and what is in `reads` alone.
+/// None where there is no sandbox. Paths must be whole, with no link in them.
+pub(crate) fn sealed(program: &Path, reads: &Path) -> Option<Command> {
+    static ABLE: OnceLock<bool> = OnceLock::new();
+    if !*ABLE.get_or_init(able) {
+        return None;
+    }
+    let mut command = Command::new(if LINUX { BUBBLE } else { SANDBOX });
+    match LINUX {
+        true => command
+            .args(system())
+            .args(bind("--ro-bind", program, program))
+            .args(bind("--ro-bind", reads, reads))
+            .args(["--remount-ro", "/", "--"]),
+        false => command
+            .args(["-p", SEALED])
+            .args(given("PROGRAM", program))
+            .args(given("READS", reads)),
+    };
+    command.arg(program);
+    Some(command)
+}
+
+/// What bubblewrap is told first: what it keeps from any program, and what of
+/// the system it shows it.
+fn system() -> impl Iterator<Item = OsString> {
+    let shown = SYSTEM
+        .iter()
+        .map(Path::new)
+        .flat_map(|path| bind("--ro-bind-try", path, path));
+    APART
+        .into_iter()
+        .map(OsString::from)
+        .chain(shown)
+        .chain(OWN.into_iter().map(OsString::from))
+}
+
+/// Has bubblewrap show `from` as `to`, as `how` says.
+fn bind(how: &str, from: &Path, to: &Path) -> [OsString; 3] {
+    [how.into(), from.into(), to.into()]
+}
+
+/// Gives macOS's rules `value` under `name`.
+fn given(name: &str, value: &Path) -> [OsString; 2] {
+    let mut given = OsString::from(format!("{name}="));
+    given.push(value);
+    ["-D".into(), given]
+}
+
 /// Whether this system has the sandbox, and lets this program use it.
 pub fn able() -> bool {
     if !LINUX {
         return Path::new(SANDBOX).is_file();
     }
     Command::new(BUBBLE)
-        .args(APART)
+        .args([APART.as_slice(), &TIED].concat())
         .args([
             "--ro-bind",
             "/",
@@ -276,4 +342,52 @@ pub fn able() -> bool {
         .stderr(Stdio::null())
         .status()
         .is_ok_and(|ended| ended.success())
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use std::fs;
+    use std::net::TcpListener;
+
+    use tempfile::tempdir;
+
+    #[test]
+    fn a_sealed_program_reads_what_it_is_shown_and_nothing_else() {
+        let Ok(bash) = Path::new("/bin/bash").canonicalize() else {
+            return;
+        };
+        let dir = tempdir().unwrap();
+        let dir = dir.path().canonicalize().unwrap();
+        let shown = dir.join("shown");
+        fs::create_dir(&shown).unwrap();
+        fs::write(shown.join("a"), "a\n").unwrap();
+        fs::write(dir.join("b"), "b\n").unwrap();
+        let near = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = near.local_addr().unwrap().port();
+        let does = |script: String| {
+            let mut command = sealed(&bash, &shown)?;
+            command
+                .args(["-c", &script])
+                .env_clear()
+                .stderr(Stdio::null());
+            Some(command.status().unwrap().success())
+        };
+        let at = dir.display();
+        let Some(reads) = does(format!("read -r a < {at}/shown/a")) else {
+            return;
+        };
+        assert!(reads, "it reads what it is shown");
+        let held = [
+            format!("read -r b < {at}/b"),
+            format!("echo c > {at}/shown/c"),
+            format!("echo c > {at}/c"),
+            format!("exec 3<>/dev/tcp/127.0.0.1/{port}"),
+        ];
+        held.into_iter()
+            .for_each(|script| {
+                assert_eq!(does(script.clone()), Some(false), "{script}");
+            });
+    }
 }

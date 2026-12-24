@@ -20,21 +20,21 @@ use stepanova_core::geom::Shape;
 use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Stroke;
 use stepanova_core::path::Span;
+use stepanova_ui::geom::Area;
+use stepanova_ui::icon::Icon;
+use stepanova_ui::ink;
+use stepanova_ui::scene::Look;
+use stepanova_ui::scene::Scene;
+use stepanova_ui::token::BODY;
+use stepanova_ui::token::BODY_STRONG;
+use stepanova_ui::token::ICON_DEFAULT;
+use stepanova_ui::token::ICON_MUTED;
+use stepanova_ui::viewport::Viewport;
+use stepanova_ui::widget;
+use stepanova_ui::widget::Mode;
+use stepanova_ui::widget::Slot;
 
 use crate::canvas::panels::Tool;
-use crate::ui::geom::Area;
-use crate::ui::icon::Icon;
-use crate::ui::ink;
-use crate::ui::scene::Look;
-use crate::ui::scene::Scene;
-use crate::ui::token::BODY;
-use crate::ui::token::BODY_STRONG;
-use crate::ui::token::ICON_DEFAULT;
-use crate::ui::token::ICON_MUTED;
-use crate::ui::viewport::Viewport;
-use crate::ui::widget;
-use crate::ui::widget::Mode;
-use crate::ui::widget::Slot;
 
 /* CONSTANTS */
 

@@ -22,6 +22,8 @@ use stepanova_epub::text::Kind;
 use stepanova_epub::text::Para;
 use stepanova_epub::text::Style;
 use stepanova_epub::text::Text;
+use stepanova_ui::text::Face;
+use stepanova_ui::text::Sort;
 
 use crate::reader::breaks::Bit;
 use crate::reader::breaks::breaks;
@@ -32,8 +34,6 @@ use crate::reader::edition::Row;
 use crate::reader::edition::Spec;
 use crate::reader::edition::Word;
 use crate::reader::setting::Measure;
-use crate::ui::text::Face;
-use crate::ui::text::Sort;
 
 /* CONSTANTS */
 

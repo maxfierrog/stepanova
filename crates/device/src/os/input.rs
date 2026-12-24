@@ -16,6 +16,8 @@ use libc::ioctl;
 use libc::poll;
 use libc::pollfd;
 use libc::timespec;
+use stepanova_ui::geom::Facing;
+use stepanova_ui::geom::Point;
 
 use std::fs;
 use std::fs::File;
@@ -38,8 +40,6 @@ use crate::os::log::say;
 use crate::os::takeover;
 use crate::ports::Input;
 use crate::ports::Report;
-use crate::ui::geom::Facing;
-use crate::ui::geom::Point;
 
 /* CONSTANTS */
 

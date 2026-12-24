@@ -5,26 +5,27 @@
 //! or to change or remove the one there is, once it is typed. The digits
 //! are a pad under four dots, the fourth tapped being the last.
 
+use stepanova_ui::geom::Area;
+use stepanova_ui::scene::Align;
+use stepanova_ui::scene::Look;
+use stepanova_ui::scene::Scene;
+use stepanova_ui::token::BODY;
+use stepanova_ui::token::DISPLAY;
+use stepanova_ui::token::FILL_INVERSE;
+use stepanova_ui::token::LINE_DEFAULT;
+use stepanova_ui::token::LINE_STRONG;
+use stepanova_ui::token::STROKE_DEFAULT;
+use stepanova_ui::token::TEXT_PRIMARY;
+use stepanova_ui::token::TEXT_SECONDARY;
+use stepanova_ui::token::TITLE;
+use stepanova_ui::widget;
+
 use std::hash::Hash;
 use std::mem;
 
 use crate::store::passcode::Guard;
 use crate::store::passcode::LENGTH;
 use crate::store::passcode::Passcode;
-use crate::ui::geom::Area;
-use crate::ui::scene::Align;
-use crate::ui::scene::Look;
-use crate::ui::scene::Scene;
-use crate::ui::token::BODY;
-use crate::ui::token::DISPLAY;
-use crate::ui::token::FILL_INVERSE;
-use crate::ui::token::LINE_DEFAULT;
-use crate::ui::token::LINE_STRONG;
-use crate::ui::token::STROKE_DEFAULT;
-use crate::ui::token::TEXT_PRIMARY;
-use crate::ui::token::TEXT_SECONDARY;
-use crate::ui::token::TITLE;
-use crate::ui::widget;
 
 /* CONSTANTS */
 

@@ -40,28 +40,28 @@ use std::hash::Hash;
 use crate::canvas::buffer::Buffer;
 use crate::canvas::buffer::Entry;
 use crate::ports::Visit;
-use crate::ui::geom::Area;
-use crate::ui::geom::Point;
-use crate::ui::icon::Icon;
-use crate::ui::ink::Mark;
-use crate::ui::ink::Nib;
-use crate::ui::ink::Width;
-use crate::ui::layout::Axis;
-use crate::ui::layout::Stack;
-use crate::ui::scene::Align;
-use crate::ui::scene::Look;
-use crate::ui::scene::Scene;
-use crate::ui::token::BODY;
-use crate::ui::token::FILL_INVERSE;
-use crate::ui::token::LINE_STRONG;
-use crate::ui::token::PAPER;
-use crate::ui::token::RADIUS_S;
-use crate::ui::widget;
-use crate::ui::widget::Edge;
-use crate::ui::widget::INSET;
-use crate::ui::widget::Mode;
-use crate::ui::widget::STATUS;
 use stepanova_core::color::Color;
+use stepanova_ui::geom::Area;
+use stepanova_ui::geom::Point;
+use stepanova_ui::icon::Icon;
+use stepanova_ui::ink::Mark;
+use stepanova_ui::ink::Nib;
+use stepanova_ui::ink::Width;
+use stepanova_ui::layout::Axis;
+use stepanova_ui::layout::Stack;
+use stepanova_ui::scene::Align;
+use stepanova_ui::scene::Look;
+use stepanova_ui::scene::Scene;
+use stepanova_ui::token::BODY;
+use stepanova_ui::token::FILL_INVERSE;
+use stepanova_ui::token::LINE_STRONG;
+use stepanova_ui::token::PAPER;
+use stepanova_ui::token::RADIUS_S;
+use stepanova_ui::widget;
+use stepanova_ui::widget::Edge;
+use stepanova_ui::widget::INSET;
+use stepanova_ui::widget::Mode;
+use stepanova_ui::widget::STATUS;
 
 /* CONSTANTS */
 
@@ -794,7 +794,8 @@ fn draw(
         let icon = panel
             .items
             .contains(&held)
-            .then(|| kit.held.icon());
+            .then(|| held.icon())
+            .flatten();
         let id = Id::Grip(panel.edge);
         widget::tab(scene, id, tab(edge, frame, size.0), edge, icon);
         return;
@@ -1038,25 +1039,6 @@ impl Panels {
     }
 }
 
-impl Edge {
-    /// The bit standing for the panel on this edge among those shut.
-    fn bit(self) -> u8 {
-        match self {
-            Edge::Right => 1,
-            Edge::Left => 2,
-            Edge::Top => 4,
-        }
-    }
-
-    /// The way a panel on this edge runs.
-    fn axis(self) -> Axis {
-        match self {
-            Edge::Left | Edge::Right => Axis::Vertical,
-            Edge::Top => Axis::Horizontal,
-        }
-    }
-}
-
 impl Track {
     /// Where `panel` can be along its edge on a `size` screen: from corner
     /// to corner, clear of the status indicator and of the panels on other
@@ -1243,19 +1225,7 @@ impl Item {
     /// The item's icon, if it has one: the page item shows numbers, and a
     /// separator a line.
     pub(crate) fn icon(self) -> Option<Icon> {
-        match self {
-            Item::Paging(turn) => Some(turn.icon()),
-            Item::Tool(tool) => Some(tool.icon()),
-            Item::Contents => Some(Icon::Contents),
-            Item::Version => Some(Icon::Version),
-            Item::Prompt => Some(Icon::Prompt),
-            Item::Recent => Some(Icon::Pile),
-            Item::Back => Some(Icon::Back),
-            Item::Undo => Some(Icon::Undo),
-            Item::Redo => Some(Icon::Redo),
-            Item::Type => Some(Icon::Type),
-            Item::Page | Item::Rule => None,
-        }
+        Icon::item(self.code())
     }
 
     /// Whether every tap on the item counts, however soon after another.
@@ -1316,20 +1286,6 @@ impl Item {
     }
 }
 
-impl Tool {
-    fn icon(self) -> Icon {
-        match self {
-            Tool::Highlighter => Icon::Highlighter,
-            Tool::Eraser => Icon::Eraser,
-            Tool::Lasso => Icon::Lasso,
-            Tool::Rect => Icon::Rect,
-            Tool::Paste => Icon::Paste,
-            Tool::Cutoff => Icon::Cutoff,
-            Tool::Pen => Icon::Pen,
-        }
-    }
-}
-
 impl Prompt {
     fn icon(self) -> Icon {
         match self {
@@ -1349,38 +1305,6 @@ impl Tool {
     /// Whether the instrument places something rather than marks.
     pub(crate) fn places(self) -> bool {
         self == Tool::Paste
-    }
-}
-
-impl Width {
-    fn icon(self) -> Icon {
-        match self {
-            Width::Medium => Icon::Wave(4),
-            Width::Thick => Icon::Wave(7),
-            Width::Thin => Icon::Wave(2),
-        }
-    }
-}
-
-impl Width {
-    /// An eraser as wide.
-    fn rubber(self) -> Icon {
-        match self {
-            Width::Medium => Icon::Round(1),
-            Width::Thick => Icon::Round(2),
-            Width::Thin => Icon::Round(0),
-        }
-    }
-}
-
-impl Paging {
-    fn icon(self) -> Icon {
-        match self {
-            Paging::Previous => Icon::Previous,
-            Paging::First => Icon::First,
-            Paging::Next => Icon::Next,
-            Paging::Last => Icon::Last,
-        }
     }
 }
 

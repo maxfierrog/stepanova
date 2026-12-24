@@ -4,16 +4,16 @@
 //! bands with the chosen one marked by a bar, and Exit to reMarkable at the
 //! bottom. Settings is all chrome: the pen taps it and never inks.
 
-use std::hash::Hash;
+use stepanova_ui::geom::Area;
+use stepanova_ui::icon::Icon;
+use stepanova_ui::scene::Align;
+use stepanova_ui::scene::Look;
+use stepanova_ui::scene::Scene;
+use stepanova_ui::token::TEXT_PRIMARY;
+use stepanova_ui::token::TITLE;
+use stepanova_ui::widget;
 
-use crate::ui::geom::Area;
-use crate::ui::icon::Icon;
-use crate::ui::scene::Align;
-use crate::ui::scene::Look;
-use crate::ui::scene::Scene;
-use crate::ui::token::TEXT_PRIMARY;
-use crate::ui::token::TITLE;
-use crate::ui::widget;
+use std::hash::Hash;
 
 /* CONSTANTS */
 
@@ -144,7 +144,7 @@ pub(crate) fn view(scene: &mut Scene<Id>, size: (i32, i32), chosen: Group) {
 mod test {
     use super::*;
 
-    use crate::ui::geom::Point;
+    use stepanova_ui::geom::Point;
 
     #[test]
     fn groups_sit_in_bands() {

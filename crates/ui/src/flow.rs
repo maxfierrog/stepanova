@@ -16,6 +16,7 @@
 
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
+use stepanova_core::profile::Size;
 use stepanova_core::richtext::Block;
 use stepanova_core::richtext::Figure;
 use stepanova_core::richtext::Inline;
@@ -28,9 +29,9 @@ use std::mem;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use crate::ui::text::Face;
-use crate::ui::text::Line;
-use crate::ui::token::LINE_SUBTLE;
+use crate::text::Face;
+use crate::text::Line;
+use crate::token::LINE_SUBTLE;
 
 /* CONSTANTS */
 
@@ -65,23 +66,39 @@ const GAPS: [char; 2] = [' ', '\t'];
 
 /// Something a flow shows.
 #[derive(Debug)]
-pub(crate) enum Mark {
+pub enum Mark {
     /// A shaped word, its outline's top left corner at `at`, from which
     /// its path is drawn; its characters in the plain text, if it is part
     /// of it (a list's marker is not), the top and foot of its line, and
     /// the document it leads to, if it does.
     Text {
+        /// The characters it is of.
         chars: Option<(u32, u32)>,
+        /// The document it leads to, if it does.
         leads: Option<DocID>,
+        /// Its outline.
         path: Arc<Path>,
+        /// The band of its line.
         line: (f32, f32),
+        /// Where its baseline begins.
         at: (f32, f32),
+        /// Its grey.
         tone: u8,
     },
     /// A formula or an image, over `area`.
-    Figure { area: Rect, object: Hash },
+    Figure {
+        /// Where it is.
+        area: Rect,
+        /// The stored picture.
+        object: Hash,
+    },
     /// A bar, such as a quote's or a table's rule.
-    Bar { area: Rect, tone: u8 },
+    Bar {
+        /// Where it is.
+        area: Rect,
+        /// Its grey.
+        tone: u8,
+    },
 }
 
 /// A piece of a paragraph, before it is placed.
@@ -114,18 +131,24 @@ enum Piece {
 /// from left to right, its characters in the plain text, and the top and
 /// foot of its line.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Lead {
-    pub(crate) chars: (u32, u32),
-    pub(crate) line: (f32, f32),
-    pub(crate) span: (f32, f32),
-    pub(crate) doc: DocID,
+pub struct Lead {
+    /// The characters it is of.
+    pub chars: (u32, u32),
+    /// The band of its line.
+    pub line: (f32, f32),
+    /// From where to where it goes.
+    pub span: (f32, f32),
+    /// The document it leads to.
+    pub doc: DocID,
 }
 
 /// Rich text laid out: what it shows, and how tall it is.
 #[derive(Debug, Default)]
-pub(crate) struct Flow {
-    pub(crate) marks: Vec<Mark>,
-    pub(crate) height: f32,
+pub struct Flow {
+    /// What it shows.
+    pub marks: Vec<Mark>,
+    /// How tall it is.
+    pub height: f32,
 }
 
 /// How runs are set: their face, size, weight and tone, and the document
@@ -143,7 +166,7 @@ struct Style {
 
 impl Flow {
     /// How far to the right its marks go.
-    pub(crate) fn reach(&self) -> f32 {
+    pub fn reach(&self) -> f32 {
         self.marks
             .iter()
             .map(|mark| match mark {
@@ -156,7 +179,7 @@ impl Flow {
     }
 
     /// The runs of words that lead to documents, line by line.
-    pub(crate) fn leads(&self) -> Vec<Lead> {
+    pub fn leads(&self) -> Vec<Lead> {
         self.marks
             .iter()
             .filter_map(Mark::lead)
@@ -208,9 +231,19 @@ impl Mark {
     }
 }
 
+/// The size of an answer's text, in pixels to the em: at medium, on the
+/// tablet, about that of a printed page's.
+pub fn em(size: Size) -> f32 {
+    match size {
+        Size::Medium => 21.5,
+        Size::Small => 18.0,
+        Size::Large => 26.0,
+    }
+}
+
 /// `blocks` laid out `width` pixels wide, the text `size` pixels to the
 /// em.
-pub(crate) fn flow(blocks: &[Block], width: f32, size: f32) -> Flow {
+pub fn flow(blocks: &[Block], width: f32, size: f32) -> Flow {
     let mut marks = Vec::new();
     let height = stack(blocks, (0.0, width), (size, 0), &mut marks);
     Flow { marks, height }

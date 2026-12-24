@@ -18,13 +18,13 @@ use stepanova_epub::plate;
 use stepanova_epub::text::Kind;
 use stepanova_epub::text::Text;
 use stepanova_pdf::book::Bytes;
+use stepanova_ui::scene::Picture;
 use tiny_skia::Pixmap;
 
 use crate::reader::compose::Read;
 use crate::reader::compose::compose;
 use crate::reader::edition::Edition;
 use crate::reader::edition::Spec;
-use crate::ui::scene::Picture;
 
 /* API STRUCTURES */
 

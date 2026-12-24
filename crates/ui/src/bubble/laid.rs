@@ -7,51 +7,53 @@
 
 use stepanova_core::richtext::Block;
 
-use crate::canvas::applet::Choice;
-use crate::ui::flow::Flow;
-use crate::ui::flow::Mark;
-use crate::ui::flow::flow;
-use crate::ui::scene::Align;
-use crate::ui::scene::Look;
-use crate::ui::token::LINE_DEFAULT;
-use crate::ui::token::LINE_STRONG;
-use crate::ui::token::STROKE_CHOSEN;
-use crate::ui::token::STROKE_DEFAULT;
-use crate::ui::token::TEXT_PRIMARY;
-use crate::ui::token::TEXT_SECONDARY;
-use crate::ui::token::Type;
-use crate::ui::widget::measure;
-use crate::ui::widget::wrap;
+use crate::bubble::applet::Choice;
+use crate::flow::Flow;
+use crate::flow::Mark;
+use crate::flow::flow;
+use crate::scene::Align;
+use crate::scene::Look;
+use crate::token::LINE_DEFAULT;
+use crate::token::LINE_STRONG;
+use crate::token::STROKE_CHOSEN;
+use crate::token::STROKE_DEFAULT;
+use crate::token::TEXT_PRIMARY;
+use crate::token::TEXT_SECONDARY;
+use crate::token::Type;
+use crate::widget::measure;
+use crate::widget::wrap;
 
 /* CONSTANTS */
 
 /// How tall a line of words is, and the size of small ones.
-pub(super) const LINE: f32 = 1.45;
-pub(super) const FINE: f32 = 0.9;
+pub const LINE: f32 = 1.45;
+/// The size of small words.
+pub const FINE: f32 = 0.9;
 /// How round corners are.
-pub(super) const CORNER: f32 = 0.4;
+pub const CORNER: f32 = 0.4;
 /// The weights of words, and of those that stand out.
-pub(super) const REGULAR: f32 = 400.0;
-pub(super) const STRONG: f32 = 500.0;
+pub const REGULAR: f32 = 400.0;
+/// The weight of words that stand out.
+pub const STRONG: f32 = 500.0;
 /// How many pixels too wide a line may be, for how numbers are rounded.
 const SLACK: f32 = 1.0;
 
 /* TYPE ALIASES */
 
 /// A part of the layout: its left and top, and its size.
-pub(super) type Frame = (f32, f32, f32, f32);
+pub type Frame = (f32, f32, f32, f32);
 
 /// Room to set something in: its left and top, and how wide it is.
-pub(super) type Room = (f32, f32, f32);
+pub type Room = (f32, f32, f32);
 
 /// How words are set: their type, their grey, and the side they keep to.
-pub(super) type Hand = (Type, u8, Align);
+pub type Hand = (Type, u8, Align);
 
 /* ENUMERATIONS */
 
 /// Whether something is so.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Lit {
+pub enum Lit {
     /// There is no such thing.
     Ghost,
     /// It would be, or was.
@@ -62,7 +64,7 @@ pub(super) enum Lit {
 
 /// Something a bubble shows.
 #[derive(Debug)]
-pub(super) enum Item {
+pub enum Item {
     /// Text laid out, what it says, and where its top left corner is.
     Text(Flow, String, (f32, f32)),
     /// A shape or a line of words.
@@ -74,22 +76,25 @@ pub(super) enum Item {
 /// An interactive bubble laid out, or a part of one: what it shows, where a
 /// tap chooses which state, and how tall it is.
 #[derive(Debug, Default)]
-pub(super) struct Laid {
-    pub(super) spots: Vec<(Frame, Choice)>,
-    pub(super) items: Vec<Item>,
-    pub(super) height: f32,
+pub struct Laid {
+    /// Where a tap chooses which state.
+    pub spots: Vec<(Frame, Choice)>,
+    /// What it shows.
+    pub items: Vec<Item>,
+    /// How tall it is.
+    pub height: f32,
 }
 
 /* IMPLEMENTATIONS */
 
 impl Lit {
     /// That it is, or not.
-    pub(super) fn is(is: bool) -> Lit {
+    pub fn is(is: bool) -> Lit {
         if is { Lit::Is } else { Lit::Not }
     }
 
     /// The grey of its lines.
-    pub(super) fn line(self) -> u8 {
+    pub fn line(self) -> u8 {
         match self {
             Lit::Ghost | Lit::Not => LINE_DEFAULT,
             Lit::Is => LINE_STRONG,
@@ -97,7 +102,7 @@ impl Lit {
     }
 
     /// The grey of its words and icons.
-    pub(super) fn tone(self) -> u8 {
+    pub fn tone(self) -> u8 {
         match self {
             Lit::Ghost | Lit::Not => TEXT_SECONDARY,
             Lit::Is => TEXT_PRIMARY,
@@ -105,7 +110,7 @@ impl Lit {
     }
 
     /// The type of its words, `size` pixels.
-    pub(super) fn kind(self, size: f32) -> Type {
+    pub fn kind(self, size: f32) -> Type {
         match self {
             Lit::Ghost | Lit::Not => Type::new(size, REGULAR),
             Lit::Is => Type::new(size, STRONG),
@@ -113,12 +118,12 @@ impl Lit {
     }
 
     /// Its words, `size` pixels, kept to `align`.
-    pub(super) fn hand(self, size: f32, align: Align) -> Hand {
+    pub fn hand(self, size: f32, align: Align) -> Hand {
         (self.kind(size), self.tone(), align)
     }
 
     /// Its outline, with corners of `radius`.
-    pub(super) fn edge(self, radius: f32) -> Look {
+    pub fn edge(self, radius: f32) -> Look {
         match self {
             Lit::Ghost => Look::Dashes {
                 width: STROKE_DEFAULT,
@@ -156,9 +161,7 @@ impl Item {
 
 impl Laid {
     /// Its texts: each laid out, what it says, and where it begins.
-    pub(super) fn texts(
-        &self,
-    ) -> impl Iterator<Item = (&Flow, &str, (f32, f32))> {
+    pub fn texts(&self) -> impl Iterator<Item = (&Flow, &str, (f32, f32))> {
         self.items
             .iter()
             .filter_map(|item| match item {
@@ -168,7 +171,7 @@ impl Laid {
     }
 
     /// How far from the left the first of it stands.
-    pub(super) fn start(&self) -> f32 {
+    pub fn start(&self) -> f32 {
         self.items
             .iter()
             .map(|item| item.ends().0)
@@ -176,7 +179,7 @@ impl Laid {
     }
 
     /// How far to the right anything in it goes.
-    pub(super) fn reach(&self) -> f32 {
+    pub fn reach(&self) -> f32 {
         self.items
             .iter()
             .map(|item| item.ends().1)
@@ -184,7 +187,7 @@ impl Laid {
     }
 
     /// Whether a drawn edge, and not words, lies along `y`.
-    pub(super) fn boxed(&self, y: f32) -> bool {
+    pub fn boxed(&self, y: f32) -> bool {
         self.items
             .iter()
             .any(|item| match item {
@@ -200,13 +203,13 @@ impl Laid {
     }
 
     /// Adds `look` in `frame`.
-    pub(super) fn put(&mut self, look: Look, frame: Frame) {
+    pub fn put(&mut self, look: Look, frame: Frame) {
         self.items
             .push(Item::Look(look, frame));
     }
 
     /// Adds a line of `words`, in the middle of `frame`'s height.
-    pub(super) fn line(
+    pub fn line(
         &mut self,
         words: &str,
         (kind, tone, align): Hand,
@@ -216,7 +219,7 @@ impl Laid {
     }
 
     /// Adds `words` on as many lines as they take, up to `most`: their foot.
-    pub(super) fn say(
+    pub fn say(
         &mut self,
         words: &str,
         (hand, most): (Hand, usize),
@@ -234,7 +237,7 @@ impl Laid {
 
     /// Adds `blocks` as the text of an answer, `em` pixels to the em: its
     /// foot.
-    pub(super) fn text(
+    pub fn text(
         &mut self,
         blocks: &[Block],
         (lit, em): (Lit, f32),
@@ -260,7 +263,7 @@ impl Laid {
     }
 
     /// Adds all of `laid`, moved `right` and `down`.
-    pub(super) fn add(&mut self, laid: Laid, (right, down): (f32, f32)) {
+    pub fn add(&mut self, laid: Laid, (right, down): (f32, f32)) {
         let moved =
             |(x, y, wide, tall): Frame| (x + right, y + down, wide, tall);
         let items = laid
@@ -284,7 +287,7 @@ impl Laid {
 /// Where boxes as wide as `wides` say stand beside one another in the room
 /// there is, `tall` and `gap` apart, on as many lines as they take, and where
 /// the last line ends. None is wider than the room.
-pub(super) fn beside(
+pub fn beside(
     wides: impl Iterator<Item = f32>,
     (tall, gap): (f32, f32),
     (x, y, wide): Room,
@@ -306,11 +309,11 @@ pub(super) fn beside(
 }
 
 /// How wide `text` is in `kind`.
-pub(super) fn span(text: &str, kind: Type) -> f32 {
+pub fn span(text: &str, kind: Type) -> f32 {
     measure(text, kind) as f32
 }
 
 /// `frame`, `by` smaller on every side.
-pub(super) fn inner((x, y, wide, tall): Frame, by: f32) -> Frame {
+pub fn inner((x, y, wide, tall): Frame, by: f32) -> Frame {
     (x + by, y + by, wide - 2.0 * by, tall - 2.0 * by)
 }

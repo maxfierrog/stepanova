@@ -10,9 +10,8 @@ use stepanova_core::shelves::Shelves;
 use stepanova_core::shelves::Split;
 use stepanova_core::shelves::THICK;
 use stepanova_core::shelves::WHOLE;
-
-use crate::ui::geom::Area;
-use crate::ui::geom::Point;
+use stepanova_ui::geom::Area;
+use stepanova_ui::geom::Point;
 
 /* CONSTANTS */
 

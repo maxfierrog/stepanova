@@ -7,6 +7,7 @@
 //! its stroke this many pixels wide at any size. Strokes have round caps and
 //! joins. Some parts are also filled, with the icon's colour or with paper.
 
+use stepanova_core::panels::ITEMS;
 use stepanova_draw::drawing::path;
 use tiny_skia::Path;
 
@@ -408,11 +409,36 @@ const SHUTDOWN: &[&str] = &[
 /// One path of an icon and how it is drawn.
 type Piece = (&'static str, Part);
 
+/// The icons of the panel items, in the order of their codes.
+const PANEL: [Option<Icon>; ITEMS.len()] = [
+    Some(Icon::Pen),
+    Some(Icon::Highlighter),
+    Some(Icon::Eraser),
+    Some(Icon::Paste),
+    Some(Icon::Lasso),
+    Some(Icon::Rect),
+    Some(Icon::Cutoff),
+    Some(Icon::Undo),
+    Some(Icon::Redo),
+    Some(Icon::Version),
+    Some(Icon::Prompt),
+    Some(Icon::Contents),
+    None,
+    None,
+    Some(Icon::First),
+    Some(Icon::Previous),
+    Some(Icon::Next),
+    Some(Icon::Last),
+    Some(Icon::Back),
+    Some(Icon::Pile),
+    Some(Icon::Type),
+];
+
 /* ENUMERATIONS */
 
 /// How a part of an icon is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Part {
+pub enum Part {
     /// Filled with paper, then stroked.
     Blank,
     /// Filled with the icon's colour, then stroked.
@@ -422,8 +448,9 @@ pub(crate) enum Part {
 }
 
 /// An icon of the set.
+#[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Icon {
+pub enum Icon {
     Highlighter,
     Parameters,
     Previous,
@@ -542,8 +569,15 @@ pub(crate) enum Icon {
 /* IMPLEMENTATIONS */
 
 impl Icon {
+    /// The icon of the panel item `code`, if it has one: the page item shows
+    /// numbers, and a separator a line.
+    pub fn item(code: u16) -> Option<Icon> {
+        let at = usize::from(code).checked_sub(1)?;
+        *PANEL.get(at)?
+    }
+
     /// The width of the box the icon's path is drawn in.
-    pub(crate) fn view(self) -> f32 {
+    pub fn view(self) -> f32 {
         match self {
             Icon::Shutdown | Icon::Restart | Icon::Exit => 30.0,
             Icon::Display | Icon::Library | Icon::Storage => 32.0,
@@ -569,7 +603,7 @@ impl Icon {
     }
 
     /// The stroke width: in the icon's view if it scales, else in pixels.
-    pub(crate) fn width(self) -> f32 {
+    pub fn width(self) -> f32 {
         match self {
             Icon::Display | Icon::Storage | Icon::Server => 2.2,
             Icon::Agent | Icon::Power | Icon::About => 2.2,
@@ -593,7 +627,7 @@ impl Icon {
 
     /// Whether the stroke scales with the icon, as in the Figma icon set,
     /// rather than staying the same number of pixels wide.
-    pub(crate) fn scales(self) -> bool {
+    pub fn scales(self) -> bool {
         !matches!(
             self,
             Icon::Highlighter
@@ -610,7 +644,7 @@ impl Icon {
 
     /// The icon's paths in its view, in drawing order, with how each is
     /// drawn.
-    pub(crate) fn paths(self) -> Vec<(Path, Part)> {
+    pub fn paths(self) -> Vec<(Path, Part)> {
         self.pieces()
             .into_iter()
             .filter_map(|(d, part)| Some((path(d)?, part)))

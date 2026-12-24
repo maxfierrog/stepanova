@@ -39,7 +39,7 @@ const POINT: f32 = 72.0 / 229.0;
 
 /// A typeface text is set in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Face {
+pub enum Face {
     /// Literata Italic, for emphasis in reading.
     Italic,
     /// Literata, for reading.
@@ -59,15 +59,19 @@ pub(crate) enum Face {
 
 /// One line of shaped text, with its baseline at `y = 0` and its pen
 /// starting at `x = 0`.
-pub(crate) struct Line {
-    pub(crate) path: Option<Path>,
-    pub(crate) descent: f32,
-    pub(crate) ascent: f32,
-    pub(crate) width: f32,
+pub struct Line {
+    /// Its outline, if it has any.
+    pub path: Option<Path>,
+    /// How far below the baseline it goes.
+    pub descent: f32,
+    /// How far above the baseline it goes.
+    pub ascent: f32,
+    /// How wide it is.
+    pub width: f32,
 }
 
 /// A face at one size and weight, at hand to set any number of lines in.
-pub(crate) struct Sort {
+pub struct Sort {
     fonts: Vec<(Face, Font)>,
     size: f32,
 }
@@ -83,25 +87,20 @@ struct Sink {
 
 impl Line {
     /// Shapes `text` in Inter at `size` pixels per em and weight `weight`.
-    pub(crate) fn new(text: &str, size: f32, weight: f32) -> Line {
+    pub fn new(text: &str, size: f32, weight: f32) -> Line {
         Line::set(Face::Inter, text, size, weight)
     }
 
     /// Shapes `text` in `face` at `size` pixels per em and weight
     /// `weight`, the characters `face` lacks in the first face after it
     /// that has them (see [`Sort::runs`]).
-    pub(crate) fn set(face: Face, text: &str, size: f32, weight: f32) -> Line {
+    pub fn set(face: Face, text: &str, size: f32, weight: f32) -> Line {
         Sort::new(face, size, weight).line(text)
     }
 
     /// How wide `text` is in `face` at `size` pixels per em and weight
     /// `weight`, as [`Line::set`] sets it, without drawing it.
-    pub(crate) fn measure(
-        face: Face,
-        text: &str,
-        size: f32,
-        weight: f32,
-    ) -> f32 {
+    pub fn measure(face: Face, text: &str, size: f32, weight: f32) -> f32 {
         Sort::new(face, size, weight).width(text)
     }
 }
@@ -109,7 +108,7 @@ impl Line {
 impl Sort {
     /// `face` at `size` pixels per em and weight `weight`, with the faces
     /// that set what it lacks.
-    pub(crate) fn new(face: Face, size: f32, weight: f32) -> Self {
+    pub fn new(face: Face, size: f32, weight: f32) -> Self {
         let fonts = face
             .chain()
             .into_iter()
@@ -119,7 +118,7 @@ impl Sort {
     }
 
     /// Shapes `text`.
-    pub(crate) fn line(&self, text: &str) -> Line {
+    pub fn line(&self, text: &str) -> Line {
         let mut sink = Sink {
             builder: PathBuilder::new(),
             x: 0.0,
@@ -144,7 +143,7 @@ impl Sort {
 
     /// How wide `text` is, as [`Sort::line`] sets it, without drawing it:
     /// the advances of its glyphs alone, each run in the face that sets it.
-    pub(crate) fn width(&self, text: &str) -> f32 {
+    pub fn width(&self, text: &str) -> f32 {
         self.advances(text)
             .iter()
             .map(|(_, advance)| advance)
@@ -153,7 +152,7 @@ impl Sort {
 
     /// Where each character of `text` starts, across, and last, where they
     /// end. Those set as one, such as those of a ligature, share its width.
-    pub(crate) fn edges(&self, text: &str) -> Vec<f32> {
+    pub fn edges(&self, text: &str) -> Vec<f32> {
         let advances = self.advances(text);
         let ends = advances
             .iter()

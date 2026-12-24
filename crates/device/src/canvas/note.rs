@@ -36,6 +36,13 @@ use stepanova_core::hash::Hash;
 use stepanova_core::portal::Form;
 use stepanova_core::session;
 use stepanova_core::session::Params;
+use stepanova_ui::geom::Area;
+use stepanova_ui::geom::PANEL;
+use stepanova_ui::geom::Point;
+use stepanova_ui::ink;
+use stepanova_ui::ink::Shape;
+use stepanova_ui::pixels::Pixels;
+use stepanova_ui::viewport::Viewport;
 use tiny_skia::Pixmap;
 
 use crate::canvas::layout::Layout;
@@ -44,13 +51,6 @@ use crate::canvas::rub::Way;
 use crate::canvas::selection::Act;
 use crate::canvas::session::line;
 use crate::ports::Ports;
-use crate::ui::geom::Area;
-use crate::ui::geom::PANEL;
-use crate::ui::geom::Point;
-use crate::ui::ink;
-use crate::ui::ink::Shape;
-use crate::ui::pixels::Pixels;
-use crate::ui::viewport::Viewport;
 
 /* CONSTANTS */
 const ROUND: i64 = 10;
@@ -1546,13 +1546,13 @@ mod test {
     use stepanova_core::version::Semver;
     use stepanova_core::version::Stamp;
 
-    use crate::ui::ink::Ink;
-    use crate::ui::ink::Mark;
-    use crate::ui::ink::Width;
-    use crate::ui::pixels::BLACK;
-    use crate::ui::pixels::WHITE;
-    use crate::ui::viewport::Viewport;
     use stepanova_core::color::Color;
+    use stepanova_ui::ink::Ink;
+    use stepanova_ui::ink::Mark;
+    use stepanova_ui::ink::Width;
+    use stepanova_ui::pixels::BLACK;
+    use stepanova_ui::pixels::WHITE;
+    use stepanova_ui::viewport::Viewport;
 
     fn black() -> Mark {
         Mark::ink(Width::Medium, Color::Black)

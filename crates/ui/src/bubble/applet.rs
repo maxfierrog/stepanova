@@ -42,37 +42,37 @@ use stepanova_core::session::Effort;
 use stepanova_core::session::Params;
 use stepanova_core::session::Tier;
 
-use crate::canvas::exhibit::Exhibit;
-use crate::canvas::exhibit::side;
-use crate::canvas::laid::CORNER;
-use crate::canvas::laid::FINE;
-use crate::canvas::laid::Frame;
-use crate::canvas::laid::LINE;
-use crate::canvas::laid::Laid;
-use crate::canvas::laid::Lit;
-use crate::canvas::laid::REGULAR;
-use crate::canvas::laid::Room;
-use crate::canvas::laid::STRONG;
-use crate::canvas::laid::beside;
-use crate::canvas::laid::inner;
-use crate::canvas::laid::span;
-use crate::canvas::object::Kit;
-use crate::canvas::object::Object;
-use crate::canvas::object::object;
-use crate::ui::icon::Icon;
-use crate::ui::scene::Align;
-use crate::ui::scene::Look;
-use crate::ui::token::ICON_INVERSE;
-use crate::ui::token::LINE_DEFAULT;
-use crate::ui::token::LINE_STRONG;
-use crate::ui::token::PAPER;
-use crate::ui::token::STROKE_CHOSEN;
-use crate::ui::token::STROKE_DEFAULT;
-use crate::ui::token::TEXT_DISABLED;
-use crate::ui::token::TEXT_PRIMARY;
-use crate::ui::token::TEXT_SECONDARY;
-use crate::ui::token::Type;
-use crate::ui::widget::wrap;
+use crate::bubble::exhibit::Exhibit;
+use crate::bubble::exhibit::side;
+use crate::bubble::laid::CORNER;
+use crate::bubble::laid::FINE;
+use crate::bubble::laid::Frame;
+use crate::bubble::laid::LINE;
+use crate::bubble::laid::Laid;
+use crate::bubble::laid::Lit;
+use crate::bubble::laid::REGULAR;
+use crate::bubble::laid::Room;
+use crate::bubble::laid::STRONG;
+use crate::bubble::laid::beside;
+use crate::bubble::laid::inner;
+use crate::bubble::laid::span;
+use crate::bubble::object::Kit;
+use crate::bubble::object::Object;
+use crate::bubble::object::object;
+use crate::icon::Icon;
+use crate::scene::Align;
+use crate::scene::Look;
+use crate::token::ICON_INVERSE;
+use crate::token::LINE_DEFAULT;
+use crate::token::LINE_STRONG;
+use crate::token::PAPER;
+use crate::token::STROKE_CHOSEN;
+use crate::token::STROKE_DEFAULT;
+use crate::token::TEXT_DISABLED;
+use crate::token::TEXT_PRIMARY;
+use crate::token::TEXT_SECONDARY;
+use crate::token::Type;
+use crate::widget::wrap;
 
 /* CONSTANTS */
 
@@ -126,7 +126,7 @@ const PLENTY: f32 = 1e6;
 /// Parts of the configuration that tell how a bubble shows things: the hours,
 /// the side panels are on, and the model asked where nothing else is said.
 /// What each is here says nothing.
-pub(crate) const MANNERS: [Value; 4] = [
+pub const MANNERS: [Value; 4] = [
     Value::Config(Piece::Effort(Effort::Medium)),
     Value::Config(Piece::Tier(Tier::Balanced)),
     Value::Config(Piece::Clock(Clock::Full)),
@@ -136,7 +136,7 @@ pub(crate) const MANNERS: [Value; 4] = [
 /* TYPE ALIASES */
 
 /// A state of a control, both by their numbers.
-pub(crate) type Choice = (u16, u16);
+pub type Choice = (u16, u16);
 
 /// What a button reads, the state a tap goes on to, if one does, and whether
 /// that is something it offers.
@@ -147,9 +147,11 @@ type Face = (String, Option<usize>, bool);
 /// How things are that the interactive bubbles of a session are of, and
 /// what the documents among them are called.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Things {
-    pub(crate) titles: BTreeMap<DocID, String>,
-    pub(crate) values: Vec<Value>,
+pub struct Things {
+    /// What the documents known are called.
+    pub titles: BTreeMap<DocID, String>,
+    /// How the things known are.
+    pub values: Vec<Value>,
 }
 
 /* STRUCTURES */
@@ -180,7 +182,7 @@ struct Setter<'a> {
 
 impl Things {
     /// How the thing `value` is of is, if it is known.
-    pub(crate) fn now(&self, value: &Value) -> Option<Value> {
+    pub fn now(&self, value: &Value) -> Option<Value> {
         self.values
             .iter()
             .find(|known| known.of(value))
@@ -188,7 +190,7 @@ impl Things {
     }
 
     /// Those of what `applet` is of, and of what any is told by.
-    pub(super) fn of(&self, applet: &Applet) -> Things {
+    pub fn of(&self, applet: &Applet) -> Things {
         let values: Vec<&Value> = applet
             .values()
             .into_iter()
@@ -212,11 +214,7 @@ impl Things {
 
 /// `applet` laid out `wide` pixels wide, its text `em` pixels to the em,
 /// things being as `things` say.
-pub(super) fn lay(
-    applet: &Applet,
-    things: &Things,
-    (wide, em): (f32, f32),
-) -> Laid {
+pub fn lay(applet: &Applet, things: &Things, (wide, em): (f32, f32)) -> Laid {
     let mut setter = Setter {
         laid: Laid::default(),
         shown: Vec::new(),
@@ -1583,7 +1581,7 @@ fn quoted(block: &Block) -> Option<&str> {
 }
 
 #[cfg(test)]
-pub(super) mod test {
+mod test {
     use super::*;
 
     use stepanova_core::applet::State;
@@ -1599,29 +1597,26 @@ pub(super) mod test {
     use stepanova_core::shelves::Shelves;
     use stepanova_core::shelves::Split;
 
-    use crate::canvas::laid::Item;
-    use crate::ui::flow::Mark;
+    use crate::bubble::laid::Item;
+    use crate::flow::Mark;
 
     const WIDE: f32 = 800.0;
     const EM: f32 = 30.0;
 
-    pub(in crate::canvas) fn doc(n: u8) -> DocID {
+    fn doc(n: u8) -> DocID {
         DocID::new([n; 16])
     }
 
-    pub(in crate::canvas) fn tag(n: u8, has: bool) -> Value {
+    fn tag(n: u8, has: bool) -> Value {
         Value::Entry(doc(n), Fact::Tag("Rivers".into(), has))
     }
 
-    pub(in crate::canvas) fn sized(size: Size) -> Value {
+    fn sized(size: Size) -> Value {
         Value::Config(Piece::Answers(size))
     }
 
     /// A control called "Control", its states called by their numbers.
-    pub(in crate::canvas) fn control(
-        look: Shown,
-        states: Vec<Vec<Value>>,
-    ) -> Control {
+    fn control(look: Shown, states: Vec<Vec<Value>>) -> Control {
         Control {
             label: "Control".into(),
             states: (0..)
@@ -1635,7 +1630,7 @@ pub(super) mod test {
         }
     }
 
-    pub(in crate::canvas) fn words(text: &str) -> Part {
+    fn words(text: &str) -> Part {
         Part::Text(vec![Block::Para(vec![Inline::Text(text.into())])])
     }
 

@@ -5,11 +5,10 @@
 //! Using it requires the stock UI to be stopped (see [`super::takeover`]).
 
 use anyhow::Result;
+use stepanova_ui::geom::Area;
+use stepanova_ui::pixels::Pixels;
 
 use std::slice;
-
-use crate::ui::geom::Area;
-use crate::ui::pixels::Pixels;
 
 use super::vendor::Buffer;
 use super::vendor::Engine;

@@ -103,7 +103,7 @@ type Line = (Xy, Xy);
 /// slope and be made `level`; and how it is written, at the mean pressure
 /// of the stroke, spots no farther apart than `step`.
 #[derive(Clone, Debug)]
-pub(crate) struct Exact {
+pub struct Exact {
     path: Vec<Xy>,
     pressure: u16,
     closed: bool,
@@ -121,7 +121,7 @@ impl Exact {
     /// `to`, if it has. A line's end goes with the pen. What closes grows,
     /// shrinks and turns about its middle, but for a slight turn, which a
     /// hand makes without meaning to.
-    pub(crate) fn stroke(&self, to: Option<Point>) -> Option<Stroke> {
+    pub fn stroke(&self, to: Option<Point>) -> Option<Stroke> {
         let path = match (to, self.closed) {
             (None, _) => self.path.clone(),
             (Some(to), false) => {
@@ -161,7 +161,7 @@ impl Exact {
 
 /// The shape `stroke` was meant as, if it is one, and its longer side is
 /// no shorter than `least`; a highlighter's line may be shorter.
-pub(crate) fn exact(stroke: &Stroke, least: Sp) -> Option<Exact> {
+pub fn exact(stroke: &Stroke, least: Sp) -> Option<Exact> {
     let spots: Vec<Spot> = stroke.spots().collect();
     let points: Vec<Xy> = spots
         .iter()
@@ -626,8 +626,8 @@ mod test {
 
     use stepanova_core::color::Color;
 
-    use crate::ui::ink::Mark;
-    use crate::ui::ink::Width;
+    use crate::ink::Mark;
+    use crate::ink::Width;
 
     /// The least size the tests snap at.
     const LEAST: Sp = Sp(10_000);

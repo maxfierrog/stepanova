@@ -3,16 +3,16 @@
 //! What the panel holds while the tablet sleeps, which it keeps showing
 //! without power: nothing of what was open.
 
-use std::hash::Hash;
+use stepanova_ui::geom::Area;
+use stepanova_ui::scene::Align;
+use stepanova_ui::scene::Look;
+use stepanova_ui::scene::Scene;
+use stepanova_ui::token::BODY;
+use stepanova_ui::token::DISPLAY;
+use stepanova_ui::token::TEXT_PRIMARY;
+use stepanova_ui::token::TEXT_SECONDARY;
 
-use crate::ui::geom::Area;
-use crate::ui::scene::Align;
-use crate::ui::scene::Look;
-use crate::ui::scene::Scene;
-use crate::ui::token::BODY;
-use crate::ui::token::DISPLAY;
-use crate::ui::token::TEXT_PRIMARY;
-use crate::ui::token::TEXT_SECONDARY;
+use std::hash::Hash;
 
 /* CONSTANTS */
 

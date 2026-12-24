@@ -6,7 +6,7 @@
 //! since the interface never uses colour. Only tokens some screen uses are
 //! defined.
 
-use crate::ui::text::Face;
+use crate::text::Face;
 
 /* CONSTANTS */
 
@@ -22,117 +22,120 @@ const LIGHT: u8 = 240;
 const WHITE: u8 = 255;
 
 /// `color/fill/inverse`: the instrument in hand, toggles that are on.
-pub(crate) const FILL_INVERSE: u8 = BLACK;
+pub const FILL_INVERSE: u8 = BLACK;
 
 /// `color/text/secondary`.
-pub(crate) const TEXT_SECONDARY: u8 = DARK;
+pub const TEXT_SECONDARY: u8 = DARK;
 
 /// `color/icon/default`.
-pub(crate) const ICON_DEFAULT: u8 = BLACK;
+pub const ICON_DEFAULT: u8 = BLACK;
 
 /// `color/text/primary`.
-pub(crate) const TEXT_PRIMARY: u8 = BLACK;
+pub const TEXT_PRIMARY: u8 = BLACK;
 
 /// `color/text/disabled`.
-pub(crate) const TEXT_DISABLED: u8 = MID;
+pub const TEXT_DISABLED: u8 = MID;
 
 /// `color/line/default`: unchosen chips, fields, buttons, thumbnails.
-pub(crate) const LINE_DEFAULT: u8 = MID;
+pub const LINE_DEFAULT: u8 = MID;
 
 /// `color/line/strong`: floaters, cards, panels, chosen options.
-pub(crate) const LINE_STRONG: u8 = BLACK;
+pub const LINE_STRONG: u8 = BLACK;
 
 /// `color/line/subtle`: rules, dividers, hints.
-pub(crate) const LINE_SUBTLE: u8 = MID;
+pub const LINE_SUBTLE: u8 = MID;
 
 /// `color/icon/inverse`: marks on a fill.
-pub(crate) const ICON_INVERSE: u8 = WHITE;
+pub const ICON_INVERSE: u8 = WHITE;
 
 /// `color/text/inverse`: text on a fill.
-pub(crate) const TEXT_INVERSE: u8 = WHITE;
+pub const TEXT_INVERSE: u8 = WHITE;
 
 /// `color/fill/empty`: the empty part of levels and bars.
-pub(crate) const FILL_EMPTY: u8 = MID;
+pub const FILL_EMPTY: u8 = MID;
 
 /// `color/fill/level`: the filled part of levels and bars.
-pub(crate) const FILL_LEVEL: u8 = BLACK;
+pub const FILL_LEVEL: u8 = BLACK;
 
 /// `color/icon/muted`.
-pub(crate) const ICON_MUTED: u8 = DARK;
+pub const ICON_MUTED: u8 = DARK;
 
 /// `color/ground`: the ground pages lie on while reading.
-pub(crate) const GROUND: u8 = LIGHT;
+pub const GROUND: u8 = LIGHT;
 
 /// `color/paper`: surfaces that carry text.
-pub(crate) const PAPER: u8 = WHITE;
+pub const PAPER: u8 = WHITE;
 
 /// `Inter/Small Strong`.
-pub(crate) const SMALL_STRONG: Type = Type::new(26.0, 500.0);
+pub const SMALL_STRONG: Type = Type::new(26.0, 500.0);
 
 /// `Inter/Body Strong`.
-pub(crate) const BODY_STRONG: Type = Type::new(30.0, 500.0);
+pub const BODY_STRONG: Type = Type::new(30.0, 500.0);
 
 /// `Inter/Display`.
-pub(crate) const DISPLAY: Type = Type::new(56.0, 500.0);
+pub const DISPLAY: Type = Type::new(56.0, 500.0);
 
 /// `Inter/Heading`.
-pub(crate) const HEADING: Type = Type::new(34.0, 500.0);
+pub const HEADING: Type = Type::new(34.0, 500.0);
 
 /// `Inter/Title`.
-pub(crate) const TITLE: Type = Type::new(44.0, 500.0);
+pub const TITLE: Type = Type::new(44.0, 500.0);
 
 /// `Inter/Small`.
-pub(crate) const SMALL: Type = Type::new(26.0, 400.0);
+pub const SMALL: Type = Type::new(26.0, 400.0);
 
 /// `Inter/Caption`.
-pub(crate) const CAPTION: Type = Type::new(22.0, 400.0);
+pub const CAPTION: Type = Type::new(22.0, 400.0);
 
 /// `Inter/Caption Strong`.
-pub(crate) const CAPTION_STRONG: Type = Type::new(22.0, 500.0);
+pub const CAPTION_STRONG: Type = Type::new(22.0, 500.0);
 
 /// `Inter/Body`.
-pub(crate) const BODY: Type = Type::new(30.0, 400.0);
+pub const BODY: Type = Type::new(30.0, 400.0);
 
 /// `stroke/default`.
-pub(crate) const STROKE_DEFAULT: f32 = 2.0;
+pub const STROKE_DEFAULT: f32 = 2.0;
 
 /// `stroke/chosen`: the ring around a chosen option.
-pub(crate) const STROKE_CHOSEN: f32 = 2.5;
+pub const STROKE_CHOSEN: f32 = 2.5;
 
 /// `stroke/thin`.
-pub(crate) const STROKE_THIN: f32 = 1.5;
+pub const STROKE_THIN: f32 = 1.5;
 
 /// `radius/m`: chips, buttons, fields, thumbnails.
-pub(crate) const RADIUS_M: f32 = 10.0;
+pub const RADIUS_M: f32 = 10.0;
 
 /// `radius/l`: cards, overlays, floaters, tiles.
-pub(crate) const RADIUS_L: f32 = 16.0;
+pub const RADIUS_L: f32 = 16.0;
 
 /// `radius/s`: tool items, tags, steps.
-pub(crate) const RADIUS_S: f32 = 6.0;
+pub const RADIUS_S: f32 = 6.0;
 
 /* API STRUCTURES */
 
 /// A text style: a face at a size in pixels and a weight.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Type {
-    pub(crate) weight: f32,
-    pub(crate) size: f32,
-    pub(crate) face: Face,
+pub struct Type {
+    /// How heavy it is.
+    pub weight: f32,
+    /// How large it is, in pixels to the em.
+    pub size: f32,
+    /// The face.
+    pub face: Face,
 }
 
 /* IMPLEMENTATIONS */
 
 impl Type {
     /// Inter at `size` pixels and `weight`.
-    pub(crate) const fn new(size: f32, weight: f32) -> Self {
+    pub const fn new(size: f32, weight: f32) -> Self {
         let face = Face::Inter;
         Self { weight, size, face }
     }
 
     /// The same, for what has to be read letter by letter, such as a
     /// password: no two characters look alike.
-    pub(crate) const fn exact(self) -> Self {
+    pub const fn exact(self) -> Self {
         let face = Face::Exact;
         Self { face, ..self }
     }

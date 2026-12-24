@@ -11,7 +11,7 @@ use stepanova_core::geom::Sp;
 use stepanova_core::meta::Last;
 use tiny_skia::Transform;
 
-use crate::ui::geom::Point;
+use crate::geom::Point;
 
 /* CONSTANTS */
 
@@ -33,13 +33,13 @@ const CATCH: f64 = 0.08;
 /// straight.
 const STRAIGHT: i32 = 3;
 /// The zoom at which a note is as large as it is written, in percent.
-pub(crate) const FULL: u32 = 100;
+pub const FULL: u32 = 100;
 
 /* API STRUCTURES */
 
 /// A note's view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Viewport {
+pub struct Viewport {
     origin: geom::Point,
     zoom: u32,
 }
@@ -57,7 +57,7 @@ impl Default for Viewport {
 
 impl Viewport {
     /// The pixel showing document point `at`.
-    pub(crate) fn px(&self, at: geom::Point) -> Point {
+    pub fn px(&self, at: geom::Point) -> Point {
         let scale = self.scale();
         let x = scale.px(at.x - self.origin.x);
         let y = scale.px(at.y - self.origin.y);
@@ -65,7 +65,7 @@ impl Viewport {
     }
 
     /// The document point a pixel shows.
-    pub(crate) fn sp(&self, at: Point) -> geom::Point {
+    pub fn sp(&self, at: Point) -> geom::Point {
         let scale = self.scale();
         let x = self.origin.x.0 + scale.sp(at.x.into()).0;
         let y = self.origin.y.0 + scale.sp(at.y.into()).0;
@@ -73,12 +73,12 @@ impl Viewport {
     }
 
     /// A document length in pixels.
-    pub(crate) fn length(&self, sp: Sp) -> i32 {
+    pub fn length(&self, sp: Sp) -> i32 {
         self.scale().px(sp) as i32
     }
 
     /// The least whole zoom at which `width` covers `span` pixels.
-    pub(crate) fn filling(width: Sp, span: i32) -> u32 {
+    pub fn filling(width: Sp, span: i32) -> u32 {
         let covers = |zoom: &u32| {
             let wide = Scale::zoom(*zoom).px(width);
             wide >= i64::from(span)
@@ -94,7 +94,7 @@ impl Viewport {
 
     /// The view that fits `width` into `span` pixels at the largest whole
     /// zoom, with the document's origin at pixel `at`.
-    pub(crate) fn fit(width: Sp, span: i32, at: Point) -> Self {
+    pub fn fit(width: Sp, span: i32, at: Point) -> Self {
         let full = Scale::zoom(FULL).px(width).max(1);
         let zoom = (i64::from(span) * i64::from(FULL) / full) as u32;
         let zoom = zoom.clamp(ZOOM.0, ZOOM.1);
@@ -112,11 +112,7 @@ impl Viewport {
     /// space and whose content is scaled by `num / den`, as a placed
     /// portal's: points in that frame land where it shows them, to a whole
     /// percent of zoom.
-    pub(crate) fn placed(
-        self,
-        offset: geom::Point,
-        (num, den): (u32, u32),
-    ) -> Self {
+    pub fn placed(self, offset: geom::Point, (num, den): (u32, u32)) -> Self {
         let local = self.within(offset);
         let (num, den) = (i64::from(num.max(1)), i64::from(den.max(1)));
         let back = |v: Sp| Sp(v.0 * den / num);
@@ -131,7 +127,7 @@ impl Viewport {
 
     /// The same view seen from a frame whose origin is `offset` in document
     /// space, such as a page: points in that frame land on the same pixels.
-    pub(crate) fn within(self, offset: geom::Point) -> Self {
+    pub fn within(self, offset: geom::Point) -> Self {
         let x = self.origin.x.0 - offset.x.0;
         let y = self.origin.y.0 - offset.y.0;
         Self {
@@ -142,7 +138,7 @@ impl Viewport {
 
     /// The view moved up or down so that document height `y` lands on
     /// pixel row `row`.
-    pub(crate) fn top(self, y: Sp, row: i32) -> Self {
+    pub fn top(self, y: Sp, row: i32) -> Self {
         let origin = y.0 - self.scale().sp(row.into()).0;
         Self {
             origin: geom::Point::new(self.origin.x, Sp(origin)),
@@ -152,7 +148,7 @@ impl Viewport {
 
     /// The view moved left or right so that document width `x` lands on
     /// pixel column `column`.
-    pub(crate) fn left(self, x: Sp, column: i32) -> Self {
+    pub fn left(self, x: Sp, column: i32) -> Self {
         let origin = x.0 - self.scale().sp(column.into()).0;
         Self {
             origin: geom::Point::new(Sp(origin), self.origin.y),
@@ -162,7 +158,7 @@ impl Viewport {
 
     /// Where document point `at` falls on the panel, to a fraction of a
     /// pixel: [`Self::px`] is its floor.
-    pub(crate) fn exact(&self, at: geom::Point) -> (f64, f64) {
+    pub fn exact(&self, at: geom::Point) -> (f64, f64) {
         let (num, den) = self.scale().ratio();
         let f = |v: i64| (i128::from(v) * i128::from(num)) as f64 / den as f64;
         (
@@ -172,14 +168,14 @@ impl Viewport {
     }
 
     /// Pixels per point at this view, exactly as strokes are placed.
-    pub(crate) fn density(&self) -> f32 {
+    pub fn density(&self) -> f32 {
         let (num, den) = self.scale().ratio();
         (num as f64 * 65_536.0 / den as f64) as f32
     }
 
     /// What takes the points of a note to where they are at this view, where
     /// `at` takes the panel's pixels to.
-    pub(crate) fn points(&self, at: Transform) -> Transform {
+    pub fn points(&self, at: Transform) -> Transform {
         let (x, y) = self.exact(geom::Point::default());
         let scale = self.density();
         at.pre_translate(x as f32, y as f32)
@@ -187,14 +183,14 @@ impl Viewport {
     }
 
     /// The zoom, in percent.
-    pub(crate) fn zoom(&self) -> u32 {
+    pub fn zoom(&self) -> u32 {
         self.zoom
     }
 
     /// The view as a document's last screen, its top left point in the
     /// space of page `page`, whose frame starts at `frame`, or of the
     /// document if there is no page.
-    pub(crate) fn last(&self, page: Option<u32>, frame: geom::Point) -> Last {
+    pub fn last(&self, page: Option<u32>, frame: geom::Point) -> Last {
         let x = self.origin.x.0 - frame.x.0;
         let y = self.origin.y.0 - frame.y.0;
         Last {
@@ -206,7 +202,7 @@ impl Viewport {
 
     /// The view a document's last screen was seen from, its page's frame
     /// starting at `frame`.
-    pub(crate) fn from(last: Last, frame: geom::Point) -> Self {
+    pub fn from(last: Last, frame: geom::Point) -> Self {
         let x = last.origin.x.0 + frame.x.0;
         let y = last.origin.y.0 + frame.y.0;
         Self {
@@ -217,7 +213,7 @@ impl Viewport {
 
     /// The view moved by `dx` whole pixel columns and `dy` rows, right and
     /// down, so everything keeps its place within its pixel.
-    pub(crate) fn shift(self, dx: i32, dy: i32) -> Self {
+    pub fn shift(self, dx: i32, dy: i32) -> Self {
         let by = |pixels: i32| self.scale().sp((-pixels).into()).0;
         let (x, y) = (self.origin.x.0 - by(dx), self.origin.y.0 - by(dy));
         Self {
@@ -233,7 +229,7 @@ impl Viewport {
     /// goes where they do. Drawing closer, what will fill the screen does,
     /// as the marks round it show: the document point they end at goes where
     /// they began.
-    pub(crate) fn pinch(
+    pub fn pinch(
         self,
         from: [Point; 2],
         to: [Point; 2],
@@ -253,7 +249,7 @@ impl Viewport {
 
     /// The view on a screen `to` wide of what a screen `from` wide showed
     /// across.
-    pub(crate) fn across(self, from: i32, to: i32) -> Self {
+    pub fn across(self, from: i32, to: i32) -> Self {
         let ratio = f64::from(to) / f64::from(from.max(1));
         let middle = |wide| Point::new(wide / 2, 0);
         self.held(middle(from), middle(to), self.scaled(ratio, &[]))
@@ -261,7 +257,7 @@ impl Viewport {
 
     /// The view at `zoom` with the same point at the middle of the top of a
     /// screen `wide` across.
-    pub(crate) fn zoomed(self, zoom: u32, wide: i32) -> Self {
+    pub fn zoomed(self, zoom: u32, wide: i32) -> Self {
         let at = Point::new(wide / 2, 0);
         self.held(at, at, zoom)
     }
@@ -336,7 +332,8 @@ fn spread(pair: [Point; 2]) -> f64 {
     pair[0].gap(pair[1])
 }
 
-pub(crate) fn middle(pair: [Point; 2]) -> Point {
+/// The point halfway between two.
+pub fn middle(pair: [Point; 2]) -> Point {
     let x = (pair[0].x + pair[1].x) / 2;
     let y = (pair[0].y + pair[1].y) / 2;
     Point::new(x, y)

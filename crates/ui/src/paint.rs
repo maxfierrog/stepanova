@@ -23,19 +23,19 @@ use tiny_skia::Transform;
 
 use std::hash::Hash;
 
-use crate::ui::geom::Area;
-use crate::ui::icon::Icon;
-use crate::ui::icon::Part;
-use crate::ui::pixels::Pixels;
-use crate::ui::pixels::WHITE;
-use crate::ui::scene::Align;
-use crate::ui::scene::Look;
-use crate::ui::scene::Node;
-use crate::ui::scene::Picture;
-use crate::ui::scene::Scene;
-use crate::ui::text::Line;
-use crate::ui::token::PAPER;
-use crate::ui::token::Type;
+use crate::geom::Area;
+use crate::icon::Icon;
+use crate::icon::Part;
+use crate::pixels::Pixels;
+use crate::pixels::WHITE;
+use crate::scene::Align;
+use crate::scene::Look;
+use crate::scene::Node;
+use crate::scene::Picture;
+use crate::scene::Scene;
+use crate::text::Line;
+use crate::token::PAPER;
+use crate::token::Type;
 
 /* CONSTANTS */
 
@@ -52,7 +52,7 @@ const ELLIPSIS: char = '…';
 /// The screen maps it, with whether the pixels are pure black and white, to
 /// a waveform.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Class {
+pub enum Class {
     /// Content marks: ink erased, undone, or redone.
     Mark,
     /// Interface chrome.
@@ -64,10 +64,13 @@ pub(crate) enum Class {
 /* API STRUCTURES */
 
 /// Finished pixels for an area, row by row.
-pub(crate) struct Strip {
-    pub(crate) pixels: Vec<u32>,
-    pub(crate) class: Class,
-    pub(crate) area: Area,
+pub struct Strip {
+    /// The pixels, a row after another.
+    pub pixels: Vec<u32>,
+    /// How the panel is to show them.
+    pub class: Class,
+    /// What part of the screen they are of.
+    pub area: Area,
 }
 
 /* STRUCTURES */
@@ -81,7 +84,7 @@ struct Layer {
 
 impl Strip {
     /// A white strip for `area`.
-    pub(crate) fn new(area: Area, class: Class) -> Self {
+    pub fn new(area: Area, class: Class) -> Self {
         Self {
             pixels: vec![WHITE; area.pixels() as usize],
             class,
@@ -90,13 +93,13 @@ impl Strip {
     }
 
     /// The strip's pixels, for stamping content.
-    pub(crate) fn pixels(&mut self) -> Pixels<'_> {
+    pub fn pixels(&mut self) -> Pixels<'_> {
         let (w, _) = self.area.size();
         Pixels::new(&mut self.pixels, w as usize, self.area)
     }
 
     /// Draws the nodes of `scene` that meet the strip over its pixels.
-    pub(crate) fn draw<I: Copy + Eq + Hash>(&mut self, scene: &Scene<I>) {
+    pub fn draw<I: Copy + Eq + Hash>(&mut self, scene: &Scene<I>) {
         let nodes: Vec<&Node<I>> = scene
             .nodes()
             .iter()
@@ -116,7 +119,7 @@ impl Strip {
 
     /// Lays what `draw` draws over the strip's pixels: it is given what to
     /// draw on, and where that takes the panel's pixels to.
-    pub(crate) fn lay(&mut self, draw: impl Fn(&mut PixmapMut, Transform)) {
+    pub fn lay(&mut self, draw: impl Fn(&mut PixmapMut, Transform)) {
         if let Some(mut layer) = Layer::new(self.area) {
             draw(&mut layer.pixmap.as_mut(), layer.base);
             over(&mut self.pixels, layer.pixmap.data());
@@ -126,7 +129,7 @@ impl Strip {
 
 /// Merges damaged areas that overlap, or whose union is at most 30 % larger
 /// than the two apart, keeping the more demanding class.
-pub(crate) fn merge(mut damage: Vec<(Area, Class)>) -> Vec<(Area, Class)> {
+pub fn merge(mut damage: Vec<(Area, Class)>) -> Vec<(Area, Class)> {
     damage.retain(|(area, _)| !area.empty());
     while let Some((i, j)) = pair(&damage) {
         let (b, cb) = damage.swap_remove(j);
@@ -416,8 +419,8 @@ fn close(a: Area, b: Area) -> bool {
 mod test {
     use super::*;
 
-    use crate::ui::pixels::BLACK;
-    use crate::ui::token::BODY;
+    use crate::pixels::BLACK;
+    use crate::token::BODY;
 
     #[test]
     fn long_text_is_cut_to_the_longest_prefix_that_fits() {

@@ -14,38 +14,38 @@ use std::hash::Hash;
 use stepanova_core::profile::Clock;
 use stepanova_core::profile::Lamp;
 use stepanova_core::profile::STEPS;
+use stepanova_ui::geom::Area;
+use stepanova_ui::icon::Icon;
+use stepanova_ui::scene::Align;
+use stepanova_ui::scene::Look;
+use stepanova_ui::scene::Scene;
+use stepanova_ui::token::CAPTION;
+use stepanova_ui::token::DISPLAY;
+use stepanova_ui::token::FILL_EMPTY;
+use stepanova_ui::token::FILL_INVERSE;
+use stepanova_ui::token::FILL_LEVEL;
+use stepanova_ui::token::HEADING;
+use stepanova_ui::token::ICON_DEFAULT;
+use stepanova_ui::token::ICON_INVERSE;
+use stepanova_ui::token::LINE_STRONG;
+use stepanova_ui::token::LINE_SUBTLE;
+use stepanova_ui::token::PAPER;
+use stepanova_ui::token::RADIUS_L;
+use stepanova_ui::token::RADIUS_S;
+use stepanova_ui::token::SMALL;
+use stepanova_ui::token::SMALL_STRONG;
+use stepanova_ui::token::STROKE_CHOSEN;
+use stepanova_ui::token::STROKE_DEFAULT;
+use stepanova_ui::token::TEXT_INVERSE;
+use stepanova_ui::token::TEXT_PRIMARY;
+use stepanova_ui::token::TEXT_SECONDARY;
+use stepanova_ui::token::TITLE;
+use stepanova_ui::token::Type;
+use stepanova_ui::widget;
 
 use crate::os::battery::Charge;
 use crate::os::clock::Now;
 use crate::os::network::Link;
-use crate::ui::geom::Area;
-use crate::ui::icon::Icon;
-use crate::ui::scene::Align;
-use crate::ui::scene::Look;
-use crate::ui::scene::Scene;
-use crate::ui::token::CAPTION;
-use crate::ui::token::DISPLAY;
-use crate::ui::token::FILL_EMPTY;
-use crate::ui::token::FILL_INVERSE;
-use crate::ui::token::FILL_LEVEL;
-use crate::ui::token::HEADING;
-use crate::ui::token::ICON_DEFAULT;
-use crate::ui::token::ICON_INVERSE;
-use crate::ui::token::LINE_STRONG;
-use crate::ui::token::LINE_SUBTLE;
-use crate::ui::token::PAPER;
-use crate::ui::token::RADIUS_L;
-use crate::ui::token::RADIUS_S;
-use crate::ui::token::SMALL;
-use crate::ui::token::SMALL_STRONG;
-use crate::ui::token::STROKE_CHOSEN;
-use crate::ui::token::STROKE_DEFAULT;
-use crate::ui::token::TEXT_INVERSE;
-use crate::ui::token::TEXT_PRIMARY;
-use crate::ui::token::TEXT_SECONDARY;
-use crate::ui::token::TITLE;
-use crate::ui::token::Type;
-use crate::ui::widget;
 
 /* CONSTANTS */
 
@@ -436,7 +436,7 @@ fn ring(scene: &mut Scene<Id>, id: Id, area: Area, color: u8, width: f32) {
 mod test {
     use super::*;
 
-    use crate::ui::geom::Point;
+    use stepanova_ui::geom::Point;
 
     fn facts() -> Facts {
         Facts {

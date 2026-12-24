@@ -9,15 +9,15 @@
 use std::hash::Hash;
 
 use stepanova_core::hash::DocID;
+use stepanova_ui::scene::Scene;
+use stepanova_ui::token::BODY;
+use stepanova_ui::token::BODY_STRONG;
+use stepanova_ui::widget;
+use stepanova_ui::widget::Mode;
+use stepanova_ui::widget::Slot;
 
 use crate::canvas::trail::Trace;
 use crate::ports::Location;
-use crate::ui::scene::Scene;
-use crate::ui::token::BODY;
-use crate::ui::token::BODY_STRONG;
-use crate::ui::widget;
-use crate::ui::widget::Mode;
-use crate::ui::widget::Slot;
 
 /* CONSTANTS */
 

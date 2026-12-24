@@ -10,27 +10,27 @@ use stepanova_core::geom::Point;
 use stepanova_core::geom::Scale;
 use stepanova_core::richtext::Block;
 use stepanova_core::richtext::Inline;
+use stepanova_ui::flow::Mark;
+use stepanova_ui::flow::flow;
+use stepanova_ui::geom::Area;
+use stepanova_ui::paint::Class;
+use stepanova_ui::paint::Strip;
+use stepanova_ui::scene::Align;
+use stepanova_ui::scene::Look;
+use stepanova_ui::scene::Scene;
+use stepanova_ui::token::BODY;
+use stepanova_ui::token::ICON_DEFAULT;
+use stepanova_ui::token::SMALL;
+use stepanova_ui::token::TEXT_PRIMARY;
+use stepanova_ui::token::TEXT_SECONDARY;
+use stepanova_ui::token::Type;
+use stepanova_ui::widget::cut;
+use stepanova_ui::widget::measure;
 use tiny_skia::Pixmap;
 
 use std::sync::Arc;
 
 use crate::canvas::preview;
-use crate::ui::flow::Mark;
-use crate::ui::flow::flow;
-use crate::ui::geom::Area;
-use crate::ui::paint::Class;
-use crate::ui::paint::Strip;
-use crate::ui::scene::Align;
-use crate::ui::scene::Look;
-use crate::ui::scene::Scene;
-use crate::ui::token::BODY;
-use crate::ui::token::ICON_DEFAULT;
-use crate::ui::token::SMALL;
-use crate::ui::token::TEXT_PRIMARY;
-use crate::ui::token::TEXT_SECONDARY;
-use crate::ui::token::Type;
-use crate::ui::widget::cut;
-use crate::ui::widget::measure;
 
 /* CONSTANTS */
 

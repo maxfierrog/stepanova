@@ -9,6 +9,8 @@ use std::sync::Arc;
 use stepanova_core::geom::Rect;
 use stepanova_core::meta::Last;
 use stepanova_core::path::Heading;
+use stepanova_ui::geom::Area;
+use stepanova_ui::viewport::Viewport;
 
 use crate::canvas::focus::Focus;
 use crate::canvas::layout::Layout;
@@ -17,8 +19,6 @@ use crate::canvas::place::Place;
 use crate::ports::Goal;
 use crate::ports::Ports;
 use crate::reader::volume::Volume;
-use crate::ui::geom::Area;
-use crate::ui::viewport::Viewport;
 
 /* API STRUCTURES */
 
@@ -164,11 +164,11 @@ mod test {
     use stepanova_pdf::book::Book;
     use stepanova_pdf::book::Bytes;
     use stepanova_pdf::pack::document;
+    use stepanova_ui::geom::Point;
 
     use std::sync::mpsc::channel;
 
     use crate::reader::worker::Job;
-    use crate::ui::geom::Point;
 
     #[test]
     fn at_deep_zoom_the_next_page_is_rendered_before_paging_to_it() {

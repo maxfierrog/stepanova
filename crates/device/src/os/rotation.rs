@@ -10,6 +10,8 @@
 //! next, the way it was stays. A tablet without an accelerometer keeps its
 //! screen upright.
 
+use stepanova_ui::geom::Facing;
+
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
@@ -20,7 +22,6 @@ use crate::os::input::Event;
 use crate::os::sysfs;
 use crate::os::sysfs::listed;
 use crate::ports::Report;
-use crate::ui::geom::Facing;
 
 /* CONSTANTS */
 

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/device", "crates/draw", "crates/epub", "crates/pdf", "crates/server"]
+members = ["crates/core", "crates/device", "crates/draw", "crates/epub", "crates/pdf", "crates/server", "crates/ui"]
 
 [workspace.package]
 version = "0.1.0"
@@ -15,6 +15,7 @@ stepanova-core = { path = "crates/core" }
 stepanova-draw = { path = "crates/draw" }
 stepanova-epub = { path = "crates/epub" }
 stepanova-pdf = { path = "crates/pdf" }
+stepanova-ui = { path = "crates/ui" }
 anyhow = "1"
 icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 thiserror = "2.0.21"

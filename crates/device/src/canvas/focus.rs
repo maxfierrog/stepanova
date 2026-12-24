@@ -21,15 +21,15 @@ use stepanova_core::geom;
 use stepanova_core::geom::Rect;
 use stepanova_core::geom::Sp;
 use stepanova_core::meta::Last;
+use stepanova_ui::geom::PANEL;
+use stepanova_ui::geom::Point;
+use stepanova_ui::geom::tall;
+use stepanova_ui::viewport::FULL;
+use stepanova_ui::viewport::Viewport;
+use stepanova_ui::viewport::middle;
 
 use crate::canvas::layout::Layout;
 use crate::canvas::panels::Paging;
-use crate::ui::geom::PANEL;
-use crate::ui::geom::Point;
-use crate::ui::geom::tall;
-use crate::ui::viewport::FULL;
-use crate::ui::viewport::Viewport;
-use crate::ui::viewport::middle;
 
 /* CONSTANTS */
 

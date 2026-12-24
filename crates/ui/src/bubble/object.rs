@@ -10,6 +10,7 @@ use stepanova_core::applet::Told;
 use stepanova_core::applet::Value;
 use stepanova_core::config::Piece;
 use stepanova_core::meta::Root;
+use stepanova_core::panels::Listed;
 use stepanova_core::panels::RIGHT;
 use stepanova_core::panels::RULE;
 use stepanova_core::panels::TOP;
@@ -28,26 +29,26 @@ use stepanova_core::shelves::SCREEN;
 use stepanova_core::shelves::Section;
 use stepanova_core::shelves::Shelves;
 
-use crate::canvas::laid::CORNER;
-use crate::canvas::laid::FINE;
-use crate::canvas::laid::Frame;
-use crate::canvas::laid::LINE;
-use crate::canvas::laid::Laid;
-use crate::canvas::laid::Lit;
-use crate::canvas::laid::REGULAR;
-use crate::canvas::laid::inner;
-use crate::canvas::laid::span;
-use crate::canvas::panels::Item;
-use crate::canvas::session::em;
-use crate::ui::flow::flow;
-use crate::ui::scene::Align;
-use crate::ui::scene::Look;
-use crate::ui::token::ICON_INVERSE;
-use crate::ui::token::LINE_SUBTLE;
-use crate::ui::token::PAPER;
-use crate::ui::token::STROKE_DEFAULT;
-use crate::ui::token::TEXT_DISABLED;
-use crate::ui::token::Type;
+use crate::bubble::laid::CORNER;
+use crate::bubble::laid::FINE;
+use crate::bubble::laid::Frame;
+use crate::bubble::laid::LINE;
+use crate::bubble::laid::Laid;
+use crate::bubble::laid::Lit;
+use crate::bubble::laid::REGULAR;
+use crate::bubble::laid::inner;
+use crate::bubble::laid::span;
+use crate::flow::em;
+use crate::flow::flow;
+use crate::icon::Icon;
+use crate::scene::Align;
+use crate::scene::Look;
+use crate::token::ICON_INVERSE;
+use crate::token::LINE_SUBTLE;
+use crate::token::PAPER;
+use crate::token::STROKE_DEFAULT;
+use crate::token::TEXT_DISABLED;
+use crate::token::Type;
 
 /* CONSTANTS */
 
@@ -108,18 +109,24 @@ type Line<'a> = (f32, f32, Vec<(f32, &'a Shelves, (f32, f32))>);
 /// with, how it tells hours, and how many pixels an em has; and whether what
 /// it shows is `bare`, in a box already, so that nothing has one of its own.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Kit {
-    pub(super) clock: Clock,
-    pub(super) hand: Side,
-    pub(super) bare: bool,
-    pub(super) em: f32,
+pub struct Kit {
+    /// How it tells hours.
+    pub clock: Clock,
+    /// Which hand its person writes with.
+    pub hand: Side,
+    /// Whether nothing is to have a box of its own.
+    pub bare: bool,
+    /// How many pixels an em has.
+    pub em: f32,
 }
 
 /// A thing drawn, from its left top corner.
 #[derive(Debug, Default)]
-pub(super) struct Object {
-    pub(super) laid: Laid,
-    pub(super) wide: f32,
+pub struct Object {
+    /// What it shows.
+    pub laid: Laid,
+    /// How wide it is.
+    pub wide: f32,
 }
 
 /* IMPLEMENTATIONS */
@@ -287,17 +294,17 @@ impl Object {
             side,
             side,
         );
-        match Item::of(code).map(|item| item.icon()) {
-            Some(Some(icon)) => {
+        match (Icon::item(code), Listed::of(code)) {
+            (Some(icon), _) => {
                 let color = lit.tone();
                 self.laid
                     .put(Look::Icon { icon, color }, square);
             },
-            Some(None) => {
+            (None, Some(_)) => {
                 let hand = lit.hand(side * 0.95, Align::Center);
                 self.laid.line("1", hand, frame);
             },
-            None => {},
+            (None, None) => {},
         }
     }
 
@@ -334,11 +341,7 @@ impl Object {
     }
 
     /// `word` in a box.
-    pub(super) fn word(
-        word: &str,
-        lit: Lit,
-        (room, kit): (f32, Kit),
-    ) -> Object {
+    pub fn word(word: &str, lit: Lit, (room, kit): (f32, Kit)) -> Object {
         let em = kit.em;
         let hand = lit.hand(em, Align::Center);
         let own = span(word, lit.kind(em)) + 2.0 * WITHIN * em;
@@ -458,7 +461,7 @@ impl Object {
 
     /// The hours `routine` runs at, in a room `room` wide, and by which model
     /// if `asks` says so, kept to `align`.
-    pub(super) fn hours(
+    pub fn hours(
         routine: &Routine,
         (lit, align, asks): (Lit, Align, Option<String>),
         (room, kit): (f32, Kit),
@@ -505,7 +508,7 @@ impl Object {
     }
 
     /// The hours of `routine` over its week, in a box in a room `room` wide.
-    pub(super) fn schedule(
+    pub fn schedule(
         routine: &Routine,
         how: (Lit, Option<String>),
         (room, kit): (f32, Kit),
@@ -528,7 +531,7 @@ impl Object {
 
 /// State `n` of what `told` is of, drawn in a room `room` wide, and as small
 /// as that has it: nothing if it is of something that is only told in words.
-pub(super) fn object(
+pub fn object(
     told: &Told,
     n: usize,
     (lit, room, kit): (Lit, f32, Kit),
@@ -587,7 +590,7 @@ fn drawn(
 /// The hours of `routine` at the left of a room `room` wide, and its week at
 /// the right, or below them if that is too narrow for both, by which model if
 /// `asks` says so.
-pub(super) fn across(
+pub fn across(
     routine: &Routine,
     (lit, asks): (Lit, Option<String>),
     (room, kit): (f32, Kit),
@@ -719,7 +722,7 @@ fn size(aslant: bool) -> (f32, f32) {
 
 /// How much of a panel item `code` takes.
 fn cell(code: u16) -> f32 {
-    match Item::of(code) {
+    match Listed::of(code) {
         Some(_) if code == RULE => THIN,
         Some(_) => CELL,
         None => 0.0,

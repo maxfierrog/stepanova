@@ -18,29 +18,29 @@ use std::hash::Hash;
 use stepanova_core::pairing::LENGTH;
 use stepanova_core::wire::Address;
 use stepanova_core::wire::PORT;
+use stepanova_ui::geom::Area;
+use stepanova_ui::icon::Icon;
+use stepanova_ui::keyboard::Key;
+use stepanova_ui::keyboard::Typed;
+use stepanova_ui::keyboard::Typing;
+use stepanova_ui::scene::Align;
+use stepanova_ui::scene::Look;
+use stepanova_ui::scene::Scene;
+use stepanova_ui::token::BODY;
+use stepanova_ui::token::CAPTION;
+use stepanova_ui::token::DISPLAY;
+use stepanova_ui::token::LINE_DEFAULT;
+use stepanova_ui::token::LINE_STRONG;
+use stepanova_ui::token::STROKE_DEFAULT;
+use stepanova_ui::token::TEXT_PRIMARY;
+use stepanova_ui::token::TEXT_SECONDARY;
+use stepanova_ui::token::TITLE;
+use stepanova_ui::widget;
 
 use crate::ports::Reach;
 use crate::settings::panes::LEFT;
 use crate::settings::panes::rule;
 use crate::store::backup::Bond;
-use crate::ui::geom::Area;
-use crate::ui::icon::Icon;
-use crate::ui::keyboard::Key;
-use crate::ui::keyboard::Typed;
-use crate::ui::keyboard::Typing;
-use crate::ui::scene::Align;
-use crate::ui::scene::Look;
-use crate::ui::scene::Scene;
-use crate::ui::token::BODY;
-use crate::ui::token::CAPTION;
-use crate::ui::token::DISPLAY;
-use crate::ui::token::LINE_DEFAULT;
-use crate::ui::token::LINE_STRONG;
-use crate::ui::token::STROKE_DEFAULT;
-use crate::ui::token::TEXT_PRIMARY;
-use crate::ui::token::TEXT_SECONDARY;
-use crate::ui::token::TITLE;
-use crate::ui::widget;
 
 /* CONSTANTS */
 

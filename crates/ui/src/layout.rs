@@ -3,14 +3,16 @@
 //! Auto-layout as Figma does it: a frame stacks fixed-size children along an
 //! axis, with padding around them and a gap between.
 
-use crate::ui::geom::Area;
+use crate::geom::Area;
 
 /* ENUMERATIONS */
 
 /// The direction a stack runs in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Axis {
+pub enum Axis {
+    /// From left to right.
     Horizontal,
+    /// From top to bottom.
     Vertical,
 }
 
@@ -18,9 +20,11 @@ pub(crate) enum Axis {
 
 /// An auto-layout frame: its size, and where each child sits in it.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Stack {
-    pub(crate) items: Vec<Area>,
-    pub(crate) size: (i32, i32),
+pub struct Stack {
+    /// Where each item is.
+    pub items: Vec<Area>,
+    /// How large the whole is.
+    pub size: (i32, i32),
 }
 
 /* IMPLEMENTATIONS */
@@ -28,12 +32,7 @@ pub(crate) struct Stack {
 impl Stack {
     /// Lays out children of the given `sizes` along `axis`, with `pad`
     /// pixels of padding on every side and `gap` pixels between them.
-    pub(crate) fn new(
-        axis: Axis,
-        pad: f32,
-        gap: f32,
-        sizes: &[(f32, f32)],
-    ) -> Self {
+    pub fn new(axis: Axis, pad: f32, gap: f32, sizes: &[(f32, f32)]) -> Self {
         let across = Axis::Vertical == axis;
         let turned = |(x, y)| if across { (y, x) } else { (x, y) };
         let mut end = pad;
@@ -57,7 +56,7 @@ impl Stack {
     }
 
     /// The stack placed with its top left pixel at `(x, y)`.
-    pub(crate) fn at(mut self, x: i32, y: i32) -> Self {
+    pub fn at(mut self, x: i32, y: i32) -> Self {
         self.items = self
             .items
             .into_iter()

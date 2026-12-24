@@ -7,18 +7,18 @@
 
 /// The panel of the reMarkable Paper Pro, in pixels: every frame the app
 /// draws lies within it.
-pub(crate) const PANEL: (i32, i32) = (1620, 2160);
+pub const PANEL: (i32, i32) = (1620, 2160);
 
 /// How tall the screen is while it is `wide` across: the panel is one way
 /// up or the other.
-pub(crate) const fn tall(wide: i32) -> i32 {
+pub const fn tall(wide: i32) -> i32 {
     PANEL.0 + PANEL.1 - wide
 }
 
 /* TYPE ALIASES */
 
 /// A point with a radius, in pixels: one stamp of a stroke.
-pub(crate) type Dot = (Point, i32);
+pub type Dot = (Point, i32);
 
 /* ENUMERATIONS */
 
@@ -27,7 +27,7 @@ pub(crate) type Dot = (Point, i32);
 /// in the screen's coordinates; the screen thread and the input readers
 /// turn them to and from the panel's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub(crate) enum Facing {
+pub enum Facing {
     /// The panel's top: as the panel is made, portrait.
     #[default]
     Up,
@@ -43,14 +43,16 @@ pub(crate) enum Facing {
 
 /// A position on the panel, in pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Point {
-    pub(crate) x: i32,
-    pub(crate) y: i32,
+pub struct Point {
+    /// How far right.
+    pub x: i32,
+    /// How far down.
+    pub y: i32,
 }
 
 /// A rectangle of pixels, inclusive of both corners, or nothing at all.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub(crate) struct Area {
+pub struct Area {
     bounds: Option<(i32, i32, i32, i32)>,
 }
 
@@ -58,7 +60,7 @@ pub(crate) struct Area {
 
 impl Facing {
     /// Every turn, a quarter more each, clockwise.
-    pub(crate) const ALL: [Facing; 4] = [
+    pub const ALL: [Facing; 4] = [
         Facing::Up,
         Facing::Right,
         Facing::Down,
@@ -66,7 +68,7 @@ impl Facing {
     ];
 
     /// The screen's size, as turned, on a panel `panel` wide and high.
-    pub(crate) fn size(self, panel: (i32, i32)) -> (i32, i32) {
+    pub fn size(self, panel: (i32, i32)) -> (i32, i32) {
         match self {
             Facing::Up | Facing::Down => panel,
             Facing::Right | Facing::Left => (panel.1, panel.0),
@@ -74,7 +76,7 @@ impl Facing {
     }
 
     /// Where the screen's point `p` lies on a panel `panel` wide and high.
-    pub(crate) fn panel(self, p: Point, (w, h): (i32, i32)) -> Point {
+    pub fn panel(self, p: Point, (w, h): (i32, i32)) -> Point {
         match self {
             Facing::Right => Point::new(w - 1 - p.y, p.x),
             Facing::Down => Point::new(w - 1 - p.x, h - 1 - p.y),
@@ -85,7 +87,7 @@ impl Facing {
 
     /// Where the panel's point `p` lies on the screen, on a panel `panel`
     /// wide and high.
-    pub(crate) fn screen(self, p: Point, (w, h): (i32, i32)) -> Point {
+    pub fn screen(self, p: Point, (w, h): (i32, i32)) -> Point {
         match self {
             Facing::Right => Point::new(p.y, w - 1 - p.x),
             Facing::Down => Point::new(w - 1 - p.x, h - 1 - p.y),
@@ -95,7 +97,7 @@ impl Facing {
     }
 
     /// The panel's pixels under the screen's area `a`.
-    pub(crate) fn area(self, a: Area, panel: (i32, i32)) -> Area {
+    pub fn area(self, a: Area, panel: (i32, i32)) -> Area {
         let Some((x0, y0, x1, y1)) = a.bounds() else {
             return a;
         };
@@ -112,13 +114,13 @@ impl Facing {
     }
 
     /// The screen's dot `dot` as the panel shows it.
-    pub(crate) fn dot(self, (at, r): Dot, panel: (i32, i32)) -> Dot {
+    pub fn dot(self, (at, r): Dot, panel: (i32, i32)) -> Dot {
         (self.panel(at, panel), r)
     }
 
     /// The pixels `src` of the screen's area `area`, row by row, laid out
     /// as the panel holds them, and the panel's area they cover.
-    pub(crate) fn pixels(
+    pub fn pixels(
         self,
         area: Area,
         src: &[u32],
@@ -155,12 +157,12 @@ impl Facing {
 
 impl Point {
     /// The point at `(x, y)`.
-    pub(crate) fn new(x: i32, y: i32) -> Self {
+    pub fn new(x: i32, y: i32) -> Self {
         Self { x, y }
     }
 
     /// The distance to `other`, in pixels.
-    pub(crate) fn gap(self, other: Point) -> f64 {
+    pub fn gap(self, other: Point) -> f64 {
         let dx = f64::from(self.x - other.x);
         let dy = f64::from(self.y - other.y);
         dx.hypot(dy)
@@ -169,34 +171,34 @@ impl Point {
 
 impl Area {
     /// The rectangle from `(x0, y0)` to `(x1, y1)`, both inclusive.
-    pub(crate) const fn new(x0: i32, y0: i32, x1: i32, y1: i32) -> Area {
+    pub const fn new(x0: i32, y0: i32, x1: i32, y1: i32) -> Area {
         Area {
             bounds: Some((x0, y0, x1, y1)),
         }
     }
 
     /// The `w` by `h` rectangle whose top left pixel is `(x, y)`.
-    pub(crate) const fn sized(x: i32, y: i32, w: i32, h: i32) -> Area {
+    pub const fn sized(x: i32, y: i32, w: i32, h: i32) -> Area {
         Area::new(x, y, x + w - 1, y + h - 1)
     }
 
     /// The square of half-side `r` centred on `(x, y)`.
-    pub(crate) fn around(x: i32, y: i32, r: i32) -> Area {
+    pub fn around(x: i32, y: i32, r: i32) -> Area {
         Area::new(x - r, y - r, x + r, y + r)
     }
 
     /// The corners, unless the area is empty.
-    pub(crate) fn bounds(&self) -> Option<(i32, i32, i32, i32)> {
+    pub fn bounds(&self) -> Option<(i32, i32, i32, i32)> {
         self.bounds
     }
 
     /// Whether the area holds no pixel.
-    pub(crate) fn empty(&self) -> bool {
+    pub fn empty(&self) -> bool {
         self.bounds.is_none()
     }
 
     /// Width and height in pixels.
-    pub(crate) fn size(&self) -> (i32, i32) {
+    pub fn size(&self) -> (i32, i32) {
         self.bounds
             .map_or((0, 0), |(x0, y0, x1, y1)| {
                 (x1 - x0 + 1, y1 - y0 + 1)
@@ -204,13 +206,13 @@ impl Area {
     }
 
     /// The number of pixels covered.
-    pub(crate) fn pixels(&self) -> i64 {
+    pub fn pixels(&self) -> i64 {
         let (w, h) = self.size();
         i64::from(w) * i64::from(h)
     }
 
     /// Smallest area covering both `self` and `other`.
-    pub(crate) fn join(self, other: Area) -> Area {
+    pub fn join(self, other: Area) -> Area {
         let bounds = match (self.bounds, other.bounds) {
             (Some(a), Some(b)) => Some((
                 a.0.min(b.0),
@@ -224,7 +226,7 @@ impl Area {
     }
 
     /// The pixels shared with `other`.
-    pub(crate) fn clip(self, other: Area) -> Area {
+    pub fn clip(self, other: Area) -> Area {
         let bounds = match (self.bounds, other.bounds) {
             (Some(a), Some(b)) => Some((
                 a.0.max(b.0),
@@ -239,7 +241,7 @@ impl Area {
     }
 
     /// The area grown by `by` pixels on every side (shrunk when negative).
-    pub(crate) fn grow(self, by: i32) -> Area {
+    pub fn grow(self, by: i32) -> Area {
         let bounds = self
             .bounds
             .map(|(x0, y0, x1, y1)| (x0 - by, y0 - by, x1 + by, y1 + by))
@@ -248,7 +250,7 @@ impl Area {
     }
 
     /// The area moved by `(dx, dy)`.
-    pub(crate) fn shift(self, dx: i32, dy: i32) -> Area {
+    pub fn shift(self, dx: i32, dy: i32) -> Area {
         let bounds = self
             .bounds
             .map(|(x0, y0, x1, y1)| (x0 + dx, y0 + dy, x1 + dx, y1 + dy));
@@ -256,7 +258,7 @@ impl Area {
     }
 
     /// Whether `p` lies inside the area.
-    pub(crate) fn contains(&self, p: Point) -> bool {
+    pub fn contains(&self, p: Point) -> bool {
         self.bounds
             .is_some_and(|(x0, y0, x1, y1)| {
                 (x0..=x1).contains(&p.x) && (y0..=y1).contains(&p.y)
@@ -264,7 +266,7 @@ impl Area {
     }
 
     /// Whether the two areas share any pixel.
-    pub(crate) fn meets(&self, other: Area) -> bool {
+    pub fn meets(&self, other: Area) -> bool {
         !self.clip(other).empty()
     }
 }

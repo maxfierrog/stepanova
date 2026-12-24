@@ -14,15 +14,11 @@ mod import;
 mod ports;
 mod screen;
 mod canvas {
-    pub(crate) mod applet;
     pub(crate) mod buffer;
     pub(crate) mod desk;
-    pub(crate) mod exhibit;
     pub(crate) mod focus;
-    pub(crate) mod laid;
     pub(crate) mod layout;
     pub(crate) mod note;
-    pub(crate) mod object;
     pub(crate) mod pages;
     pub(crate) mod panels;
     pub(crate) mod paper;
@@ -123,26 +119,10 @@ mod store {
     mod room;
     mod worn;
 }
-mod ui {
-    pub(crate) mod flow;
-    pub(crate) mod geom;
-    pub(crate) mod icon;
-    pub(crate) mod ink;
-    pub(crate) mod keyboard;
-    pub(crate) mod list;
-    pub(crate) mod layout;
-    pub(crate) mod paint;
-    pub(crate) mod pixels;
-    pub(crate) mod scene;
-    pub(crate) mod snap;
-    pub(crate) mod text;
-    pub(crate) mod token;
-    pub(crate) mod viewport;
-    pub(crate) mod widget;
-}
 
 use anyhow::Result;
 use stepanova_core::VERSION;
+use stepanova_ui::geom::PANEL;
 
 use std::env;
 use std::path::Path;
@@ -173,7 +153,6 @@ use screen::Screen;
 use settings::server::Server;
 use store::docs::Store;
 use store::docs::Task;
-use ui::geom::PANEL;
 
 /* CONSTANTS */
 

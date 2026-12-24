@@ -30,6 +30,30 @@ use stepanova_core::shelves::Order;
 use stepanova_core::shelves::Page;
 use stepanova_core::shelves::Section;
 use stepanova_core::version::Stamp;
+use stepanova_ui::geom::Area;
+use stepanova_ui::geom::Point;
+use stepanova_ui::icon::Icon;
+use stepanova_ui::list;
+use stepanova_ui::paint::Class;
+use stepanova_ui::scene::Align;
+use stepanova_ui::scene::Look;
+use stepanova_ui::scene::Picture;
+use stepanova_ui::scene::Scene;
+use stepanova_ui::token::BODY;
+use stepanova_ui::token::BODY_STRONG;
+use stepanova_ui::token::FILL_INVERSE;
+use stepanova_ui::token::HEADING;
+use stepanova_ui::token::ICON_DEFAULT;
+use stepanova_ui::token::LINE_DEFAULT;
+use stepanova_ui::token::LINE_STRONG;
+use stepanova_ui::token::PAPER;
+use stepanova_ui::token::RADIUS_L;
+use stepanova_ui::token::RADIUS_S;
+use stepanova_ui::token::STROKE_DEFAULT;
+use stepanova_ui::token::TEXT_INVERSE;
+use stepanova_ui::token::TEXT_PRIMARY;
+use stepanova_ui::widget;
+use stepanova_ui::widget::COVER;
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -69,30 +93,6 @@ use crate::ports::Ports;
 use crate::ports::Query;
 use crate::ports::Visit;
 use crate::settings::panes::Idle;
-use crate::ui::geom::Area;
-use crate::ui::geom::Point;
-use crate::ui::icon::Icon;
-use crate::ui::list;
-use crate::ui::paint::Class;
-use crate::ui::scene::Align;
-use crate::ui::scene::Look;
-use crate::ui::scene::Picture;
-use crate::ui::scene::Scene;
-use crate::ui::token::BODY;
-use crate::ui::token::BODY_STRONG;
-use crate::ui::token::FILL_INVERSE;
-use crate::ui::token::HEADING;
-use crate::ui::token::ICON_DEFAULT;
-use crate::ui::token::LINE_DEFAULT;
-use crate::ui::token::LINE_STRONG;
-use crate::ui::token::PAPER;
-use crate::ui::token::RADIUS_L;
-use crate::ui::token::RADIUS_S;
-use crate::ui::token::STROKE_DEFAULT;
-use crate::ui::token::TEXT_INVERSE;
-use crate::ui::token::TEXT_PRIMARY;
-use crate::ui::widget;
-use crate::ui::widget::COVER;
 
 /* CONSTANTS */
 
@@ -1486,13 +1486,13 @@ mod test {
     use stepanova_core::shelves::Shelves;
     use stepanova_core::version::Stamp;
     use stepanova_pdf::pack::letter;
+    use stepanova_ui::keyboard::Key;
     use tempfile::tempdir;
 
     use crate::library::select::Action;
     use crate::store::docs::Loaded;
     use crate::store::docs::Store;
     use crate::store::docs::Task;
-    use crate::ui::keyboard::Key;
 
     const DOC: DocID = DocID::new([7; 16]);
 

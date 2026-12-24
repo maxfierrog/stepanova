@@ -16,28 +16,27 @@ use stepanova_core::hash::DocID;
 use stepanova_core::meta::Home;
 use stepanova_core::meta::Meta;
 use stepanova_core::meta::Root;
+use stepanova_ui::geom::Area;
+use stepanova_ui::icon::Icon;
+use stepanova_ui::keyboard::Key;
+use stepanova_ui::keyboard::Typed;
+use stepanova_ui::keyboard::Typing;
+use stepanova_ui::scene::Align;
+use stepanova_ui::scene::Look;
+use stepanova_ui::scene::Scene;
+use stepanova_ui::token::FILL_INVERSE;
+use stepanova_ui::token::ICON_DEFAULT;
+use stepanova_ui::token::LINE_STRONG;
+use stepanova_ui::token::SMALL;
+use stepanova_ui::token::TEXT_INVERSE;
+use stepanova_ui::token::TEXT_PRIMARY;
+use stepanova_ui::token::TEXT_SECONDARY;
+use stepanova_ui::token::TITLE;
+use stepanova_ui::widget;
+use stepanova_ui::widget::wrap;
 
 use crate::os::clock::day;
 use crate::os::clock::spelled;
-
-use crate::ui::geom::Area;
-use crate::ui::icon::Icon;
-use crate::ui::keyboard::Key;
-use crate::ui::keyboard::Typed;
-use crate::ui::keyboard::Typing;
-use crate::ui::scene::Align;
-use crate::ui::scene::Look;
-use crate::ui::scene::Scene;
-use crate::ui::token::FILL_INVERSE;
-use crate::ui::token::ICON_DEFAULT;
-use crate::ui::token::LINE_STRONG;
-use crate::ui::token::SMALL;
-use crate::ui::token::TEXT_INVERSE;
-use crate::ui::token::TEXT_PRIMARY;
-use crate::ui::token::TEXT_SECONDARY;
-use crate::ui::token::TITLE;
-use crate::ui::widget;
-use crate::ui::widget::wrap;
 
 /* CONSTANTS */
 
@@ -444,9 +443,9 @@ fn grouped(n: u32) -> String {
 mod test {
     use super::*;
 
-    use crate::ui::geom::Point;
     use stepanova_core::meta::Work;
     use stepanova_core::version::Stamp;
+    use stepanova_ui::geom::Point;
 
     fn about() -> About {
         About {

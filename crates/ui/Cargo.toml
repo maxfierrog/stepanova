@@ -1,0 +1,19 @@
+[package]
+name = "stepanova-ui"
+description = "What Stepanova's interface is made of, and its interactive bubbles, drawn alike by the device and the server."
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+stepanova-core.workspace = true
+stepanova-draw.workspace = true
+harfrust = "0.16.2"
+skrifa.workspace = true
+tiny-skia.workspace = true
+
+[lints]
+workspace = true

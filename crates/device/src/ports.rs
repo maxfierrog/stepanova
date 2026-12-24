@@ -37,6 +37,14 @@ use stepanova_core::wire::Request;
 use stepanova_core::wire::Response;
 use stepanova_pdf::book::Book;
 use stepanova_pdf::book::Bytes;
+use stepanova_ui::geom::Area;
+use stepanova_ui::geom::Facing;
+use stepanova_ui::geom::Point;
+use stepanova_ui::ink::Nib;
+use stepanova_ui::paint::Class;
+use stepanova_ui::paint::Strip;
+use stepanova_ui::scene::Picture;
+use stepanova_ui::viewport::Viewport;
 
 use tiny_skia::Pixmap;
 
@@ -88,14 +96,6 @@ use crate::store::passcode::Passcode;
 use crate::sync;
 use crate::sync::Backup;
 use crate::sync::Command;
-use crate::ui::geom::Area;
-use crate::ui::geom::Facing;
-use crate::ui::geom::Point;
-use crate::ui::ink::Nib;
-use crate::ui::paint::Class;
-use crate::ui::paint::Strip;
-use crate::ui::scene::Picture;
-use crate::ui::viewport::Viewport;
 
 pub(crate) use crate::store::docs::Loaded;
 pub(crate) use crate::store::docs::Minting;

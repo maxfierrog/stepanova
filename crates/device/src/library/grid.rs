@@ -9,6 +9,15 @@
 use stepanova_core::hash::DocID;
 use stepanova_core::meta::Home;
 use stepanova_core::meta::Meta;
+use stepanova_ui::geom::Area;
+use stepanova_ui::icon::Icon;
+use stepanova_ui::scene::Picture;
+use stepanova_ui::scene::Scene;
+use stepanova_ui::token::HEADING;
+use stepanova_ui::token::TEXT_PRIMARY;
+use stepanova_ui::widget;
+use stepanova_ui::widget::PREVIEW;
+use stepanova_ui::widget::THUMB;
 
 use std::hash::Hash;
 
@@ -16,15 +25,6 @@ use crate::library::about;
 use crate::library::plots::Plot;
 use crate::library::search::RESULT;
 use crate::library::search::row;
-use crate::ui::geom::Area;
-use crate::ui::icon::Icon;
-use crate::ui::scene::Picture;
-use crate::ui::scene::Scene;
-use crate::ui::token::HEADING;
-use crate::ui::token::TEXT_PRIMARY;
-use crate::ui::widget;
-use crate::ui::widget::PREVIEW;
-use crate::ui::widget::THUMB;
 
 /* CONSTANTS */
 
@@ -214,9 +214,9 @@ mod test {
 
     use stepanova_core::shelves::Shelves;
     use stepanova_core::version::Stamp;
+    use stepanova_ui::geom::Point;
 
     use crate::library::plots::plots;
-    use crate::ui::geom::Point;
 
     fn doc(n: u8) -> Option<Id> {
         Some(Id::Doc(DocID::new([n; 16])))

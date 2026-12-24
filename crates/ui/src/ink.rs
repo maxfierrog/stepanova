@@ -20,13 +20,14 @@ use stepanova_core::glyph::Paint;
 use stepanova_core::glyph::Spot;
 use stepanova_core::glyph::Stroke;
 
-use crate::ui::geom::Area;
-use crate::ui::geom::Dot;
-use crate::ui::geom::Point;
-use crate::ui::pixels::BLACK;
-use crate::ui::pixels::Op;
-use crate::ui::pixels::Pixels;
-use crate::ui::viewport::Viewport;
+use crate::geom::Area;
+use crate::geom::Dot;
+use crate::geom::Point;
+use crate::icon::Icon;
+use crate::pixels::BLACK;
+use crate::pixels::Op;
+use crate::pixels::Pixels;
+use crate::viewport::Viewport;
 
 /* CONSTANTS */
 
@@ -40,16 +41,19 @@ const PALE: u8 = 4;
 
 /// How wide the pen writes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub(crate) enum Width {
+pub enum Width {
     #[default]
+    /// The usual one.
     Medium,
+    /// The widest.
     Thick,
+    /// The narrowest.
     Thin,
 }
 
 /// What the pen does on the page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Nib {
+pub enum Nib {
     /// Lays down strokes that stay on the page, as shapes if the pen
     /// rests on them long enough.
     Mark(Mark),
@@ -68,15 +72,17 @@ pub(crate) enum Nib {
 
 /// What a stroke lays down: its brush and its paint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Mark {
-    pub(crate) brush: Brush,
-    pub(crate) paint: Paint,
+pub struct Mark {
+    /// What draws it.
+    pub brush: Brush,
+    /// What it is drawn with.
+    pub paint: Paint,
 }
 
 /// A stroke being written: its dots on the panel and the spots it will be
 /// stored with.
 #[derive(Clone, Debug)]
-pub(crate) struct Ink {
+pub struct Ink {
     spots: Vec<Spot>,
     dots: Vec<Dot>,
     view: Viewport,
@@ -86,14 +92,38 @@ pub(crate) struct Ink {
 /// A stored stroke or highlight, decoded for drawing and hitting: a line
 /// through its dots, or, `apart`, one band between each pair of them.
 #[derive(Clone, Debug)]
-pub(crate) struct Shape {
-    pub(crate) dots: Vec<Dot>,
-    pub(crate) bounds: Area,
-    pub(crate) paint: Paint,
-    pub(crate) apart: bool,
+pub struct Shape {
+    /// The points it goes through.
+    pub dots: Vec<Dot>,
+    /// What it covers.
+    pub bounds: Area,
+    /// What it is drawn with.
+    pub paint: Paint,
+    /// Whether each of its parts is laid by itself.
+    pub apart: bool,
 }
 
 /* IMPLEMENTATIONS */
+
+impl Width {
+    /// The icon of a pen as wide.
+    pub fn icon(self) -> Icon {
+        match self {
+            Width::Medium => Icon::Wave(4),
+            Width::Thick => Icon::Wave(7),
+            Width::Thin => Icon::Wave(2),
+        }
+    }
+
+    /// The icon of an eraser as wide.
+    pub fn rubber(self) -> Icon {
+        match self {
+            Width::Medium => Icon::Round(1),
+            Width::Thick => Icon::Round(2),
+            Width::Thin => Icon::Round(0),
+        }
+    }
+}
 
 impl Width {
     fn radii(self) -> (i64, i64) {
@@ -107,7 +137,7 @@ impl Width {
 
 impl Mark {
     /// Pen ink of `width` and `color`.
-    pub(crate) fn ink(width: Width, color: Color) -> Self {
+    pub fn ink(width: Width, color: Color) -> Self {
         let (min, max) = width.radii();
         let paint = Paint {
             color: color.code(),
@@ -121,7 +151,7 @@ impl Mark {
 
     /// The line of an instrument that marks nothing: a hair, however hard
     /// the pen presses and near the page is seen.
-    pub(crate) fn trace() -> Self {
+    pub fn trace() -> Self {
         Self {
             brush: brush(0, 0),
             ..Self::ink(Width::Thin, Color::Black)
@@ -129,7 +159,7 @@ impl Mark {
     }
 
     /// A highlighter's band, of `width` and `color`.
-    pub(crate) fn highlight(width: Width, color: Color) -> Self {
+    pub fn highlight(width: Width, color: Color) -> Self {
         let radius = match width {
             Width::Medium => MARKER,
             Width::Thick => 2 * MARKER,
@@ -147,7 +177,7 @@ impl Mark {
 }
 
 /// How a stroke of `paint` is stamped: `wet` while the pen is still down.
-pub(crate) fn op(paint: Paint, wet: bool) -> Op {
+pub fn op(paint: Paint, wet: bool) -> Op {
     match (paint.under(), Color::of(paint.color), wet) {
         (true, color, false) => Op::Darken(color.tint()),
         (true, _, true) => Op::Dither(PALE),
@@ -158,13 +188,13 @@ pub(crate) fn op(paint: Paint, wet: bool) -> Op {
 }
 
 /// Whether a stroke of `paint` looks different once dry.
-pub(crate) fn settles(paint: Paint) -> bool {
+pub fn settles(paint: Paint) -> bool {
     op(paint, true) != op(paint, false)
 }
 
 impl Ink {
     /// An empty stroke of `mark`, written at `view`.
-    pub(crate) fn new(mark: Mark, view: Viewport) -> Self {
+    pub fn new(mark: Mark, view: Viewport) -> Self {
         Self {
             spots: Vec::new(),
             dots: Vec::new(),
@@ -174,7 +204,7 @@ impl Ink {
     }
 
     /// `stroke` as if it were being written, at `view`.
-    pub(crate) fn of(stroke: &Stroke, view: Viewport) -> Self {
+    pub fn of(stroke: &Stroke, view: Viewport) -> Self {
         let spots: Vec<Spot> = stroke.spots().collect();
         Self {
             dots: spots
@@ -191,7 +221,7 @@ impl Ink {
     }
 
     /// The area it covers.
-    pub(crate) fn bounds(&self) -> Area {
+    pub fn bounds(&self) -> Area {
         self.dots
             .iter()
             .map(|(p, r)| Area::around(p.x, p.y, *r))
@@ -199,13 +229,13 @@ impl Ink {
     }
 
     /// Its dots, each with the next, or one alone with itself.
-    pub(crate) fn steps(&self) -> impl Iterator<Item = (Dot, Dot)> {
+    pub fn steps(&self) -> impl Iterator<Item = (Dot, Dot)> {
         segments(&self.dots, false)
     }
 
     /// Adds the pen's position, with pressure on the sensor's scale, and
     /// returns the dot drawn there.
-    pub(crate) fn push(&mut self, at: Point, sensor: i32) -> Dot {
+    pub fn push(&mut self, at: Point, sensor: i32) -> Dot {
         let clamped = i64::from(sensor.clamp(0, SENSOR));
         let scaled = clamped * i64::from(PRESSURE) / i64::from(SENSOR);
         let at = self.view.sp(at);
@@ -220,7 +250,7 @@ impl Ink {
     }
 
     /// The dot before the latest one, or the latest if it is the first.
-    pub(crate) fn previous(&self) -> Option<Dot> {
+    pub fn previous(&self) -> Option<Dot> {
         let n = self.dots.len();
         self.dots
             .get(n.saturating_sub(2))
@@ -228,17 +258,17 @@ impl Ink {
     }
 
     /// How the stroke is stamped while wet.
-    pub(crate) fn op(&self) -> Op {
+    pub fn op(&self) -> Op {
         op(self.mark.paint, true)
     }
 
     /// Stamps the stroke so far, wet, except inside `holes`.
-    pub(crate) fn paint(&self, px: &mut Pixels, holes: &[Area]) {
+    pub fn paint(&self, px: &mut Pixels, holes: &[Area]) {
         stamp(&self.dots, false, self.op(), px, holes);
     }
 
     /// The stroke as it is stored, unless it has no spots.
-    pub(crate) fn glyph(&self) -> Option<Stroke> {
+    pub fn glyph(&self) -> Option<Stroke> {
         Stroke::new(self.mark.brush, self.mark.paint, &self.spots)
     }
 }
@@ -246,10 +276,7 @@ impl Ink {
 /// A black hair along the closed outline through `corners`, in document
 /// space, as the panel shows it at `view`, however near the page is seen;
 /// none without corners.
-pub(crate) fn outline(
-    corners: &[geom::Point],
-    view: &Viewport,
-) -> Option<Shape> {
+pub fn outline(corners: &[geom::Point], view: &Viewport) -> Option<Shape> {
     let dots: Vec<Dot> = corners
         .iter()
         .chain(corners.first())
@@ -269,7 +296,7 @@ pub(crate) fn outline(
 
 impl Shape {
     /// Decodes a stored stroke onto the panel, seen at `view`.
-    pub(crate) fn of(stroke: &Stroke, view: &Viewport) -> Self {
+    pub fn of(stroke: &Stroke, view: &Viewport) -> Self {
         let dots: Vec<Dot> = stroke
             .spots()
             .map(|spot| dot(&stroke.brush, spot, view))
@@ -288,7 +315,7 @@ impl Shape {
 
     /// Decodes a stored stroke or highlight onto the panel, seen at `view`;
     /// other glyphs have no shape.
-    pub(crate) fn glyph(body: &Body, view: &Viewport) -> Option<Self> {
+    pub fn glyph(body: &Body, view: &Viewport) -> Option<Self> {
         match body {
             Body::Highlight(highlight) => Some(Self::bands(highlight, view)),
             Body::Stroke(stroke) => Some(Self::of(stroke, view)),
@@ -310,7 +337,7 @@ impl Shape {
 
     /// Decodes a stored highlight onto the panel, seen at `view`: a band
     /// with round ends along each line it covers, as tall as the line.
-    pub(crate) fn bands(highlight: &Highlight, view: &Viewport) -> Self {
+    pub fn bands(highlight: &Highlight, view: &Viewport) -> Self {
         let lines: Vec<geom::Rect> = highlight
             .span
             .quads
@@ -322,11 +349,7 @@ impl Shape {
 
     /// A highlight of `paint` along `lines`, seen at `view`, as
     /// [`Shape::bands`] draws one.
-    pub(crate) fn along(
-        lines: &[geom::Rect],
-        paint: Paint,
-        view: &Viewport,
-    ) -> Self {
+    pub fn along(lines: &[geom::Rect], paint: Paint, view: &Viewport) -> Self {
         let dots: Vec<Dot> = lines
             .iter()
             .flat_map(|line| capsule(view.px(line.min), view.px(line.max)))
@@ -345,7 +368,7 @@ impl Shape {
 
     /// `pieces` of a stroke of `paint` as one, whatever lies between them
     /// left out.
-    pub(crate) fn joined(pieces: &[Shape], paint: Paint) -> Self {
+    pub fn joined(pieces: &[Shape], paint: Paint) -> Self {
         let bands = pieces
             .iter()
             .flat_map(|piece| segments(&piece.dots, false))
@@ -362,13 +385,13 @@ impl Shape {
     }
 
     /// Stamps the stroke dry.
-    pub(crate) fn paint(&self, px: &mut Pixels) {
+    pub fn paint(&self, px: &mut Pixels) {
         let op = op(self.paint, false);
         stamp(&self.dots, self.apart, op, px, &[]);
     }
 
     /// Whether any inked part lies within `reach` of `at`.
-    pub(crate) fn near(&self, at: Point, reach: i32) -> bool {
+    pub fn near(&self, at: Point, reach: i32) -> bool {
         let hit = |(a, b): (Dot, Dot)| {
             gap(at, a.0, b.0) <= f64::from(reach + a.1.max(b.1))
         };
@@ -476,7 +499,7 @@ mod test {
             });
     }
 
-    use crate::ui::pixels::WHITE;
+    use crate::pixels::WHITE;
 
     fn ink(mark: Mark, points: &[(i32, i32, i32)]) -> Ink {
         let mut ink = Ink::new(mark, Viewport::default());

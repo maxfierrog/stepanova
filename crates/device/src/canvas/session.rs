@@ -49,48 +49,49 @@ use stepanova_core::session::Session;
 use stepanova_core::session::Stage;
 use stepanova_core::session::Turn;
 use stepanova_draw::drawing::Drawing;
+use stepanova_ui::bubble::applet;
+use stepanova_ui::bubble::applet::Choice;
+use stepanova_ui::bubble::applet::Things;
+use stepanova_ui::bubble::laid;
+use stepanova_ui::bubble::laid::Item;
+use stepanova_ui::flow::Flow;
+use stepanova_ui::flow::Lead;
+use stepanova_ui::flow::Mark;
+use stepanova_ui::flow::em;
+use stepanova_ui::flow::flow;
+use stepanova_ui::geom::Area;
+use stepanova_ui::geom::PANEL;
+use stepanova_ui::geom::Point;
+use stepanova_ui::ink::Shape;
+use stepanova_ui::paint::Class;
+use stepanova_ui::paint::Strip;
+use stepanova_ui::scene::Align;
+use stepanova_ui::scene::Look;
+use stepanova_ui::scene::Plate;
+use stepanova_ui::scene::Scene;
+use stepanova_ui::token::CAPTION;
+use stepanova_ui::token::GROUND;
+use stepanova_ui::token::ICON_DEFAULT;
+use stepanova_ui::token::ICON_MUTED;
+use stepanova_ui::token::LINE_DEFAULT;
+use stepanova_ui::token::PAPER;
+use stepanova_ui::token::RADIUS_L;
+use stepanova_ui::token::STROKE_DEFAULT;
+use stepanova_ui::token::TEXT_DISABLED;
+use stepanova_ui::token::TEXT_PRIMARY;
+use stepanova_ui::token::TEXT_SECONDARY;
+use stepanova_ui::token::Type;
+use stepanova_ui::viewport::Viewport;
+use stepanova_ui::widget::wrap;
 use tiny_skia::Pixmap;
 
-use crate::canvas::applet;
-use crate::canvas::applet::Choice;
-use crate::canvas::applet::Things;
 use crate::canvas::focus::Focus;
-use crate::canvas::laid;
-use crate::canvas::laid::Item;
 use crate::canvas::layout::Layout;
 use crate::canvas::preview;
 use crate::canvas::preview::screen;
 use crate::os::clock::instant;
 use crate::ports::Goal;
 use crate::ports::Ports;
-use crate::ui::flow::Flow;
-use crate::ui::flow::Lead;
-use crate::ui::flow::Mark;
-use crate::ui::flow::flow;
-use crate::ui::geom::Area;
-use crate::ui::geom::PANEL;
-use crate::ui::geom::Point;
-use crate::ui::ink::Shape;
-use crate::ui::paint::Class;
-use crate::ui::paint::Strip;
-use crate::ui::scene::Align;
-use crate::ui::scene::Look;
-use crate::ui::scene::Plate;
-use crate::ui::scene::Scene;
-use crate::ui::token::CAPTION;
-use crate::ui::token::GROUND;
-use crate::ui::token::ICON_DEFAULT;
-use crate::ui::token::ICON_MUTED;
-use crate::ui::token::LINE_DEFAULT;
-use crate::ui::token::PAPER;
-use crate::ui::token::RADIUS_L;
-use crate::ui::token::STROKE_DEFAULT;
-use crate::ui::token::TEXT_DISABLED;
-use crate::ui::token::TEXT_PRIMARY;
-use crate::ui::token::TEXT_SECONDARY;
-use crate::ui::token::Type;
-use crate::ui::viewport::Viewport;
-use crate::ui::widget::wrap;
 
 /* CONSTANTS */
 
@@ -1407,16 +1408,6 @@ fn set(reply: &Reply, size: Size) -> Flow {
     flow(&reply.blocks, room, em(size))
 }
 
-/// The size of an answer's text, in pixels to the em: at medium, on the
-/// tablet, about that of a printed page's.
-pub(super) fn em(size: Size) -> f32 {
-    match size {
-        Size::Medium => 21.5,
-        Size::Small => 18.0,
-        Size::Large => 26.0,
-    }
-}
-
 /// `text` as an answer's of `size` shows it on the tablet held upright, set
 /// `width` pixels wide.
 pub(crate) fn sample(text: &str, size: Size, width: i32) -> Flow {
@@ -1450,12 +1441,11 @@ pub(crate) mod test {
 
     use std::collections::BTreeSet;
 
+    use stepanova_core::applet::Control;
     use stepanova_core::applet::Look as Kind;
     use stepanova_core::applet::Part;
+    use stepanova_core::applet::State;
     use stepanova_core::applet::Value;
-
-    use crate::canvas::applet::test::control;
-    use crate::canvas::applet::test::words;
 
     /// How near the eraser what it takes lies.
     const REACH: i32 = 22;
@@ -1477,13 +1467,13 @@ pub(crate) mod test {
     use stepanova_core::session::Tier;
 
     use crate::canvas::note::Note;
-    use crate::ui::flow;
-    use crate::ui::ink::Ink;
-    use crate::ui::ink::Mark;
-    use crate::ui::ink::Width;
     use stepanova_core::color::Color;
     use stepanova_draw::drawing::Shape;
     use stepanova_draw::drawing::path;
+    use stepanova_ui::flow;
+    use stepanova_ui::ink::Ink;
+    use stepanova_ui::ink::Mark;
+    use stepanova_ui::ink::Width;
     use tiny_skia::FillRule;
 
     /// `n` pixels at 100 % zoom, in sp.
@@ -1547,6 +1537,25 @@ pub(crate) mod test {
         let edit = session::answer(&doc, &Hash::of(b"ticket"), answer);
         doc.apply(&edit.unwrap()).unwrap();
         doc
+    }
+
+    fn words(text: &str) -> Part {
+        Part::Text(vec![Block::Para(vec![Inline::Text(text.into())])])
+    }
+
+    /// A control whose states are called by their numbers.
+    fn control(look: Kind, states: Vec<Vec<Value>>) -> Control {
+        Control {
+            label: "Control".into(),
+            states: (0..)
+                .zip(states)
+                .map(|(n, says): (u32, _)| State {
+                    label: n.to_string(),
+                    says,
+                })
+                .collect(),
+            look,
+        }
     }
 
     /// The turns of `doc`, laid out afresh, nothing told of them.

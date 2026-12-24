@@ -18,6 +18,7 @@ use stepanova_pdf::book::Book;
 use stepanova_pdf::book::Bytes;
 use stepanova_pdf::book::Press as Sheets;
 use stepanova_pdf::text::Layer;
+use stepanova_ui::token::TEXT_SECONDARY;
 use tiny_skia::Color;
 use tiny_skia::Paint;
 use tiny_skia::PathBuilder;
@@ -28,7 +29,6 @@ use tiny_skia::Transform;
 use crate::reader::edition::Edition;
 use crate::reader::edition::Galley;
 use crate::reader::edition::bitmap;
-use crate::ui::token::TEXT_SECONDARY;
 
 /* CONSTANTS */
 

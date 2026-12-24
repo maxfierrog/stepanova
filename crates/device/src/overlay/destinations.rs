@@ -9,15 +9,14 @@
 use std::hash::Hash;
 
 use stepanova_core::link::Key;
-
-use crate::ui::geom::Area;
-use crate::ui::list;
-use crate::ui::scene::Scene;
-use crate::ui::token::BODY_STRONG;
-use crate::ui::token::CAPTION;
-use crate::ui::token::TEXT_PRIMARY;
-use crate::ui::token::TEXT_SECONDARY;
-use crate::ui::widget;
+use stepanova_ui::geom::Area;
+use stepanova_ui::list;
+use stepanova_ui::scene::Scene;
+use stepanova_ui::token::BODY_STRONG;
+use stepanova_ui::token::CAPTION;
+use stepanova_ui::token::TEXT_PRIMARY;
+use stepanova_ui::token::TEXT_SECONDARY;
+use stepanova_ui::widget;
 
 /* CONSTANTS */
 

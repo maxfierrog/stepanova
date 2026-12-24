@@ -19,11 +19,16 @@ use stepanova_core::meta::Root;
 use stepanova_core::profile::Size;
 use stepanova_core::session::Turn;
 use stepanova_draw::sheet::Printed;
+use stepanova_ui::bubble::applet::Things;
+use stepanova_ui::geom::Area;
+use stepanova_ui::geom::Point;
+use stepanova_ui::paint::Strip;
+use stepanova_ui::scene::Picture;
+use stepanova_ui::viewport::Viewport;
 use tiny_skia::Color;
 use tiny_skia::Pixmap;
 use tiny_skia::Transform;
 
-use crate::canvas::applet::Things;
 use crate::canvas::focus::Focus;
 use crate::canvas::focus::roam;
 use crate::canvas::layout::Layout;
@@ -38,11 +43,6 @@ use crate::canvas::session::Heard;
 use crate::canvas::session::Turns;
 use crate::ports::Ports;
 use crate::reader::volume::Volume;
-use crate::ui::geom::Area;
-use crate::ui::geom::Point;
-use crate::ui::paint::Strip;
-use crate::ui::scene::Picture;
-use crate::ui::viewport::Viewport;
 
 /* CONSTANTS */
 

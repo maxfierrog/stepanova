@@ -14,18 +14,18 @@
 use stepanova_core::hash::DocID;
 use stepanova_core::meta::Home;
 use stepanova_core::meta::Meta;
+use stepanova_ui::scene::Scene;
+use stepanova_ui::token::BODY;
+use stepanova_ui::token::BODY_STRONG;
+use stepanova_ui::widget;
+use stepanova_ui::widget::Mode;
+use stepanova_ui::widget::Slot;
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::hash::Hash;
 
 use crate::library::catalog::Catalog;
-use crate::ui::scene::Scene;
-use crate::ui::token::BODY;
-use crate::ui::token::BODY_STRONG;
-use crate::ui::widget;
-use crate::ui::widget::Mode;
-use crate::ui::widget::Slot;
 
 /* CONSTANTS */
 
@@ -389,8 +389,7 @@ mod test {
     use super::*;
 
     use stepanova_core::version::Stamp;
-
-    use crate::ui::geom::Point;
+    use stepanova_ui::geom::Point;
 
     fn entry(n: u8, hidden: bool, locked: bool) -> (DocID, Meta) {
         let meta = Meta {

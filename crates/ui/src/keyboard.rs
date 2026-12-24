@@ -15,25 +15,25 @@
 use std::hash::Hash;
 use std::mem;
 
-use crate::ui::geom::Area;
-use crate::ui::scene::Align;
-use crate::ui::scene::Look;
-use crate::ui::scene::Scene;
-use crate::ui::token::BODY;
-use crate::ui::token::BODY_STRONG;
-use crate::ui::token::FILL_INVERSE;
-use crate::ui::token::LINE_DEFAULT;
-use crate::ui::token::PAPER;
-use crate::ui::token::RADIUS_M;
-use crate::ui::token::STROKE_DEFAULT;
-use crate::ui::token::TEXT_INVERSE;
-use crate::ui::token::TEXT_PRIMARY;
-use crate::ui::token::Type;
+use crate::geom::Area;
+use crate::scene::Align;
+use crate::scene::Look;
+use crate::scene::Scene;
+use crate::token::BODY;
+use crate::token::BODY_STRONG;
+use crate::token::FILL_INVERSE;
+use crate::token::LINE_DEFAULT;
+use crate::token::PAPER;
+use crate::token::RADIUS_M;
+use crate::token::STROKE_DEFAULT;
+use crate::token::TEXT_INVERSE;
+use crate::token::TEXT_PRIMARY;
+use crate::token::Type;
 
 /* CONSTANTS */
 
 /// How tall the keyboard is, rule included.
-pub(crate) const HEIGHT: i32 = 514;
+pub const HEIGHT: i32 = 514;
 
 const SYMBOL: Type = Type::new(36.0, 400.0);
 const LETTER: Type = Type::new(40.0, 400.0);
@@ -59,7 +59,7 @@ const GAP: f32 = 12.0;
 
 /// A key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Key {
+pub enum Key {
     /// Types its character, a letter or a colon.
     Char(char),
     /// Capitalises the next letter.
@@ -70,6 +70,7 @@ pub(crate) enum Key {
     Digits,
     /// Switches between the digits, and the symbols fewer lines need.
     Symbols,
+    /// A space.
     Space,
     /// The screen's action, such as Search.
     Action,
@@ -88,7 +89,7 @@ enum Layer {
 
 /// What a press did to the line of text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Typed {
+pub enum Typed {
     /// The line changed.
     Changed,
     /// The action was asked for.
@@ -102,14 +103,14 @@ pub(crate) enum Typed {
 /// The keyboard's state: what its keys type, and whether the next letter is
 /// capitalised.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Keyboard {
+pub struct Keyboard {
     layer: Layer,
     shift: bool,
 }
 
 /// Typing into a line of text: the keyboard, and whether it is up.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Typing {
+pub struct Typing {
     keyboard: Keyboard,
     up: bool,
 }
@@ -118,7 +119,7 @@ pub(crate) struct Typing {
 
 impl Keyboard {
     /// Applies `key` to `line`.
-    pub(crate) fn press(&mut self, key: Key, line: &mut String) -> Typed {
+    pub fn press(&mut self, key: Key, line: &mut String) -> Typed {
         match key {
             Key::Char(c) => {
                 let shifted = mem::take(&mut self.shift);
@@ -152,7 +153,7 @@ impl Keyboard {
 
     /// Adds the keyboard, its action key labelled `action`, at the bottom
     /// of a `size` screen, each key a widget whose id `wrap` makes.
-    pub(crate) fn view<I>(
+    pub fn view<I>(
         &self,
         scene: &mut Scene<I>,
         size: (i32, i32),
@@ -185,13 +186,13 @@ impl Keyboard {
 
 impl Typing {
     /// Raises the keyboard.
-    pub(crate) fn focus(&mut self) {
+    pub fn focus(&mut self) {
         self.up = true;
     }
 
     /// Raises the keyboard on its digits and symbols if `digits`, else on
     /// its letters: as the field typed into is likeliest to need.
-    pub(crate) fn open(&mut self, digits: bool) {
+    pub fn open(&mut self, digits: bool) {
         let layer = match digits {
             false => Layer::Letters,
             true => Layer::Digits,
@@ -204,17 +205,17 @@ impl Typing {
     }
 
     /// Puts the keyboard away.
-    pub(crate) fn rest(&mut self) {
+    pub fn rest(&mut self) {
         self.up = false;
     }
 
     /// Whether the keyboard is up.
-    pub(crate) fn up(&self) -> bool {
+    pub fn up(&self) -> bool {
         self.up
     }
 
     /// Applies `key` to `line`; the action key puts the keyboard away.
-    pub(crate) fn press(&mut self, key: Key, line: &mut String) -> Typed {
+    pub fn press(&mut self, key: Key, line: &mut String) -> Typed {
         let typed = self.keyboard.press(key, line);
         if typed == Typed::Done {
             self.up = false;
@@ -224,7 +225,7 @@ impl Typing {
 
     /// How far down a `size` screen content may reach: to above the
     /// keyboard while it is up, else to `floor`.
-    pub(crate) fn bottom(&self, size: (i32, i32), floor: i32) -> i32 {
+    pub fn bottom(&self, size: (i32, i32), floor: i32) -> i32 {
         match self.up {
             true => size.1 - HEIGHT,
             false => floor,
@@ -232,7 +233,7 @@ impl Typing {
     }
 
     /// Adds the keyboard while it is up, as [`Keyboard::view`] does.
-    pub(crate) fn view<I>(
+    pub fn view<I>(
         &self,
         scene: &mut Scene<I>,
         size: (i32, i32),
@@ -362,7 +363,7 @@ impl Layer {
 mod test {
     use super::*;
 
-    use crate::ui::geom::Point;
+    use crate::geom::Point;
 
     #[test]
     fn keys_type_shift_once_and_delete() {

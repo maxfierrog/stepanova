@@ -14,57 +14,101 @@ use tiny_skia::PixmapPaint;
 use tiny_skia::Transform;
 
 use std::collections::HashMap;
-#[cfg(test)]
 use std::collections::HashSet;
 use std::hash::Hash;
 use std::sync::Arc;
 
-use crate::ui::geom::Area;
-use crate::ui::geom::Point;
-use crate::ui::icon::Icon;
-use crate::ui::token::Type;
+use crate::geom::Area;
+use crate::geom::Point;
+use crate::icon::Icon;
+use crate::token::Type;
 
 /* ENUMERATIONS */
 
 /// How a node is drawn inside its area.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Look {
+pub enum Look {
     /// A line of text, cut short with an ellipsis if it is too wide.
     Label {
+        /// What it says.
         text: String,
+        /// Where it sits.
         align: Align,
+        /// The type it is set in.
         kind: Type,
+        /// Its grey.
         color: u8,
     },
     /// A stroke along the inside of the area's rounded rectangle.
-    Ring { radius: f32, width: f32, color: u8 },
+    Ring {
+        /// How round its corners are.
+        radius: f32,
+        /// How wide the stroke is.
+        width: f32,
+        /// Its grey.
+        color: u8,
+    },
     /// The same, dashed.
-    Dashes { radius: f32, width: f32, color: u8 },
+    Dashes {
+        /// How round its corners are.
+        radius: f32,
+        /// How wide the stroke is.
+        width: f32,
+        /// Its grey.
+        color: u8,
+    },
     /// The area's rounded rectangle, filled.
-    Fill { radius: f32, color: u8 },
+    Fill {
+        /// How round its corners are.
+        radius: f32,
+        /// Its grey.
+        color: u8,
+    },
     /// An icon scaled to fill the area.
-    Icon { icon: Icon, color: u8 },
+    Icon {
+        /// Which.
+        icon: Icon,
+        /// Its grey.
+        color: u8,
+    },
     /// The disc inscribed in the area.
-    Disc { color: u8 },
+    Disc {
+        /// Its grey.
+        color: u8,
+    },
     /// The disc inscribed in the area, in a colour (an RGB32 pixel value).
-    Swatch { rgb: u32 },
+    Swatch {
+        /// The colour.
+        rgb: u32,
+    },
     /// Pixels drawn beforehand, placed at the area's corner.
     Image(Picture),
     /// A drawing from the area's corner, `scale` times its size.
-    Plate { plate: Plate, scale: f32 },
+    Plate {
+        /// The drawing.
+        plate: Plate,
+        /// How many times its size.
+        scale: f32,
+    },
     /// A path from the area's corner, `scale` times its size, filled.
     Path {
+        /// The path.
         path: Arc<Path>,
+        /// How many times its size.
         scale: f32,
+        /// Its grey.
         color: u8,
     },
 }
 
 /// Where a label sits across its area.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Align {
+pub enum Align {
+    /// In the middle.
     Center,
+    /// At the start.
     Start,
+    /// At the end.
     End,
 }
 
@@ -73,25 +117,29 @@ pub(crate) enum Align {
 /// Pixels drawn once and shown as they are. Pictures are compared by
 /// identity, so a scene showing the same picture again costs nothing.
 #[derive(Clone, Debug)]
-pub(crate) struct Picture(Arc<Pixmap>);
+pub struct Picture(Arc<Pixmap>);
 
 /// A drawing, painted as large as it is asked for; compared by identity, as
 /// pictures are.
 #[derive(Clone, Debug)]
-pub(crate) struct Plate(pub(crate) Arc<Drawing>);
+pub struct Plate(pub Arc<Drawing>);
 
 /// One drawn part of a widget, keyed by the widget's id and its part number.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Node<I> {
-    pub(crate) look: Look,
-    pub(crate) area: Area,
-    pub(crate) part: u32,
-    pub(crate) id: I,
+pub struct Node<I> {
+    /// How it is drawn.
+    pub look: Look,
+    /// Where.
+    pub area: Area,
+    /// Which part of the widget it is.
+    pub part: u32,
+    /// The widget.
+    pub id: I,
 }
 
 /// One frame of the interface.
 #[derive(Clone, Debug)]
-pub(crate) struct Scene<I> {
+pub struct Scene<I> {
     targets: Vec<(I, Area)>,
     parts: HashMap<I, u32>,
     nodes: Vec<Node<I>>,
@@ -104,12 +152,7 @@ pub(crate) struct Scene<I> {
 
 impl Look {
     /// A line of `text` in `kind` and grey `color`, placed by `align`.
-    pub(crate) fn label(
-        text: &str,
-        kind: Type,
-        color: u8,
-        align: Align,
-    ) -> Look {
+    pub fn label(text: &str, kind: Type, color: u8, align: Align) -> Look {
         Look::Label {
             text: text.to_owned(),
             align,
@@ -120,13 +163,13 @@ impl Look {
 
     /// The area's rounded rectangle, corners of `radius`, filled in grey
     /// `color`.
-    pub(crate) fn fill(color: u8, radius: f32) -> Look {
+    pub fn fill(color: u8, radius: f32) -> Look {
         Look::Fill { radius, color }
     }
 
     /// A line `width` wide in grey `color` along the inside of the area's
     /// rounded rectangle, corners of `radius`.
-    pub(crate) fn ring(color: u8, width: f32, radius: f32) -> Look {
+    pub fn ring(color: u8, width: f32, radius: f32) -> Look {
         Look::Ring {
             radius,
             width,
@@ -137,7 +180,7 @@ impl Look {
 
 impl Look {
     /// It in an area `scale` times as large.
-    pub(crate) fn scaled(&self, scale: f32) -> Look {
+    pub fn scaled(&self, scale: f32) -> Look {
         let mut look = self.clone();
         match &mut look {
             Look::Ring { radius, width, .. }
@@ -160,7 +203,7 @@ impl Look {
 
 impl<I: Copy + Eq + Hash> Scene<I> {
     /// A scene showing nothing.
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             targets: Vec::new(),
             parts: HashMap::new(),
@@ -172,7 +215,7 @@ impl<I: Copy + Eq + Hash> Scene<I> {
     }
 
     /// Adds a part of widget `id`, drawn over everything added before it.
-    pub(crate) fn push(&mut self, id: I, area: Area, look: Look) {
+    pub fn push(&mut self, id: I, area: Area, look: Look) {
         let count = self.parts.entry(id).or_default();
         let part = *count;
         *count += 1;
@@ -185,24 +228,24 @@ impl<I: Copy + Eq + Hash> Scene<I> {
     }
 
     /// Makes `area` answer taps as widget `id`, over earlier targets.
-    pub(crate) fn target(&mut self, id: I, area: Area) {
+    pub fn target(&mut self, id: I, area: Area) {
         self.targets.push((id, area));
     }
 
     /// Has every tap on widget `id` count, however soon after another, as on
     /// a key or the way to a list's next page: on any other, two made by one
     /// movement are one.
-    pub(crate) fn run(&mut self, id: I) {
+    pub fn run(&mut self, id: I) {
         self.runs.push(id);
     }
 
     /// Whether every tap on widget `id` counts.
-    pub(crate) fn runs(&self, id: I) -> bool {
+    pub fn runs(&self, id: I) -> bool {
         self.runs.contains(&id)
     }
 
     /// Adds all that `draw` does, on a scene whose widgets are some of these.
-    pub(crate) fn nest<J>(&mut self, draw: impl FnOnce(&mut Scene<J>))
+    pub fn nest<J>(&mut self, draw: impl FnOnce(&mut Scene<J>))
     where
         J: Copy + Eq + Hash,
         I: From<J>,
@@ -226,19 +269,19 @@ impl<I: Copy + Eq + Hash> Scene<I> {
     }
 
     /// Marks `area` as chrome, where the pen taps instead of inking.
-    pub(crate) fn hole(&mut self, area: Area) {
+    pub fn hole(&mut self, area: Area) {
         self.holes.push(area);
     }
 
     /// Marks `area` as a control on the page itself, which ink may lie on:
     /// there the pen taps, but its eraser erases.
-    pub(crate) fn pad(&mut self, area: Area) {
+    pub fn pad(&mut self, area: Area) {
         self.holes.push(area);
         self.pads.push(area);
     }
 
     /// The widget a tap at `p` lands on, if any.
-    pub(crate) fn hit(&self, p: Point) -> Option<I> {
+    pub fn hit(&self, p: Point) -> Option<I> {
         self.targets
             .iter()
             .rev()
@@ -248,8 +291,7 @@ impl<I: Copy + Eq + Hash> Scene<I> {
 
     /// A point where a tap lands on widget `id`, if one does: tried at
     /// the centre and around it in each of its targets, topmost first.
-    #[cfg(test)]
-    pub(crate) fn find(&self, id: I) -> Option<Point> {
+    pub fn find(&self, id: I) -> Option<Point> {
         let points = |area: &Area| {
             let (x0, y0, x1, y1) = area.bounds().unwrap_or_default();
             let (w, h) = ((x1 - x0).max(1), (y1 - y0).max(1));
@@ -268,8 +310,7 @@ impl<I: Copy + Eq + Hash> Scene<I> {
     }
 
     /// The widgets that answer taps.
-    #[cfg(test)]
-    pub(crate) fn ids(&self) -> Vec<I> {
+    pub fn ids(&self) -> Vec<I> {
         let mut seen = HashSet::new();
         self.targets
             .iter()
@@ -279,23 +320,23 @@ impl<I: Copy + Eq + Hash> Scene<I> {
     }
 
     /// The nodes, in paint order.
-    pub(crate) fn nodes(&self) -> &[Node<I>] {
+    pub fn nodes(&self) -> &[Node<I>] {
         &self.nodes
     }
 
     /// Where the pen taps, in paint order.
-    pub(crate) fn holes(&self) -> &[Area] {
+    pub fn holes(&self) -> &[Area] {
         &self.holes
     }
 
     /// Those of the holes that are controls on the page itself.
-    pub(crate) fn pads(&self) -> &[Area] {
+    pub fn pads(&self) -> &[Area] {
         &self.pads
     }
 
     /// The areas that differ between `old` and this scene: where a node
     /// appeared, disappeared, moved, or changed its look.
-    pub(crate) fn diff(&self, old: &Scene<I>) -> Vec<Area> {
+    pub fn diff(&self, old: &Scene<I>) -> Vec<Area> {
         let before = index(&old.nodes);
         let after = index(&self.nodes);
         let changed = self
@@ -320,18 +361,18 @@ impl<I: Copy + Eq + Hash> Scene<I> {
 
 impl Picture {
     /// A picture of `pixmap`.
-    pub(crate) fn new(pixmap: Pixmap) -> Self {
+    pub fn new(pixmap: Pixmap) -> Self {
         Self(Arc::new(pixmap))
     }
 
     /// The pixels.
-    pub(crate) fn pixmap(&self) -> &Pixmap {
+    pub fn pixmap(&self) -> &Pixmap {
         &self.0
     }
 
     /// The picture shrunk to fit `width` by `height` pixels, centred on
     /// paper.
-    pub(crate) fn shrunk(&self, width: u32, height: u32) -> Option<Picture> {
+    pub fn shrunk(&self, width: u32, height: u32) -> Option<Picture> {
         let mut pixmap = Pixmap::new(width, height)?;
         pixmap.fill(Color::WHITE);
         let (w, h) = (self.0.width() as f32, self.0.height() as f32);

@@ -437,6 +437,12 @@ fn suited(item: &Listed) -> String {
 mod test {
     use super::*;
 
+    use std::collections::BTreeMap;
+
+    use proptest::collection::vec;
+    use proptest::prelude::*;
+    use proptest::sample::select;
+    use proptest::sample::subsequence;
     use stepanova_core::entry::Fact;
 
     use crate::tools::test::spells;
@@ -609,6 +615,138 @@ mod test {
             again.presets[0].id, 2,
             "the first may still be meant"
         );
+    }
+
+    /// Any words, but none that begin or end with a space.
+    fn words(least: usize) -> impl Strategy<Value = String> {
+        vec(any::<char>(), least..40).prop_filter_map("words", move |all| {
+            let words: String = all.into_iter().collect();
+            let words = words.trim();
+            (words.chars().count() >= least).then(|| words.to_owned())
+        })
+    }
+
+    fn sections() -> impl Strategy<Value = Section> {
+        let filter = prop_oneof![
+            select(KINDS.to_vec()).prop_map(|(_, root)| Filter::Kind(root)),
+            words(1).prop_map(Filter::Tag),
+            Just(Filter::Hidden),
+            Just(Filter::All),
+        ];
+        let order = select(ORDERS.to_vec());
+        (filter, words(0), order, any::<bool>()).prop_map(
+            |(filter, title, (_, order), rows)| Section {
+                filter,
+                title,
+                order,
+                rows,
+            },
+        )
+    }
+
+    /// Whatever a `size` screen may be divided in.
+    fn shelves(size: (i32, i32)) -> impl Strategy<Value = Shelves> {
+        let whole = sections().prop_map(Shelves::Section);
+        whole
+            .prop_recursive(3, 6, 2, |part| {
+                let share = SHARES.0..=SHARES.1;
+                (part.clone(), part, any::<bool>(), share).prop_map(
+                    |(first, second, below, share)| {
+                        Shelves::Split(Box::new(Split {
+                            second,
+                            first,
+                            below,
+                            share,
+                        }))
+                    },
+                )
+            })
+            .prop_filter_map("no room", move |mut shelves| {
+                shelves
+                    .fit(size)
+                    .then_some(shelves)
+            })
+    }
+
+    fn pages() -> impl Strategy<Value = Page> {
+        let wide = (SCREEN.1, SCREEN.0);
+        prop_oneof![
+            (shelves(SCREEN), shelves(wide))
+                .prop_map(|(up, side)| { Page::Each(up, side) }),
+            shelves(wide).prop_map(Page::Sideways),
+            shelves(SCREEN).prop_map(Page::Upright),
+        ]
+    }
+
+    /// Panels that hold some of all that documents of kind `root` can use.
+    fn panels(root: Root) -> impl Strategy<Value = Vec<Docked>> {
+        let items: Vec<u16> = (1..=ITEMS.len() as u16)
+            .filter(|code| {
+                Listed::of(*code).is_some_and(|item| item.kinds.contains(&root))
+            })
+            .collect();
+        let edges = 0..EDGES.len() as u8;
+        let many = 1..items.len();
+        let held = subsequence(items, many).prop_shuffle();
+        (held, vec(edges, ITEMS.len())).prop_filter_map(
+            "not sound",
+            move |(items, edges)| {
+                let all: BTreeMap<u8, Vec<u16>> = items
+                    .into_iter()
+                    .zip(edges)
+                    .fold(BTreeMap::new(), |mut all, (item, edge)| {
+                        all.entry(edge)
+                            .or_default()
+                            .push(item);
+                        all
+                    });
+                let panels: Vec<Docked> = all
+                    .into_iter()
+                    .map(|(edge, items)| Docked {
+                        place: None,
+                        items,
+                        edge,
+                    })
+                    .collect();
+                let sends = panels
+                    .iter()
+                    .flat_map(|panel| &panel.items)
+                    .any(|code| ITEMS[usize::from(*code) - 1].name == SEND);
+                let sound = check(&panels, Some(root)).is_ok();
+                (sound && (sends || root != Root::Session)).then_some(panels)
+            },
+        )
+    }
+
+    proptest! {
+        #[test]
+        fn a_library_however_divided_is_taken_back_as_it_is_told(
+            pages in vec(pages(), 1..=PAGES),
+        ) {
+            let told: Vec<Value> = pages.iter().map(paged).collect();
+            let args = json!({ "pages": told });
+            let profile = so(&Profile::default(), &args).unwrap();
+            prop_assert_eq!(profile.pages, pages);
+        }
+
+        #[test]
+        fn panels_however_arranged_are_taken_back_as_they_are_told(
+            ((name, root), panels) in select(KINDS.to_vec())
+                .prop_flat_map(|kind| (Just(kind), panels(kind.1))),
+            preset in words(1),
+        ) {
+            let told = docked(&panels);
+            let args = json!({ "panels_of": name, "panels": told });
+            let profile = so(&Profile::default(), &args).unwrap();
+            let Piece::Layout(_, held) = profile.piece(Part::Layout(root))
+            else {
+                panic!("panels");
+            };
+            prop_assert_eq!(held.as_ref(), Some(&panels));
+            let args = json!({ "preset": preset, "panels": told });
+            let profile = so(&profile, &args).unwrap();
+            prop_assert_eq!(&profile.presets[0].panels, &panels);
+        }
     }
 
     #[test]

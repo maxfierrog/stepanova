@@ -800,38 +800,48 @@ impl Shelf {
     }
 
     /// The documents unloading would free most of the room taken for
-    /// nothing, first the one that does best: the bytes each would free, as
-    /// `spare` says, times the days it was left unopened before `now`. The
-    /// one open, `but`, and those that would free next to nothing are left
-    /// out.
+    /// nothing, with the bytes each would free, as `spare` says: first the
+    /// one that frees most times the days it was left unopened before `now`.
+    /// The one open, `but`, and those that would free next to nothing are
+    /// left out.
     pub(crate) fn idle(
         &self,
         spare: &HashMap<DocID, u64>,
         but: Option<DocID>,
         now: Stamp,
-    ) -> Vec<Idle> {
-        let mut idle: Vec<(i128, Idle)> = spare
+    ) -> Vec<(DocID, u64)> {
+        let mut idle: Vec<(i128, DocID, u64)> = spare
             .iter()
             .filter(|(doc, freed)| **freed >= LEAST && Some(**doc) != but)
             .filter_map(|(doc, freed)| {
                 let meta = self.catalog.get(*doc)?;
                 let left = (now.0 - meta.opened.0).max(0) / DAY + 1;
                 let rank = i128::from(*freed) * i128::from(left);
-                Some((
-                    rank,
-                    Idle {
-                        title: meta.title.clone(),
-                        facts: about::idle(meta),
-                        home: meta.home,
-                        freed: *freed,
-                        doc: *doc,
-                    },
-                ))
+                Some((rank, *doc, *freed))
             })
             .collect();
-        idle.sort_by_key(|(rank, idle)| (Reverse(*rank), idle.doc));
+        idle.sort_by_key(|(rank, doc, _)| (Reverse(*rank), *doc));
         idle.into_iter()
-            .map(|(_, idle)| idle)
+            .map(|(_, doc, freed)| (doc, freed))
+            .collect()
+    }
+
+    /// What there is to say of each of `spare`, the bytes of which unloading
+    /// would free, or has.
+    pub(crate) fn freeing(&self, spare: &[(DocID, u64)]) -> Vec<Idle> {
+        let told = |(doc, freed): &(DocID, u64)| {
+            let meta = self.catalog.get(*doc)?;
+            Some(Idle {
+                title: meta.title.clone(),
+                facts: about::idle(meta),
+                home: meta.home,
+                freed: *freed,
+                doc: *doc,
+            })
+        };
+        spare
+            .iter()
+            .filter_map(told)
             .collect()
     }
 
@@ -1926,6 +1936,7 @@ mod test {
         let open = Some(DocID::new([5; 16]));
         let now = Stamp(day * 100);
         let idle = shelf.idle(&HashMap::from(spare), open, now);
+        let idle = shelf.freeing(&idle);
         let titles: Vec<&str> = idle
             .iter()
             .map(|idle| idle.title.as_str())

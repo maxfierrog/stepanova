@@ -39,6 +39,7 @@ rustix = { version = "1", features = ["fs", "process"] }
 [dev-dependencies]
 stepanova-epub = { workspace = true, features = ["pack"] }
 stepanova-pdf = { workspace = true, features = ["pack"] }
+proptest = "1"
 tempfile = "3"
 
 [lints]

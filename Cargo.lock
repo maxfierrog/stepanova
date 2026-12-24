@@ -1936,6 +1936,7 @@ dependencies = [
  "hyper-util",
  "mermaid-rs-renderer",
  "native-tls",
+ "proptest",
  "pulldown-cmark",
  "rcgen",
  "rusqlite",

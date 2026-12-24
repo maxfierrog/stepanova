@@ -88,15 +88,29 @@ fn a_job_is_deleted_by_a_second_tap_and_not_by_one_made_twice() {
 
 #[test]
 fn a_thumbnail_tapped_twice_only_opens() {
-    let (_dir, mut app, _, bubble) = bubbled(both);
-    let at = find(&app, desk::Id::State(bubble, (0, 1))).unwrap();
+    let (_dir, mut app, _, bubble) = bubbled(|_| {
+        let states =
+            Size::ALL.map(|size| vec![Value::Config(Piece::Answers(size))]);
+        vec![control(applet::Look::Choice, states.into())]
+    });
+    let at = find(&app, desk::Id::State(bubble, (0, 0))).unwrap();
     act(&mut app, swiped(Side::Left));
-    let clock = app.settings.profile.settings.clock;
+    let size = app
+        .settings
+        .profile
+        .settings
+        .answers;
     app.tapped = None;
     act(&mut app, Event::Tap(at).into());
     assert_eq!(app.view, View::Note, "it opens");
     quick(&mut app, at);
-    assert_eq!(app.settings.profile.settings.clock, clock);
+    assert_eq!(
+        app.settings
+            .profile
+            .settings
+            .answers,
+        size
+    );
 }
 
 #[test]

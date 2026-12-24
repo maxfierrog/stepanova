@@ -42,6 +42,7 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 use std::time::Instant;
 
+use crate::canvas::applet::MANNERS;
 use crate::canvas::applet::Things;
 use crate::canvas::desk;
 use crate::canvas::desk::Desk;
@@ -1421,11 +1422,16 @@ impl App {
             .or_else(|| self.shelf.filed(doc))
     }
 
-    /// How what `asked` are of is.
+    /// How what `asked` are of is, and, if there is any, what it is told by.
     fn things_of(&self, asked: &[&Value]) -> Things {
         let profile = &self.settings.profile;
+        let manners = asked
+            .first()
+            .map_or(&[][..], |_| &MANNERS);
         let values = asked
             .iter()
+            .copied()
+            .chain(manners)
             .filter(|value| value.settable())
             .filter_map(|value| {
                 let card = |doc| Some(self.entry(doc)?.card());

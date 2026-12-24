@@ -198,20 +198,50 @@
     },
     {
       "name": "bubble",
-      "description": "Leaves an interactive bubble under your answer: words, and controls the user taps to make a change and taps again to take back exactly. Everything that takes the place of something is offered this way, and not done: another setting of the tablet, the library divided or panels arranged otherwise, a job to be asked of you at set times, another title or author, a tag taken off. Give only what is to be: the server knows what is now, and fills in the way back. The tablet names under each control what it changes, from what, to what, and in which documents, and under one that makes a job or changes its words, the first three lines of those: Settings shows them all once it is there. Gives back what it would do.",
+      "description": "Leaves an interactive bubble under your answer: a small interface of your own design that makes one change when the user taps its button, and takes it back exactly when they tap again. Everything that takes the place of something is offered this way, and not done: another setting of the tablet, the library divided or panels arranged otherwise, a job to be asked of you at set times, another title or author, a tag taken off. One bubble is one change with one button, however many settings and documents that change takes. What the user may want without the rest stands in a bubble of its own: call this once for each. How many there are, and what belongs together, is yours to judge. Give only what is to be: the server knows what is now, and fills in the way back. The tablet has the title, the button, and a drawing of anything that can change, in any of its ways; what the bubble shows, and how it is laid out, is yours. Design it with great care: it stands in the user's own notebook for weeks, beside their handwriting. It should be beautiful, understood at a glance, and as simple as the change allows. Gives back what it would do.",
       "inputSchema": {
         "type": "object",
         "properties": {
-          "parts": {
+          "title": {
+            "type": "string",
+            "description": "What the change is, in a few words, as the heading at the left of the button: \"Morning digest of papers\", \"Larger answers\". Sentence case, no full stop. It should be as true once the change is made as before, and make sense weeks later, when the answer above is forgotten."
+          },
+          "button": {
+            "type": "string",
+            "description": "The word on its button, for what a tap does: \"Add\", \"Schedule\", \"Rearrange\", \"Tag them\". The title says the rest."
+          },
+          "undo": {
+            "type": "string",
+            "description": "What the button reads once the change is made: \"Remove\", \"Put back\". \"Undo\" if you leave it out."
+          },
+          "set": {
             "type": "array",
             "items": {
               "type": "object"
             },
-            "description": "What it holds, from top to bottom, each an object of one of these kinds.\nWords, in Markdown: {\"text\": \"...\"}.\nOne change, made and taken back: {\"button\": \"Use large text\", \"set\": [...]}, or as something on or off: {\"switch\": \"Large text\", \"set\": [...]}, {\"check\": \"Tag On Rivers\", \"set\": [...]}.\nOne of several, the way it is now among them: {\"choice\": \"Text of answers\", \"options\": [{\"label\": \"Small\", \"set\": [...]}, ...]}, or for steps in an order, {\"slider\": ...}, the same way.\nSome side by side: {\"row\": [parts]}.\nA set lists what is to be. A setting: {\"setting\": \"Text of answers\", \"to\": \"Large\"}, as the settings tool names them. A document: {\"doc\": \"<id>\", \"tag\": \"Hydrology\"}, with \"to\": false to take the tag off; or \"title\", \"authors\" (a list), \"date\", \"publisher\", \"edition\", \"language\", \"id\", \"source\", \"about\", \"hidden\" or \"locked\" (true or false). For many documents the same: \"docs\": [\"<id>\", ...].\nThe pages of the library, all of them, in the words the settings tool tells them in: {\"pages\": [page, ...]}. A page is a section or is divided: {\"columns\": [part, part]} side by side, {\"rows\": [part, part]} one below the other, with \"share\", what the first takes in percent, each part a section or divided again; or {\"upright\": ..., \"sideways\": ...} for a page divided another way while the screen is held sideways. A section: {\"tag\": \"Hydrology\"} or {\"show\": \"all\"}, notes, ais, epubs, pdfs or hidden, with \"title\", \"sort\": opened, created or title, and \"list\": true for rows of titles rather than thumbnails.\nThe panels of a kind of document: {\"panels_of\": \"pdfs\", \"panels\": [{\"edge\": \"left\", \"items\": [\"Pen\", \"Separator\", \"Undo\"]}, ...]}, or \"standard\" for the panels. A preset, panels under a name: {\"preset\": \"Reading\", \"panels\": [...]}, or \"none\" to remove it.\nA scheduled job, which you are asked by itself in this session: {\"job\": \"Rivers\", \"days\": \"every day\", \"times\": [\"07:00\"], \"words\": \"What is new in ...?\"}. Write the words in full, as long as the work needs. Days are \"every day\", \"weekdays\" or a list of their names. If it is not to be as the user asks you otherwise, \"model\" (fast, balanced or strongest) and \"effort\" (low, medium or high). A job goes in a button, a switch or a check. Of a job there is, give only what is to be otherwise: \"on\": false to pause it, \"title\" to call it something else, or \"remove\": true.\nA control without a set changes only what the bubble shows, from its first option on, or the one it says with \"start\". Give it a \"name\", and put after it {\"when\": {\"<name>\": \"<option's label>\"}, \"parts\": [...]}, with true or false for a button, switch or check: those parts show while it stands so.\nThe words on a control are read by themselves, often weeks later, so they name the thing: two to five words, in sentence case, 40 characters at most. A button says what it does, and to what: \"Tag the river papers\", not \"Apply\" or \"Add the tag\". A switch or check names what is there while it is on: \"Rivers page\", not \"Enable the page\". A choice names what is chosen, \"Text size\", and its options are alike in form and told apart at a glance: \"Compact\", \"Roomy\", not \"Option 1\" or \"The current one\". Say what the user gets where that is plainer than what is set: \"A page for each course\", not \"New library division\". No full stop, no brackets, no word such as tap, enable or toggle, and nothing that the text before it or the line under it says too."
+            "description": "What is to be, all that the change takes. A setting: {\"setting\": \"Text of answers\", \"to\": \"Large\"}, as the settings tool names them. A document: {\"doc\": \"<id>\", \"tag\": \"Hydrology\"}, with \"to\": false to take the tag off; or \"title\", \"authors\" (a list), \"date\", \"publisher\", \"edition\", \"language\", \"id\", \"source\", \"about\", \"hidden\" or \"locked\" (true or false). For many documents the same: \"docs\": [\"<id>\", ...].\nThe pages of the library, all of them, in the words the settings tool tells them in: {\"pages\": [page, ...]}. A page is a section or is divided: {\"columns\": [part, part]} side by side, {\"rows\": [part, part]} one below the other, with \"share\", what the first takes in percent, each part a section or divided again; or {\"upright\": ..., \"sideways\": ...} for a page divided another way while the screen is held sideways. A section: {\"tag\": \"Hydrology\"} or {\"show\": \"all\"}, notes, ais, epubs, pdfs or hidden, with \"title\", \"sort\": opened, created or title, and \"list\": true for rows of titles rather than thumbnails.\nThe panels of a kind of document: {\"panels_of\": \"pdfs\", \"panels\": [{\"edge\": \"left\", \"items\": [\"Pen\", \"Separator\", \"Undo\"]}, ...]}, or \"standard\" for the panels. A preset, panels under a name: {\"preset\": \"Reading\", \"panels\": [...]}, or \"none\" to remove it.\nA scheduled job, which you are asked by itself in this session: {\"job\": \"Rivers\", \"days\": \"every day\", \"times\": [\"07:00\"], \"words\": \"What is new in ...?\"}. Write the words in full, as long as the work needs. Days are \"every day\", \"weekdays\" or a list of their names. If it is not to be as the user asks you otherwise, \"model\" (fast, balanced or strongest) and \"effort\" (low, medium or high). A job goes with a button, not among options. Of a job there is, give only what is to be otherwise: \"on\": false to pause it, \"title\" to call it something else, or \"remove\": true."
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "In place of a button and a set, where a few ways are as good and the user should pick: [{\"label\": \"Small\", \"set\": [...]}, ...]. The way it is now is among them, or is added as the first. Up to four stand side by side, each drawn as what it makes, where that is something the tablet can draw and no part shows it."
+          },
+          "slider": {
+            "type": "boolean",
+            "description": "true if the options are steps in an order, to stand on a track."
+          },
+          "start": {
+            "description": "Of options that set nothing, and so change only what the bubble shows: the label of the one it begins with, if not the first."
+          },
+          "parts": {
+            "type": "array",
+            "description": "What stands under the title, from top to bottom, laid out as you like, of a few pieces that go into one another freely.\nWords. Markdown, as a string, in the type of your answer: text, formulas, tables, and the drawings you made with the draw tool. {\"caption\": \"...\"} is small and grey, for what comes second to what it stands by.\nViews. {\"view\": \"Clock\", \"as\": \"after\"} is the thing itself, drawn by the tablet as the change has it, or as it is with \"before\": pages of the library as they are divided, a screen with its panels, text in its size, the time as the clock tells it, a tablet as it is held, a job by its hours, its days and how its words begin, documents with their tags or as the library lists them, steps on a scale. What is so stands out, and what is not is pale. \"as\": \"now\" is whichever is so, and turns into the other with a tap; \"both\" is the two in one drawing, what is not there yet dashed, for tags, scales and what is new. Leave \"as\" out for how the tablet would lay it out by itself. \"view\" names one of the things changed, or several in a list, by what Settings or the library calls them, or \"all\"; several drawings stand side by side, each over its name. \"in\": \"words\" has it as a sentence, such as \"The tablet sleeps after 20 minutes\", which stays true as it changes.\nLayout. {\"row\": [...]} has parts side by side, and {\"column\": [...]}, or just a list, one below the other; each part may again be any of these. \"widths\": [1, 2] is how wide those of a row are, next to each other. \"align\": \"start\", \"middle\" or \"end\" is what the parts keep to, across a column or along a row's height; left out, words begin at the left, and drawings stand in the middle, and so does what is said under them. \"box\": true draws an outline around it, in place of one a sample of text, a clock or a job would have. \"of\": \"before\" or \"after\" ties it to that side of the change: it stands out while that is so, and is pale while not.\nSwaps. {\"when\": {\"before\": ..., \"after\": ...}} shows only the one that is so, in one place. Each is a part or a list.\nWith options, their labels take the place of before and after. A button or options without a set change only what the bubble shows, by when: a hint and then the solution, a case at a time.\nSo a change can stand as two halves side by side, as one above the other with a line beside each, as a single picture that changes under the finger, as a small one before a large one, as a sentence, as a drawing or a sample of your own, or in some way that suits this one alone. Whatever a tap would bring and no part shows, the tablet adds under the title by itself, so the user can trust any button, and you never need to repeat it. Without parts it lays all of it out plainly, which is often right for a small setting.\nWhat makes a good one. Think first of what the user would want to see to know whether they want this, and show that itself, rather than tell of it. Choose the layout for the thing: wide things one above the other, tall ones side by side, a small difference in one picture. Let the bubble say how things are as they are, and change as they change. Say each thing once. Leave space, let things of one kind line up, and take out what it can do without; then look at it as the user will, once before the tap and once after.\nExamples, to show how the pieces go together, not to copy. A job, which the tablet shows well by itself: {\"title\": \"Morning digest of papers\", \"button\": \"Schedule\", \"undo\": \"Remove\", \"set\": [{\"job\": \"Morning digest\", \"days\": \"weekdays\", \"times\": [\"07:00\"], \"words\": \"...\"}]}. Its words changed, shown by what they would bring: {\"title\": \"A shorter digest\", \"button\": \"Shorten\", \"set\": [{\"job\": \"Morning digest\", \"words\": \"...\"}], \"parts\": [{\"row\": [{\"column\": [\"**Ten papers**, a paragraph on each.\", {\"caption\": \"Two pages\"}], \"of\": \"before\", \"box\": true}, {\"column\": [\"**Three papers**, a line on each, and why it matters to you.\", {\"caption\": \"Half a page\"}], \"of\": \"after\", \"box\": true}]}]}. One screen that changes, beside what that means: {\"title\": \"Read with four tools\", \"button\": \"Clear the page\", \"set\": [{\"panels_of\": \"pdfs\", ...}], \"parts\": [{\"row\": [{\"view\": \"all\", \"as\": \"now\"}, {\"when\": {\"before\": \"Every tool is at hand, and three panels cover the margins.\", \"after\": \"Pen, highlighter, eraser and lasso at the left. The rest of the page is the paper's.\"}}], \"widths\": [2, 3]}]}. A choice: {\"title\": \"Your first page\", \"options\": [{\"label\": \"Reading first\", \"set\": [{\"pages\": [...]}]}, {\"label\": \"By subject\", \"set\": [{\"pages\": [...]}]}]}."
           }
         },
         "required": [
-          "parts"
+          "title"
         ]
       }
     },
@@ -343,12 +373,15 @@
   },
   "words": {
     "text": {"type": "string"},
-    "button": {"type": "string"},
-    "switch": {"type": "string"},
-    "check": {"type": "string"},
-    "choice": {"type": "string"},
-    "slider": {"type": "string"},
-    "name": {"type": "string"},
+    "caption": {"type": "string"},
+    "column": {"type": "array"},
+    "widths": {"type": "array", "items": {"type": "integer"}},
+    "align": {"type": "string"},
+    "box": {"type": "boolean"},
+    "view": {"type": "array", "items": {"type": "string"}},
+    "of": {"type": "string"},
+    "as": {"type": "string"},
+    "in": {"type": "string"},
     "label": {"type": "string"},
     "setting": {"type": "string"},
     "doc": {"type": "string"},
@@ -368,9 +401,7 @@
     "list": {"type": "boolean"},
     "on": {"type": "boolean"},
     "remove": {"type": "boolean"},
-    "parts": {"type": "array"},
     "row": {"type": "array"},
-    "options": {"type": "array"},
     "pages": {"type": "array"},
     "columns": {"type": "array"},
     "rows": {"type": "array"},

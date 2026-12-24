@@ -17,12 +17,15 @@ mod canvas {
     pub(crate) mod applet;
     pub(crate) mod buffer;
     pub(crate) mod desk;
+    pub(crate) mod exhibit;
     pub(crate) mod focus;
+    pub(crate) mod laid;
     pub(crate) mod layout;
     pub(crate) mod note;
+    pub(crate) mod object;
     pub(crate) mod pages;
-    pub(crate) mod paper;
     pub(crate) mod panels;
+    pub(crate) mod paper;
     mod passage;
     mod pick;
     mod place;

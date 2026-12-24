@@ -1,11 +1,12 @@
 //! # Applet Module
 //!
 //! An interactive bubble of a session: a tiny app the agent composes of the
-//! few parts there are, and the device runs. It has text, and controls, of
-//! which each is a set of states: a state is what it says, of the applet's
-//! own values, of how the device is set, and of what the library says of
-//! documents. To choose a state is to have all of that be as it says, and
-//! nothing else ever happens: no choice causes another, so every tap ends.
+//! parts there are, and the device runs. It has text, words in the type of the
+//! interface, rows, and controls, of which each is a set of states: a state is
+//! what it says, of the applet's own values, of how the device is set, and of
+//! what the library says of documents. To choose a state is to have all of
+//! that be as it says, and nothing else ever happens: no choice causes
+//! another, so every tap ends.
 //!
 //! What a control is of is read as it is, never remembered, so a state is
 //! the one that holds because things are as it says. A thing that is as none
@@ -14,6 +15,15 @@
 //! takes it back, exactly, however often it is used, and never undoes what
 //! the person did meanwhile. Of the library's pages it is only of those its
 //! states differ by, whatever others come and go.
+//!
+//! How a thing looks that a control changes, in any of its states, is the
+//! device's to know: a view is a window on that, and draws what is so to stand
+//! out from what is not. Where views stand, and what beside them, is the
+//! applet's: it has them in groups, across or down, within one another, as it
+//! likes. The device has no arrangement of its own but what it makes of these
+//! same parts, for what a control changes and no part shows: that always
+//! shows. Views, groups and swaps are of the states of the first control; an
+//! applet is made with one.
 
 use crate::codec::Decode;
 use crate::codec::Encode;
@@ -25,7 +35,6 @@ use crate::codec::bytes;
 use crate::codec::record;
 use crate::codec::tagged;
 use crate::codec::whole;
-use crate::config::LOST;
 use crate::config::Part as Of;
 use crate::config::Piece;
 use crate::config::Says;
@@ -37,6 +46,7 @@ use crate::hash::DocID;
 use crate::hash::Hash;
 use crate::meta::Card;
 use crate::profile::Clock;
+use crate::profile::Docked;
 use crate::richtext::Block;
 use crate::shelves::PAGES;
 use crate::shelves::Page;
@@ -54,6 +64,10 @@ const TEXT: u64 = 0;
 const CONTROL: u64 = 1;
 const ROW: u64 = 2;
 const WHILE: u64 = 3;
+const EACH: u64 = 4;
+const CAPTION: u64 = 5;
+const SHOWS: u64 = 6;
+const GROUP: u64 = 7;
 
 /* TYPE ALIASES */
 
@@ -66,14 +80,49 @@ pub type Now<'a> = &'a dyn Fn(&Value) -> Option<Value>;
 /// A part of an applet.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Part {
-    /// Parts shown only while all of the values are so.
+    /// Parts shown one below the other, only while all of the values are so.
     While(Vec<Value>, Vec<Part>),
+    /// What there is to show in each state of the first control, in one
+    /// place: only that of the one that holds shows.
+    Each(Vec<Vec<Part>>),
     /// Something to choose a state with.
     Control(Control),
+    /// Parts arranged.
+    Group(Group),
+    /// Things the first control changes, as the device shows them.
+    Shows(View),
+    /// Words in the type of the interface, small, that say more of what
+    /// stands above.
+    Caption(String),
     /// Rich text.
     Text(Vec<Block>),
     /// Parts side by side.
     Row(Vec<Part>),
+}
+
+/// Which way of a thing a view is of.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Sight {
+    /// How this state has it.
+    State(u16),
+    /// All that suits it, as the device arranges it by itself.
+    #[default]
+    Usual,
+    /// How it is and how it would be, in one drawing, if it has one.
+    Both,
+    /// How it is, whatever that is.
+    Now,
+}
+
+/// Where parts keep to in the room there is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Place {
+    /// Its middle.
+    Middle,
+    /// Its left, or its top.
+    Start,
+    /// Its right, or its foot.
+    End,
 }
 
 /// How one thing is.
@@ -92,7 +141,7 @@ pub enum Value {
 pub enum Look {
     /// A button named as the state a tap goes on to, round and round.
     Button,
-    /// An option each, side by side.
+    /// An option each.
     Choice,
     /// The stops of a track.
     Slider,
@@ -126,6 +175,37 @@ pub struct Control {
     pub look: Look,
 }
 
+/// Parts arranged: down, each as wide as there is room, or across.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Group {
+    /// The parts.
+    pub parts: Vec<Part>,
+    /// How much of the width each takes if they stand across, next to the
+    /// others; alike if this is not one for each.
+    pub shares: Vec<u16>,
+    /// The state of the first control they are of, if they are of one: they
+    /// stand out while that holds, and are pale while not.
+    pub of: Option<u16>,
+    /// What they keep to, those down to a side, and those across to a height;
+    /// what suits each if this does not say.
+    pub place: Option<Place>,
+    /// Whether they stand side by side, and not one below the other.
+    pub across: bool,
+    /// Whether an outline is around them.
+    pub boxed: bool,
+}
+
+/// A window on things the first control changes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct View {
+    /// Their places in what its states say.
+    pub which: Vec<u16>,
+    /// Which way of them it shows.
+    pub sight: Sight,
+    /// Whether it says that in a sentence, and does not draw it.
+    pub words: bool,
+}
+
 /// A state of a control: what it is called, and how things are in it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct State {
@@ -135,11 +215,13 @@ pub struct State {
     pub label: String,
 }
 
-/// What a control's states say of one thing, in words: of a document, or of
-/// each of several, if they say the same of them.
+/// What a control's states say of one thing: of a document, or of each of
+/// several, if they say the same of them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Told {
-    /// What each state says, as [`Value::says`] does; if it was changed
+    /// What each state says: of several documents, of the first.
+    pub states: Vec<Value>,
+    /// The same in words, as [`Value::says`] has them; if it was changed
     /// since, and is as none of them say, only how it is, or nothing where
     /// that takes more than a few words.
     pub says: Vec<Says>,
@@ -147,10 +229,12 @@ pub struct Told {
     pub docs: Vec<DocID>,
     /// Which of them is how it is, if it is as one says.
     pub now: Option<usize>,
-    /// What became of the thing once it is not there.
-    pub lost: &'static str,
     /// What the thing is.
     pub name: String,
+    /// The places it has in what the states say, one for each document.
+    pub at: Vec<u16>,
+    /// How it is.
+    pub is: Value,
 }
 
 /* IMPLEMENTATIONS */
@@ -248,50 +332,53 @@ impl Applet {
 }
 
 impl Part {
+    /// The parts it holds.
+    pub fn parts(&self) -> Vec<&Part> {
+        match self {
+            Part::While(_, parts) | Part::Row(parts) => parts.iter().collect(),
+            Part::Each(states) => states.iter().flatten().collect(),
+            Part::Group(group) => group.parts.iter().collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// The controls in it, in the order they are written.
     pub fn controls(&self) -> Vec<&Control> {
-        match self {
-            Part::While(_, parts) | Part::Row(parts) => parts
-                .iter()
-                .flat_map(Part::controls)
-                .collect(),
-            Part::Control(control) => vec![control],
-            Part::Text(_) => Vec::new(),
-        }
+        let own = match self {
+            Part::Control(control) => Some(control),
+            _ => None,
+        };
+        let within = self.parts().into_iter();
+        own.into_iter()
+            .chain(within.flat_map(Part::controls))
+            .collect()
     }
 
     fn values(&self) -> Vec<&Value> {
-        match self {
-            Part::While(values, parts) => values
-                .iter()
-                .chain(parts.iter().flat_map(Part::values))
-                .collect(),
+        let own = match self {
+            Part::While(values, _) => &values[..],
             Part::Control(control) => control
                 .states
-                .iter()
-                .take(1)
-                .flat_map(|state| &state.says)
-                .collect(),
-            Part::Row(parts) => parts
-                .iter()
-                .flat_map(Part::values)
-                .collect(),
-            Part::Text(_) => Vec::new(),
-        }
+                .first()
+                .map_or(&[][..], |state| &state.says),
+            _ => &[],
+        };
+        let within = self.parts().into_iter();
+        own.iter()
+            .chain(within.flat_map(Part::values))
+            .collect()
     }
 
     fn figures(&self) -> Vec<Hash> {
-        match self {
-            Part::While(_, parts) | Part::Row(parts) => parts
-                .iter()
-                .flat_map(Part::figures)
-                .collect(),
-            Part::Text(blocks) => blocks
-                .iter()
-                .flat_map(Block::figures)
-                .collect(),
-            Part::Control(_) => Vec::new(),
-        }
+        let own = match self {
+            Part::Text(blocks) => &blocks[..],
+            _ => &[],
+        };
+        let within = self.parts().into_iter();
+        own.iter()
+            .flat_map(Block::figures)
+            .chain(within.flat_map(Part::figures))
+            .collect()
     }
 }
 
@@ -338,8 +425,8 @@ impl Control {
             .collect()
     }
 
-    /// What its states say of all that is not the applet's own, in words,
-    /// what they say alike of several documents told once.
+    /// What its states say of all that is not the applet's own, what they say
+    /// alike of several documents told once.
     pub fn told(&self, now: Now) -> Vec<Told> {
         let clock = match now(&Value::Config(Piece::Clock(Clock::Full))) {
             Some(Value::Config(Piece::Clock(clock))) => clock,
@@ -362,7 +449,10 @@ impl Control {
                         && told.now == one.now
                 });
                 match alike {
-                    Some(told) => told.docs.extend(one.docs),
+                    Some(told) => {
+                        told.docs.extend(one.docs);
+                        told.at.extend(one.at);
+                    },
                     None => all.push(one),
                 }
                 all
@@ -372,29 +462,22 @@ impl Control {
     /// What its states say of the thing at `at`, which is as `is` now, the
     /// hours as `clock` tells them.
     fn tell(&self, at: usize, is: &Value, clock: Clock) -> Option<Told> {
-        let says: Vec<&Value> = self
+        let states: Vec<Value> = self
             .states
             .iter()
-            .filter_map(|state| state.says.get(at))
+            .filter_map(|state| state.says.get(at).cloned())
             .collect();
         let now = self
             .alike(at, is)
             .into_iter()
             .position(|alike| alike);
-        let pieces = says
-            .iter()
-            .map(|says| match says {
-                Value::Config(piece) => Some(piece),
-                Value::Entry(..) | Value::Own(..) => None,
-            })
-            .collect::<Option<Vec<&Piece>>>();
-        let (name, told) = match pieces {
+        let (name, told) = match pieces(&states) {
             Some(pieces) => Piece::apart(&pieces, clock),
             None => {
-                let told = says
+                let told = states
                     .iter()
                     .map(|says| says.says(clock));
-                (says.first()?.name(), told.collect())
+                (states.first()?.name(), told.collect())
             },
         };
         let says = match (now, is) {
@@ -409,7 +492,9 @@ impl Control {
         };
         Some(Told {
             docs: is.doc().into_iter().collect(),
-            lost: is.lost(),
+            at: vec![u16::try_from(at).ok()?],
+            is: is.clone(),
+            states,
             name,
             says,
             now,
@@ -484,6 +569,21 @@ impl Control {
                 (free && self.fits(at, &is)).then_some((at, is))
             })
             .collect()
+    }
+}
+
+impl Told {
+    /// The pages of the library each state has that not all do, if it is of
+    /// those, and not changed since.
+    pub fn pages(&self) -> Option<Vec<Vec<Page>>> {
+        self.now?;
+        Piece::pages(&pieces(&self.states)?)
+    }
+
+    /// The panels each state has, none where they are not there, if it is of
+    /// those.
+    pub fn panels(&self) -> Option<Vec<Vec<Docked>>> {
+        Piece::docked(&pieces(&self.states)?)
     }
 }
 
@@ -565,14 +665,6 @@ impl Value {
         }
     }
 
-    /// What became of what it is of, once that is not there any more.
-    pub fn lost(&self) -> &'static str {
-        match self {
-            Value::Config(_) | Value::Own(..) => LOST,
-            Value::Entry(_, fact) => fact.lost(),
-        }
-    }
-
     /// What it says, in a few words, the hours as `clock` tells them, a word
     /// also where that is nothing.
     pub fn told(&self, clock: Clock) -> String {
@@ -604,6 +696,33 @@ tagged!(Look {
     4 => Slider,
 });
 
+record!(View { which, sight, words } ext);
+
+tagged!(Sight {
+    0 => Usual,
+    1 => Both,
+    2 => Now,
+    3 => State(n),
+});
+
+tagged!(Place {
+    0 => Start,
+    1 => Middle,
+    2 => End,
+});
+
+impl Encode for Group {
+    fn encode(&self, w: &mut Writer) {
+        w.put(&self.parts);
+        w.put(&self.shares);
+        w.put(&self.of);
+        w.put(&self.place);
+        w.put(&self.across);
+        w.put(&self.boxed);
+        w.ext();
+    }
+}
+
 impl Encode for Part {
     fn encode(&self, w: &mut Writer) {
         match self {
@@ -624,6 +743,22 @@ impl Encode for Part {
                 w.uint(ROW);
                 w.put(parts);
             },
+            Part::Each(states) => {
+                w.uint(EACH);
+                w.put(states);
+            },
+            Part::Shows(view) => {
+                w.uint(SHOWS);
+                w.put(view);
+            },
+            Part::Group(group) => {
+                w.uint(GROUP);
+                w.put(group);
+            },
+            Part::Caption(words) => {
+                w.uint(CAPTION);
+                w.put(words);
+            },
         }
     }
 }
@@ -643,10 +778,36 @@ fn part(r: &mut Reader<'_>, depth: u8) -> Result<Part> {
     Ok(match r.uint()? {
         WHILE => Part::While(r.get()?, within(r)?),
         CONTROL => Part::Control(r.get()?),
+        EACH => Part::Each(r.list(within)?),
         ROW => Part::Row(within(r)?),
         TEXT => Part::Text(r.get()?),
+        CAPTION => Part::Caption(r.get()?),
+        SHOWS => Part::Shows(r.get()?),
+        GROUP => {
+            let group = Group {
+                parts: within(r)?,
+                shares: r.get()?,
+                of: r.get()?,
+                place: r.get()?,
+                across: r.get()?,
+                boxed: r.get()?,
+            };
+            r.ext()?;
+            Part::Group(group)
+        },
         _ => return Err(Error::Range),
     })
+}
+
+/// `values` as parts of the configuration, if they all are.
+fn pieces(values: &[Value]) -> Option<Vec<&Piece>> {
+    values
+        .iter()
+        .map(|value| match value {
+            Value::Config(piece) => Some(piece),
+            Value::Entry(..) | Value::Own(..) => None,
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -740,6 +901,27 @@ pub(crate) mod test {
                 ),
                 Part::Control(control(Look::Button, vec![own(0), own(1)])),
                 Part::Control(control(Look::Slider, vec![own(0), own(1)])),
+                Part::Each(vec![
+                    vec![Part::Caption("Small".into())],
+                    vec![Part::Shows(View::default())],
+                    Vec::new(),
+                ]),
+                Part::Group(Group {
+                    parts: [Sight::State(1), Sight::Both, Sight::Now]
+                        .map(|sight| {
+                            Part::Shows(View {
+                                which: vec![0, 2],
+                                words: true,
+                                sight,
+                            })
+                        })
+                        .into(),
+                    place: Some(Place::End),
+                    shares: vec![2, 1, 1],
+                    across: true,
+                    boxed: true,
+                    of: Some(1),
+                }),
             ],
             own: vec![0],
         }
@@ -1028,18 +1210,41 @@ pub(crate) mod test {
         let told = |world: &World| {
             world.applet.controls()[0].told(&|value| world.now(value))
         };
-        let of = |name: &str, says: &[Option<&str>], docs: &[u8], now| Told {
-            says: says
+        type Line = (
+            String,
+            Vec<Says>,
+            Vec<DocID>,
+            Vec<u16>,
+            Option<usize>,
+        );
+        let line = |told: Told| -> Line {
+            (told.name, told.says, told.docs, told.at, told.now)
+        };
+        let told = |world: &World| -> Vec<Line> {
+            told(world)
+                .into_iter()
+                .map(line)
+                .collect()
+        };
+        let of = |name: &str, says: &[Option<&str>], docs: &[u8], now| {
+            let at = match docs {
+                [] => vec![3],
+                docs => docs
+                    .iter()
+                    .map(|n| u16::from(*n) - 1)
+                    .collect(),
+            };
+            let says = says
                 .iter()
-                .map(|says| says.map(str::to_owned))
-                .collect(),
-            lost: LOST,
-            docs: docs
-                .iter()
-                .map(|n| doc(*n))
-                .collect(),
-            name: name.into(),
-            now,
+                .map(|says| says.map(str::to_owned));
+            let docs = docs.iter().map(|n| doc(*n));
+            (
+                name.to_owned(),
+                says.collect(),
+                docs.collect(),
+                at,
+                now,
+            )
         };
         let vision = "Tag \u{201c}Vision\u{201d}";
         let has = [None, Some("")];

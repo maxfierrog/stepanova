@@ -85,7 +85,7 @@ const TRIES: u64 = 2;
 /// The most characters of the step a job says it is on.
 const STEP: usize = 80;
 /// The most interactive bubbles an answer leaves.
-const BUBBLES: usize = 5;
+const BUBBLES: usize = 8;
 /// The most drawings made for one.
 const SKETCHES: usize = 20;
 /// About how many tokens of a session what is asked at set times reads.

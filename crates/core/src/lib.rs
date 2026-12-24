@@ -35,6 +35,7 @@ pub mod richtext;
 pub mod routine;
 pub mod session;
 pub mod shelves;
+pub mod tells;
 pub mod version;
 pub mod wire;
 pub mod words;

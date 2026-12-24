@@ -142,6 +142,19 @@ struct Style {
 /* IMPLEMENTATIONS */
 
 impl Flow {
+    /// How far to the right its marks go.
+    pub(crate) fn reach(&self) -> f32 {
+        self.marks
+            .iter()
+            .map(|mark| match mark {
+                Mark::Text { path, at, .. } => at.0 + path.bounds().width(),
+                Mark::Figure { area, .. } | Mark::Bar { area, .. } => {
+                    area.right()
+                },
+            })
+            .fold(0.0, f32::max)
+    }
+
     /// The runs of words that lead to documents, line by line.
     pub(crate) fn leads(&self) -> Vec<Lead> {
         self.marks

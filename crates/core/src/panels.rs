@@ -50,11 +50,11 @@ pub const LONGEST: usize = 11;
 /// How finely a panel's place along its edge is kept.
 pub const PARTS: u16 = 1000;
 /// The code of the left edge.
-const LEFT: u8 = 0;
+pub const LEFT: u8 = 0;
 /// The code of the right edge.
-const RIGHT: u8 = 1;
+pub const RIGHT: u8 = 1;
 /// The code of the top edge.
-const TOP: u8 = 2;
+pub const TOP: u8 = 2;
 
 const ALL: [Root; 4] = [Root::Session, Root::Canvas, Root::Epub, Root::Pdf];
 /// The kinds with pages, or turns, to go through.

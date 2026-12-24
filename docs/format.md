@@ -509,14 +509,33 @@ figure's object, so sweeps keep them.
 | --- | --------- | ----------------------------------------------------- |
 | 0   | `Text`    | `[Block]`                                             |
 | 1   | `Control` | look `uint`: 0 button, 1 switch, 2 box to tick, 3     |
-|     |           | choice, 4 slider, 5 filled button, 6 options one      |
-|     |           | below the other; label `str`; `[State]`; `ext`        |
-| 2   | `Row`     | `[Part]`, side by side                                |
+|     |           | choice, 4 slider; label `str`; `[State]`; `ext`       |
+| 2   | `Row`     | `[Part]`, side by side: written by older servers      |
 | 3   | `While`   | `[Value]`, then `[Part]` shown while all are so       |
-| 4   | `Card`    | `[Part]`, in a box                                    |
-| 5   | `Words`   | `uint`: 0 title, 1 caption; `str`                     |
-| 6   | `Rule`    | nothing: a line across                                |
-| 7   | `Tells`   | `uint16`: which control's changes are told here       |
+| 4   | `Each`    | `[[Part]]`, for each state of the first control what  |
+|     |           | shows, in one place, while it holds                   |
+| 5   | `Caption` | `str`                                                 |
+| 6   | `Shows`   | `View`                                                |
+| 7   | `Group`   | `Group`                                               |
+
+A `View` is things the first control changes, drawn or told by the device:
+their places in its states `[uint16]`; a `Sight`; and whether it is in words
+`bool`. A `Sight` is 0, as the device lays it out by itself; 1, how it is and
+how it would be, in one drawing; 2, how it is; or 3 and a state `uint16`, how
+that has it. The device draws by itself whatever a tap would change and no
+`View` shows.
+
+| `Group` | Encoding      | Notes                                            |
+| ------- | ------------- | ------------------------------------------------ |
+| parts   | `[Part]`      |                                                  |
+| shares  | `[uint16]`    | of the width, if across; alike if not one each   |
+| of      | `uint16`      | the state it is of: pale while that is not so    |
+| place   | `Place`       | 0 start, 1 middle, 2 end                         |
+| across  | `bool`        | side by side                                     |
+| boxed   | `bool`        | in an outline                                    |
+
+A `bool` stands before `of` and `place`, and they follow if it is true. An
+`ext` ends a `View` and a `Group`.
 
 Parts nest at most 8 deep. A `State` is a label `str`, a `[Value]`, all that
 is so in it, and an `ext`; the states of a control say how the same things are,

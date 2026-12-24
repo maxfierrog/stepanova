@@ -81,6 +81,21 @@ impl Routine {
         format!("{}, {}", days(self.days), joined(&times))
     }
 
+    /// The same in a sentence: "on weekdays at 07:00 and 18:30".
+    pub(crate) fn runs(&self, clock: Clock) -> String {
+        let times: Vec<String> = self
+            .times
+            .iter()
+            .map(|minute| hour(*minute, clock))
+            .collect();
+        let days = match self.days & DAILY {
+            DAILY => "every day".into(),
+            WORK => "on weekdays".into(),
+            some => format!("on {}", days(some)),
+        };
+        format!("{days} at {}", joined(&times))
+    }
+
     /// Whether it runs when `other` does, and for the same tablet.
     pub fn keeps(&self, other: &Routine) -> bool {
         (self.id, self.on, self.days, &self.times)
@@ -141,7 +156,7 @@ fn days(set: u16) -> String {
 }
 
 /// `words` as a list in a sentence.
-fn joined(words: &[String]) -> String {
+pub(crate) fn joined(words: &[String]) -> String {
     match words {
         [rest @ .., last] if !rest.is_empty() => {
             format!("{} and {last}", rest.join(", "))

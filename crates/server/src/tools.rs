@@ -598,8 +598,8 @@ impl Tools {
             bail!("The answer has as many bubbles as it may.");
         }
         Ok(vec![Part::Text(format!(
-            "It is left under your answer. The tablet names all it changes \
-             under each control, so the answer need not. It has:\n{told}"
+            "It is left under your answer. What a tap would bring shows there, \
+             so the answer need not say it. It has:\n{told}"
         ))])
     }
 

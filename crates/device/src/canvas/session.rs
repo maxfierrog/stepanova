@@ -54,9 +54,10 @@ use tiny_skia::Pixmap;
 
 use crate::canvas::applet;
 use crate::canvas::applet::Choice;
-use crate::canvas::applet::Item;
 use crate::canvas::applet::Things;
 use crate::canvas::focus::Focus;
+use crate::canvas::laid;
+use crate::canvas::laid::Item;
 use crate::canvas::layout::Layout;
 use crate::canvas::preview;
 use crate::canvas::preview::screen;
@@ -248,7 +249,7 @@ struct Laid(Arc<Flow>);
 /// itself.
 #[derive(Clone, Debug)]
 struct Posed {
-    laid: Arc<applet::Laid>,
+    laid: Arc<laid::Laid>,
     applet: Applet,
     things: Things,
     id: GlyphID,
@@ -1048,7 +1049,7 @@ impl Bubble {
     }
 
     /// The parts of its controls, if it is an interactive bubble.
-    fn looks(&self) -> impl Iterator<Item = (&Look, &applet::Frame)> {
+    fn looks(&self) -> impl Iterator<Item = (&Look, &laid::Frame)> {
         let items = match &self.inside {
             Inside::Applet(posed) => &posed.laid.items[..],
             _ => &[],
@@ -1371,7 +1372,7 @@ fn pose(
 
 /// The room above an interactive bubble `laid` out: less where words come
 /// first, which have room above their letters.
-fn above(laid: &applet::Laid) -> i64 {
+fn above(laid: &laid::Laid) -> i64 {
     match laid.boxed(0.0) {
         true => INSET,
         false => ABOVE,
@@ -1411,7 +1412,7 @@ fn set(reply: &Reply, size: Size) -> Flow {
 
 /// The size of an answer's text, in pixels to the em: at medium, on the
 /// tablet, about that of a printed page's.
-fn em(size: Size) -> f32 {
+pub(super) fn em(size: Size) -> f32 {
     match size {
         Size::Medium => 21.5,
         Size::Small => 18.0,

@@ -420,7 +420,7 @@ impl Piece {
     }
 
     /// What the person calls it, if they named it.
-    fn called(&self) -> Option<&str> {
+    pub(crate) fn called(&self) -> Option<&str> {
         match self {
             Piece::Routine(_, Some(routine)) => Some(&routine.title),
             Piece::Preset(_, Some(preset)) => Some(&preset.name),
@@ -560,25 +560,15 @@ impl Piece {
     }
 
     /// The panels each of `pieces` has, none where they are not there; nothing
-    /// if they are of something else, or have the same items on each.
+    /// if they are of something else.
     pub fn docked(pieces: &[&Piece]) -> Option<Vec<Vec<Docked>>> {
-        let all = pieces
+        pieces
             .iter()
             .map(|piece| match piece {
                 Piece::Preset(_, None) => Some(Vec::new()),
                 piece => piece.panels(),
             })
-            .collect::<Option<Vec<Vec<Docked>>>>()?;
-        let items = |panels: &Vec<Docked>| -> Vec<Vec<u16>> {
-            panels
-                .iter()
-                .map(|panel| panel.items.clone())
-                .collect()
-        };
-        let first = items(all.first()?);
-        all.iter()
-            .any(|panels| items(panels) != first)
-            .then_some(all)
+            .collect()
     }
 
     /// What each of `pieces` has that not all of them do, by name: pages, or

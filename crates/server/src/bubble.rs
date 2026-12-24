@@ -1,16 +1,19 @@
 //! # Bubble Module
 //!
-//! The interactive bubbles the agent leaves under an answer, as it writes
-//! them with its tool: words, rows and cards, and controls that each make a
-//! change and take it back, or that only change what the bubble shows. How
-//! they are put together is the agent's to design. It says what is to be;
-//! what is now, and so what taking it back is, the server fills in from what
-//! the tablet and the library last said, never the agent. A change of
-//! nothing is refused, and so is one of what is not there. What a control
-//! changes the tablet tells by itself, where the agent has a part for it, or
-//! else under the control.
+//! The interactive bubbles the agent leaves under an answer, as it writes them
+//! with its tool: each says what it is for, makes one change by one button and
+//! takes it back, or offers a few ways one thing can be, or only holds back a
+//! part of what it says. What else it shows is the agent's to design, of a few
+//! general pieces: words, views of what is changed, in any of its ways, and
+//! rows, columns and swaps to arrange them in. What a view shows is the
+//! tablet's to draw; where it stands is not. The agent says what is to be; what
+//! is now, and so what taking it back is, the server fills in from what the
+//! tablet and the library last said, never the agent. A change of nothing is
+//! refused, and so is one of what is not there. If no part shows what a tap
+//! would bring, the tablet does, under the title.
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::iter;
 use std::slice;
 
@@ -21,14 +24,17 @@ use serde_json::Value as Json;
 use stepanova_core::applet::Applet;
 use stepanova_core::applet::Control;
 use stepanova_core::applet::DEPTH;
+use stepanova_core::applet::Group;
 use stepanova_core::applet::Look;
 use stepanova_core::applet::Now;
 use stepanova_core::applet::Part;
+use stepanova_core::applet::Place;
+use stepanova_core::applet::Sight;
 use stepanova_core::applet::State;
 use stepanova_core::applet::Told;
 use stepanova_core::applet::UNDO;
 use stepanova_core::applet::Value;
-use stepanova_core::applet::Voice;
+use stepanova_core::applet::View;
 use stepanova_core::codec::bytes;
 use stepanova_core::codec::whole;
 use stepanova_core::config::Piece;
@@ -48,6 +54,7 @@ use crate::shelf::clipped;
 use crate::tools::Kind;
 use crate::tools::fits;
 use crate::tools::identified;
+use crate::tools::meant;
 use crate::tools::said;
 use crate::tools::word;
 use crate::work::TAKES;
@@ -59,46 +66,48 @@ use crate::work::flat;
 /// What sets something of a document names it by, and what may go with that.
 const NAMES: [Kind; 2] = [("doc", &TAKES), ("docs", &TAKES)];
 /// The most parts one has, the most states a control has, the most things a
-/// control changes, the most characters of a label, and the most of what is
-/// quoted back to the agent.
+/// control changes, the most characters of a label or a title, how many times
+/// as wide as another a column may be, and the most of what is quoted back to
+/// the agent.
 const PARTS: usize = 80;
 const STATES: usize = 50;
 const THINGS: usize = 1_000;
 const LABEL: usize = 80;
+const SHARE: u64 = 20;
 const QUOTE: usize = 120;
-/// The controls, by what the agent calls each.
-const LOOKS: [(&str, Look); 6] = [
+/// The controls, by what each is called to the agent.
+const LOOKS: [(&str, Look); 5] = [
     ("button", Look::Button),
     ("switch", Look::Switch),
     ("choice", Look::Choice),
     ("slider", Look::Slider),
     ("check", Look::Check),
-    ("radio", Look::Radio),
 ];
-/// Words in the type of the interface, by what the agent calls each.
-const VOICES: [(&str, Voice); 2] = [
-    ("title", Voice::Title),
-    ("caption", Voice::Caption),
+/// Which way of what a bubble changes a view shows, beside its states, by
+/// what the agent calls each.
+const SIGHTS: [(&str, Sight); 2] = [("both", Sight::Both), ("now", Sight::Now)];
+/// What parts keep to, by what the agent calls each.
+const PLACES: [(&str, Place); 3] = [
+    ("middle", Place::Middle),
+    ("start", Place::Start),
+    ("end", Place::End),
 ];
 /// What each kind of part says.
-const SAYS: [Kind; 14] = [
+const SAYS: [Kind; 6] = [
     ("text", &[]),
-    ("title", &[]),
     ("caption", &[]),
-    ("row", &[]),
-    ("card", &[]),
-    ("rule", &[]),
-    ("tells", &[]),
-    ("when", &["parts"]),
-    ("button", &["set", "name", "undo", "filled"]),
-    ("switch", &["set", "name", "start"]),
-    ("check", &["set", "name", "start"]),
-    ("choice", &["options", "name", "start"]),
-    ("radio", &["options", "name", "start"]),
-    ("slider", &["options", "name", "start"]),
+    ("when", &["align"]),
+    ("view", &["as", "in"]),
+    ("column", &["align", "box", "of"]),
+    ("row", &["widths", "align", "box", "of"]),
 ];
 /// What an option says.
 const OPTION: [Kind; 1] = [("label", &["set"])];
+/// What the states of a button are called, where a bubble has parts for
+/// each.
+const SIDES: [&str; 2] = ["before", "after"];
+/// What a view names to be of all that is changed.
+const ALL: &str = "all";
 
 /* STRUCTURES */
 
@@ -112,18 +121,15 @@ struct World {
     gone: Vec<DocID>,
 }
 
-/// Makes an applet of what the agent wrote.
+/// Makes an applet of what the agent wrote: `sides` is what the states of
+/// its control are called, once that is made.
 struct Composer<'a> {
-    /// The controls made so far that have a name, each with its number.
-    named: BTreeMap<String, (u16, Control)>,
+    control: Option<Control>,
     asker: (DeviceID, DocID),
     service: &'a Service,
-    /// The controls that parts tell of, by name, each to be found once all
-    /// are made.
-    tells: Vec<String>,
+    sides: Vec<String>,
     own: Vec<u16>,
     parts: usize,
-    count: u16,
     job: &'a Job,
     now: World,
 }
@@ -156,20 +162,25 @@ impl Service {
             profile,
         };
         let mut composer = Composer {
-            named: BTreeMap::new(),
-            tells: Vec::new(),
+            sides: Vec::new(),
             own: Vec::new(),
             service: self,
+            control: None,
             parts: 0,
-            count: 0,
             asker,
             job,
             now,
         };
-        let parts = composer.all(&args["parts"], 1)?;
-        let numbers = composer.told()?;
+        let control = composer.control(args)?;
+        composer.control = Some(control.clone());
+        let more = match &args["parts"] {
+            Json::Null => Vec::new(),
+            parts => composer.all(parts, 1)?,
+        };
         let applet = Applet {
-            parts: found(parts, &numbers),
+            parts: iter::once(Part::Control(control))
+                .chain(more)
+                .collect(),
             own: composer.own,
         };
         let held: Applet = whole(&bytes(&applet))
@@ -241,142 +252,218 @@ impl Composer<'_> {
             .collect()
     }
 
-    /// The number of the control each part that tells of one means.
-    fn told(&self) -> Result<Vec<u16>> {
-        self.tells
-            .iter()
-            .map(|name| {
-                let (number, control) =
-                    self.named
-                        .get(name)
-                        .with_context(|| {
-                            format!(
-                                "Tells of {name:?}: no control has that name."
-                            )
-                        })?;
-                let nothing = control
-                    .told(&|value| self.now.says(value))
-                    .is_empty();
-                if nothing {
-                    bail!("Tells of {name:?}, which changes nothing.");
-                }
-                Ok(*number)
-            })
-            .collect()
-    }
-
     fn part(&mut self, given: &Json, deep: u8) -> Result<Part> {
         self.parts += 1;
         if self.parts > PARTS {
             bail!("A bubble has at most {PARTS} parts.");
         }
         if given.is_array() {
-            let parts = self.all(given, deep + 1)?;
-            return Ok(Part::While(Vec::new(), parts));
+            return Ok(Part::Group(Group {
+                parts: self.all(given, deep + 1)?,
+                ..Group::default()
+            }));
+        }
+        if let Some(text) = given.as_str() {
+            return self.text(text);
         }
         let given = &fits(given, &SAYS)?;
         if let Some(text) = said(given, "text") {
-            let text = self.job.placed(text);
-            return Ok(Part::Text(
-                self.service
-                    .set(&text, Some(self.job))?,
-            ));
+            return self.text(text);
         }
-        let voiced = VOICES
-            .iter()
-            .find_map(|(kind, voice)| Some((*voice, said(given, kind)?)));
-        if let Some((voice, words)) = voiced {
-            return Ok(Part::Words(voice, flat(words)));
+        if let Some(words) = said(given, "caption") {
+            return Ok(Part::Caption(flat(words)));
         }
-        if given.get("row").is_some() {
-            let parts = self.all(&given["row"], deep + 1)?;
-            return Ok(Part::Row(parts));
+        if let Some(states) = given.get("when") {
+            let each = self.each(states, deep)?;
+            let Some(place) = aligned(given)? else {
+                return Ok(each);
+            };
+            return Ok(Part::Group(Group {
+                place: Some(place),
+                parts: vec![each],
+                ..Group::default()
+            }));
         }
-        if given.get("card").is_some() {
-            let parts = self.all(&given["card"], deep + 1)?;
-            return Ok(Part::Card(parts));
+        if given.get("view").is_some() {
+            return self.view(given).map(Part::Shows);
         }
-        if given.get("rule").is_some() {
-            return Ok(Part::Rule);
+        if given.get("row").is_some() || given.get("column").is_some() {
+            return self
+                .group(given, deep)
+                .map(Part::Group);
         }
-        if let Some(name) = said(given, "tells") {
-            let at = u16::try_from(self.tells.len())?;
-            self.tells.push(name.to_owned());
-            return Ok(Part::Tells(at));
-        }
-        if given.get("when").is_some() {
-            let values = self.when(&given["when"])?;
-            let parts = self.all(&given["parts"], deep + 1)?;
-            return Ok(Part::While(values, parts));
-        }
-        let look = LOOKS
-            .iter()
-            .find(|(name, _)| given.get(name).is_some());
-        let Some((kind, look)) = look else {
-            bail!(
-                "A part is a text, title, caption, row, card, rule, tells, a \
-                 when with its parts, or a button, switch, check, choice, \
-                 radio or slider: {}",
-                clipped(&given.to_string(), QUOTE)
-            );
-        };
-        let label = given[kind]
-            .as_str()
-            .map(labelled)
-            .transpose()?
-            .unwrap_or_default();
-        let control = self
-            .control(given, (*look, label.clone()))
-            .with_context(|| format!("The {kind} \"{label}\""))?;
-        if let Some(name) = said(given, "name") {
-            let one = (self.count, control.clone());
-            if self
-                .named
-                .insert(name.to_owned(), one)
-                .is_some()
-            {
-                bail!("Two controls have the name {name:?}.");
-            }
-        }
-        self.count += 1;
-        Ok(Part::Control(control))
+        bail!(
+            "A part is Markdown, a list of parts, or a text, caption, view, \
+             row, column or when: {}",
+            clipped(&given.to_string(), QUOTE)
+        );
     }
 
-    /// The values that hold while each control `given` names is at the state
-    /// it says.
-    fn when(&self, given: &Json) -> Result<Vec<Value>> {
-        let asked = given
-            .as_object()
-            .filter(|asked| !asked.is_empty())
-            .context("A when names controls, each with one of its options.")?;
-        let says = asked
-            .iter()
-            .map(|(name, at)| {
-                let (_, control) = self
-                    .named
-                    .get(name)
+    /// Parts side by side, or one below the other, as `given` arranges them.
+    fn group(&mut self, given: &Json, deep: u8) -> Result<Group> {
+        let across = given.get("row").is_some();
+        let listed = if across { &given["row"] } else { &given["column"] };
+        let shares = given["widths"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|share| {
+                share
+                    .as_u64()
+                    .filter(|share| (1..=SHARE).contains(share))
+                    .and_then(|share| u16::try_from(share).ok())
                     .with_context(|| {
-                        format!("No control before it has the name {name:?}.")
-                    })?;
-                let states = &control.states;
-                let n = place(states, at).with_context(|| {
-                    format!("{name} has no option {at}: {}", options(states))
-                })?;
-                Ok(states[n].says.clone())
+                        format!("widths are whole numbers from 1 to {SHARE}.")
+                    })
             })
-            .collect::<Result<Vec<Vec<Value>>>>()?;
-        Ok(says.concat())
+            .collect::<Result<Vec<u16>>>()?;
+        let place = aligned(given)?;
+        let of = given
+            .get("of")
+            .map(|name| self.side(name))
+            .transpose()?;
+        let group = Group {
+            parts: self.all(listed, deep + 1)?,
+            boxed: given["box"].as_bool() == Some(true),
+            across,
+            shares,
+            place,
+            of,
+        };
+        if !matches!(group.shares.len(), 0)
+            && group.shares.len() != group.parts.len()
+        {
+            bail!(
+                "widths needs one number for each of the {} parts of the row.",
+                group.parts.len()
+            );
+        }
+        Ok(group)
     }
 
-    /// The control `given` describes, which looks and is called so.
-    fn control(
-        &mut self,
-        given: &Json,
-        (look, label): (Look, String),
-    ) -> Result<Control> {
+    /// The state of the control that `name` is what it is called.
+    fn side(&self, name: &Json) -> Result<u16> {
+        let name = plainly(name).unwrap_or_default();
+        let at = self
+            .sides
+            .iter()
+            .position(|side| *side == name)
+            .with_context(|| {
+                format!("{name:?} is none of {}.", self.known())
+            })?;
+        Ok(u16::try_from(at)?)
+    }
+
+    /// What the states of the control are called, for the agent.
+    fn known(&self) -> String {
+        format!("\"{}\"", self.sides.join("\", \""))
+    }
+
+    /// `markdown` as a part, with the drawings made where it says so.
+    fn text(&self, markdown: &str) -> Result<Part> {
+        let text = self.job.placed(markdown);
+        let blocks = self
+            .service
+            .set(&text, Some(self.job))?;
+        Ok(Part::Text(blocks))
+    }
+
+    /// What `given` has for each state of the control, by what that is
+    /// called, of which only that of the one that holds is to show.
+    fn each(&mut self, given: &Json, deep: u8) -> Result<Part> {
+        let given = given
+            .as_object()
+            .filter(|given| !given.is_empty())
+            .with_context(|| {
+                format!("when has parts for each of {}.", self.known())
+            })?;
+        let names = self.sides.clone();
+        if let Some(other) = given
+            .keys()
+            .find(|name| !names.contains(name))
+        {
+            bail!("when has {other:?}, and is of {}.", self.known());
+        }
+        let states = names
+            .iter()
+            .map(|name| match given.get(name) {
+                Some(parts @ Json::Array(_)) => self.all(parts, deep + 1),
+                Some(part) => Ok(vec![self.part(part, deep + 1)?]),
+                None => Ok(Vec::new()),
+            })
+            .collect::<Result<Vec<Vec<Part>>>>();
+        Ok(Part::Each(states?))
+    }
+
+    /// A view of what the control changes, of that which `given` names.
+    fn view(&self, given: &Json) -> Result<View> {
+        let sight = match &given["as"] {
+            Json::Null => Sight::Usual,
+            name => match self.side(name) {
+                Ok(state) => Sight::State(state),
+                Err(_) => {
+                    let name = plainly(name).unwrap_or_default();
+                    meant(&SIGHTS, &name).with_context(|| {
+                        format!("Nor is it one of {}.", self.known())
+                    })?
+                },
+            },
+        };
+        let words = match said(given, "in") {
+            None | Some("picture") => false,
+            Some("words") => true,
+            Some(other) => bail!("in is \"words\" or \"picture\": {other:?}"),
+        };
+        let says: Vec<&Value> = self
+            .control
+            .iter()
+            .filter_map(|control| control.states.first())
+            .flat_map(|state| &state.says)
+            .collect();
+        let changed = (0..)
+            .zip(&says)
+            .filter(|(_, value)| !matches!(value, Value::Own(..)));
+        let named: Vec<&str> = given["view"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Json::as_str)
+            .collect();
+        let which: Vec<u16> = changed
+            .filter(|(_, value)| {
+                named
+                    .iter()
+                    .any(|name| *name == ALL || means(name, value))
+            })
+            .map(|(at, _)| at)
+            .collect();
+        if which.is_empty() {
+            let names: BTreeSet<String> = says
+                .iter()
+                .map(|value| value.name())
+                .filter(|name| !name.is_empty())
+                .collect();
+            let names: Vec<String> = names.into_iter().collect();
+            bail!(
+                "view names nothing that is changed here: {}",
+                names.join(", ")
+            );
+        }
+        Ok(View {
+            sight,
+            words,
+            which,
+        })
+    }
+
+    /// The control `given` describes: a button, or, if it has options, a
+    /// choice of those.
+    fn control(&mut self, given: &Json) -> Result<Control> {
+        let title = said(given, "title")
+            .context("Give it a title: what it is for, in a few words.")?;
+        let title = labelled(title)?;
         let offered = given["options"]
             .as_array()
-            .filter(|_| !matches!(look, Look::Switch | Look::Check))
             .map(|options| {
                 options
                     .iter()
@@ -393,58 +480,58 @@ impl Composer<'_> {
             })
             .transpose()?;
         let picks = offered.is_some();
-        let states = match (offered, look) {
-            (Some(options), _) => options,
-            (None, Look::Choice | Look::Slider | Look::Radio) => {
-                bail!("needs options, each with a label.")
+        let words = said(given, "button");
+        let (look, states) = match (offered, words) {
+            (Some(_), Some(_)) => {
+                bail!("Give a button or options, and not both.")
             },
-            (None, Look::Button | Look::Filled) => {
-                if label.is_empty() {
-                    bail!("needs words.");
-                }
+            (Some(options), None) => {
+                let steps = given["slider"].as_bool() == Some(true);
+                let look = if steps { Look::Slider } else { Look::Choice };
+                (look, options)
+            },
+            (None, None) => bail!(
+                "Give the word on its button, or options, each with a label."
+            ),
+            (None, Some(words)) => {
                 let back = match (said(given, "undo"), given.get("set")) {
                     (Some(undo), _) => labelled(undo)?,
                     (None, Some(_)) => UNDO.to_owned(),
                     (None, None) => "Hide".to_owned(),
                 };
-                vec![
-                    (back, Json::Null),
-                    (label.clone(), given["set"].clone()),
-                ]
-            },
-            (None, Look::Switch | Look::Check) => {
-                vec![
-                    ("Off".into(), Json::Null),
-                    ("On".into(), given["set"].clone()),
-                ]
+                let there = (labelled(words)?, given["set"].clone());
+                (Look::Button, vec![(back, Json::Null), there])
             },
         };
         if !(2..=STATES).contains(&states.len()) {
-            bail!("has 2 to {STATES} options.");
+            bail!("It has 2 to {STATES} options.");
         }
-        let (look, label) = match (look, given["filled"].as_bool()) {
-            (Look::Button, Some(true)) => (Look::Filled, String::new()),
-            (Look::Button, _) => (look, String::new()),
-            _ => (look, label),
-        };
         let changes = states
             .iter()
             .any(|(_, set)| !set.is_null());
         let states = match changes {
-            true => self.changing(&states, picks)?,
+            true => self
+                .changing(&states, picks)
+                .with_context(|| format!("\"{title}\""))?,
             false => self.showing(states, &given["start"])?,
         };
-        let several = matches!(look, Look::Choice | Look::Slider | Look::Radio);
-        if (several || states.len() > 2)
+        if picks
             && states
                 .iter()
                 .any(|state| state.says.iter().any(asks))
         {
-            bail!("sets a job, which only a button, a switch or a check can.");
+            bail!("sets a job, which only a button can.");
         }
+        self.sides = match picks {
+            true => states
+                .iter()
+                .map(|state| state.label.clone())
+                .collect(),
+            false => SIDES.map(str::to_owned).into(),
+        };
         Ok(Control {
+            label: title,
             states,
-            label,
             look,
         })
     }
@@ -724,21 +811,16 @@ fn labelled(label: &str) -> Result<String> {
     Ok(label)
 }
 
-/// `parts` with the number of a control in each that tells of one, which
-/// `numbers` has in their order.
-fn found(parts: Vec<Part>, numbers: &[u16]) -> Vec<Part> {
-    parts
-        .into_iter()
-        .map(|part| match part {
-            Part::While(values, parts) => {
-                Part::While(values, found(parts, numbers))
-            },
-            Part::Tells(at) => Part::Tells(numbers[usize::from(at)]),
-            Part::Card(parts) => Part::Card(found(parts, numbers)),
-            Part::Row(parts) => Part::Row(found(parts, numbers)),
-            part => part,
-        })
-        .collect()
+/// Whether `name`, as the agent wrote it, means what `value` is of: what
+/// Settings or the library calls that, or a word of it, or the document.
+fn means(name: &str, value: &Value) -> bool {
+    let name = name.trim().to_lowercase();
+    let called = value.name().to_lowercase();
+    called == name
+        || called
+            .split(' ')
+            .any(|word| word == name)
+        || value.doc().is_some() && identified(&name).ok() == value.doc()
 }
 
 /// What `set` lists: nothing if there is none, or itself if it is no list.
@@ -748,6 +830,13 @@ fn items(set: &Json) -> &[Json] {
         Json::Null => &[],
         one => slice::from_ref(one),
     }
+}
+
+/// What `given` says its parts keep to, if it does.
+fn aligned(given: &Json) -> Result<Option<Place>> {
+    said(given, "align")
+        .map(|place| meant(&PLACES, place))
+        .transpose()
 }
 
 /// The documents `item` names, by their ids or links to them.
@@ -803,10 +892,7 @@ pub(crate) fn told(applet: &Applet, now: Now) -> String {
         .controls()
         .into_iter()
         .map(|control| {
-            let kind = match control.look {
-                Look::Filled => word(&LOOKS, &Look::Button),
-                look => word(&LOOKS, &look),
-            };
+            let kind = word(&LOOKS, &control.look);
             let changes: String = control
                 .told(&now)
                 .iter()
@@ -822,8 +908,11 @@ pub(crate) fn told(applet: &Applet, now: Now) -> String {
 /// What `control` is called, for the agent.
 fn called(control: &Control) -> String {
     match (control.look, &control.states[..]) {
-        (Look::Button | Look::Filled, [_, there]) => {
+        (Look::Button, [_, there]) if control.label.is_empty() => {
             format!("\"{}\"", there.label)
+        },
+        (Look::Button, [_, there]) => {
+            format!("\"{}\", \"{}\"", control.label, there.label)
         },
         (Look::Switch | Look::Check, _) => format!("\"{}\"", control.label),
         (_, states) => {
@@ -840,7 +929,7 @@ fn stands(control: &Control, now: Now) -> String {
             "no longer does anything, as what it is of was changed since".into()
         },
         (_, None) => "at none of them, as some was changed since".into(),
-        (Look::Button | Look::Filled, Some(at)) if two => match at {
+        (Look::Button, Some(at)) if two => match at {
             0 => "not pressed".into(),
             _ => "pressed".into(),
         },
@@ -899,9 +988,10 @@ pub(crate) mod test {
     use crate::tools::test::tells;
 
     #[test]
-    fn the_agent_is_told_every_control_there_is() {
-        assert!(tells("bubble", &LOOKS) && tells("bubble", &VOICES));
+    fn the_agent_is_told_every_part_there_is() {
         assert!(spells("bubble", &SAYS) && spells("bubble", &OPTION));
+        assert!(tells("bubble", &SIGHTS) && tells("bubble", &PLACES));
+        assert!(tells("bubble", &SIDES.map(|side| (side, ()))));
         assert!(!tells("bubble", &[("lever", Look::Button)]));
     }
 
@@ -965,15 +1055,20 @@ pub(crate) mod test {
         assert!(matches!(taken, Response::Ack { .. }), "{taken:?}");
     }
 
-    /// The bubble of `parts`, or why there is none.
-    fn made(service: &Service, parts: Json) -> Result<Applet, String> {
+    /// The bubble `args` describe, called "Trial" if they do not say, or why
+    /// there is none.
+    fn made(service: &Service, mut args: Json) -> Result<Applet, String> {
+        if args["title"].is_null() {
+            args["title"] = "Trial".into();
+        }
         service
-            .composed(
-                &json!({ "parts": parts }),
-                (DEVICE, SESSION),
-                &Job::begun(None),
-            )
+            .composed(&args, (DEVICE, SESSION), &Job::begun(None))
             .map_err(|error| format!("{error:#}"))
+    }
+
+    /// One whose button makes the change `set`.
+    fn setting(service: &Service, set: Json) -> Result<Applet, String> {
+        made(service, json!({ "button": "Do", "set": set }))
     }
 
     fn labels(control: &Control) -> Vec<&str> {
@@ -987,63 +1082,93 @@ pub(crate) mod test {
     #[test]
     fn a_label_has_a_length_and_may_say_anything() {
         let (_dir, service, [rivers, _]) = served();
-        let id = rivers.to_string();
-        let set = json!({ "doc": id, "tag": "Water" });
+        let set = json!({ "doc": rivers.to_string(), "tag": "Water" });
         let button = |label: &str| {
-            let parts = json!([{ "button": label, "set": set }]);
-            made(&service, parts)
+            made(&service, json!({ "button": label, "set": set }))
         };
         let applet = button("Add").unwrap();
         assert_eq!(labels(applet.controls()[0]), [UNDO, "Add"]);
+        assert_eq!(applet.controls()[0].label, "Trial");
         assert!(button(&"a".repeat(LABEL)).is_ok());
         let long = button(&"a".repeat(LABEL + 1)).unwrap_err();
+        assert!(long.contains("81 characters"), "{long}");
+        let args = json!({ "title": "b".repeat(LABEL + 1), "button": "Add" });
+        let long = made(&service, args).unwrap_err();
         assert!(long.contains("81 characters"), "{long}");
     }
 
     #[test]
     fn a_bubble_is_put_together_as_the_agent_likes() {
         let (_dir, service, [rivers, lakes]) = served();
-        let tag =
-            |doc: DocID| json!({ "doc": doc.to_string(), "tag": "Water" });
-        let parts = json!([
-            { "tells": "second" },
-            { "card": [
-                { "row": [
-                    [{ "title": "On\nRivers" }, { "caption": "A paper" }],
-                    { "button": "Add", "filled": true, "undo": "Take off",
-                        "name": "first", "set": tag(rivers) },
-                ] },
-                { "rule": true },
-                { "tells": "first" },
-            ] },
-            { "check": "", "name": "second", "set": tag(lakes) },
-            { "radio": "", "options": ["One", "Two"] },
-        ]);
-        let applet = made(&service, parts).unwrap();
-        let looks: Vec<Look> = applet
-            .controls()
-            .iter()
-            .map(|control| control.look)
-            .collect();
-        assert_eq!(looks, [Look::Filled, Look::Check, Look::Radio]);
-        assert_eq!(labels(applet.controls()[0]), ["Take off", "Add"]);
-        let stack = Part::While(
-            Vec::new(),
-            vec![
-                Part::Words(Voice::Title, "On Rivers".into()),
-                Part::Words(Voice::Caption, "A paper".into()),
+        let args = json!({
+            "title": "Water\non one shelf", "button": "Tag", "undo": "Untag",
+            "set": [
+                { "docs": [rivers.to_string(), lakes.to_string()],
+                  "tag": "Water" },
+                { "setting": "clock", "to": "12 h" },
             ],
+            "parts": [
+                { "view": ["Clock"], "in": "words" },
+                "Two of them.",
+                { "row": [{ "caption": "One" }, [{ "text": "Two" }]],
+                  "widths": ["1", 3], "align": "end" },
+                { "when": { "after": "They stand together." },
+                  "align": "middle" },
+                { "column": [{ "view": "tag", "as": "after" }],
+                  "of": "after", "box": true, "align": "middle" },
+                { "view": "all", "as": "both" },
+            ],
+        });
+        let applet = made(&service, args).unwrap();
+        let [
+            Part::Control(control),
+            Part::Shows(clock),
+            Part::Text(_),
+            Part::Group(row),
+            Part::Group(swap),
+            Part::Group(then),
+            Part::Shows(all),
+        ] = &applet.parts[..]
+        else {
+            panic!("the button first, then as written: {applet:?}");
+        };
+        assert_eq!(control.look, Look::Button);
+        assert_eq!(control.label, "Water on one shelf");
+        assert_eq!(labels(control), ["Untag", "Tag"]);
+        assert_eq!(clock.which[..], [2], "of three things the last");
+        assert!(clock.words && clock.sight == Sight::Usual);
+        assert_eq!(row.parts[0], Part::Caption("One".into()));
+        assert!(row.across && row.place == Some(Place::End));
+        assert_eq!(row.shares, [1, 3]);
+        assert!(
+            matches!(&row.parts[1], Part::Group(down) if !down.across),
+            "a list in a row is a column"
         );
-        let [Part::Tells(1), Part::Card(card), ..] = &applet.parts[..] else {
-            panic!("the second, though it comes later: {applet:?}");
+        let [Part::Each(held)] = &swap.parts[..] else {
+            panic!("kept to the middle: {swap:?}");
         };
-        let [Part::Row(row), Part::Rule, Part::Tells(0)] = &card[..] else {
-            panic!("the first: {card:?}");
+        let [before, after] = &held[..] else {
+            panic!("a part for each state: {held:?}");
         };
-        assert_eq!(row[0], stack);
+        assert_eq!(swap.place, Some(Place::Middle));
+        assert!(before.is_empty() && after.len() == 1);
+        assert!(then.boxed && then.of == Some(1));
+        let view = View {
+            sight: Sight::State(1),
+            which: vec![0, 1],
+            words: false,
+        };
+        assert_eq!(
+            then.parts,
+            [Part::Shows(view)],
+            "both documents, by a word for what is set of them"
+        );
+        assert_eq!((all.sight, all.which.len()), (Sight::Both, 3));
         let told = told(&applet, &|value| service.now(value, Some(DEVICE)));
         assert!(
-            told.starts_with("- button \"Add\": not pressed"),
+            told.starts_with(
+                "- button \"Water on one shelf\", \"Tag\": not pressed"
+            ),
             "{told}"
         );
     }
@@ -1051,20 +1176,20 @@ pub(crate) mod test {
     #[test]
     fn a_button_says_what_was_and_what_is_to_be() {
         let (_dir, service, [rivers, lakes]) = served();
-        let parts = json!([
-            { "text": "Set in $x$ **bold**." },
-            { "button": "Large text, tagged", "set": [
+        let args = json!({
+            "parts": ["Set in $x$ **bold**."],
+            "button": "Large text, tagged", "set": [
                 { "setting": "text of answers", "to": "large" },
                 { "setting": "clock", "to": "24 h" },
                 { "docs": [rivers.to_string(), lakes.to_string()],
                   "tag": "rivers" },
                 { "doc": format!("stepanova:{lakes}"),
                   "title": "On Still Water" },
-            ] },
-        ]);
-        let applet = made(&service, parts).unwrap();
-        let [Part::Text(_), Part::Control(button)] = &applet.parts[..] else {
-            panic!("words and a button: {applet:?}");
+            ],
+        });
+        let applet = made(&service, args).unwrap();
+        let [Part::Control(button), Part::Text(_)] = &applet.parts[..] else {
+            panic!("a button and words: {applet:?}");
         };
         assert_eq!(labels(button), ["Undo", "Large text, tagged"]);
         let says = |n: usize| button.states[n].says.clone();
@@ -1093,7 +1218,7 @@ pub(crate) mod test {
         let told = told(&applet, &now);
         assert_eq!(
             told,
-            "- button \"Large text, tagged\": not pressed\n  \
+            "- button \"Trial\", \"Large text, tagged\": not pressed\n  \
              - Text of answers: Medium / Large; now Medium\n  \
              - Tag \u{201c}rivers\u{201d} of one document: not there / \
              there; now not there\n  \
@@ -1110,8 +1235,7 @@ pub(crate) mod test {
             json!({ "label": label, "set": [set] })
         };
         let choice = |options: &[Json]| {
-            let parts = json!([{ "choice": "Text", "options": options }]);
-            let applet = made(&service, parts)?;
+            let applet = made(&service, json!({ "options": options }))?;
             let control = applet.controls()[0].clone();
             Ok::<Control, String>(control)
         };
@@ -1135,92 +1259,94 @@ pub(crate) mod test {
     }
 
     #[test]
-    fn what_a_bubble_only_shows_follows_its_own_controls() {
+    fn a_bubble_may_only_show_and_hide_what_it_says() {
         let (_dir, service, _) = served();
-        let parts = json!([
-            { "switch": "Hint", "name": "hint" },
-            { "when": { "hint": true }, "parts": [{ "text": "Try 2." }] },
-            { "row": [
-                { "choice": "Case", "name": "case", "start": "Odd",
-                  "options": ["Even", "Odd"] },
-            ] },
-            { "when": { "case": "Odd", "hint": false },
-              "parts": [{ "text": "Then it is odd." }] },
-        ]);
-        let applet = made(&service, parts).unwrap();
-        assert_eq!(applet.own, [0, 1], "off, and at the second");
-        let shown = |applet: &Applet| {
-            let none = |_: &Value| None;
-            applet
-                .parts
-                .iter()
-                .filter_map(|part| match part {
-                    Part::While(values, _) => Some(applet.is(values, &none)),
-                    _ => None,
-                })
-                .collect::<Vec<bool>>()
-        };
-        assert_eq!(shown(&applet), [false, true]);
+        let hint = json!({
+            "button": "Show",
+            "parts": [{ "when": { "after": "Try 2." } }],
+        });
+        let applet = made(&service, hint).unwrap();
+        assert_eq!(applet.own, [0], "hidden at first");
+        assert_eq!(labels(applet.controls()[0]), ["Hide", "Show"]);
         let on = applet.controls()[0].states[1]
             .says
             .clone();
-        let after = applet.put(&on);
-        assert_eq!(shown(&after), [true, false]);
-        assert!(told(&after, &|_| None).starts_with("- switch \"Hint\": at"));
-        let parts = json!([{ "button": "Show a hint", "name": "hint" }]);
-        let hint = made(&service, parts).unwrap();
-        let said: Vec<&str> = hint.controls()[0]
-            .states
-            .iter()
-            .map(|state| state.label.as_str())
-            .collect();
-        assert_eq!(said, ["Hide", "Show a hint"]);
+        let shown = told(&applet.put(&on), &|_| None);
+        assert!(shown.ends_with(": pressed"), "{shown}");
+        let cases = json!({
+            "options": ["Even", "Odd"], "start": "Odd", "slider": true,
+            "parts": [{ "when": { "Even": "n = 2k", "Odd": "n = 2k + 1" } }],
+        });
+        let applet = made(&service, cases).unwrap();
+        assert_eq!(applet.own, [1], "at the second");
+        assert_eq!(applet.controls()[0].look, Look::Slider);
     }
 
     #[test]
     fn what_cannot_be_is_refused_and_told_why() {
         let (_dir, service, [rivers, _]) = served();
         let id = rivers.to_string();
-        let set = |set: Json| json!([{ "button": "Do", "set": set }]);
+        let set = |set: Json| json!({ "button": "Do", "set": set });
+        let with = |parts: Json| json!({ "button": "More", "parts": parts });
         let nested = (0..10).fold(
             json!({ "text": "Deep." }),
             |part, _| json!({ "row": [part] }),
         );
-        let many: Vec<Json> = (0..100)
-            .map(|n| json!({ "text": n.to_string() }))
+        let many: Vec<String> = (0..100)
+            .map(|n| n.to_string())
             .collect();
         let steps: Vec<String> = (0..60)
             .map(|n| n.to_string())
             .collect();
         let none = DocID::new([9; 16]).to_string();
+        let tagged = json!([{ "doc": id, "tag": "New" }]);
         [
-            (json!([]), "at least one"),
-            (json!([{ "form": "Name" }]), "A part is"),
-            (json!([{ "button": "" }]), "needs words"),
+            (json!({ "title": " " }), "Give it a title"),
+            (json!({}), "Give the word on its button"),
             (
-                json!([{ "tells": "it" }]),
-                "no control has that name",
+                json!({ "button": "Do", "options": ["1", "2"] }),
+                "not both",
+            ),
+            (json!({ "options": steps }), "2 to 50"),
+            (json!({ "options": ["One"] }), "2 to 50"),
+            (with(json!([])), "at least one"),
+            (with(json!([{ "form": "Name" }])), "A part is"),
+            (with(json!([nested])), "nest deeper"),
+            (with(json!(many)), "at most"),
+            (
+                with(json!([{ "view": "all" }])),
+                "nothing that is changed",
             ),
             (
-                json!([{ "button": "More", "name": "it" }, { "tells": "it" }]),
-                "changes nothing",
+                json!({ "button": "Do", "set": tagged,
+                        "parts": [{ "view": ["Clock"] }] }),
+                "changed here: Tag",
             ),
             (
-                json!([{ "button": "More", "name": "it" },
-                       { "button": "Less", "name": "it" }]),
-                "Two controls have the name",
-            ),
-            (json!([{ "choice": "Size" }]), "needs options"),
-            (json!([nested]), "nest deeper"),
-            (json!(many), "at most"),
-            (
-                json!([{ "slider": "At", "options": steps }]),
-                "2 to 50",
+                json!({ "button": "Do", "set": tagged,
+                        "parts": [{ "view": "all", "as": "arrows" }] }),
+                "none of both, now",
             ),
             (
-                json!([{ "when": { "x": true },
-                         "parts": [{ "text": "Y" }] }]),
-                "No control before it",
+                json!({ "button": "Do", "set": tagged,
+                        "parts": [{ "view": "all", "in": "song" }] }),
+                "\"words\" or \"picture\"",
+            ),
+            (
+                with(json!([{ "when": { "later": "Y" } }])),
+                "is of \"before\", \"after\"",
+            ),
+            (
+                with(json!([{ "column": ["Y"], "of": "later" }])),
+                "none of \"before\", \"after\"",
+            ),
+            (
+                with(json!([{ "row": ["Y", "Z"], "widths": [1] }])),
+                "each of the 2 parts",
+            ),
+            (
+                with(json!([{ "row": ["Y"], "widths": [0] }])),
+                "from 1 to 20",
             ),
             (
                 set(json!([{ "doc": id, "tag": "rivers" }])),
@@ -1239,11 +1365,7 @@ pub(crate) mod test {
                 "nothing of a document",
             ),
             (
-                json!([{ "switch": "Large", "sets": [] }]),
-                "\"sets\" does not go with \"switch\", only set, name, start",
-            ),
-            (
-                json!([{ "text": "Words.", "name": "it" }]),
+                with(json!([{ "text": "Words.", "name": "it" }])),
                 "\"name\" does not go with \"text\", nor does anything",
             ),
             (
@@ -1256,24 +1378,22 @@ pub(crate) mod test {
             ),
         ]
         .into_iter()
-        .for_each(|(parts, why)| {
-            let told = made(&service, parts.clone()).unwrap_err();
-            assert!(told.contains(why), "{parts}: {told}");
+        .for_each(|(args, why)| {
+            let told = made(&service, args.clone()).unwrap_err();
+            assert!(told.contains(why), "{args}: {told}");
         });
         let other = DeviceID::new([5; 16]);
-        let clock = json!({
-            "parts": set(json!([{ "setting": "clock", "to": "12 h" }])),
-        });
+        let mut clock = set(json!([{ "setting": "clock", "to": "12 h" }]));
+        clock["title"] = "Clock".into();
         let told = service
             .composed(&clock, (other, SESSION), &Job::begun(None))
             .unwrap_err();
         assert!(format!("{told:#}").contains("has not told"));
     }
 
-    /// What each state of the first control of `applet` has as its first
-    /// value.
-    fn pieces(applet: &Applet, control: usize) -> Vec<Piece> {
-        applet.controls()[control]
+    /// What each state of the control of `applet` has as its first value.
+    fn pieces(applet: &Applet) -> Vec<Piece> {
+        applet.controls()[0]
             .states
             .iter()
             .filter_map(|state| match &state.says[0] {
@@ -1293,12 +1413,11 @@ pub(crate) mod test {
             "model": "fast",
             "job": "Rivers",
         });
-        let parts = json!([{ "switch": "Rivers", "set": [job] }]);
-        let applet = made(&service, parts).unwrap();
+        let applet = setting(&service, json!([job])).unwrap();
         let [
             Piece::Routine(1, None),
             Piece::Routine(1, Some(routine)),
-        ] = &pieces(&applet, 0)[..]
+        ] = &pieces(&applet)[..]
         else {
             panic!("none, then one: {applet:?}");
         };
@@ -1322,34 +1441,29 @@ pub(crate) mod test {
              in rivers?\""
         );
         assert!(told.contains(&line), "{told}");
-        let parts = json!([
-            { "button": "Daily", "set": { "job": "rivers",
-                "days": "every day", "title": "The rivers" } },
-            { "button": "Stop", "set": { "job": "Rivers", "on": false } },
-            { "button": "Remove", "set": { "job": "Rivers",
-                "remove": true } },
-        ]);
-        let applet = made(&service, parts).unwrap();
-        let after = |control| pieces(&applet, control)[1].clone();
-        let Piece::Routine(1, Some(daily)) = after(0) else {
+        let after =
+            |set: Json| pieces(&setting(&service, set).unwrap())[1].clone();
+        let every = json!({ "job": "rivers", "days": "every day",
+            "title": "The rivers" });
+        let off = json!({ "job": "Rivers", "on": false });
+        let gone = json!({ "job": "Rivers", "remove": true });
+        let Piece::Routine(1, Some(daily)) = after(every) else {
             panic!("the same one, changed");
         };
         assert_eq!(daily.title, "The rivers");
         assert_eq!(daily.words, routine.words, "as it was");
-        assert_eq!(after(1).told(), "Off");
-        assert_eq!(after(2), Piece::Routine(1, None));
+        assert_eq!(after(off).told(), "Off");
+        assert_eq!(after(gone), Piece::Routine(1, None));
         let other = json!({ "job": "Rivers", "words": "And <!-- lakes -->?" });
-        let button = json!({ "button": "Lakes too", "set": other });
-        let applet = made(&service, json!([button])).unwrap();
-        let Piece::Routine(1, Some(lakes)) = &pieces(&applet, 0)[1] else {
-            panic!("it with other words: {applet:?}");
+        let Piece::Routine(1, Some(lakes)) = after(other.clone()) else {
+            panic!("it with other words");
         };
         assert_eq!(lakes.words, "And <!-- lakes -->?", "all of them");
         assert_eq!(lakes.params, routine.params);
-        let choice = json!([{ "choice": "News", "options": [
+        let choice = json!({ "options": [
             { "label": "Short", "set": { "job": "Rivers", "words": "?" } },
             { "label": "Long", "set": other },
-        ] }]);
+        ] });
         let why = made(&service, choice).unwrap_err();
         assert!(why.contains("only a button"), "{why}");
     }
@@ -1357,10 +1471,7 @@ pub(crate) mod test {
     #[test]
     fn a_word_in_another_shape_is_read_in_its_own_or_refused() {
         let (_dir, service, [rivers, _]) = served();
-        let set = |set: Json| {
-            let parts = json!([{ "switch": "Do", "set": [set] }]);
-            made(&service, parts)
-        };
+        let set = |set: Json| setting(&service, json!([set]));
         let known = |date: Json| {
             let doc = rivers.to_string();
             json!({ "doc": doc, "date": date, "hidden": "true" })
@@ -1387,9 +1498,9 @@ pub(crate) mod test {
     fn two_jobs_offered_one_after_the_other_can_both_be_had() {
         let (_dir, service, _) = served();
         let offered = |title: &str| {
-            let parts = json!([{ "switch": title, "set": { "job": title,
-                "times": ["07:00"], "words": "What is new?" } }]);
-            made(&service, parts).unwrap()
+            let set = json!({ "job": title, "times": ["07:00"],
+                "words": "What is new?" });
+            setting(&service, set).unwrap()
         };
         let (rivers, lakes) = (offered("Rivers"), offered("Lakes"));
         let mut profile = Profile::default();
@@ -1422,9 +1533,9 @@ pub(crate) mod test {
     fn jobs_offered_at_once_each_have_an_id_of_their_own() {
         let (_dir, service, _) = served();
         let offered = |title: String| {
-            let parts = json!([{ "switch": title, "set": { "job": title,
-                "times": ["07:00"], "words": "What is new?" } }]);
-            given(&made(&service, parts).unwrap())
+            let set = json!({ "job": title, "times": ["07:00"],
+                "words": "What is new?" });
+            given(&setting(&service, set).unwrap())
         };
         let ids: BTreeSet<u16> = thread::scope(|scope| {
             let asked: Vec<_> = (0..12)
@@ -1458,38 +1569,40 @@ pub(crate) mod test {
         .into_iter()
         .for_each(|(mut job, why)| {
             job["job"] = "News".into();
-            let parts = json!([{ "button": "Do", "set": job }]);
-            let told = made(&service, parts).unwrap_err();
+            let told = setting(&service, job).unwrap_err();
             assert!(told.contains(why), "{told}, not {why}");
         });
     }
 
     #[test]
-    fn what_several_controls_would_make_never_shares_an_id() {
+    fn what_several_bubbles_would_make_never_shares_an_id() {
         let (_dir, service, _) = served();
         let offer = |title: &str| {
-            json!({ "button": title, "set": {
-                "job": title, "times": ["07:00"], "words": "What is new?",
-            } })
+            json!({ "job": title, "times": ["07:00"],
+                "words": "What is new?" })
         };
         let panels = json!([{ "edge": "left", "items": ["Pen"] }]);
-        let parts = json!([
-            { "button": "Reading", "set": {
-                "preset": "Reading", "panels": panels } },
+        let set = json!([
+            { "preset": "Reading", "panels": panels },
             offer("Rivers"),
             offer("Lakes"),
         ]);
-        let first = made(&service, parts).unwrap();
+        let first = setting(&service, set).unwrap();
         let ids = |applet: &Applet| -> Vec<u16> {
-            (0..applet.controls().len())
-                .filter_map(|control| match pieces(applet, control)[1] {
-                    Piece::Preset(id, _) | Piece::Routine(id, _) => Some(id),
+            applet.controls()[0].states[1]
+                .says
+                .iter()
+                .filter_map(|value| match value {
+                    Value::Config(
+                        Piece::Preset(id, _) | Piece::Routine(id, _),
+                    ) => Some(*id),
                     _ => None,
                 })
                 .collect()
         };
         assert_eq!(ids(&first), [1, 2, 3]);
-        let args = json!({ "parts": [offer("Seas")] });
+        let args = json!({ "title": "News", "button": "Add",
+            "set": offer("Seas") });
         let job = Job::begun(None);
         job.leave(first);
         let second = service
@@ -1502,8 +1615,8 @@ pub(crate) mod test {
     fn how_a_control_stands_is_told_as_things_change() {
         let (_dir, service, _) = served();
         let set = json!([{ "setting": "clock", "to": "12 h" }]);
-        let parts = json!([{ "button": "12 hours", "set": set }]);
-        let applet = made(&service, parts).unwrap();
+        let args = json!({ "button": "12 hours", "set": set });
+        let applet = made(&service, args).unwrap();
         let stood = |profile: Profile| {
             set_so(&service, &profile);
             told(&applet, &|value| service.now(value, Some(DEVICE)))
@@ -1526,8 +1639,7 @@ pub(crate) mod test {
         let (_dir, service, [rivers, lakes]) = served();
         let tags = |docs: Json| {
             let set = json!([{ "docs": docs, "tag": "Water" }]);
-            let parts = json!([{ "switch": "Tag water", "set": set }]);
-            let applet = made(&service, parts).unwrap();
+            let applet = setting(&service, set).unwrap();
             applet.controls()[0].states[1]
                 .says
                 .len()
@@ -1536,12 +1648,8 @@ pub(crate) mod test {
         assert_eq!(tags(json!(rivers.to_string())), 1);
         assert_eq!(tags(json!(both.to_string())), 2);
         let quiz = |options: Json, at: Json| {
-            let parts = json!([
-                { "choice": "Order", "name": "n", "options": options,
-                  "start": at },
-                { "when": { "n": at }, "parts": [{ "text": "Yes." }] },
-            ]);
-            made(&service, parts).is_ok()
+            let args = json!({ "options": options, "start": at });
+            made(&service, args).is_ok()
         };
         let words = json!(["It grows.", "It shrinks."]);
         assert!(quiz(words, json!("It shrinks.")));

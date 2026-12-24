@@ -12,7 +12,6 @@ use std::collections::BTreeMap;
 use std::mem;
 
 use crate::codec::tagged;
-use crate::config::LOST;
 use crate::config::Says;
 use crate::meta::Card;
 use crate::meta::Last;
@@ -161,15 +160,6 @@ impl Fact {
             Fact::Last(None) => String::new(),
         };
         (!text.is_empty()).then_some(text)
-    }
-
-    /// What became of what it is of, once that is not there any more.
-    pub fn lost(&self) -> &'static str {
-        match self {
-            Fact::Locked(_) => "Unlocked",
-            Fact::Hidden(_) => "Shown",
-            _ => LOST,
-        }
     }
 }
 

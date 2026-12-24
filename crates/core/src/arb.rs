@@ -218,9 +218,7 @@ fn control() -> impl Strategy<Value = Control> {
         Look::Choice,
         Look::Slider,
         Look::Switch,
-        Look::Filled,
         Look::Check,
-        Look::Radio,
     ];
     let which = vec(any::<bool>(), 9);
     (vec(world(), 2..4), which, 0..looks.len()).prop_map(

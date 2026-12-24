@@ -648,7 +648,9 @@ impl Setter<'_> {
             .find(|words| blocks.first() == Some(&quote(words)));
         let tall = |words: &str| flow(&[quote(words)], wide, self.em).height;
         let most = tall("…") * (ASKED as f32 + 0.5);
-        let Some(words) = asked.filter(|words| tall(words) > most) else {
+        let Some(words) =
+            asked.filter(|words| words.len() > PLENTY || tall(words) > most)
+        else {
             return blocks.to_vec();
         };
         let cut = |end: usize| {

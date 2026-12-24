@@ -1934,6 +1934,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "libc",
  "mermaid-rs-renderer",
  "native-tls",
  "proptest",

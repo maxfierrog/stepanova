@@ -382,7 +382,7 @@ impl Harness {
             model,
             "--mcp-config",
         ];
-        let mut command = self.shell(desk, gate.port());
+        let mut command = self.shell(desk, gate.port())?;
         command
             .args(arguments)
             .arg(tools)
@@ -404,7 +404,7 @@ impl Harness {
 
     /// The program, to be given its arguments, at `desk`: in the sandbox,
     /// if confined, reaching `port` alone, with an environment of its own.
-    fn shell(&self, desk: &Desk, port: u16) -> Command {
+    fn shell(&self, desk: &Desk, port: u16) -> Result<Command> {
         let program = self.program();
         let bounds = Bounds {
             program: &program,
@@ -413,7 +413,7 @@ impl Harness {
             port,
         };
         let mut command = match self.reach {
-            Reach::Confined => bounds.shell(BOUNDS),
+            Reach::Confined => bounds.shell(BOUNDS)?,
             _ => {
                 let mut command = Command::new("/bin/sh");
                 command.args(["-c", BOUNDS, "sh"]);
@@ -445,14 +445,14 @@ impl Harness {
             .env("PATH", path)
             .current_dir(&desk.work)
             .process_group(0);
-        command
+        Ok(command)
     }
 
     /// The version it says it is, run as it is for a question, in folders
     /// of its own under `dir`.
     fn tried(&self, dir: &Path) -> Result<String> {
         let desk = Desk::made(dir.join("work"), dir.join("run"))?;
-        let mut command = self.shell(&desk, 1);
+        let mut command = self.shell(&desk, 1)?;
         command.arg("--version");
         let mut run = Run::start(command, String::new(), &desk)?;
         let said = run.lines.recv_timeout(PROMPT);
@@ -1260,10 +1260,8 @@ pub(crate) mod test {
         let session = trial.session();
         let kept = fs::read_to_string(session.join("work/sum")).unwrap();
         assert_eq!(kept, "42\n", "for the session's next question");
-        let left = fs::read_dir(&session)
-            .unwrap()
-            .count();
-        assert_eq!(left, 1, "the job's own folder is gone");
+        let left = runs(&session);
+        assert!(left.is_empty(), "the job's own folder is gone");
         let spent = trial.service.total(0).unwrap();
         let asked = trial.api.heard().len() as u64;
         assert_eq!(spent.tokens, asked * (10 + 200 + 3_000 + 50));
@@ -1563,6 +1561,31 @@ pub(crate) mod test {
         }
         other.kill().unwrap();
         other.wait().unwrap();
+    }
+
+    #[test]
+    fn what_it_runs_asks_little_of_the_system_itself() {
+        if !LINUX {
+            return;
+        }
+        let script = "python3 - <<'END'\n\
+            import ctypes, socket\n\
+            for family in (17, 38, 40):\n    \
+                try: print(socket.socket(family, socket.SOCK_STREAM))\n    \
+                except OSError as e: print(family, e.errno)\n\
+            system = ctypes.CDLL(None, use_errno=True)\n\
+            for name in ('unshare', 'setns', 'ptrace', 'chroot'):\n    \
+                print(name, getattr(system, name)(0, 0, 0, 0))\n    \
+                print(ctypes.get_errno())\n\
+            socket.socket().close()\n\
+            END";
+        let Some(trial) = Trial::running(script.into()) else {
+            return;
+        };
+        trial.answered();
+        let refused = "17 1\n38 1\n40 1\nunshare -1\n1\nsetns -1\n1\n\
+            ptrace -1\n1\nchroot -1\n1";
+        assert_eq!(trial.api.results(), [refused], "not permitted");
     }
 
     #[test]

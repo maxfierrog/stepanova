@@ -11,16 +11,20 @@
 //! and a stranger may send only the few bytes that pairing takes, at once.
 //! Nothing waits for ever: a handshake, a request's head and every read of
 //! its body are bounded in time, which also ends what a pulled cable left
-//! half sent, and so are the connections open, in all and from one
-//! address. The service's work runs off the network's threads.
+//! half sent; so are the connections open, in all and from one place; and
+//! a stranger's lasts no longer than pairing takes. The service's work runs
+//! off the network's threads.
 
 use std::collections::HashMap;
 use std::convert::Infallible;
+use std::future::pending;
 use std::io::ErrorKind;
 use std::net::IpAddr;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -48,6 +52,7 @@ use stepanova_core::wire::Message;
 use stepanova_core::wire::OBJECTS;
 use tokio::net::TcpListener;
 use tokio::net::TcpStream;
+use tokio::select;
 use tokio::task;
 use tokio::time;
 use tokio::time::timeout;
@@ -73,13 +78,18 @@ const QUIET: Duration = Duration::from_secs(60);
 const PAUSE: Duration = Duration::from_millis(50);
 /// How many connections may be open at once.
 const ROOM: usize = 128;
-/// How many of them from one address.
+/// How many of them from one place.
 const EACH: usize = 16;
+/// How long one may last on which no device paired has asked for anything.
+const STAY: Duration = Duration::from_secs(30);
 
 /* TYPE ALIASES */
 
-/// How many connections are open from each address.
+/// How many connections are open from each place.
 type Crowd = Arc<Mutex<HashMap<IpAddr, usize>>>;
+
+/// Whether a device paired has asked for something on a connection.
+type Known = Arc<AtomicBool>;
 
 /* STRUCTURES */
 
@@ -121,6 +131,7 @@ pub async fn serve(service: Arc<Service>, listener: TcpListener) {
 impl Seat {
     /// A seat among `crowd` for a connection from `peer`, if there is room.
     fn among(crowd: &Crowd, peer: IpAddr) -> Option<Self> {
+        let peer = place(peer);
         let mut seats = locked(crowd);
         let own = seats
             .get(&peer)
@@ -147,36 +158,63 @@ impl Drop for Seat {
     }
 }
 
+/// Where `peer` is: its address, but of an IPv6 one only the half that
+/// tells networks apart, as the rest is anyone's there to choose.
+fn place(peer: IpAddr) -> IpAddr {
+    match peer.to_canonical() {
+        IpAddr::V6(ip) => {
+            let [a, b, c, d, ..] = ip.segments();
+            [a, b, c, d, 0, 0, 0, 0].into()
+        },
+        ip => ip,
+    }
+}
+
 /// Answers the requests that come over `tcp`, once through a handshake as
-/// `tls` describes, until either side ends the connection.
+/// `tls` describes, until either side ends the connection, or a stranger
+/// has stayed for long.
 async fn converse(service: Arc<Service>, tls: TlsAcceptor, tcp: TcpStream) {
     let _ = tcp.set_nodelay(true);
     let Ok(Ok(stream)) = timeout(BRIEF, tls.accept(tcp)).await else {
         return;
     };
+    let known = Known::default();
     let answering = service_fn(|request| {
-        let service = Arc::clone(&service);
+        let (service, known) = (Arc::clone(&service), Arc::clone(&known));
         async move {
-            let answer = answer(service, request).await;
+            let answer = answer(service, request, known).await;
             let (code, bytes) = answer.unwrap_or_else(|code| (code, vec![]));
             let mut reply = Reply::new(Full::new(Bytes::from(bytes)));
             *reply.status_mut() = code;
             Ok::<_, Infallible>(reply)
         }
     });
-    let _ = Builder::new()
+    let serving = Builder::new()
         .timer(TokioTimer::new())
         .header_read_timeout(QUIET)
-        .serve_connection(TokioIo::new(stream), answering)
-        .await;
+        .serve_connection(TokioIo::new(stream), answering);
+    select! {
+        _ = serving => {},
+        () = outstayed(&known, STAY) => {},
+    }
+}
+
+/// Waits until a connection has lasted for `stay` and is a stranger's; one
+/// that is `known` then may last.
+async fn outstayed(known: &Known, stay: Duration) {
+    time::sleep(stay).await;
+    if known.load(Ordering::Relaxed) {
+        pending::<()>().await;
+    }
 }
 
 /// The status and body `service` answers `request` with, or the status it
-/// refuses it with. What fails on the server's side is a 500, which a
-/// device tries again.
+/// refuses it with, its connection `familiar` once a device paired sent one.
+/// What fails on the server's side is a 500, which a device tries again.
 async fn answer(
     service: Arc<Service>,
     request: Request<Incoming>,
+    familiar: Known,
 ) -> Result<(StatusCode, Vec<u8>), StatusCode> {
     let (head, body) = request.into_parts();
     if head.headers.contains_key(ORIGIN) || head.headers.contains_key(FETCH) {
@@ -187,6 +225,7 @@ async fn answer(
     let known = working(move || asked.allows(token.as_deref()))
         .await?
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    familiar.fetch_or(known, Ordering::Relaxed);
     let path = head.uri.path();
     let named = path
         .strip_prefix(OBJECTS)
@@ -280,6 +319,8 @@ fn token(headers: &HeaderMap) -> Option<String> {
 mod test {
     use super::*;
 
+    use tokio::runtime;
+
     #[test]
     fn one_address_cannot_take_every_seat_and_seats_are_given_up() {
         let crowd = Crowd::default();
@@ -300,5 +341,26 @@ mod test {
         assert_eq!(seats.len() + full.len(), ROOM);
         drop((seats, full));
         assert!(locked(&crowd).is_empty());
+        let near = |n: u16| IpAddr::from([0x2001, 0xdb8, 0, 1, n, 0, 0, n]);
+        let seats: Vec<Seat> = (0..99)
+            .filter_map(|n| Seat::among(&crowd, near(n)))
+            .collect();
+        assert_eq!(seats.len(), EACH, "one network is one place");
+    }
+
+    #[test]
+    fn a_stranger_does_not_stay_and_a_device_may() {
+        let runtime = runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let brief = Duration::from_millis(20);
+        let left = |known: bool| {
+            let known = Known::new(known.into());
+            let stay =
+                async { timeout(brief * 5, outstayed(&known, brief)).await };
+            runtime.block_on(stay).is_ok()
+        };
+        assert!(left(false) && !left(true));
     }
 }

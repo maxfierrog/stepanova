@@ -10,7 +10,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends bubblewrap ca-certificates \
         libssl3t64 nodejs npm procps python3 rclone restic socat \
     && npm install -g @anthropic-ai/claude-code@2.1.354 \
-    && npm install --prefix /opt/mathjax mathjax-full@3 \
+    && npm install --prefix /opt/mathjax mathjax-full@3.2.1 \
     && apt-get purge -y npm && apt-get autoremove -y \
     && rm -rf /var/lib/apt/lists/* /root/.npm \
     && useradd --uid 1000 --create-home stepanova \

@@ -14,12 +14,20 @@
 //! computer. On Linux it is bubblewrap's, which gives the program a system
 //! of its own with nothing in it but what is put there: no network at all,
 //! so that socat, inside, carries what comes to a port there to the gate's
-//! socket.
+//! socket. What it asks of the system itself goes through a filter (see the
+//! Filter module).
 
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::Command;
 use std::process::Stdio;
+
+use anyhow::Result;
+#[cfg(target_os = "linux")]
+use stepanova_core::objects::replace;
+
+#[cfg(target_os = "linux")]
+use crate::filter::filter;
 
 /* CONSTANTS */
 
@@ -45,6 +53,10 @@ pub(crate) const DOOR: u16 = 7831;
 const SOCKET: &str = "/run/gate";
 /// The socket itself, in the job's own folder.
 pub(crate) const GATE: &str = "gate";
+/// What starts bubblewrap, given the filter's file and what to tell it.
+const FILTERED: &str = r#"exec 9<"$0" && exec bwrap --seccomp 9 "$@""#;
+/// The filter's file, in the session's folder, which no sandbox shows.
+const FILTER: &str = "filter";
 /// What a shell does first in such a sandbox: it has the system end what
 /// runs here, before the server, should memory run out, and opens the gate.
 const OPENING: &str = "echo 1000 >/proc/self/oom_score_adj; \
@@ -163,20 +175,35 @@ impl Bounds<'_> {
     /// The shell to run in a sandbox with these bounds, told to run
     /// `script`; what is given to it next is given to the script. Paths must
     /// be whole, with no link in them: macOS compares them as they are.
-    pub(crate) fn shell(&self, script: &str) -> Command {
-        let (program, line, script) = match LINUX {
+    pub(crate) fn shell(&self, script: &str) -> Result<Command> {
+        let (mut command, line, script) = match LINUX {
             true => (
-                BUBBLE,
+                self.filtered()?,
                 self.bubble(),
                 format!("{OPENING}{script}"),
             ),
-            false => (SANDBOX, self.rules(), script.to_owned()),
+            false => (
+                Command::new(SANDBOX),
+                self.rules(),
+                script.to_owned(),
+            ),
         };
-        let mut command = Command::new(program);
         command
             .args(line)
             .args(["/bin/sh", "-c", &script, "sh"]);
+        Ok(command)
+    }
+
+    /// Bubblewrap, its filter given, to be told the rest.
+    fn filtered(&self) -> Result<Command> {
+        let file = self.run.with_file_name(FILTER);
+        #[cfg(target_os = "linux")]
+        replace(&file, &filter())?;
+        let mut command = Command::new("/bin/sh");
         command
+            .args(["-c", FILTERED])
+            .arg(file);
+        Ok(command)
     }
 
     /// What macOS's sandbox is told, before the program it is to start.

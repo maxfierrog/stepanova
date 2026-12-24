@@ -8,13 +8,18 @@ services:
     restart: unless-stopped
     env_file: stepanova.env
     stop_grace_period: 5m
+    read_only: true
+    tmpfs: /tmp
+    logging:
+      driver: local
     ports:
       - "443:7830"
     volumes:
       - library:/library
     cap_drop:
       - ALL
-    # Claude Code's sandbox makes namespaces of its own, which these forbid.
+    # Claude Code's sandbox makes namespaces of its own, which these forbid
+    # unless told not to: what runs in it has a filter of its own instead.
     security_opt:
       - no-new-privileges
       - seccomp=unconfined

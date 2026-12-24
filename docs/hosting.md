@@ -12,6 +12,9 @@ see the [README](../README.md).
   certificate of its own that the tablet trusts by pairing; the tablet
   refuses any other. No domain name is needed, though one makes the address
   easier to type and lets the server move without the tablet being told.
+- The tablet itself lets nobody in: Stepanova opens no port there. The SSH of
+  developer mode answers on the USB link alone, unless someone has run
+  `rm-ssh-over-wlan on` on it; `off` closes it again.
 - A small machine does: one or two cores and 2 GB of memory. The server uses
   little; each question runs a Claude Code of its own beside it.
 - Building needs more, about 4 GB: build the image elsewhere if the machine
@@ -130,13 +133,53 @@ its server a new, empty folder.
 
 ```sh
 brew install restic
-export STEPANOVA_VAULT=s3:https://HOST/BUCKET   # and the rest, as above
-stepanova-server serve --dir ~/Stepanova --address 0.0.0.0:7830
+cargo build --release -p stepanova-server
+sudo install target/release/stepanova-server /usr/local/bin/
+install -m 600 /dev/null ~/.stepanova.env
+$EDITOR ~/.stepanova.env
 ```
+
+`~/.stepanova.env` has the same lines as above. To have the server start as
+you sign in, come back if it fails, and keep the Mac from falling asleep
+while its lid is open, write `~/Library/LaunchAgents/stepanova.plist`:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>stepanova</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>-c</string>
+    <string>
+      exec &gt;&gt; ~/Library/Logs/stepanova.log 2&gt;&amp;1
+      set -a; . ~/.stepanova.env
+      PATH=~/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH
+      caffeinate -is -w $$ &amp;
+      exec stepanova-server serve --dir ~/Stepanova --address 0.0.0.0:7830
+    </string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>ExitTimeOut</key><integer>300</integer>
+</dict>
+</plist>
+```
+
+```sh
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/stepanova.plist
+tail ~/Library/Logs/stepanova.log
+```
+
+`launchctl bootout gui/$(id -u)/stepanova` ends it, once the vault is up to
+date.
 
 At home, the tablet reaches it at the Mac's address on the network. From
 elsewhere it needs a way in: have the router pass a port on to the Mac, or
-use a relay that passes TLS on unopened. The Mac has to stay awake.
+use a relay that passes TLS on unopened.
 
 ## Without Docker
 

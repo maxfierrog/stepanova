@@ -3,17 +3,16 @@
 //! What the agent is asked at set times. A few times a minute the server looks
 //! at how each tablet is set. A run is due once the clock of the place that a
 //! routine goes by, which is on for the tablet, reached a time of it, if the
-//! routine said so by then, which
-//! the versions of the tablet's settings tell. Of the runs missed, as when the
-//! server was off, the latest alone is made up for. Each has a ticket made of
-//! the routine and the time on that clock, so none runs twice. A few
-//! run at once, and one in each session, which reads what those before it said,
-//! though the tablet has yet to fetch it. One that fails is tried again until
-//! the next is due, a few times at most, unless it would only fail again, and
-//! then what is delivered is why. None runs once half of the day's tokens are
-//! spent, or for a tablet long gone. The answer waits under its ticket, and the
-//! news tells the tablet of it, which puts it in the session: only the tablet
-//! writes there.
+//! routine said so by then, which the versions of the tablet's settings tell.
+//! Of the runs missed, as when the server was off, the latest alone is made up
+//! for. Each has a ticket made of the routine and the time on that clock, so
+//! none runs twice. A few run at once, and one in each session, which reads
+//! what those before it said, though the tablet has yet to fetch it. One that
+//! fails is tried again until the next is due, a few times at most, unless it
+//! would only fail again, and then what is delivered is why. None runs once
+//! half of the day's tokens are spent, or for a tablet long gone. The answer
+//! waits under its ticket, and the news tells the tablet of it, which puts it
+//! in the session: only the tablet writes there.
 
 use std::cmp::Reverse;
 use std::collections::BTreeMap;

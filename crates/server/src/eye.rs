@@ -164,7 +164,9 @@ impl Service {
         let mut sheet = sheet.context("It is too large to look at.")?;
         sheet
             .data_mut()
-            .chunks_exact_mut(4)
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
             .zip(pixels)
             .for_each(|(to, pixel)| {
                 let [blue, green, red, _] = pixel.to_le_bytes();

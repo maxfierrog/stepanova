@@ -952,8 +952,8 @@ impl Turns {
         flow.marks
             .iter()
             .filter_map(|mark| mark.look(scale, figure))
-            .for_each(|(look, at, size)| {
-                scene.push((), drawn(at, size), look);
+            .for_each(|(look, (x, y, wide, tall))| {
+                scene.push((), drawn((x, y), (wide, tall)), look);
             });
         flow.leads()
             .iter()

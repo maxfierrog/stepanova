@@ -83,9 +83,9 @@ pub fn picture(
                 .marks
                 .iter()
                 .filter_map(|mark| mark.look(1.0, &figure))
-                .for_each(|(look, at, size)| {
-                    let size = (size.0 + 1.0, size.1 + 1.0);
-                    scene.push((), area((x + at.0, y + at.1), size), look);
+                .for_each(|(look, (left, top, wide, tall))| {
+                    let size = (wide + 1.0, tall + 1.0);
+                    scene.push((), area((x + left, y + top), size), look);
                 }),
             Item::Look(look, (x, y, wide, tall)) => {
                 scene.push(

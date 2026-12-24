@@ -30,6 +30,7 @@ use std::mem;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
+use crate::bubble::laid::Frame;
 use crate::scene::Look;
 use crate::scene::Plate;
 use crate::text::Face;
@@ -213,13 +214,13 @@ impl Lead {
 
 impl Mark {
     /// How it is drawn `scale` times as large, its drawing being what
-    /// `figure` has of it, and where that stands in the flow, and its size:
-    /// nothing if there is no drawing.
+    /// `figure` has of it, and where that stands in the flow: nothing if there
+    /// is no drawing.
     pub fn look(
         &self,
         scale: f32,
         figure: impl Fn(Hash) -> Option<Arc<Drawing>>,
-    ) -> Option<(Look, (f32, f32), (f32, f32))> {
+    ) -> Option<(Look, Frame)> {
         let (look, area) = match self {
             Mark::Text { path, at, tone, .. } => {
                 let bounds = path.bounds();
@@ -228,7 +229,8 @@ impl Mark {
                     color: *tone,
                     scale,
                 };
-                return Some((look, *at, (bounds.width(), bounds.height())));
+                let frame = (at.0, at.1, bounds.width(), bounds.height());
+                return Some((look, frame));
             },
             Mark::Figure { area, object } => {
                 let drawing = figure(*object)?;
@@ -243,8 +245,8 @@ impl Mark {
             },
             Mark::Bar { area, tone } => (Look::fill(*tone, 0.0), area),
         };
-        let at = (area.x(), area.y());
-        Some((look, at, (area.width(), area.height())))
+        let frame = (area.x(), area.y(), area.width(), area.height());
+        Some((look, frame))
     }
 
     /// The word as a run of its own, if it leads to a document.

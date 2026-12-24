@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use anyhow::Result;
+use anyhow::ensure;
 use stepanova_core::applet::Applet;
 use stepanova_core::applet::Facet;
 use stepanova_core::applet::Group;
@@ -39,7 +40,10 @@ use stepanova_ui::bubble::laid::Frame;
 use stepanova_ui::bubble::laid::Laid;
 use stepanova_ui::bubble::laid::Piece as Placed;
 use stepanova_ui::flow::em;
+use tiny_skia::FilterQuality;
 use tiny_skia::Pixmap;
+use tiny_skia::PixmapPaint;
+use tiny_skia::Transform;
 
 use crate::Service;
 
@@ -66,6 +70,10 @@ const BARE: f32 = 0.35;
 const BRIEF: usize = 24;
 /// How much of an upright screen a bubble may take, in pixels.
 const SCREEN: f32 = 1_300.0;
+/// The most of them it may take, and how tall a picture of it is at most: a
+/// model takes no larger one among many.
+const LONGEST: f32 = 7_000.0;
+const SEEN: f32 = 2_500.0;
 /// How many ems a bubble may grow by a tap before that is told.
 const GROWTH: f32 = 3.0;
 /// How many pieces the places of are told.
@@ -165,6 +173,11 @@ impl Service {
             _ => em(Size::Medium),
         };
         let laid = lay(applet, things, (ROOM, em));
+        ensure!(
+            laid.height < LONGEST,
+            "It is too long for a bubble. Say in the answer what need not be \
+             hidden, and the rest in fewer words."
+        );
         let figure = |object: Hash| {
             let bytes = self.objects.read(&object).ok()?;
             Drawing::read(&bytes).map(Arc::new)
@@ -183,7 +196,7 @@ impl Service {
                 to.copy_from_slice(&[red, green, blue, u8::MAX]);
             });
         Ok(Sheet {
-            picture: sheet.encode_png()?,
+            picture: shrunk(sheet)?.encode_png()?,
             laid,
             name,
             em,
@@ -231,6 +244,24 @@ impl Sheet {
         ]
         .concat()
     }
+}
+
+/// `sheet`, made smaller if it is too tall to be shown to a model as it is.
+fn shrunk(sheet: Pixmap) -> Result<Pixmap> {
+    let scale = SEEN / sheet.height() as f32;
+    if scale >= 1.0 {
+        return Ok(sheet);
+    }
+    let wide = (sheet.width() as f32 * scale).ceil();
+    let mut small = Pixmap::new(wide as u32, SEEN as u32)
+        .context("It is too long to look at.")?;
+    let paint = PixmapPaint {
+        quality: FilterQuality::Bilinear,
+        ..PixmapPaint::default()
+    };
+    let place = Transform::from_scale(scale, scale);
+    small.draw_pixmap(0, 0, sheet.as_ref(), &paint, place, None);
+    Ok(small)
 }
 
 /// What can be measured of `applet`, whose `sheets` those are: what to look
@@ -643,6 +674,7 @@ mod test {
     use super::*;
 
     use serde_json::json;
+    use stepanova_core::applet::Label;
     use stepanova_core::profile::Profile;
 
     use crate::bubble::test::DEVICE;
@@ -698,6 +730,39 @@ mod test {
         assert!(
             told.contains("- the view of Rotation: 0.0, "),
             "{told}"
+        );
+    }
+
+    #[test]
+    fn a_long_bubble_is_shown_smaller_and_one_too_long_refused() {
+        let (_dir, service, _) = served();
+        let long = |words: usize| Applet {
+            parts: vec![Part::Label(Label {
+                words: "word ".repeat(words),
+                strong: false,
+                quiet: false,
+                size: 100,
+            })],
+            ..Applet::default()
+        };
+        let sheet = |words| {
+            let things = Things::default();
+            service.sheet(String::new(), &long(words), &things)
+        };
+        let tall = |words| {
+            let sheet = sheet(words).unwrap();
+            Pixmap::decode_png(&sheet.picture)
+                .unwrap()
+                .height()
+        };
+        assert!(tall(100) < 600);
+        assert_eq!(tall(2_000), SEEN as u32, "made smaller");
+        let refused = sheet(20_000).err().unwrap();
+        assert!(
+            refused
+                .to_string()
+                .contains("too long"),
+            "{refused}"
         );
     }
 

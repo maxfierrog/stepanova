@@ -1258,6 +1258,14 @@ impl Item {
         }
     }
 
+    /// Whether every tap on the item counts, however soon after another.
+    fn runs(self) -> bool {
+        matches!(
+            self,
+            Item::Paging(_) | Item::Tool(_) | Item::Undo | Item::Redo
+        )
+    }
+
     /// Whether a document of kind `root` can use the item.
     fn suits(self, root: Root) -> bool {
         self.listed().kinds.contains(&root)
@@ -1411,8 +1419,11 @@ fn place(
                 (Item::Prompt, Some(agent)) => agent.prompt.icon(),
                 _ => item.icon().unwrap_or(Icon::Plus),
             };
-            let mode = item.mode(kit, state);
-            widget::item(scene, item.id(edge), area, icon, mode);
+            let (id, mode) = (item.id(edge), item.mode(kit, state));
+            widget::item(scene, id, area, icon, mode);
+            if item.runs() {
+                scene.run(id);
+            }
         },
         Slot::Held(item, n) => {
             let from = state

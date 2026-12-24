@@ -1006,6 +1006,7 @@ impl Shelf {
                     Area::sized(left - GAP / 2, y, wide + GAP, INDICATOR);
                 self.mark(scene, n, reach);
                 scene.target(Id::Screen(n), reach);
+                scene.run(Id::Screen(n));
                 left + wide + GAP
             });
     }

@@ -1028,7 +1028,8 @@ impl App {
 
     /// Whether a tap at `at` is the second of one made twice, by a finger
     /// that could not mean it, as the screen has yet to show what the first
-    /// did: it would act on what that put there, or take it back.
+    /// did: it is on the same widget, or on what the first put there, and
+    /// not every tap on that counts.
     fn twice(&self, at: Point) -> bool {
         let Some((then, since, seen)) = &self.tapped else {
             return false;
@@ -1036,11 +1037,11 @@ impl App {
         if clock::instant() >= *since + TWICE.0 || at.gap(*then) > TWICE.1 {
             return false;
         }
-        self.hit(at).is_some_and(|id| {
-            let was = seen.hit(at);
-            let runs = runs(id) && was.is_some_and(runs);
-            flips(id) || (was != Some(id) && !runs)
-        })
+        let scene = self.view();
+        let (is, was) = (scene.hit(at), seen.hit(at));
+        let runs = is.is_some_and(|id| scene.runs(id))
+            && was.is_some_and(|id| seen.runs(id));
+        !runs && (is != was || was == seen.hit(*then))
     }
 
     /// Does what `id`, tapped, is for.
@@ -2485,8 +2486,10 @@ impl App {
 impl App {
     /// Takes in `reports`, one batch: what each changes, then the session's
     /// turns arranged anew, the note's edits journaled, and the frame
-    /// shown.
+    /// shown. How soon another tap comes is counted from then: a hand is not
+    /// slower as the app is.
     fn step(&mut self, reports: impl IntoIterator<Item = Report>) {
+        let begun = clock::instant();
         let mut damage: Vec<(Area, Class)> = reports
             .into_iter()
             .filter_map(|report| self.report(report))
@@ -2512,6 +2515,10 @@ impl App {
         if mem::take(&mut self.flash) {
             self.ports.show(Cmd::Clean);
         }
+        self.tapped
+            .iter_mut()
+            .filter(|(_, since, _)| *since >= begun)
+            .for_each(|(_, since, _)| *since = clock::instant());
     }
 }
 
@@ -2671,34 +2678,6 @@ fn exit(report: &Report) -> bool {
         Report::Input(Event::Leave) | Report::Quit => true,
         _ => false,
     }
-}
-
-/// Whether `id` is tapped several times in a row, though each tap has it
-/// name something else: the page of a list to turn to.
-fn runs(id: Id) -> bool {
-    matches!(
-        id,
-        Id::Canvas(desk::Id::Destinations(destinations::Id::Turn(_)))
-            | Id::Pane(panes::Id::Wifi(wifi::Id::More(_)))
-            | Id::Library(shelf::Id::Screen(_))
-            | Id::Picker(picker::Id::Turn(..))
-            | Id::Pane(panes::Id::Jobs(_) | panes::Id::Asks(_))
-    )
-}
-
-/// Whether a tap where `id` is changes what another there takes back.
-fn flips(id: Id) -> bool {
-    matches!(
-        id,
-        Id::Canvas(
-            desk::Id::Panel(panels::Id::Prompt)
-                | desk::Id::State(..)
-                | desk::Id::Editor(editor::Id::Drop)
-        ) | Id::Pane(
-            panes::Id::Bin(_)
-                | panes::Id::History(history::Id::Change(_) | history::Id::All)
-        )
-    )
 }
 
 #[cfg(test)]
@@ -5767,10 +5746,8 @@ mod test {
     }
 
     /// Taps at `at`, where a tap just did something, as soon after it as a
-    /// finger does, however long the test took over it.
+    /// finger does.
     fn again(app: &mut App, at: Point) {
-        let (there, _, seen) = app.tapped.take().unwrap();
-        app.tapped = Some((there, clock::instant(), seen));
         act(app, Report::Pen(Pen::Tap(at)));
     }
 
@@ -6636,7 +6613,7 @@ mod test {
         let one = app.desk.doc().unwrap();
         act(&mut app, swiped(Side::Left));
         act(&mut app, swiped(Side::Right));
-        act(&mut app, Event::Tap(BLANK).into());
+        tap(&mut app, picker::Id::Blank(Band::Note));
         act(&mut app, Report::Pen(Pen::Stroke(1, stroke())));
         let two = app.desk.doc().unwrap();
         assert!(
@@ -6668,7 +6645,7 @@ mod test {
         let one = app.desk.doc().unwrap();
         act(&mut app, swiped(Side::Left));
         act(&mut app, swiped(Side::Right));
-        act(&mut app, Event::Tap(BLANK).into());
+        tap(&mut app, picker::Id::Blank(Band::Note));
         act(&mut app, Report::Pen(Pen::Stroke(1, stroke())));
         assert!(shows(&app, panels::Id::Back));
         app.ports.delete(one);

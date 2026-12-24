@@ -584,6 +584,7 @@ impl Wifi {
         };
         let more = Id::More(next);
         widget::button(scene, more, (LEFT, floor - 71), &label);
+        scene.run(more);
     }
 
     /// Network `n` of the list, at `y`: its name, what it wants or what

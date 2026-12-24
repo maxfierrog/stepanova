@@ -297,6 +297,7 @@ impl Keyboard {
             Look::label(&text, kind, ink, Align::Center),
         );
         scene.target(id, area);
+        scene.run(id);
     }
 }
 

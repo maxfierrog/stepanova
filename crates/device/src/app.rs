@@ -748,10 +748,7 @@ impl App {
                 self.cover();
                 self.desk.put(self.size)
             },
-            Pen::Erased => {
-                self.desk.lift();
-                None
-            },
+            Pen::Erased => Some(self.desk.lift()),
         }
     }
 
@@ -5663,6 +5660,41 @@ mod test {
         clock::pass(HAND);
         app.due();
         assert!(app.late.is_empty(), "it rests, and moves nothing");
+    }
+
+    #[test]
+    fn an_answer_is_put_in_its_session_though_the_eraser_is_down() {
+        let (_dir, mut app, _) = answered();
+        let doc = app.desk.doc().unwrap();
+        tap(&mut app, panels::Id::Paging(Paging::Last));
+        let view = app.told.0.view;
+        let ink = line(200).moved(view.sp(Point::new(0, 0)));
+        act(&mut app, Report::Pen(Pen::Stroke(9, ink)));
+        let eraser = panels::Id::Tool(Tool::Eraser);
+        [eraser, eraser, panels::Id::Free(true)]
+            .into_iter()
+            .for_each(|id| {
+                tap(&mut app, id);
+            });
+        let down = Pen::Down(app.leaf);
+        act(&mut app, Report::Pen(down));
+        [150, 260]
+            .into_iter()
+            .for_each(|y| {
+                let at = view.sp(Point::new(600, y));
+                act(&mut app, Report::Pen(Pen::Erase(at)));
+            });
+        let report = ran(&app, doc, b"sunday");
+        act(&mut app, report);
+        clock::pass(HOLD);
+        app.due();
+        act(&mut app, Report::Pen(Pen::Erased));
+        let held = app.ports.load(doc).unwrap().doc;
+        assert_eq!(
+            held.kids(GlyphID::ROOT).len(),
+            4,
+            "with the answer"
+        );
     }
 
     /// How many rows of what was last taken are inked in the image of what

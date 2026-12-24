@@ -278,7 +278,7 @@ impl Note {
                 body: Body::Epub(epub),
                 id: GlyphID::ROOT,
             };
-            self.record(edit);
+            self.record(|_| Some(edit));
         }
     }
 

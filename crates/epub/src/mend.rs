@@ -6,6 +6,7 @@
 //! page is only mended once it did not read as it is.
 
 use std::collections::BTreeSet;
+use std::collections::HashMap;
 use std::iter;
 
 /* CONSTANTS */
@@ -41,6 +42,9 @@ pub(crate) const BLOCKS: [&str; 21] = [
     "li",
     "tr",
 ];
+/// How much of a tag may stand in one pair of quotes: a quote with no end in
+/// so much was never closed.
+const QUOTED: usize = 65_536;
 /// The prefix XML itself gives a meaning.
 const OWN: &str = "xml";
 
@@ -53,6 +57,8 @@ struct Mend {
     prefixes: BTreeSet<String>,
     /// Where the name of its first element ends.
     root: Option<usize>,
+    /// How many elements of each name are open, but for the first of all.
+    within: HashMap<String, usize>,
     /// The elements that are open, outermost first.
     open: Vec<String>,
     out: String,
@@ -135,14 +141,15 @@ impl Mend {
             let first = self.open.is_empty();
             self.out
                 .push_str(if first { ">" } else { "/>" });
-            self.open
-                .extend(first.then_some(name));
+            if first {
+                self.opened(name);
+            }
             return rest;
         }
         self.out.push('>');
         let raw = RAW.contains(&name.as_str());
         let close = format!("</{name}");
-        self.open.push(name);
+        self.opened(name);
         if !raw {
             return rest;
         }
@@ -196,19 +203,36 @@ impl Mend {
     /// Closes the element called `name` last opened, and what is open
     /// within; the first of all is closed at the end.
     fn close(&mut self, name: &str) {
-        let at = self
-            .open
-            .iter()
-            .rposition(|open| open == name);
-        while at.is_some_and(|at| at > 0 && self.open.len() > at) {
+        let count = self
+            .within
+            .get(name)
+            .copied()
+            .unwrap_or_default();
+        while count > 0 && self.within.get(name) == Some(&count) {
             self.pop();
         }
     }
 
+    /// Notes that the element called `name` is open.
+    fn opened(&mut self, name: String) {
+        if !self.open.is_empty() {
+            *self
+                .within
+                .entry(name.clone())
+                .or_default() += 1;
+        }
+        self.open.push(name);
+    }
+
     fn pop(&mut self) {
-        let last = self.open.pop();
+        let Some(name) = self.open.pop() else {
+            return;
+        };
+        if let Some(count) = self.within.get_mut(&name) {
+            *count = count.saturating_sub(1);
+        }
         self.out
-            .extend(last.map(|name| format!("</{name}>")));
+            .push_str(&format!("</{name}>"));
     }
 
     /// Adds `text`, which stands in an element.
@@ -251,15 +275,22 @@ impl Mend {
 /// quotes, or, if a quote is never closed, at the first of all.
 fn ending(text: &str) -> usize {
     let mut quote = None;
-    let end = text.find(|c| {
-        match (quote, c) {
-            (Some(open), c) if open == c => quote = None,
-            (None, '"' | '\'') => quote = Some(c),
-            _ => {},
-        }
-        quote.is_none() && c == '>'
-    });
-    end.or_else(|| text.find('>'))
+    let end = text
+        .char_indices()
+        .find(|(at, c)| {
+            match (quote, *c) {
+                (Some((open, _)), c) if open == c => quote = None,
+                (None, c @ ('"' | '\'')) => quote = Some((c, *at)),
+                _ => {},
+            }
+            match quote {
+                Some((_, from)) => at - from > QUOTED,
+                None => *c == '>',
+            }
+        });
+    end.filter(|(_, c)| *c == '>' && quote.is_none())
+        .map(|(at, _)| at)
+        .or_else(|| text.find('>'))
         .unwrap_or(text.len())
 }
 

@@ -63,7 +63,7 @@ pub fn import(dir: &Path, path: &Path) -> Result<Filed> {
     if rooted(&bytes).is_none() {
         bail!("{} is neither a PDF nor an EPUB.", path.display());
     }
-    let reader = Reader::open(&bytes, Hash::of(&bytes))
+    let reader = Reader::kept(&bytes, Hash::of(&bytes))
         .map_err(|why| anyhow!("{}: {why:#}", path.display()))?;
     let [title, author] = reader.says().clone();
     let title = title.unwrap_or_else(|| {

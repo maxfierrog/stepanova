@@ -15,9 +15,10 @@ use std::sync::mpsc::Receiver;
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::mpsc::Sender;
 use std::sync::mpsc::channel;
-use std::thread;
 use std::time::Duration;
 
+use crate::os::deep::deep;
+use crate::os::log::say;
 use crate::ports::Report;
 use crate::reader::volume::Press;
 use crate::reader::volume::Source;
@@ -56,7 +57,9 @@ pub(crate) struct Done {
 /// it jobs.
 pub(crate) fn spawn(reply: Sender<Report>) -> Sender<Job> {
     let (jobs, queue) = channel();
-    thread::spawn(move || work(&queue, &reply));
+    if let Err(e) = deep(move || work(&queue, &reply)) {
+        say!("worker: not started: {e}");
+    }
     jobs
 }
 
@@ -188,6 +191,7 @@ mod test {
 
     use std::sync::Arc;
     use std::sync::LazyLock;
+    use std::thread;
 
     use stepanova_pdf::book::Bytes;
     use stepanova_pdf::pack::letter;

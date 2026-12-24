@@ -1919,7 +1919,10 @@ dependencies = [
 name = "stepanova-pdf"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "hayro",
+ "hayro-jbig2",
+ "hayro-jpeg2000",
  "stepanova-core",
  "tiny-skia",
 ]

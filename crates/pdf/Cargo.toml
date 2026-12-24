@@ -10,7 +10,10 @@ publish.workspace = true
 
 [dependencies]
 stepanova-core.workspace = true
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 hayro = "=0.10.0"
+hayro-jbig2 = { version = "=0.5.0", default-features = false }
+hayro-jpeg2000 = { version = "=0.6.0", default-features = false }
 tiny-skia.workspace = true
 
 [features]

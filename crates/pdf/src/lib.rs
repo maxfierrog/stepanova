@@ -7,6 +7,7 @@
 //! engine is caught, and what it was at reads as blank.
 
 pub mod book;
+mod bulk;
 pub mod outline;
 pub mod text;
 

@@ -123,7 +123,11 @@ const GENERATION: u32 = 1;
 const LOOSE: u32 = 128;
 const COVERLESS: &str = "coverless";
 const COVERING: &str = "covering";
-const SUSPECT: &str = "suspect";
+pub(crate) const SUSPECT: &str = "suspect";
+/// The files of books being read for what they say of themselves, each once
+/// for each time that ended the process; and how often it may.
+const READING: &str = "reading";
+const STOPS: usize = 2;
 /// The files of a document's folder that hold its entry and where it stands.
 pub(super) const META: &str = "meta";
 pub(super) const REFS: &str = "refs";
@@ -559,6 +563,30 @@ impl Store {
             let _ = fs::remove_file(suspect);
         }
         docs
+    }
+
+    /// Notes that the file `media` is about to be read for what it says of
+    /// itself. Whether it may be: not once that ended the process twice.
+    pub(crate) fn begun(&self, media: Hash) -> Result<bool> {
+        let mut begun = self.listed(READING, Hash::parse)?;
+        let times = begun
+            .iter()
+            .filter(|begun| **begun == media)
+            .count();
+        if times == STOPS {
+            say!("store: reading {media} stopped two runs; it is left alone");
+            return Ok(false);
+        }
+        begun.push(media);
+        self.list(READING, &begun)?;
+        Ok(true)
+    }
+
+    /// Notes that the file `media` was read, and the process goes on.
+    pub(crate) fn ended(&self, media: Hash) -> Result<()> {
+        let mut begun = self.listed(READING, Hash::parse)?;
+        begun.retain(|begun| *begun != media);
+        self.list(READING, &begun)
     }
 
     /// The same store, telling the app through `telling` whenever a
@@ -3974,6 +4002,30 @@ pub(crate) mod test {
             store.coverless().contains(&doc),
             "and stays listed"
         );
+    }
+
+    #[test]
+    fn a_book_whose_reading_stopped_two_runs_is_read_no_more() {
+        let dir = tempdir().unwrap();
+        let (bad, good) = (Hash::of(b"bad"), Hash::of(b"good"));
+        let begun = |media| {
+            Store::open(dir.path())
+                .unwrap()
+                .begun(media)
+                .unwrap()
+        };
+        assert!(begun(bad));
+        Store::open(dir.path())
+            .unwrap()
+            .ended(bad)
+            .unwrap();
+        assert!(
+            begun(bad) && begun(good),
+            "it was read in between"
+        );
+        assert!(begun(bad), "one stop is forgiven");
+        assert!(!begun(bad) && !begun(bad), "two are not");
+        assert!(begun(good), "another is read all the same");
     }
 
     #[test]

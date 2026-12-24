@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::thread::Builder;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -45,6 +46,12 @@ use crate::work::flat;
 /// anew.
 const LIMITS: Limits = (1 << 30, Duration::from_secs(30));
 const TRIES: usize = 2;
+/// The same of a file to be kept in the library, as a tablet will have to
+/// read it too, with less of both.
+const KEPT: Limits = (1 << 29, Duration::from_secs(15));
+/// How large the stack is that a file is opened on: a small part of what a
+/// tablet opens it on, so that none is kept that ends it there.
+const STACK: usize = 1 << 20;
 /// How long it is kept open once nothing is asked of it.
 const IDLE: Duration = Duration::from_secs(600);
 /// The most bytes of text given at once.
@@ -86,6 +93,11 @@ impl Reader {
     /// damaged, or takes more time or memory than a file should.
     pub(crate) fn open(bytes: &[u8], media: Hash) -> Result<Self> {
         Self::within(bytes, media, LIMITS)
+    }
+
+    /// As [`open`](Self::open), if it is one to keep in the library.
+    pub(crate) fn kept(bytes: &[u8], media: Hash) -> Result<Self> {
+        Self::within(bytes, media, KEPT)
     }
 
     /// As [`open`](Self::open), held to `limits`.
@@ -236,7 +248,12 @@ impl Reader {
 
 /// Tells of the PDF or EPUB the program is given what it is asked.
 pub(crate) fn attend() -> Result<()> {
-    let tome = Tome::open(given()?);
+    let bytes = given()?;
+    let tome = Builder::new()
+        .stack_size(STACK)
+        .spawn(move || Tome::open(bytes))?
+        .join()
+        .unwrap_or_default();
     answer(|question| {
         let tome = tome
             .as_ref()
@@ -315,11 +332,21 @@ fn area(said: &Value) -> Option<Rect> {
 mod test {
     use super::*;
 
+    use stepanova_pdf::pack::chained;
     use stepanova_pdf::pack::printed;
     use stepanova_pdf::pack::swelling;
 
     fn reader(bytes: &[u8]) -> Result<Reader> {
         Reader::open(bytes, Hash::of(bytes))
+    }
+
+    #[test]
+    fn a_book_that_would_end_a_tablet_is_not_opened() {
+        assert_eq!(reader(&chained(50)).unwrap().len(), 1);
+        let why = reader(&chained(5000))
+            .err()
+            .unwrap();
+        assert_eq!(why.to_string(), "It ended without a word.");
     }
 
     #[test]

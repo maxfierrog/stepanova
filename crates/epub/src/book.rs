@@ -93,6 +93,9 @@ impl<'a> Epub<'a> {
 mod test {
     use super::*;
 
+    use std::time::Duration;
+    use std::time::Instant;
+
     use crate::pack::book;
     use crate::pack::pack;
     use crate::pack::png;
@@ -513,6 +516,25 @@ mod test {
             said(&text, &text.paras[text.para(to)]),
             "Para 199."
         );
+    }
+
+    #[test]
+    fn what_is_of_no_use_to_a_book_takes_it_no_time() {
+        let begun = Instant::now();
+        let many = |tags: &str| tags.repeat(30_000);
+        let items = text(&[&format!("<ul>{}</ul>", many("<li>a</li>"))], "");
+        assert_eq!(items.paras.len(), 30_000);
+        let open = format!("<p>a</p>{}{}<p>b", many("<i>"), many("</b>"));
+        assert!(!text(&[&open], "").paras.is_empty());
+        let quotes = format!("<p>a</p>{}", many("<a b=\">"));
+        assert!(
+            !text(&[&quotes], "")
+                .paras
+                .is_empty()
+        );
+        let sheet = many("@media x { ");
+        assert_eq!(lines(&text(&["<p>a</p>"], &sheet)), ["a"]);
+        assert!(begun.elapsed() < Duration::from_secs(5));
     }
 
     #[test]

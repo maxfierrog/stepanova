@@ -195,6 +195,42 @@ pub fn patterned(count: usize) -> Vec<u8> {
     file(&objects)
 }
 
+/// A PDF of one page whose `count` streams of objects each leave it to the
+/// next to say how long they are, so that whoever reads the first has to
+/// read them all.
+pub fn chained(count: usize) -> Vec<u8> {
+    let link = |n: usize| {
+        let holds = match n {
+            0 => "9 0 << /Type /Page >>".to_owned(),
+            n => format!("{} 0 999", 9 + 2 * n),
+        };
+        let next = match n + 1 == count {
+            true => holds.len().to_string(),
+            false => format!("{} 0 R", 11 + 2 * n),
+        };
+        let first = holds.len()
+            - holds
+                .trim_start_matches(|c| c != '<')
+                .len();
+        let first = match n {
+            0 => first,
+            _ => holds.len() - 3,
+        };
+        format!(
+            "{} 0 obj\n<< /Type /ObjStm /N 1 /First {first} \
+             /Length {next} >>\nstream\n{holds}\nendstream\nendobj\n",
+            10 + 2 * n
+        )
+    };
+    let links: String = (0..count).map(link).collect();
+    format!(
+        "%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n\
+         2 0 obj\n<< /Type /Pages /Count 1 /Kids [9 0 R] >>\nendobj\n{links}\
+         trailer\n<< /Root 1 0 R >>\n"
+    )
+    .into_bytes()
+}
+
 /// A PDF of one page that says "a" `count` times, in a font whose glyphs
 /// are images, as of a scan or an old print, whose "a" is drawn by `glyph`.
 pub fn stamped(count: usize, glyph: &str) -> Vec<u8> {

@@ -61,6 +61,9 @@ const FORMULAS: [&str; 7] = [
 const PARTS: usize = 3;
 /// The elements whose text is a heading, the more important first.
 const HEADS: [&str; 6] = ["h1", "h2", "h3", "h4", "h5", "h6"];
+/// How long the name of a file of the book may be, as every link and place in
+/// it is kept with it.
+const NAMED: usize = 1000;
 /// What stands in for a file that cannot be read.
 const LOST: &str = "This part of the book could not be read.";
 
@@ -74,6 +77,8 @@ struct Weaver {
     marker: Option<String>,
     sheet: Sheet,
     path: Vec<Tag>,
+    /// How many items stand before the element come to, in what holds it.
+    items: u32,
     file: String,
     text: Text,
     above: f32,
@@ -98,18 +103,22 @@ pub(crate) fn weave(archive: &mut Archive, package: &Package) -> Text {
     package
         .spine
         .iter()
+        .filter(|file| file.len() <= NAMED)
         .for_each(|file| weaver.file(archive, file, &mut sheets));
     let listed = package.contents(archive);
     let (mut text, places) = (weaver.text, weaver.places);
     let heads = contents(listed, &places);
+    let mut files: Vec<u32> = places
+        .iter()
+        .filter(|((_, name), _)| name.is_none())
+        .map(|(_, at)| *at)
+        .collect();
+    files.sort_unstable();
     let lead = |(chars, to): (Range<u32>, Target)| {
         let whole = places.get(&(to.0.clone(), None));
         let own = whole.is_some_and(|whole| {
-            let next = places
-                .iter()
-                .filter(|((_, name), at)| name.is_none() && *at > whole)
-                .map(|(_, at)| *at)
-                .min();
+            let next = files.partition_point(|at| at <= whole);
+            let next = files.get(next).copied();
             (*whole..next.unwrap_or(u32::MAX)).contains(&chars.start)
         });
         let to = match own {
@@ -166,6 +175,7 @@ impl Weaver {
             path: Vec::new(),
             marker: None,
             above: 0.0,
+            items: 0,
             fresh: true,
             open: false,
         }
@@ -268,7 +278,7 @@ impl Weaver {
             .max(look.top.ems.clamp(0.0, APART));
         self.fresh |= look.before;
         if look.display == Display::Item && look.marked {
-            self.marker = Some(marker(node));
+            self.marker = Some(marker(node, self.items));
         }
         let from = self.text.plain.len();
         match name {
@@ -305,17 +315,20 @@ impl Weaver {
         }
         let (before, after) = signs(node);
         self.say(&before, look, room);
-        node.children().for_each(|kid| {
-            if let Some(text) = kid
-                .text()
-                .filter(|_| kid.is_text())
-            {
-                self.say(text, look, room);
-            }
-            if kid.is_element() {
-                self.node(kid, look, room);
-            }
-        });
+        node.children()
+            .fold(0, |items, kid| {
+                if let Some(text) = kid
+                    .text()
+                    .filter(|_| kid.is_text())
+                {
+                    self.say(text, look, room);
+                }
+                if kid.is_element() {
+                    self.items = items;
+                    self.node(kid, look, room);
+                }
+                items + u32::from(kid.tag_name().name() == "li")
+            });
         self.say(after, look, room);
     }
 
@@ -454,11 +467,12 @@ impl Weaver {
         {
             self.text.plain.pop();
             para.chars.end -= 1;
-            if let Some(run) = para.runs.last_mut() {
+            let run = para.runs.pop().map(|mut run| {
                 run.chars.end = para.chars.end;
-            }
+                run
+            });
             para.runs
-                .retain(|run| !run.chars.is_empty());
+                .extend(run.filter(|run| !run.chars.is_empty()));
         }
         let end = self.text.plain.len() as u32;
         self.leads
@@ -663,9 +677,9 @@ fn signs(node: Node) -> (String, &'static str) {
     }
 }
 
-/// What marks `node`, an item of a list: its number, or a dot.
-fn marker(node: Node) -> String {
-    let item = |node: &Node| node.tag_name().name() == "li";
+/// What marks `node`, an item of a list after `before` others: its number,
+/// or a dot.
+fn marker(node: Node, before: u32) -> String {
     let list = node.parent_element();
     let numbered = list.is_some_and(|list| list.tag_name().name() == "ol");
     if !numbered {
@@ -675,14 +689,9 @@ fn marker(node: Node) -> String {
         .and_then(|list| list.attribute("start"))
         .and_then(|start| start.parse::<u32>().ok())
         .unwrap_or(1);
-    let before = node
-        .prev_siblings()
-        .skip(1)
-        .filter(item)
-        .count();
     let own = node
         .attribute("value")
         .and_then(|value| value.parse::<u32>().ok());
-    let number = own.unwrap_or(first.saturating_add(before as u32));
+    let number = own.unwrap_or(first.saturating_add(before));
     format!("{number}.")
 }

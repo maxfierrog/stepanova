@@ -31,7 +31,11 @@ use stepanova_core::hash::Hash;
 use stepanova_core::profile::Size;
 use stepanova_core::richtext::Block;
 use stepanova_draw::drawing::Drawing;
+use stepanova_ui::bubble::applet::BUTTON;
+use stepanova_ui::bubble::applet::FOOT;
 use stepanova_ui::bubble::applet::MANNERS;
+use stepanova_ui::bubble::applet::PICKER;
+use stepanova_ui::bubble::applet::TITLE;
 use stepanova_ui::bubble::applet::Things;
 use stepanova_ui::bubble::applet::lay;
 use stepanova_ui::bubble::applet::subtitle;
@@ -68,6 +72,13 @@ const HUNG: f32 = 2.0;
 const LEAN: f32 = 0.7;
 /// How much of the room goes unused at one side to look out of balance.
 const BARE: f32 = 0.35;
+/// How much of the room is free on both sides of what stands in the middle for
+/// that to look lost under a title and a control at the edges, and how tall,
+/// in ems, those are in one line at most.
+const LOST: f32 = 0.25;
+const ROW: f32 = 5.0;
+/// How tall, in ems, a few words are at most.
+const FEW: f32 = 4.0;
 /// How many characters a label under a picture has at most to be read at a
 /// glance.
 const BRIEF: usize = 24;
@@ -189,7 +200,8 @@ impl Service {
             .pieces
             .iter()
             .find(|((_, _, wide, tall), name)| {
-                name.starts_with("the view of")
+                (name.starts_with("the view of")
+                    || name.starts_with("the sentence on"))
                     && *tall > 0.0
                     && *wide < SLIGHT * em
             });
@@ -253,6 +265,8 @@ impl Sheet {
             narrow(&pieces),
             edges(&pieces),
             apart(&pieces),
+            ruled(&pieces),
+            torn(&pieces, ROOM / self.em),
             leaning(
                 &pieces,
                 (self.laid.height / self.em, INSET as f32 / self.em),
@@ -396,6 +410,75 @@ fn leaning(pieces: &[Placed], (tall, around): (f32, f32)) -> Vec<String> {
         .collect()
 }
 
+/// That all there is under the last line across `pieces` is a few words, if
+/// so: the line has them look like more than they are.
+fn ruled(pieces: &[Placed]) -> Vec<String> {
+    let line = pieces
+        .iter()
+        .filter(|((_, _, wide, tall), name)| name == "the line" && wide > tall)
+        .map(|((_, y, _, tall), _)| y + tall)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let under: Vec<&Placed> = pieces
+        .iter()
+        .filter(|((_, y, _, tall), _)| *y >= line && *tall > 0.0)
+        .collect();
+    let tall: f32 = under
+        .iter()
+        .map(|(frame, _)| frame.3)
+        .sum();
+    let words = under
+        .iter()
+        .all(|(_, name)| !seen(name));
+    (line.is_finite() && words && tall < FEW)
+        .then(|| {
+            "The line sets off no more than a few words, which look lost \
+             under it. Such words stand right under the title, as its \
+             subtitle, or go; and the line goes."
+                .to_owned()
+        })
+        .into_iter()
+        .collect()
+}
+
+/// That the title and the control among `pieces` stand at the two edges of a
+/// room `room` ems wide, and all that is under them is narrow and in its
+/// middle, if so: two arrangements in one.
+fn torn(pieces: &[Placed], room: f32) -> Vec<String> {
+    let head = pieces
+        .iter()
+        .find(|((.., tall), name)| {
+            (name == BUTTON || name == PICKER) && *tall < ROW
+        });
+    let foot = head.map_or(f32::INFINITY, |(frame, _)| frame.1 + frame.3);
+    let under = || {
+        pieces
+            .iter()
+            .filter(|(frame, name)| {
+                frame.1 >= foot && frame.3 > 0.0 && name != "the line"
+            })
+    };
+    let left = under()
+        .map(|(frame, _)| frame.0)
+        .fold(room, f32::min);
+    let right = under()
+        .map(|(frame, _)| frame.0 + frame.2)
+        .fold(0.0, f32::max);
+    let least = LOST * room;
+    (right > left && left > least && room - right > least)
+        .then(|| {
+            "The title and the control stand at the two edges, and all that \
+             is under them in the middle: two arrangements in one, and the \
+             most of it bare. Something small stands well in the title's own \
+             row, before it: give it as \"beside\" and not among the parts. \
+             With \"align\": \"middle\" the title and the button stand on the \
+             same centre as it. Or have what is under them reach from edge to \
+             edge."
+                .to_owned()
+        })
+        .into_iter()
+        .collect()
+}
+
 /// Those of the parts of `row` that are much shorter than the tallest, and
 /// stand at its top with all the room left under them.
 fn hung(row: &[Placed]) -> Vec<String> {
@@ -421,14 +504,17 @@ fn hung(row: &[Placed]) -> Vec<String> {
 }
 
 /// Edges among `pieces` that nearly line up, neither one line nor plainly
-/// two: at the left, of what does not stand in one middle, and at the top,
-/// of what stands side by side.
+/// two: at the left, of what does not stand in one middle, unless all of it is
+/// on one centre, and at the top, of what stands side by side.
 fn edges(pieces: &[Placed]) -> Vec<String> {
     let near = |one: f32, two: f32| {
         let apart = (one - two).abs();
         (ONE < apart && apart < NEAR).then_some(apart)
     };
     let same = |one: f32, two: f32| (one - two).abs() <= ONE;
+    let plate = pieces
+        .iter()
+        .any(|(_, name)| name == TITLE);
     let pairs = pieces
         .iter()
         .enumerate()
@@ -454,6 +540,7 @@ fn edges(pieces: &[Placed]) -> Vec<String> {
             let (apart, edge) = match (beside && level, beside || level) {
                 (true, _) => (near(one.1, two.1)?, "tops"),
                 (_, true) => return None,
+                _ if plate => return None,
                 _ => (near(one.0, two.0)?, "left edges"),
             };
             (!lined).then(|| {
@@ -495,9 +582,15 @@ fn seen(name: &str) -> bool {
 
 /// How what is first among `pieces`, the title and its button, stands off
 /// from what is under it, if that is hardly more than parts of that stand
-/// from one another, or less than it is tall where a picture follows.
+/// from one another, or less than it is tall where a picture follows. A button
+/// under them all is no part of that.
 fn apart(pieces: &[Placed]) -> Vec<String> {
-    let bands = bands(pieces);
+    let own: Vec<Placed> = pieces
+        .iter()
+        .filter(|(_, name)| name != FOOT)
+        .cloned()
+        .collect();
+    let bands = bands(&own);
     let gaps: Vec<f32> = bands
         .windows(2)
         .map(|pair| pair[1].0 - pair[0].1)
@@ -513,22 +606,29 @@ fn apart(pieces: &[Placed]) -> Vec<String> {
         .copied()
         .fold(0.0, f32::max);
     let tall = head.1 - head.0;
+    let plate = pieces
+        .iter()
+        .any(|(_, name)| name == TITLE);
     let why = match (next.2, others > 0.0) {
         _ if ruled => None,
         (_, true) if *first < others * 1.3 => Some(format!(
             "and the parts of that up to {others:.1} from one another"
         )),
-        (true, _) if *first < tall => Some(format!(
-            "which is less than the {tall:.1} they are tall, and a picture \
+        (true, _) if !plate && *first < tall => Some(format!(
+            "which is less than the {tall:.1} it is tall, and a picture \
              follows"
         )),
         _ => None,
     };
+    let head = match plate {
+        true => "The title is",
+        false => "The line of the title and the button is",
+    };
     why.into_iter()
         .map(|why| {
             format!(
-                "The title and button are {first:.1} from what explains them, \
-                 {why}: is it plain at a glance that these are two things?"
+                "{head} {first:.1} from what explains it, {why}: is it plain \
+                 at a glance that these are two things?"
             )
         })
         .collect()
@@ -629,10 +729,9 @@ fn pick(applet: &Applet) -> Option<String> {
 /// What to say of the words by the pictures of `applet` that are of one side
 /// of the change each: that there are none, or that some are long.
 fn labels(applet: &Applet) -> Vec<String> {
-    let titled = subtitle(&applet.parts).map_or(0, |_| TITLED);
-    let parts = &applet.parts[titled..];
+    let parts = untitled(&applet.parts);
     let whole = Group {
-        parts: parts.to_vec(),
+        parts: parts.clone(),
         ..Group::default()
     };
     let (sided, words) = beside(&Part::Group(whole));
@@ -645,7 +744,7 @@ fn labels(applet: &Applet) -> Vec<String> {
          apart: a word or two under each."
             .to_owned()
     });
-    let long = labelling(parts)
+    let long = labelling(&parts)
         .into_iter()
         .filter(|words| words.chars().count() > BRIEF)
         .map(|words| {
@@ -656,6 +755,21 @@ fn labels(applet: &Applet) -> Vec<String> {
         });
     bare.into_iter()
         .chain(long)
+        .collect()
+}
+
+/// `parts` without what stands right under the title, wherever that is.
+fn untitled(parts: &[Part]) -> Vec<Part> {
+    let titled = subtitle(parts).map_or(0, |_| TITLED);
+    parts[titled..]
+        .iter()
+        .map(|part| match part {
+            Part::Group(group) => Part::Group(Group {
+                parts: untitled(&group.parts),
+                ..group.clone()
+            }),
+            part => part.clone(),
+        })
         .collect()
 }
 
@@ -736,12 +850,20 @@ mod test {
     /// What is measured of a bubble that has `parts` under its title, and its
     /// pictures.
     fn looked(parts: serde_json::Value) -> (String, Vec<Vec<u8>>) {
+        arranged(json!({ "parts": parts }))
+    }
+
+    /// The same of one that has `more` than a title and a button.
+    fn arranged(more: serde_json::Value) -> (String, Vec<Vec<u8>>) {
         let (_dir, service, _) = served();
-        let args = json!({
+        let mut args = json!({
             "set": [{ "setting": "time zone", "to": "Europe/Paris" }],
             "title": "On Paris time", "button": "Keep",
-            "parts": parts,
         });
+        let given = more.as_object().cloned();
+        args.as_object_mut()
+            .unwrap()
+            .extend(given.unwrap());
         let asker = (DEVICE, DocID::new([6; 16]));
         let applet = service
             .composed(&args, asker, &Job::begun(None))
@@ -826,8 +948,7 @@ mod test {
                     "column": [side, { "label": label }] })
         };
         let two = |one: &str, two: &str| {
-            json!({ "gap": 6, "justify": "middle", "align": "end",
-                "widths": ["fit", "fit"],
+            json!({ "gap": 6, "align": "end",
                 "row": [
                     labelled(one, side("before")),
                     labelled(two, side("after")),
@@ -838,7 +959,7 @@ mod test {
         assert!(good.contains("Nothing to remark on"), "{good}");
         let close = told(json!([two("Now", "Locked")]));
         assert!(
-            close.contains("The title and button are 1.3"),
+            close.contains("the button is 1.3 from"),
             "{close}"
         );
         let ruled = |space: f32| {
@@ -851,10 +972,7 @@ mod test {
             leaning.contains("it leans on the line"),
             "{leaning}"
         );
-        assert!(
-            !leaning.contains("The title and button"),
-            "{leaning}"
-        );
+        assert!(!leaning.contains("the button is"), "{leaning}");
         let plain = json!({ "row": [side("before"), side("after")] });
         let plain = told(json!([{ "space": 3.5 }, plain]));
         assert!(plain.contains("have no label each"), "{plain}");
@@ -874,6 +992,48 @@ mod test {
         let uneven = json!({ "gap": 0, "pad": 0.4, "column": ["Words."] });
         let uneven = told(json!([side("now"), uneven, "More words."]));
         assert!(uneven.contains("are 0.4 apart"), "{uneven}");
+    }
+
+    #[test]
+    fn two_arrangements_in_one_bubble_are_remarked_on() {
+        let small = json!({ "view": "time zone", "align": "middle" });
+        let parts = json!([{ "space": 3 }, small]);
+        let told = |more| arranged(more).0;
+        let torn = "two arrangements in one";
+        let edges = told(json!({ "parts": parts }));
+        assert_eq!(edges.matches(torn).count(), 1, "{edges}");
+        let spread = json!({ "row": [small, small, small] });
+        [
+            json!({ "parts": parts, "align": "middle" }),
+            json!({ "beside": { "view": "time zone" } }),
+            json!({ "parts": [{ "space": 3 }, spread] }),
+        ]
+        .into_iter()
+        .for_each(|more| {
+            let told = told(more);
+            assert!(!told.contains(torn), "{told}");
+        });
+        let plate = told(json!({ "parts": parts, "align": "middle" }));
+        assert!(plate.contains("Nothing to remark on"), "{plate}");
+    }
+
+    #[test]
+    fn a_line_over_no_more_than_a_few_words_is_remarked_on() {
+        let told = |under: serde_json::Value| {
+            let line = json!({ "line": true });
+            let space = json!({ "space": 4 });
+            let parts = json!([{ "space": 2.5 }, line, space, under]);
+            let subtitle = json!({ "view": "all" });
+            arranged(json!({ "subtitle": subtitle, "parts": parts })).0
+        };
+        let sets = "sets off no more than a few words";
+        let words = told(json!({ "view": "all", "in": "words" }));
+        assert!(words.contains(sets), "{words}");
+        let more = told(json!("Words of the answer. ".repeat(20)));
+        let drawn = told(json!({ "view": "all" }));
+        [more, drawn]
+            .iter()
+            .for_each(|told| assert!(!told.contains(sets), "{told}"));
     }
 
     #[test]

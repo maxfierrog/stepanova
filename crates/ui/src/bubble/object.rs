@@ -60,6 +60,8 @@ use crate::token::Type;
 /// the gap to the next.
 const LEAF: f32 = 9.0;
 const LEAST: f32 = 0.6;
+/// How much wider than what it is made for a room is at most, in pixels.
+const SPARE: f32 = 2.0;
 const APART: f32 = 1.0;
 /// The gap between the outline of a page, or a part of one, and what it
 /// shows, and the size of its words.
@@ -331,13 +333,15 @@ impl Object {
         }
     }
 
-    /// A text as large as answers set to `size` are, `wide` pixels wide.
+    /// A text as large as answers set to `size` are, on as many lines as it
+    /// takes in a room `wide` pixels wide.
     fn sample(size: Size, lit: Lit, wide: f32) -> Object {
         let text = [Block::Para(vec![Inline::Text(SAMPLE.into())])];
         let mut object = Object::sized(wide, 0.0);
         let room = (0.0, 0.0, wide);
         let laid = &mut object.laid;
         laid.height = laid.text(&text, (lit, em(size)), room);
+        object.wide = object.laid.reach().min(wide);
         object
     }
 
@@ -614,34 +618,37 @@ impl Object {
 
 /// State `n` of what `told` is of, drawn in a room `room` wide, and as small
 /// as its states need for the largest of them to have room, so that one can
-/// be compared to another: nothing if it is of something that is only told in
-/// words.
+/// be compared to another, unless the room is one made for it alone: nothing
+/// if it is of something that is only told in words.
 pub fn object(
     told: &Told,
     n: usize,
     (lit, room, kit): (Lit, f32, Kit),
 ) -> Option<Object> {
-    let scale = (0..told.states.len())
-        .filter_map(|n| scale(told, n, (lit, room, kit)))
-        .fold(1.0, f32::min);
+    let own = whole(told, n, (lit, room, kit))?;
+    let least = told.pages().map_or(0.0, |_| LEAST);
+    let scale = match (0.0..=SPARE).contains(&(room - own)) {
+        true => 1.0,
+        false => (0..told.states.len())
+            .filter_map(|n| whole(told, n, (lit, room, kit)))
+            .map(|wide| (room / wide).clamp(least, 1.0))
+            .fold(1.0, f32::min),
+    };
     let em = kit.em * scale;
     drawn(told, n, (lit, room, Kit { em, ..kit }))
 }
 
-/// How much smaller than `kit` has it state `n` of what `told` is of has to be
-/// for a room `room` wide: pages stand in one line if they do not become too
-/// small for that.
-fn scale(
+/// How wide state `n` of what `told` is of is, as large as `kit` has it, in a
+/// room `room` wide: pages all in one line.
+fn whole(
     told: &Told,
     n: usize,
     (lit, room, kit): (Lit, f32, Kit),
 ) -> Option<f32> {
-    let (free, least) = match told.pages() {
-        Some(_) => (f32::INFINITY, LEAST),
-        None => (room, 0.0),
-    };
-    let whole = drawn(told, n, (lit, free, kit))?;
-    Some((room / whole.wide).clamp(least, 1.0))
+    let free = told
+        .pages()
+        .map_or(room, |_| f32::INFINITY);
+    Some(drawn(told, n, (lit, free, kit))?.wide)
 }
 
 /// As [`object`], as large as `kit` has it.

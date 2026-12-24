@@ -111,15 +111,32 @@ impl Exhibit<'_> {
         })
     }
 
-    /// Says how what `told` is of is, or, if `sight` is of another state, how
-    /// it would be, or used to; and both if it is of both.
-    fn words(&self, told: &Told, sight: Sight) -> Laid {
-        let titles: Vec<&str> = told
-            .docs
+    /// How what `told` is of is, as a sentence goes on with it.
+    pub fn now(&self, told: &Told) -> String {
+        let titles = self.known(told);
+        let clause = told.clause(None, &titles, self.kit.clock);
+        let said = clause.now();
+        let mut letters = said.chars();
+        let first = letters
+            .next()
+            .into_iter()
+            .flat_map(char::to_lowercase);
+        first.chain(letters).collect()
+    }
+
+    /// What those documents `told` is of are called that are known.
+    fn known(&self, told: &Told) -> Vec<&str> {
+        told.docs
             .iter()
             .filter_map(|doc| self.titles.get(doc))
             .map(String::as_str)
-            .collect();
+            .collect()
+    }
+
+    /// Says how what `told` is of is, or, if `sight` is of another state, how
+    /// it would be, or used to; and both if it is of both.
+    fn words(&self, told: &Told, sight: Sight) -> Laid {
+        let titles = self.known(told);
         let clause = |n| told.clause(n, &titles, self.kit.clock);
         let two = told.states.len() == 2;
         let other = match sight {

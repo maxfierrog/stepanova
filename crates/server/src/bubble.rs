@@ -149,6 +149,8 @@ const SMALL: u16 = 90;
 /// What an option says: what it is called and sets, or the setting whose ways
 /// there are to pick from, or which of them.
 const OPTION: [Kind; 2] = [("label", &["set"]), ("setting", &["to"])];
+/// How far what stands before a title is from it.
+const BEFORE: u16 = 200;
 /// What the states of a button are called, where a bubble has parts for
 /// each.
 const SIDES: [&str; 2] = ["before", "after"];
@@ -225,11 +227,11 @@ impl Service {
             Json::Null => Vec::new(),
             parts => composer.all(parts, 1)?,
         };
+        let head: Vec<Part> = iter::once(Part::Control(control))
+            .chain(under.into_iter().flatten())
+            .collect();
         let applet = Applet {
-            parts: iter::once(Part::Control(control))
-                .chain(under.into_iter().flatten())
-                .chain(more)
-                .collect(),
+            parts: composer.arranged(args, head, more)?,
             own: composer.own,
         };
         self.shown(&applet, asker.0)?;
@@ -508,6 +510,54 @@ impl Composer<'_> {
             .service
             .set(&text, Some(self.job))?;
         Ok(Part::Text(blocks))
+    }
+
+    /// `head`, the control and what stands right under its title, and `more`
+    /// under that, as `given` arranges them: in a line from edge to edge, with
+    /// a part before the title if it has one, or all on one centre.
+    fn arranged(
+        &mut self,
+        given: &Json,
+        head: Vec<Part>,
+        more: Vec<Part>,
+    ) -> Result<Vec<Part>> {
+        let place = aligned(given, "align")?.unwrap_or(Place::Start);
+        let first = match &given["beside"] {
+            Json::Null => None,
+            part => Some(self.part(part, 2)?),
+        };
+        match (place, first) {
+            (Place::End, _) => bail!(
+                "align is \"start\" or \"middle\" for a bubble as a whole."
+            ),
+            (Place::Middle, Some(_)) => bail!(
+                "beside stands in a row with the title and the control: \
+                 with \"align\": \"middle\" have it among the parts."
+            ),
+            (Place::Middle, None) => Ok(vec![Part::Group(Group {
+                parts: [head, more].concat(),
+                place: Some(place),
+                ..Group::default()
+            })]),
+            (Place::Start, Some(first)) => {
+                let head = Part::Group(Group {
+                    parts: head,
+                    ..Group::default()
+                });
+                let line = Part::Group(Group {
+                    place: Some(Place::Middle),
+                    parts: vec![first, head],
+                    widths: vec![0, 1],
+                    gap: BEFORE,
+                    across: true,
+                    ..Group::default()
+                });
+                Ok(iter::once(line)
+                    .chain(more)
+                    .collect())
+            },
+            (Place::Start, None) => Ok([head, more].concat()),
+        }
     }
 
     /// The line right under the title, as `given` has it, if it has one: how
@@ -1662,6 +1712,57 @@ pub(crate) mod test {
         };
         assert!(why("Time zone").contains("too many things"));
         assert!(why("Passcode").contains("no setting"));
+    }
+
+    #[test]
+    fn a_bubble_is_a_line_or_all_on_one_centre() {
+        let (_dir, service, _) = served();
+        let whole = |more: Json| {
+            let mut args = json!({
+                "title": "On Paris time", "button": "Keep",
+                "set": [{ "setting": "time zone", "to": "Europe/Paris" }],
+            });
+            let given = more.as_object().cloned();
+            args.as_object_mut()
+                .unwrap()
+                .extend(given.unwrap());
+            made(&service, args).map(|applet| applet.parts)
+        };
+        let view = json!({ "view": "all" });
+        let parts = json!([{ "space": 2 }, view]);
+        let line = whole(json!({ "parts": parts, "align": "start" })).unwrap();
+        assert!(matches!(line[0], Part::Control(_)));
+        assert_eq!(line, whole(json!({ "parts": parts })).unwrap());
+        let plate = whole(json!({ "parts": parts, "align": "middle" }));
+        let [Part::Group(plate)] = &plate.unwrap()[..] else {
+            panic!("one group");
+        };
+        assert_eq!(plate.place, Some(Place::Middle));
+        assert_eq!(plate.parts, line, "the same parts in it");
+        let beside = whole(json!({ "beside": view, "parts": ["More."] }));
+        let [Part::Group(row), Part::Text(_)] = &beside.unwrap()[..] else {
+            panic!("a line, and what is under it");
+        };
+        assert!(row.across && matches!(row.parts[0], Part::Shows(_)));
+        [
+            (
+                json!({ "align": "end", "parts": parts }),
+                "\"middle\"",
+            ),
+            (
+                json!({ "align": "middle", "beside": view }),
+                "among the parts",
+            ),
+            (
+                json!({ "align": "left out", "parts": parts }),
+                "start",
+            ),
+        ]
+        .into_iter()
+        .for_each(|(more, why)| {
+            let told = whole(more).unwrap_err();
+            assert!(told.contains(why), "{told}");
+        });
     }
 
     #[test]

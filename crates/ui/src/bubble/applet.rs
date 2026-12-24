@@ -5,16 +5,18 @@
 //! stands at the end of the line that says what it is for, dark while it
 //! offers something, and outlined once all it does is take that back.
 //!
-//! Where all else stands is the bubble's own to say, to the last gap: its
-//! parts are in groups, across or down, within one another, each as large and
-//! as far from the next as the bubble has it. Nothing here moves or adds any
-//! of that. What the bubble changes is the tablet's to draw, and not the
-//! agent's, which could mislead: a part may be a view of it. What no part of
-//! an older bubble shows of that is told in words under its control. Options
-//! to choose from are drawn too, where what they make can be. A thing changed
-//! since is told as such, and all of it is grey while its control does nothing.
-//! Positions are in the pixels of the answers' layout, from the bubble's text
-//! corner; the session scales them with the view.
+//! Where all else stands is the bubble's own to say, to the last gap: its parts
+//! are in groups, across or down, within one another, each as large and as far
+//! from the next as the bubble has it. Nothing here moves or adds any of that.
+//! What the bubble changes is the tablet's to draw, and not the agent's, which
+//! could mislead: a part may be a view of it. What no part of an older bubble
+//! shows of that is told in words under its control. Options to choose from are
+//! drawn too, where what they make can be, on one centre with what they are of.
+//! So is all of a bubble whose parts keep to the middle: its title stands over
+//! them, and its button under them. While its control does nothing, it is one
+//! grey line, and says why: it was composed for the states it has, and is in
+//! none of them. Positions are in the pixels of the answers' layout, from the
+//! bubble's text corner; the session scales them with the view.
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
@@ -97,7 +99,7 @@ const COLUMN: f32 = 10.0;
 const APART: f32 = 2.4;
 const LEAST: f32 = 4.0;
 /// How tall a button is, and how much wider than its words.
-const BUTTON: f32 = 2.7;
+const HIGH: f32 = 2.7;
 const PAD: f32 = 2.4;
 /// How tall an option is, the gap between two, and how much wider than its
 /// words one is.
@@ -108,13 +110,18 @@ const ROUND: f32 = 1.8;
 const SWITCH: (f32, f32) = (3.0, 1.7);
 /// A box to tick.
 const BOX: f32 = 1.5;
+/// The size of what is said of a bubble that does nothing, in hundredths.
+const SMALL: u16 = 90;
 /// The gap above what tells more of the part over it, and above options.
 const UNDER: f32 = 0.7;
 const CLEAR: f32 = 1.1;
+/// How much more room pictures to choose from have under what they are of, so
+/// that it stands off from them as they do not from what each is called.
+const OVER: f32 = 0.9;
 /// How tall a line of words in the type of the interface is, next to them.
 const CLOSE: f32 = 1.3;
 /// How large the words a bubble begins with are.
-const TITLE: f32 = 1.12;
+const HEAD: f32 = 1.12;
 /// The dot before what an option drawn is called.
 const DOT: f32 = 1.0;
 /// How many lines the words of a control take at most.
@@ -126,6 +133,14 @@ const PLENTY: f32 = 1e6;
 /// How many letters of some words they are called by.
 const NAMED: usize = 40;
 
+/// What a button and its title are called among what is laid out.
+pub const BUTTON: &str = "the button and what it is for";
+/// What options and their title are called among it.
+pub const PICKER: &str = "what there is to choose";
+/// What the title is called where all is on one centre.
+pub const TITLE: &str = "the title";
+/// What the button under it all is called there.
+pub const FOOT: &str = "the button";
 /// Parts of the configuration that tell how a bubble shows things: the hours,
 /// the panels and the side they are on, and the model asked where nothing else
 /// is said. What each is here says nothing.
@@ -231,13 +246,20 @@ impl Things {
 
 /// `applet` laid out `wide` pixels wide, its text `em` pixels to the em,
 /// things being as `things` say: grey as a whole while no control of it does
-/// anything.
+/// anything, and then no more than its title, why that is, and its control.
 pub fn lay(applet: &Applet, things: &Things, (wide, em): (f32, f32)) -> Laid {
     let mut setter = Setter {
         whole: wide,
         ..Setter::new(applet, things, em)
     };
-    let height = setter.stack(&applet.parts, (0.0, 0.0, wide));
+    let room = (0.0, 0.0, wide);
+    let height = match setter.shut() {
+        Some(control) => {
+            setter.under = Some(setter.since(control));
+            setter.control(control, 0, room)
+        },
+        None => setter.stack(&applet.parts, room),
+    };
     if setter.closed() {
         setter.laid.pale(TEXT_DISABLED);
     }
@@ -370,6 +392,17 @@ impl<'a> Setter<'a> {
             em,
         }
     }
+
+    /// Its control, if it has one that does nothing, and that is called
+    /// something.
+    fn shut(&self) -> Option<&'a Control> {
+        let controls = self.applet.controls();
+        let [control] = controls[..] else {
+            return None;
+        };
+        let line = !matches!(control.look, Shown::Switch | Shown::Check);
+        (self.closed() && line && !control.label.is_empty()).then_some(control)
+    }
 }
 
 impl Setter<'_> {
@@ -385,6 +418,31 @@ impl Setter<'_> {
         let now = |value: &Value| self.now(value);
         let open = |control: &&Control| control.open(&now);
         !controls.is_empty() && !controls.iter().any(open)
+    }
+
+    /// Why `control` does nothing, in a line to stand under its title: what
+    /// is otherwise since, if that is one thing and said in a few words.
+    fn since(&self, control: &Control) -> Part {
+        let now = |value: &Value| self.now(value);
+        let told = control.told(&now);
+        let mut other = told
+            .iter()
+            .filter(|told| told.now.is_none());
+        let words = match (other.next(), other.next()) {
+            (Some(told), None) if !told.says.is_empty() => {
+                format!("Changed since: {}", self.exhibit(0.0).now(told))
+            },
+            (None, _) if control.chosen(&now).is_some() => {
+                "The library has no room for another page.".into()
+            },
+            _ => "Changed since.".into(),
+        };
+        Part::Label(Label {
+            strong: false,
+            quiet: true,
+            size: SMALL,
+            words,
+        })
     }
 
     /// How the tablet is set that shows it.
@@ -482,8 +540,8 @@ impl Setter<'_> {
                 });
                 let foot = y + laid.height;
                 let name = match control.look {
-                    Shown::Button => "the button and what it is for",
-                    _ => "what there is to choose",
+                    Shown::Button => BUTTON,
+                    _ => PICKER,
                 };
                 self.laid
                     .piece(laid, name.into(), (x, y));
@@ -640,6 +698,22 @@ impl Setter<'_> {
             })
     }
 
+    /// What `control` does to what `view` is of: while the room that takes is
+    /// measured, as if the state it is measured for held.
+    fn told(&self, control: &Control, view: &View) -> Vec<Told> {
+        let measured = self.chosen.filter(|_| self.fit);
+        let told = control.told(&|value| self.now(value));
+        narrowed(told, view)
+            .into_iter()
+            .map(|told| Told {
+                now: told
+                    .now
+                    .map(|now| measured.unwrap_or(now)),
+                ..told
+            })
+            .collect()
+    }
+
     /// Has `view` in `room`: its foot.
     fn view(&mut self, view: &View, (x, y, wide): Room) -> f32 {
         let applet = self.applet;
@@ -647,7 +721,7 @@ impl Setter<'_> {
         let Some(control) = controls.first() else {
             return y;
         };
-        let told = narrowed(control.told(&|value| self.now(value)), view);
+        let told = self.told(control, view);
         let laid = self
             .exhibit(wide)
             .seen(&told, view);
@@ -670,7 +744,8 @@ impl Setter<'_> {
             None => "",
         };
         let state = state.unwrap_or_default();
-        let name = format!("the view of {of}{side}{state}");
+        let kind = if view.words { "sentence on" } else { "view of" };
+        let name = format!("the {kind} {of}{side}{state}");
         self.laid.piece(laid, name, (x, y));
         foot
     }
@@ -755,9 +830,12 @@ impl Setter<'_> {
         let inset = ems(group.pad) * self.em;
         let room = (inset, inset, (wide - 2.0 * inset).max(self.em));
         let mut laid = self.apart(|setter| {
-            let foot = match group.across {
-                true => setter.abreast(group, room),
-                false => setter.stack(&group.parts, room),
+            let foot = match (group.across, centred(group)) {
+                (true, _) => setter.abreast(group, room),
+                (_, Some(control)) => {
+                    setter.figure(control, &group.parts, room)
+                },
+                (_, None) => setter.stack(&group.parts, room),
             };
             if foot > inset { foot + inset } else { 0.0 }
         });
@@ -771,6 +849,44 @@ impl Setter<'_> {
             .boxed
             .then_some(of.unwrap_or(Lit::Not));
         (laid, edge)
+    }
+
+    /// Sets `parts` on one centre, which begin with `control`, a button: what
+    /// it is called over all the others, and it itself as far under them as
+    /// they are from that: its foot.
+    fn figure(
+        &mut self,
+        control: &Control,
+        parts: &[Part],
+        (x, y, wide): Room,
+    ) -> f32 {
+        let number = self.number();
+        let face = self.face(control);
+        self.under = subtitle(parts).cloned();
+        let begun = if self.under.is_some() { 3 } else { 1 };
+        let (gap, rest) = match &parts[begun..] {
+            [Part::Space(gap), rest @ ..] => (ems(*gap), rest),
+            rest => (self.gap.unwrap_or(GAP), rest),
+        };
+        let gap = gap.max(UNDER) * self.em;
+        let head = self.apart(|setter| {
+            setter.titled(control, face.1.is_some(), (0.0, 0.0, wide))
+        });
+        let foot = y + head.height;
+        self.laid
+            .piece(head, TITLE.into(), (x, y));
+        let foot = self.under((number, control), (x, foot, wide));
+        let end = self.stack(rest, (x, foot + gap, wide));
+        let top = if end > foot + gap { end + gap } else { foot + gap };
+        let (own, tall) = (self.width(control).min(wide), HIGH * self.em);
+        let button = self.apart(|setter| {
+            setter.button(&face, number, (0.0, 0.0, own, tall));
+            tall
+        });
+        let at = (x + (wide - own) / 2.0, top);
+        self.laid
+            .piece(button, FOOT.into(), at);
+        top + tall
     }
 
     /// Adds a cell in `frame`, its outline around all of that.
@@ -974,7 +1090,7 @@ impl Setter<'_> {
                 let face = self.face(control);
                 let foot = self.done(control, &face, room);
                 let own = self.width(control).min(room.2);
-                let tall = BUTTON * self.em;
+                let tall = HIGH * self.em;
                 self.button(&face, number, (x, y, own, tall));
                 foot.max(y + tall)
             },
@@ -997,14 +1113,14 @@ impl Setter<'_> {
         let open = face.1.is_some();
         let words =
             self.apart(|setter| setter.titled(control, open, (0.0, 0.0, room)));
-        let tall = words.height.max(BUTTON * em);
+        let tall = words.height.max(HIGH * em);
         let down = (tall - words.height) / 2.0;
         self.laid.add(words, (x, y + down));
-        let top = y + (tall - BUTTON * em) / 2.0;
+        let top = y + (tall - HIGH * em) / 2.0;
         self.button(
             &face,
             number,
-            (x + wide - own, top, own, BUTTON * em),
+            (x + wide - own, top, own, HIGH * em),
         );
         y + tall
     }
@@ -1117,7 +1233,7 @@ impl Setter<'_> {
             .map(|state| self.lines(&state.label, wide - own))
             .unwrap_or_default();
         let tall = did.len() as f32 * LINE * em;
-        let top = y + ((BUTTON * em - tall) / 2.0).max(0.0);
+        let top = y + ((HIGH * em - tall) / 2.0).max(0.0);
         self.write(&did, (x + own, top, wide - own), goes.is_some());
         top + tall
     }
@@ -1261,8 +1377,10 @@ impl Setter<'_> {
             .copied()
             .fold(0.0, f32::max);
         let name = span(&control.label, self.title(open).0);
-        let one =
-            !control.label.is_empty() && name + ASIDE * em + across <= wide;
+        let middle = self.place == Some(Place::Middle);
+        let one = !middle
+            && !control.label.is_empty()
+            && name + ASIDE * em + across <= wide;
         if !one && most > each {
             return self.radio(control, number, (x, y, wide));
         }
@@ -1281,7 +1399,10 @@ impl Setter<'_> {
             },
             false => {
                 let top = self.heading(control, open, (x, y, wide));
-                (x, top, vec![each; control.states.len()])
+                match middle {
+                    true => (x + (wide - across) / 2.0, top, wides),
+                    false => (x, top, vec![each; control.states.len()]),
+                }
             },
         };
         let gaps = (CHIP * em, between);
@@ -1335,7 +1456,7 @@ impl Setter<'_> {
 
     /// Sets `control`, which changes what `told` says, as what each of its
     /// options makes, side by side, and what that is called under it, after a
-    /// circle that a tap fills.
+    /// circle that a tap fills: all on one centre, with its title over them.
     fn tiles(
         &mut self,
         (control, told): (&Control, &Told),
@@ -1343,7 +1464,13 @@ impl Setter<'_> {
         (x, y, wide): Room,
     ) -> f32 {
         let em = self.em;
-        let y = self.heading(control, true, (x, y, wide));
+        let place = self.place.replace(Place::Middle);
+        let foot = self.heading(control, true, (x, y, wide));
+        let y = match control.label.is_empty() {
+            false => foot + OVER * em,
+            true => foot,
+        };
+        self.place = place;
         let (count, kit) = (control.states.len(), self.kit());
         let gaps = count.saturating_sub(1) as f32 * APART * em;
         let each = (wide - gaps) / count.max(1) as f32;
@@ -1489,11 +1616,11 @@ impl Setter<'_> {
         let Some(under) = self.under.take() else {
             return foot;
         };
-        let before = (self.lit, self.place, self.gap);
-        (self.lit, self.place, self.gap) = (Lit::Not, None, Some(0.0));
+        let before = (self.lit, self.gap);
+        (self.lit, self.gap) = (Lit::Not, Some(0.0));
         let more =
             self.apart(|setter| setter.stack(&[under], (0.0, 0.0, wide)));
-        (self.lit, self.place, self.gap) = before;
+        (self.lit, self.gap) = before;
         let end = foot + more.height;
         self.laid.add(more, (x, foot));
         end
@@ -1523,8 +1650,12 @@ impl Setter<'_> {
     /// How what a control is called stands over what it changes or offers.
     fn title(&self, open: bool) -> (Type, u8, Align) {
         let tone = if open { TEXT_PRIMARY } else { TEXT_DISABLED };
-        let kind = Type::new(TITLE * self.em, STRONG);
-        (kind, tone, Align::Start)
+        let kind = Type::new(HEAD * self.em, STRONG);
+        (
+            kind,
+            tone,
+            side(self.place.unwrap_or(Place::Start)),
+        )
     }
 
     /// Adds a box in `frame`, its outline in grey `color`, `stroke` thick.
@@ -1553,6 +1684,21 @@ pub fn subtitle(parts: &[Part]) -> Option<&Part> {
                 && wordy(under) =>
         {
             Some(under)
+        },
+        _ => None,
+    }
+}
+
+/// The button `group` begins with, if all in that keeps to the middle and the
+/// button is called something.
+fn centred(group: &Group) -> Option<&Control> {
+    match &group.parts[..] {
+        [Part::Control(control), ..]
+            if group.place == Some(Place::Middle)
+                && control.look == Shown::Button
+                && !control.label.is_empty() =>
+        {
+            Some(control)
         },
         _ => None,
     }
@@ -2160,8 +2306,8 @@ mod test {
         let own = titled(vec![large()], told);
         let since = joined(&being(own, vec![sized(small)]));
         assert!(
-            since.contains("small text. Changed since."),
-            "still true: {since}"
+            since.contains("Control Changed since: answers are set in small"),
+            "{since}"
         );
     }
 
@@ -2352,7 +2498,7 @@ mod test {
         assert!(before.contains("Answers are set in medium text."));
         assert!(after.contains("Answers are set in large text."));
         assert!(
-            since.contains("small text. Changed since."),
+            since.contains("Changed since: answers are set in small text."),
             "{since}"
         );
     }
@@ -2844,7 +2990,7 @@ mod test {
         let frames = |shown: &Laid| {
             boxes(shown, 5.0)
                 .into_iter()
-                .filter(|(frame, _)| frame.1 > BUTTON * EM)
+                .filter(|(frame, _)| frame.1 > HIGH * EM)
                 .map(|(frame, _)| frame)
                 .collect::<Vec<Frame>>()
         };
@@ -3344,6 +3490,184 @@ mod test {
         inside(&two);
     }
 
+    /// Where the middle of `frame` is, across.
+    fn centre(frame: Frame) -> f32 {
+        frame.0 + frame.2 / 2.0
+    }
+
+    #[test]
+    fn a_bubble_that_does_nothing_is_one_line_that_says_why() {
+        let job = |words: &str, on: Option<_>| {
+            asks(Routine {
+                on,
+                ..routine(words)
+            })
+        };
+        let paused = |values: [Vec<Value>; 2], now: Vec<Value>| {
+            let under = Part::Each(vec![vec![label("Was")], vec![label("Is")]]);
+            let more = vec![Part::Line, label("More of it"), words("Words.")];
+            let parts = titled(vec![button(values)], under);
+            being(
+                parts
+                    .into_iter()
+                    .chain(more)
+                    .collect(),
+                now,
+            )
+        };
+        let on = routine("One.").on;
+        let one = paused(
+            [
+                vec![Value::Config(Piece::Routine(1, None))],
+                vec![job("One.", on)],
+            ],
+            vec![job("One.", None)],
+        );
+        let told = joined(&one);
+        assert!(told.contains("is paused."), "{told}");
+        assert!(
+            told.starts_with("Control Changed since: \u{201c}"),
+            "{told}"
+        );
+        assert!(
+            !told.contains("More") && said(&one).is_empty(),
+            "{told}"
+        );
+        assert!(one.height < 4.0 * EM, "a line: {}", one.height);
+        let two = paused(
+            [Clock::Full, Clock::Half].map(|clock| {
+                let size = match clock {
+                    Clock::Full => Size::Medium,
+                    Clock::Half => Size::Large,
+                };
+                vec![Value::Config(Piece::Clock(clock)), sized(size)]
+            }),
+            vec![
+                Value::Config(Piece::Clock(Clock::Half)),
+                sized(Size::Medium),
+            ],
+        );
+        let told = joined(&two);
+        assert!(told.contains("Control"), "{told}");
+        assert!(told.contains("Changed since"), "{told}");
+        assert!(two.spots.is_empty());
+    }
+
+    #[test]
+    fn all_of_a_bubble_that_keeps_to_the_middle_is_on_one_centre() {
+        let sides = ["Was", "Is"].map(|words| vec![label(words)]);
+        let parts = vec![
+            large(),
+            Part::Space(0),
+            Part::Each(sides.into()),
+            Part::Space(250),
+            label("A picture"),
+        ];
+        let middle = Part::Group(Group {
+            place: Some(Place::Middle),
+            parts,
+            ..Group::default()
+        });
+        let [before, after] = [Size::Medium, Size::Large]
+            .map(|size| being(vec![middle.clone()], vec![sized(size)]));
+        let own =
+            [TITLE, "Was", "A picture", FOOT].map(|name| stands(&before, name));
+        own.iter().for_each(|frame| {
+            let off = (centre(*frame) - WIDE / 2.0).abs();
+            assert!(off < 1.0, "{frame:?} is {off} off the middle");
+        });
+        assert!(
+            own.windows(2)
+                .all(|pair| pair[0].1 < pair[1].1),
+            "from the title down to the button"
+        );
+        let [title, _, picture, button] = own;
+        let over = picture.1 - title.1 - title.3;
+        let under = button.1 - picture.1 - picture.3;
+        assert!(
+            under > 2.0 * EM && over > under,
+            "{over}, {under}"
+        );
+        assert!(joined(&after).contains("Is"));
+        let spots = [&before, &after].map(|laid| laid.spots[0].0);
+        assert_eq!(spots[0], spots[1], "the button stays where it is");
+        let since = being(vec![middle], vec![sized(Size::Small)]);
+        assert_eq!(
+            place(&since, "Control").0.0,
+            0.0,
+            "a line once grey"
+        );
+    }
+
+    #[test]
+    fn options_that_are_drawn_have_their_title_over_their_middle() {
+        let states = [Size::Small, Size::Medium, Size::Large]
+            .map(|size| vec![sized(size)]);
+        let choice = Part::Control(control(Shown::Choice, states.into()));
+        let told = view(&[0], Sight::Now, true);
+        let shown = being(
+            titled(vec![choice], told),
+            vec![sized(Size::Small)],
+        );
+        ["Control", "Answers are set"]
+            .iter()
+            .for_each(|words| {
+                let own = shown
+                    .items
+                    .iter()
+                    .find_map(|item| match item {
+                        Item::Look(Look::Label { text, align, .. }, frame) => {
+                            text.starts_with(words)
+                                .then_some((*frame, *align))
+                        },
+                        _ => None,
+                    });
+                let (frame, align) = own.unwrap();
+                assert_eq!(align, Align::Center, "{words}");
+                assert!(
+                    (centre(frame) - WIDE / 2.0).abs() < 1.0,
+                    "{words}"
+                );
+            });
+    }
+
+    #[test]
+    fn a_picture_before_the_title_leaves_it_where_it_is() {
+        let page = |name: &str| Page::Upright(section(name, true));
+        let states = [
+            vec![page("All")],
+            vec![page("Rivers"), page("Lakes")],
+        ]
+        .map(|pages| vec![Value::Config(Piece::Pages(pages))]);
+        let line = |sight| {
+            Part::Group(Group {
+                parts: vec![view(&[0], sight, false), button(states.clone())],
+                place: Some(Place::Middle),
+                widths: vec![0, 1],
+                gap: 200,
+                ..row(Vec::new())
+            })
+        };
+        let title = |sight, now: usize| {
+            let shown = being(vec![line(sight)], states[now].clone());
+            (place(&shown, "Control").0, shown)
+        };
+        let (before, _) = title(Sight::Now, 0);
+        let (after, shown) = title(Sight::Now, 1);
+        assert_eq!(before, after, "in one place");
+        assert!(
+            before.0 > 18.0 * EM,
+            "beside both pages: {before:?}"
+        );
+        inside(&shown);
+        let (_, one) = title(Sight::State(0), 0);
+        let page = boxes(&one, 5.0)[0].0;
+        assert!(
+            page.2 > 8.9 * EM,
+            "as large as any page: {page:?}"
+        );
+    }
+
     #[test]
     fn a_bubble_that_does_nothing_is_grey_as_a_whole() {
         let states = [Size::Medium, Size::Large].map(|size| vec![sized(size)]);
@@ -3438,7 +3762,7 @@ mod test {
             let mut frames: Vec<Frame> = boxes(&laid, 0.5)
                 .into_iter()
                 .map(|(frame, _)| frame)
-                .filter(|frame| frame.1 > BUTTON * EM)
+                .filter(|frame| frame.1 > HIGH * EM)
                 .collect();
             let screen = frames.remove(0);
             let part = |frame: Frame| {

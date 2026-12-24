@@ -3,9 +3,9 @@
 //! SVG made plain: whatever its author wrote it with, text, groups, lines
 //! and transforms, it is taken apart into the shapes it fills, each in one
 //! colour, which is all a device needs to draw it. Text is set in the type
-//! the device has, a line becomes the shape around it, and what is seen
-//! through is as pale as on white paper. Nothing outside the document is
-//! looked up, neither a file nor an address.
+//! the device has, a line becomes the shape around it, what is seen through
+//! is as pale as on white paper, and what a frame hides is cut off. Nothing
+//! outside the document is looked up, neither a file nor an address.
 
 use anyhow::Context;
 use anyhow::Result;
@@ -17,6 +17,12 @@ use stepanova_draw::drawing::Shape;
 use stepanova_draw::faces;
 use tiny_skia::FillRule;
 use tiny_skia::Path;
+use tiny_skia::PathBuilder;
+use tiny_skia::PathSegment;
+use tiny_skia::Point;
+use tiny_skia::Rect;
+use tiny_skia::Transform;
+use usvg::ClipPath;
 use usvg::Fill;
 use usvg::Font;
 use usvg::FontData;
@@ -42,8 +48,17 @@ use usvg::roxmltree::ParsingOptions;
 const FINE: f32 = 8.0;
 /// The shortest that the dashes of a line are together, in points.
 const DASH: f32 = 0.5;
+/// How many lines a curve becomes that a frame cuts.
+const STEPS: u8 = 16;
 /// The most shapes one has.
 const SHAPES: usize = 50_000;
+/// How far a point is inside each side of a frame, less than nothing outside.
+const SIDES: [fn(Rect, Point) -> f32; 4] = [
+    |frame, at| at.x - frame.left(),
+    |frame, at| frame.right() - at.x,
+    |frame, at| at.y - frame.top(),
+    |frame, at| frame.bottom() - at.y,
+];
 /// The elements that would be left out unsaid, each with what to do instead.
 const LEFT: [(&str, &str); 3] = [
     ("foreignObject", "write its text in <text>"),
@@ -118,6 +133,7 @@ fn group(from: &Group, shown: f32, out: &mut Vec<Shape>) -> Result<()> {
         bail!("It has too many shapes: at most {SHAPES}.");
     }
     let shown = shown * from.opacity().get();
+    let before = out.len();
     from.children()
         .iter()
         .try_for_each(|node| match node {
@@ -125,7 +141,134 @@ fn group(from: &Group, shown: f32, out: &mut Vec<Shape>) -> Result<()> {
             Node::Text(text) => group(text.flattened(), shown, out),
             Node::Group(inner) => group(inner, shown, out),
             Node::Path(path) => laid(path, shown, out),
+        })?;
+    let Some(clip) = from.clip_path() else {
+        return Ok(());
+    };
+    let frame = frame(clip, from.abs_transform());
+    let inside = |shape: Shape| {
+        let path = cut(shape.path, frame?)?;
+        Some(Shape { path, ..shape })
+    };
+    let drawn = out.split_off(before);
+    out.extend(
+        drawn
+            .into_iter()
+            .filter_map(inside),
+    );
+    Ok(())
+}
+
+/// The bounds of what `clip` lets be seen of a group that `at` places, if it
+/// lets anything be.
+fn frame(clip: &ClipPath, at: Transform) -> Option<Rect> {
+    let own = clip
+        .root()
+        .abs_bounding_box()?
+        .transform(at.pre_concat(clip.transform()))?;
+    match clip.clip_path() {
+        Some(other) => frame(other, at)?.intersect(&own),
+        None => Some(own),
+    }
+}
+
+/// What of `path` is inside `frame`, if anything.
+fn cut(path: Path, frame: Rect) -> Option<Path> {
+    let bounds = path.bounds();
+    if frame.intersect(&bounds) == Some(bounds) {
+        return Some(path);
+    }
+    let mut out = PathBuilder::new();
+    contours(&path)
+        .into_iter()
+        .map(|contour| {
+            SIDES
+                .iter()
+                .fold(contour, |left, side| {
+                    trimmed(&left, |at| side(frame, at))
+                })
         })
+        .for_each(|contour| outline(&mut out, &contour));
+    out.finish()
+}
+
+/// The corners of each contour of `path`, its curves taken as short lines.
+fn contours(path: &Path) -> Vec<Vec<Point>> {
+    let mut out: Vec<Vec<Point>> = Vec::new();
+    path.segments()
+        .for_each(|segment| match segment {
+            PathSegment::CubicTo(a, b, to) => bend(&mut out, &[a, b, to]),
+            PathSegment::QuadTo(a, to) => bend(&mut out, &[a, to]),
+            PathSegment::LineTo(to) => bend(&mut out, &[to]),
+            PathSegment::MoveTo(to) => out.push(vec![to]),
+            PathSegment::Close => {},
+        });
+    out
+}
+
+/// Takes the last of `contours` on along the curve that `pulls` end.
+fn bend(contours: &mut [Vec<Point>], pulls: &[Point]) {
+    let Some(contour) = contours.last_mut() else {
+        return;
+    };
+    let from = contour.last().copied();
+    let curve: Vec<Point> = from
+        .into_iter()
+        .chain(pulls.iter().copied())
+        .collect();
+    let steps = if pulls.len() == 1 { 1 } else { STEPS };
+    contour.extend(
+        (1..=steps).map(|n| along(&curve, f32::from(n) / f32::from(steps))),
+    );
+}
+
+/// The point `part` of the way along `curve`, as its points pull it.
+fn along(curve: &[Point], part: f32) -> Point {
+    match curve {
+        [] => Point::zero(),
+        [only] => *only,
+        _ => {
+            let nearer: Vec<Point> = curve
+                .windows(2)
+                .map(|two| between(two[0], two[1], part))
+                .collect();
+            along(&nearer, part)
+        },
+    }
+}
+
+/// The point `part` of the way from `a` to `b`.
+fn between(a: Point, b: Point, part: f32) -> Point {
+    let way = |from: f32, to: f32| from + (to - from) * part;
+    Point::from_xy(way(a.x, b.x), way(a.y, b.y))
+}
+
+/// `contour` cut off along the line where `inside` is nothing.
+fn trimmed(contour: &[Point], inside: impl Fn(Point) -> f32) -> Vec<Point> {
+    let from = contour
+        .last()
+        .into_iter()
+        .chain(contour);
+    from.zip(contour)
+        .flat_map(|(from, to)| {
+            let (a, b) = (inside(*from), inside(*to));
+            let crosses = (a < 0.0) != (b < 0.0);
+            let edge = crosses.then(|| between(*from, *to, a / (a - b)));
+            let corner = (b >= 0.0).then_some(*to);
+            edge.into_iter().chain(corner)
+        })
+        .collect()
+}
+
+/// Adds `contour` to `out`, closed.
+fn outline(out: &mut PathBuilder, contour: &[Point]) {
+    let [first, rest @ ..] = contour else {
+        return;
+    };
+    out.move_to(first.x, first.y);
+    rest.iter()
+        .for_each(|to| out.line_to(to.x, to.y));
+    out.close();
 }
 
 /// Adds to `out` what `path` fills and the line along it.
@@ -277,7 +420,6 @@ mod test {
     use stepanova_core::backdrop::Again;
     use tiny_skia::Color;
     use tiny_skia::Pixmap;
-    use tiny_skia::Transform;
 
     fn svg(size: (u32, u32), inside: &str) -> String {
         let (wide, tall) = size;
@@ -331,6 +473,37 @@ mod test {
         assert_eq!((at(5, 14), at(5, 25)), (WHITE, WHITE));
         assert_eq!((at(10, 60), at(50, 60)), ([0; 3], [0; 3]), "dots");
         assert_eq!(at(30, 60), WHITE, "and nothing between");
+    }
+
+    #[test]
+    fn what_a_frame_hides_is_cut_off() {
+        let framed = "<svg x=\"20\" y=\"10\" width=\"40\" height=\"20\" \
+             viewBox=\"50 0 40 20\"><path d=\"M0 5H200V15H0Z\"/></svg>";
+        let at = seen(framed);
+        assert_eq!((at(42, 40), at(117, 40)), ([0; 3], [0; 3]));
+        assert_eq!((at(37, 40), at(123, 40)), (WHITE, WHITE));
+        let round = "<svg x=\"20\" width=\"10\" height=\"40\" \
+             viewBox=\"0 0 10 40\"><circle cx=\"10\" cy=\"20\" r=\"9\"/>\
+             <path d=\"M50 0H60V9H50Z\"/></svg>";
+        let half = plain(&svg((100, 50), round)).unwrap();
+        assert_eq!(half.shapes.len(), 1, "nothing of what is outside");
+        let bounds = half.shapes[0].path.bounds();
+        let near = |a: f32, b: f32| (a - b).abs() < 0.1;
+        assert!(
+            near(bounds.left(), 21.0) && near(bounds.right(), 30.0),
+            "{bounds:?}"
+        );
+        assert!(near(bounds.height(), 18.0), "round as it was");
+        let twice = "<clipPath id=\"a\"><path d=\"M0 0H30V50H0Z\"/></clipPath>\
+             <clipPath id=\"b\" clip-path=\"url(#a)\">\
+             <path d=\"M10 0H90V50H10Z\"/></clipPath>\
+             <rect clip-path=\"url(#b)\" width=\"99\" height=\"50\"/>";
+        let bounds = plain(&svg((100, 50), twice))
+            .unwrap()
+            .shapes[0]
+            .path
+            .bounds();
+        assert_eq!((bounds.left(), bounds.right()), (10.0, 30.0));
     }
 
     #[test]

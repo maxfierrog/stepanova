@@ -17,7 +17,9 @@ use crate::settings::agent::fact;
 use crate::settings::panes::CHOICES;
 use crate::settings::panes::Id;
 use crate::settings::panes::LEFT;
+use crate::settings::panes::ROW;
 use crate::settings::panes::label;
+use crate::settings::panes::lines;
 use crate::settings::panes::rule;
 use crate::ui::geom::Area;
 use crate::ui::icon::Icon;
@@ -26,9 +28,7 @@ use crate::ui::scene::Align;
 use crate::ui::scene::Look;
 use crate::ui::scene::Scene;
 use crate::ui::token::BODY;
-use crate::ui::token::BODY_STRONG;
 use crate::ui::token::HEADING;
-use crate::ui::token::SMALL;
 use crate::ui::token::TEXT_PRIMARY;
 use crate::ui::token::TEXT_SECONDARY;
 use crate::ui::widget;
@@ -36,9 +36,8 @@ use crate::ui::widget::Mode;
 
 /* CONSTANTS */
 
-/// The height of the heading, and of the row of a job.
+/// The height of the heading.
 const HEAD: i32 = 97;
-const ROW: i32 = 108;
 /// How far left of the pane's edge the middle of the pager is.
 const PAGER: i32 = 110;
 /// The room the chips that turn a job on and off take, with the bin beside
@@ -242,19 +241,10 @@ pub(super) fn view(
 fn row(scene: &mut Scene<Id>, (y, right): (i32, i32), job: &Job, going: bool) {
     let id = Id::Job(job.id);
     let room = right - LEFT - CHIPS;
-    let title = Area::sized(LEFT, y + 18, room, 36);
-    widget::text(
-        scene,
-        id,
-        title,
-        &job.title,
-        BODY_STRONG,
-        TEXT_PRIMARY,
-    );
-    let facts = Area::sized(LEFT, y + 59, room, 31);
+    let area = Area::sized(LEFT, y, room, ROW);
     let told = format!("{} \u{b7} {}", job.when, job.name);
-    widget::text(scene, id, facts, &told, SMALL, TEXT_SECONDARY);
-    scene.target(id, Area::sized(LEFT, y, room, ROW));
+    lines(scene, id, area, (&job.title, &told));
+    scene.target(id, area);
     job.chips(
         scene,
         (y + (ROW - widget::CHIP) / 2, right),

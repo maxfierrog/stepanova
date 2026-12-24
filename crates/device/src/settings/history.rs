@@ -17,13 +17,14 @@ use stepanova_core::version::Stamp;
 
 use crate::os::clock;
 use crate::settings::panes::LEFT;
+use crate::settings::panes::ROW;
+use crate::settings::panes::end;
+use crate::settings::panes::lines;
 use crate::settings::panes::rule;
+use crate::settings::panes::underline;
 use crate::store::history::Past;
 use crate::ui::geom::Area;
-use crate::ui::scene::Align;
-use crate::ui::scene::Look;
 use crate::ui::scene::Scene;
-use crate::ui::token::BODY_STRONG;
 use crate::ui::token::HEADING;
 use crate::ui::token::SMALL;
 use crate::ui::token::TEXT_PRIMARY;
@@ -32,8 +33,6 @@ use crate::ui::widget;
 
 /* CONSTANTS */
 
-/// How far apart rows are.
-const ROW: i32 = 108;
 /// How much of the pane's bottom its buttons take.
 const FOOT: i32 = 60 + widget::BUTTON + 24;
 /// How much of its top a version's heading takes.
@@ -263,8 +262,7 @@ impl Chosen {
         let time = when(self.time, now.settings.clock);
         widget::text(scene, id, at, &time, HEADING, TEXT_PRIMARY);
         if self.changes.is_empty() {
-            let look = Look::label("Now", SMALL, TEXT_SECONDARY, Align::End);
-            scene.push(id, at, look);
+            end(scene, id, (right, y + 18), "Now", SMALL);
         }
         let made = self
             .changes
@@ -289,16 +287,16 @@ impl Row {
             0 => Id::Page,
             n => Id::Version(n),
         };
+        let (x, y, _, _) = area.bounds().unwrap_or_default();
+        let (wide, _) = area.size();
         let now = widget::measure("Now", SMALL) + 32;
         let room = if n == 0 { now } else { 0 };
+        let at = Area::sized(x, y, wide - room, ROW);
         let words = (&*when(self.time, clock), &*self.names);
-        lines(scene, id, (area, room), words);
+        lines(scene, id, at, words);
+        underline(scene, id, area);
         match n {
-            0 => {
-                let look =
-                    Look::label("Now", SMALL, TEXT_SECONDARY, Align::End);
-                scene.push(id, area, look);
-            },
+            0 => end(scene, id, (x + wide, y + 36), "Now", SMALL),
             _ => scene.target(id, area),
         }
     }
@@ -313,16 +311,13 @@ fn shown(
     area: Area,
     (change, now): (&Change<Piece>, &Profile),
 ) {
-    let (_, y, right, _) = area.bounds().unwrap_or_default();
+    let (x, y, right, _) = area.bounds().unwrap_or_default();
     let told = change.told(now.settings.clock);
-    let room = widget::breadth("Restore") + 32;
-    let told = fitted(&told, area.size().0 - room);
-    lines(
-        scene,
-        Id::Page,
-        (area, room),
-        (&change.name(), &told),
-    );
+    let room = area.size().0 - widget::breadth("Restore") - 32;
+    let words = (&*change.name(), &*fitted(&told, room));
+    let at = Area::sized(x, y, room, ROW);
+    lines(scene, Id::Page, at, words);
+    underline(scene, Id::Page, area);
     let label = match now.says(&change.after) {
         false => "Restore",
         true => "Undo",
@@ -344,24 +339,6 @@ fn fitted(told: &[String], room: i32) -> String {
     let rest = room - widget::measure(&format!("…{is}"), SMALL);
     let was = widget::wrap(was, SMALL, rest.max(room / 2), 1);
     format!("{}{is}", was.concat())
-}
-
-/// Adds a row's two lines in `area`, `strong` over `small`, leaving `room` at
-/// its end, and a rule under all of it.
-fn lines(
-    scene: &mut Scene<Id>,
-    id: Id,
-    (area, room): (Area, i32),
-    (strong, small): (&str, &str),
-) {
-    let (x, y, _, _) = area.bounds().unwrap_or_default();
-    let (wide, _) = area.size();
-    let at = Area::sized(x, y + 18, wide - room, 36);
-    widget::text(scene, id, at, strong, BODY_STRONG, TEXT_PRIMARY);
-    let at = Area::sized(x, y + 58, wide - room, 32);
-    widget::text(scene, id, at, small, SMALL, TEXT_SECONDARY);
-    let line = Area::sized(x, y + ROW - 1, wide, 2);
-    widget::divider(scene, id, line);
 }
 
 /// Adds the buttons to the rows after and before the `fits` shown from
@@ -468,6 +445,7 @@ mod test {
     use stepanova_core::hash::DeviceID;
     use stepanova_core::version::Head;
 
+    use crate::ui::scene::Look;
     use crate::ui::scene::Node;
 
     const SIZE: (i32, i32) = (1620, 2160);

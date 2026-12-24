@@ -373,6 +373,16 @@ impl Tablet {
             .unwrap();
     }
 
+    /// Has the content of `doc`, on the server alone, come back at once, in
+    /// a pass that does but that. What it says is not kept.
+    fn regain(&self, doc: DocID) {
+        self.want(doc);
+        self.mirror
+            .pass(Command::Look, &mut Pace::default())
+            .unwrap();
+        self.heard.try_iter().for_each(drop);
+    }
+
     /// Has the content of `doc` be on the server alone.
     fn unload(&self, doc: DocID) {
         unloaded(&self.tasks, doc);

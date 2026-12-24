@@ -2135,7 +2135,7 @@ pub(crate) mod test {
         let store = Store::open(dir.path()).unwrap();
         assert_eq!(store.trail(), Trail::default());
         let [one, two] = [1, 2].map(|n| NewsID::new([n; 16]));
-        store.hear(two).unwrap();
+        store.hear(Some(two)).unwrap();
         store.read(one).unwrap();
         let trail = Trail {
             heard: Some(two),

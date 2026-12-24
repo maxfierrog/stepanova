@@ -206,17 +206,14 @@ impl Store {
         })
     }
 
-    /// Records that the server told of item `last` of its news, before
-    /// anything it said by then is believed.
-    pub(crate) fn hear(&self, last: NewsID) -> Result<()> {
+    /// Records that the server told of item `heard` of its news, if of any,
+    /// before anything it said by then is believed.
+    pub(crate) fn hear(&self, heard: Option<NewsID>) -> Result<()> {
         let trail = self.trail();
-        if trail.heard == Some(last) {
+        if heard.is_none() || trail.heard == heard {
             return Ok(());
         }
-        self.trace(Trail {
-            heard: Some(last),
-            ..trail
-        })
+        self.trace(Trail { heard, ..trail })
     }
 
     /// Records `trail`, as a build that speaks up to the newest protocol of

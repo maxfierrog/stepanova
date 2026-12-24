@@ -1146,7 +1146,7 @@ impl Mirror {
             say!("sync: {doc} was written elsewhere too, and both are kept");
             self.spare(doc, latest)?;
         }
-        self.need(UNKEPT, move |store| store.join(doc, latest))
+        self.believe(move |store| store.join(doc, latest))
     }
 
     /// The tree of checkpoint `head`, if the store holds that.
@@ -1354,9 +1354,7 @@ impl Mirror {
                     .into_iter()
                     .map(|hash| self.remote.get(hash))
                     .collect::<Result<Vec<_>>>()?;
-                self.need(UNKEPT, move |store| {
-                    store.rejoin(latest, &objects)
-                })?;
+                self.believe(move |store| store.rejoin(latest, &objects))?;
                 match self.parcel()? {
                     Some(parcel) => parcel,
                     None => return Ok(()),
@@ -1427,7 +1425,7 @@ impl Mirror {
         let Some(last) = last.filter(|last| Some(*last) != read) else {
             return Ok(());
         };
-        self.need(UNKEPT, move |store| store.hear(last))?;
+        self.believe(|_| Ok(()))?;
         self.changed(items, pace, left)?;
         if !left.waits {
             self.keep(move |store| store.read(last));
@@ -1979,13 +1977,19 @@ impl Mirror {
         })
     }
 
-    /// Has the store keep by `act` the last of what was fetched. Once: it
-    /// makes room as it goes, and what it moved into place is not staged for
-    /// a second try.
+    /// Has the store keep by `act` the last of what was fetched, once it
+    /// knows how far the server's news went, as [`Mirror::believe`] does.
+    /// Once: it makes room as it goes, and what it moved into place is not
+    /// staged for a second try.
     fn fetched<T: Send + 'static>(
         &self,
         act: impl FnOnce(&mut Store) -> Result<T> + Send + 'static,
     ) -> Result<T> {
+        let heard = self.remote.heard();
+        let act = move |store: &mut Store| {
+            store.roomy(|store| store.hear(heard))?;
+            act(store)
+        };
         self.once(move |store| store.fetched(act))?
             .ok_or_else(|| anyhow!(UNKEPT))
     }
@@ -2000,20 +2004,18 @@ impl Mirror {
             .ok_or_else(|| anyhow!(why))
     }
 
-    /// Has the store do `act`, which records what the server just took, once
-    /// it knows the last item of the server's news by then. By that item a
-    /// server put back to an earlier state is noticed: it may not hold what
-    /// it took. While none is known, as of a server that never had any,
-    /// each pass compares everything.
+    /// Has the store do `act`, which records what the server just took or
+    /// said it holds, once it knows the last item of the server's news by
+    /// then. By that item a server put back to an earlier state is noticed:
+    /// it may not hold that any more. While none is known, as of a server
+    /// that never had any, each pass compares everything.
     fn believe(
         &self,
         act: impl Fn(&mut Store) -> Result<()> + Send + 'static,
     ) -> Result<()> {
         let heard = self.remote.heard();
         self.need(UNKEPT, move |store| {
-            heard
-                .into_iter()
-                .try_for_each(|heard| store.hear(heard))?;
+            store.hear(heard)?;
             act(store)
         })
     }

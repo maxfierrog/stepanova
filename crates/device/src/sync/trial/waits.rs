@@ -163,3 +163,19 @@ fn a_journal_left_as_the_power_went_after_unloading_holds_nothing_up() {
     assert!(one.synced());
     assert_eq!(one.owes(), []);
 }
+
+#[test]
+fn what_came_back_is_sent_to_a_server_put_back_to_before_it() {
+    let pair = Pair::new();
+    let [one, two] = &pair.tablets;
+    two.unload(pair.doc);
+    assert!(two.synced());
+    pair.far
+        .stopped(|root| copied(root, &root.with_extension("kept")));
+    one.write(pair.doc, b"written elsewhere since");
+    assert!(one.synced());
+    two.regain(pair.doc);
+    pair.far.stopped(returned);
+    assert!(two.synced());
+    same(two, &pair.far);
+}

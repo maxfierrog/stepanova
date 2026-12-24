@@ -41,7 +41,7 @@ use stepanova_core::wire::Response;
 /* CONSTANTS */
 
 /// The revision these samples were written at.
-const PINNED: u32 = 31;
+const PINNED: u32 = 32;
 
 /// Each sample's name, encoding in hex and BLAKE3 hash, one per line.
 const VECTORS: &str = include_str!("vectors.txt");

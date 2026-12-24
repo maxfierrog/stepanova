@@ -1441,6 +1441,7 @@ pub(crate) mod test {
         let set = json!([{ "setting": "clock", "to": "12 h" }]);
         let bubble = json!({
             "title": "Clock", "button": "12 hours", "set": set,
+            "parts": [{ "view": "clock" }],
         });
         let uses = || vec![("mcp__library__bubble", bubble.clone())];
         let Some(trial) = Trial::of(uses(), Limits::USUAL) else {
@@ -1457,6 +1458,10 @@ pub(crate) mod test {
             results[0].contains("\"12 hours\": not pressed"),
             "{results:?}"
         );
+        let looked = results[0]
+            .matches("(Some(\"image\"))")
+            .count();
+        assert_eq!(looked, 2, "before the tap and after: {results:?}");
         let [applet] = &answer.applets[..] else {
             panic!("a bubble: {answer:?}");
         };

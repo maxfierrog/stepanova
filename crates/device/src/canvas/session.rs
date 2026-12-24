@@ -52,6 +52,10 @@ use stepanova_draw::drawing::Drawing;
 use stepanova_ui::bubble::applet;
 use stepanova_ui::bubble::applet::Choice;
 use stepanova_ui::bubble::applet::Things;
+use stepanova_ui::bubble::card;
+use stepanova_ui::bubble::card::ABOVE;
+use stepanova_ui::bubble::card::FOOT;
+use stepanova_ui::bubble::card::INSET;
 use stepanova_ui::bubble::laid;
 use stepanova_ui::bubble::laid::Item;
 use stepanova_ui::flow::Flow;
@@ -67,7 +71,6 @@ use stepanova_ui::paint::Class;
 use stepanova_ui::paint::Strip;
 use stepanova_ui::scene::Align;
 use stepanova_ui::scene::Look;
-use stepanova_ui::scene::Plate;
 use stepanova_ui::scene::Scene;
 use stepanova_ui::token::CAPTION;
 use stepanova_ui::token::GROUND;
@@ -96,7 +99,7 @@ use crate::ports::Ports;
 /* CONSTANTS */
 
 /// The width of a turn, in pixels, at which the sizes below are given.
-const DESIGN: i64 = 1340;
+const DESIGN: i64 = card::WIDE;
 /// The least height of a question's box while it takes writing.
 const OPEN: i64 = 2120;
 /// The room kept under the lowest writing in a question's box while it
@@ -111,9 +114,6 @@ const WAITING: i64 = DONE + 12 + INSET;
 const APART: i64 = 40;
 /// The room under a sent question's writing.
 const BELOW: i64 = 55;
-/// The margin all round an answer's text, and what the sheet waiting for it
-/// says.
-const INSET: i64 = 90;
 /// The progress mark's dots, darkest first: at each beat every dot takes the
 /// shade of the one before it, so the darkest goes round.
 const DOTS: [u8; 3] = [ICON_DEFAULT, ICON_MUTED, TEXT_DISABLED];
@@ -124,18 +124,12 @@ const DONE: i64 = LABEL + 64;
 const BESIDE: i64 = 110;
 /// How many seconds what is said of a waiting question stays the same.
 const TICK: u64 = 10;
-/// The room above an answer's first line: the margin, less what the line has
-/// above its letters.
-const ABOVE: i64 = INSET - 8;
 /// The gap between an answer's text and its grey line.
 const SPACE: i64 = 24;
 /// How thick the line under words that lead to a document is, in pixels.
 const UNDER: i32 = 2;
 /// The height of a grey line.
 const LINE: i64 = 27;
-/// The room under an answer's grey line: the margin, less what the line has
-/// under its letters.
-const FOOT: i64 = INSET - 6;
 /// Where a waiting sheet's grey line sits below its top.
 const LABEL: i64 = INSET - 6;
 /// How far apart the lines saying why a question failed are.
@@ -954,39 +948,12 @@ impl Turns {
             let (w, h) = ((size.0 * scale).ceil(), (size.1 * scale).ceil());
             Area::sized(corner.x, corner.y, w as i32 + 1, h as i32 + 1)
         };
+        let figure = |object| self.figures.get(&object)?.clone();
         flow.marks
             .iter()
-            .for_each(|mark| match mark {
-                Mark::Text { path, at, tone, .. } => {
-                    let bounds = path.bounds();
-                    let size = (bounds.width(), bounds.height());
-                    let path = Arc::clone(path);
-                    let look = Look::Path {
-                        path,
-                        scale,
-                        color: *tone,
-                    };
-                    scene.push((), drawn(*at, size), look);
-                },
-                Mark::Figure { area: rect, object } => {
-                    let Some(Some(drawing)) = self.figures.get(object) else {
-                        return;
-                    };
-                    let (wide, tall) = drawing.size;
-                    let fits = (rect.width() / wide.max(1.0))
-                        .min(rect.height() / tall.max(1.0));
-                    let look = Look::Plate {
-                        plate: Plate(Arc::clone(drawing)),
-                        scale: scale * fits,
-                    };
-                    let size = (rect.width(), rect.height());
-                    scene.push((), drawn((rect.x(), rect.y()), size), look);
-                },
-                Mark::Bar { area: rect, tone } => {
-                    let size = (rect.width(), rect.height());
-                    let look = Look::fill(*tone, 0.0);
-                    scene.push((), drawn((rect.x(), rect.y()), size), look);
-                },
+            .filter_map(|mark| mark.look(scale, figure))
+            .for_each(|(look, at, size)| {
+                scene.push((), drawn(at, size), look);
             });
         flow.leads()
             .iter()
@@ -1063,7 +1030,7 @@ impl Bubble {
     /// The room above what it holds.
     fn above(&self) -> i64 {
         match &self.inside {
-            Inside::Applet(posed) => above(&posed.laid),
+            Inside::Applet(posed) => card::margins(&posed.laid).0,
             _ => ABOVE,
         }
     }
@@ -1345,35 +1312,24 @@ fn pose(
         })
         .filter(|posed| posed.applet == *applet && posed.things == things)
         .cloned();
-    let posed = kept.unwrap_or_else(|| {
-        let room = (DESIGN - 2 * INSET) as f32;
-        Posed {
-            laid: Arc::new(applet::lay(applet, &things, (room, em(size)))),
-            applet: applet.clone(),
-            things,
-            id,
-        }
+    let posed = kept.unwrap_or_else(|| Posed {
+        laid: Arc::new(applet::lay(
+            applet,
+            &things,
+            (card::ROOM, em(size)),
+        )),
+        applet: applet.clone(),
+        things,
+        id,
     });
-    let foot = match posed.laid.boxed(posed.laid.height) {
-        true => INSET,
-        false => FOOT,
-    };
-    let height = above(&posed.laid) + posed.laid.height.ceil() as i64 + foot;
+    let (above, foot) = card::margins(&posed.laid);
+    let height = above + posed.laid.height.ceil() as i64 + foot;
     Bubble {
         rect: Rect {
             max: geom::Point::new(width, Sp(px(height))),
             min: geom::Point::default(),
         },
         inside: Inside::Applet(posed),
-    }
-}
-
-/// The room above an interactive bubble `laid` out: less where words come
-/// first, which have room above their letters.
-fn above(laid: &laid::Laid) -> i64 {
-    match laid.boxed(0.0) {
-        true => INSET,
-        false => ABOVE,
     }
 }
 

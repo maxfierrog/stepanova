@@ -965,6 +965,8 @@ mod test {
     use crate::os::clock::Now;
     use crate::os::device::Disk;
     use stepanova_core::routine::DAILY;
+    use stepanova_core::routine::Days;
+    use stepanova_core::routine::Hours;
     use stepanova_core::routine::Routine;
     use stepanova_core::session::Effort;
     use stepanova_core::session::Params;
@@ -1218,8 +1220,9 @@ mod test {
                 title: format!("Job {id}"),
                 params: Params::default(),
                 words: "News?".into(),
-                times: vec![420],
-                days: DAILY,
+                hours: Hours::At(vec![420]),
+                zone: String::new(),
+                days: Days::Week(DAILY),
                 id: id.into(),
             })
             .collect();
@@ -1286,8 +1289,9 @@ mod test {
             },
             words: lines.join("\n\n"),
             title: "Rivers".into(),
-            times: vec![420],
-            days: DAILY,
+            hours: Hours::At(vec![420]),
+            zone: String::new(),
+            days: Days::Week(DAILY),
             on: mine,
             id: 1,
         }];
@@ -1331,7 +1335,7 @@ mod test {
                     .iter()
                     .all(|line| told.contains(line));
                 assert!(all, "{size:?}: {told:?}");
-                ["Rivers", "Every day, 07:00", "Strongest", "High"]
+                ["Rivers", "Every day at 07:00", "Strongest", "High"]
                     .into_iter()
                     .for_each(|is| {
                         let has = told.iter().any(|word| word == is);

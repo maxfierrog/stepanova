@@ -206,7 +206,7 @@ as they are, unsealed.
 
 ## Revision
 
-`codec::REVISION` is 31. It is bumped by every change to any encoder, and
+`codec::REVISION` is 32. It is bumped by every change to any encoder, and
 by every new reference to stored objects that an older build would not
 keep. The store's `FORMAT` line carries it.
 
@@ -267,8 +267,11 @@ keep. The store's `FORMAT` line carries it.
 |          | answers have a context (`Turn`)                             |
 | 31       | the model and the effort of new questions, each a setting   |
 |          | of its own in a bubble (`Piece` 14, 15, in place of 6)      |
+| 32       | scheduled jobs at any interval, by the clock of a place     |
+|          | (`Profile` `ROUTINES`); how a bubble is composed (`Part` 4  |
+|          | to 9)                                                       |
 
-The device store opens revisions 1 to 30 unchanged (`READS` in
+The device store opens revisions 1 to 31 unchanged (`READS` in
 `crates/device/src/store/docs.rs`).
 
 ## Geometry
@@ -514,30 +517,43 @@ figure's object, so sweeps keep them.
 | 3   | `While`   | `[Value]`, then `[Part]` shown while all are so       |
 | 4   | `Each`    | `[[Part]]`, for each state of the first control what  |
 |     |           | shows, in one place, while it holds                   |
-| 5   | `Caption` | `str`                                                 |
+| 5   | `Label`   | `Label`                                               |
 | 6   | `Shows`   | `View`                                                |
 | 7   | `Group`   | `Group`                                               |
+| 8   | `Space`   | how much is left free `uint16`, in place of the gap   |
+| 9   | `Line`    | none: a fine line across a column, or down a row      |
 
 A `View` is things the first control changes, drawn or told by the device:
-their places in its states `[uint16]`; a `Sight`; and whether it is in words
-`bool`. A `Sight` is 0, as the device lays it out by itself; 1, how it is and
-how it would be, in one drawing; 2, how it is; or 3 and a state `uint16`, how
-that has it. The device draws by itself whatever a tap would change and no
-`View` shows.
+their places in its states `[uint16]`; a `Sight`; whether it is in words
+`bool`; and which side of a job it is of, if of one: a `bool`, then 0, its
+hours, 1, its days, or 2, what it asks. A `Sight` is 1, how it is and how it
+would be, in one drawing; 2, how it is; or 3 and a state `uint16`, how that has
+it. The device adds nothing to what a bubble has: that all a tap would change
+shows is for the server to see to. Only under the control of a bubble without
+any `View`, as older servers left them, it tells that in a sentence.
+
+A `Label` is words in the type of the interface: `str`; their size `uint16`,
+in hundredths of that of the text around them, as all measures here are;
+whether they are heavy `bool`; and whether they are grey `bool`.
 
 | `Group` | Encoding      | Notes                                            |
 | ------- | ------------- | ------------------------------------------------ |
 | parts   | `[Part]`      |                                                  |
-| shares  | `[uint16]`    | of the width, if across; alike if not one each   |
+| widths  | `[uint16]`    | if across, next to one another, or 0 for as wide |
+|         |               | as what it holds; alike if not one each          |
 | of      | `uint16`      | the state it is of: pale while that is not so    |
-| place   | `Place`       | 0 start, 1 middle, 2 end                         |
+| place   | `Place`       | what the parts keep to: 0 start, 1 middle, 2 end |
+| along   | `Place`       | where a row stands that leaves room beside it    |
+| size    | `uint16`      | of all it holds, next to what is around it       |
+| gap     | `uint16`      | from each part to the next                       |
+| pad     | `uint16`      | from the edges to the parts                      |
 | across  | `bool`        | side by side                                     |
 | boxed   | `bool`        | in an outline                                    |
 
-A `bool` stands before `of` and `place`, and they follow if it is true. An
-`ext` ends a `View` and a `Group`.
+A `bool` stands before `of`, `place` and `along`, and they follow if it is
+true. An `ext` ends a `View`, a `Label` and a `Group`.
 
-Parts nest at most 8 deep. A `State` is a label `str`, a `[Value]`, all that
+Parts nest at most 12 deep. A `State` is a label `str`, a `[Value]`, all that
 is so in it, and an `ext`; the states of a control say how the same things are,
 in the same order. Controls are numbered from 0 in the order they are written,
 those within other parts and those not shown too.
@@ -1026,11 +1042,19 @@ is made or taken away, which reads as 0.
 
 `ROUTINES` holds what the agent is asked at set times, written only when there
 is some: a `uint` count, then for each a `core::routine::Routine`: its id
-(`uint16`, never a preset's); its title and its words (`str`); the days it runs
-on (`uint16`, Monday the lowest bit); the minutes of the day it runs at, by the
-clock of `ZONE` (`[uint16]`); the session its answers go to (`raw 16`); tier
-and effort, as in `Cut`; and whether it is on (`bool`) and, if so, the device
-it runs for (`raw 16`).
+(`uint16`, never a preset's); its title and its words (`str`); the days of the
+week it runs on (`uint16`, Monday the lowest bit); the minutes of the day it
+runs at (`[uint16]`); the session its answers go to (`raw 16`); tier and
+effort, as in `Cut`; flags (`uint`): 1, it is on, 2, it says more; if it is on,
+the device it runs for (`raw 16`); and if it says more, its days, its hours,
+the name of the time zone whose clock it goes by, "America/New_York" (`str`),
+and an `ext`. Days are 0 and a set of days of the week, as above (`uint16`); 1
+and a set of dates (`uint32`, the 1st the lowest bit, bit 31 the last day of
+the month); or 2, every so many days (`uint16`) from a day counted since 1970
+(`uint32`). Hours are 0 and minutes of the day, as above; or 1, every so many
+minutes from one minute of the day to another (`uint16` each). A job that says
+more has nothing in the days and minutes before that, and one that says no
+more goes by the clock of `ZONE`, which it keeps from then on.
 
 `PAGES` is the library's pages in order, written unless the person left the
 library as it was, one section, "All documents": a `uint` count, then for
@@ -1192,16 +1216,16 @@ The store writes a sealed value only after the sealed bytes open again.
 ### FORMAT
 
 One line: `stepanova-store`, the layout generation (1), the codec
-revision, `blake3`, and a newline. At revision 31:
+revision, `blake3`, and a newline. At revision 32:
 
 ```
-stepanova-store 1 31 blake3
+stepanova-store 1 32 blake3
 ```
 
 | `FORMAT` when the store opens            | Result                       |
 | ---------------------------------------- | ---------------------------- |
 | the line for `REVISION`                  | opens                        |
-| the line for a revision in `READS`, 1-30 | rewritten for 31, then opens |
+| the line for a revision in `READS`, 1-31 | rewritten for 32, then opens |
 | missing                                  | written, then opens          |
 | anything else, or unreadable             | the store is refused         |
 

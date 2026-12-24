@@ -20,6 +20,7 @@ mod bubble;
 pub mod claude;
 pub mod confine;
 mod db;
+mod eye;
 mod family;
 mod fetch;
 #[cfg(target_os = "linux")]

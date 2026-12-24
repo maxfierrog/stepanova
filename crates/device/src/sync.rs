@@ -2388,6 +2388,8 @@ mod test {
     use stepanova_core::portal::Buffer;
     use stepanova_core::profile::Profile;
     use stepanova_core::routine::DAILY;
+    use stepanova_core::routine::Days;
+    use stepanova_core::routine::Hours;
     use stepanova_core::routine::Routine;
     use stepanova_core::session;
     use stepanova_core::session::Effort;
@@ -2966,10 +2968,11 @@ mod test {
         passed(&mirror, Command::Sync).unwrap();
         let routine = |session, on| Routine {
             params: Params::default(),
-            times: vec![0, 720],
+            hours: Hours::At(vec![0, 720]),
+            zone: String::new(),
             title: "News".into(),
             words: "News?".into(),
-            days: DAILY,
+            days: Days::Week(DAILY),
             on: Some(on),
             session,
             id: 1,

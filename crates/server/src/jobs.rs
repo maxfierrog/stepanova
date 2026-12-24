@@ -26,6 +26,7 @@ use std::time::Instant;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
+use anyhow::Context;
 use anyhow::Result;
 use anyhow::anyhow;
 use anyhow::bail;
@@ -121,7 +122,8 @@ pub struct Job {
     step: Mutex<(String, bool)>,
     asker: Option<Asker>,
     sketches: Mutex<Vec<Sketch>>,
-    left: Mutex<Vec<Applet>>,
+    /// The bubbles left, each by its number, or none where one was taken away.
+    left: Mutex<Vec<Option<Applet>>>,
     stop: AtomicBool,
     since: Instant,
 }
@@ -162,12 +164,25 @@ impl Job {
             .map_or(&[], |asker| &asker.behind)
     }
 
-    /// Leaves `applet` under its answer, unless that has as many as it may.
-    pub fn leave(&self, applet: Applet) -> bool {
+    /// Leaves `applet` under its answer, in the place of the one of the number
+    /// `of`, if it says one, and else after the others: its own number, from
+    /// 1. Fails if there is none of that number, or no room.
+    pub fn leave(&self, applet: Applet, of: Option<usize>) -> Result<usize> {
         let mut left = locked(&self.left);
-        let room = left.len() < BUBBLES;
-        left.extend(room.then_some(applet));
-        room
+        match of {
+            Some(of) => *slot(&mut left, of)? = Some(applet),
+            None if left.iter().flatten().count() < BUBBLES => {
+                left.push(Some(applet));
+            },
+            None => bail!("The answer has as many bubbles as it may."),
+        }
+        Ok(of.unwrap_or(left.len()))
+    }
+
+    /// Takes away the bubble of the number `of`. Fails if there is none.
+    pub fn takes_back(&self, of: usize) -> Result<()> {
+        *slot(&mut locked(&self.left), of)? = None;
+        Ok(())
     }
 
     /// Keeps `sketch` for its answer, unless it has as many as it may: its
@@ -195,7 +210,11 @@ impl Job {
 
     /// The interactive bubbles left under its answer.
     pub fn left(&self) -> Vec<Applet> {
-        locked(&self.left).clone()
+        locked(&self.left)
+            .iter()
+            .flatten()
+            .cloned()
+            .collect()
     }
 
     /// What is set once it is taken back.
@@ -686,6 +705,25 @@ impl Service {
         }
         Ok(Some(Doc::from(tree, checkpoint.next)?))
     }
+}
+
+/// The place in `left` of the bubble of the number `of`, if there is one.
+fn slot(left: &mut [Option<Applet>], of: usize) -> Result<&mut Option<Applet>> {
+    let known: Vec<String> = (1..)
+        .zip(&*left)
+        .filter(|(_, applet)| applet.is_some())
+        .map(|(n, _): (usize, _)| n.to_string())
+        .collect();
+    of.checked_sub(1)
+        .and_then(|at| left.get_mut(at))
+        .filter(|applet| applet.is_some())
+        .with_context(|| match known.is_empty() {
+            true => "There is no bubble under your answer yet.".to_owned(),
+            false => format!(
+                "There is no bubble {of} under your answer, only {}.",
+                known.join(", ")
+            ),
+        })
 }
 
 /// Today, in days since 1970 (UTC).

@@ -13,6 +13,7 @@ stepanova-core.workspace = true
 stepanova-draw.workspace = true
 stepanova-epub.workspace = true
 stepanova-pdf.workspace = true
+stepanova-ui.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
 rusqlite.workspace = true

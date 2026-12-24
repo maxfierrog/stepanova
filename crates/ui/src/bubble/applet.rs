@@ -5,24 +5,26 @@
 //! stands at the end of the line that says what it is for, dark while it
 //! offers something, and outlined once all it does is take that back.
 //!
-//! Where all else stands is the bubble's own to say: its parts are in groups,
-//! across or down, within one another, and any may be a view of what it
-//! changes. What such a view shows is the tablet's to draw, and not the
-//! agent's, which could mislead; and what a control would change outside the
-//! bubble always shows. If no part shows what a tap would bring, the tablet
-//! has it under the control, arranged in groups and views like any other.
-//! Options to choose from are drawn too, where what they make can be. A thing
-//! changed since is told as such, and a control whose things all were does
-//! nothing. Positions are in the pixels of the answers' layout, from the
-//! bubble's text corner; the session scales them with the view.
+//! Where all else stands is the bubble's own to say, to the last gap: its
+//! parts are in groups, across or down, within one another, each as large and
+//! as far from the next as the bubble has it. Nothing here moves or adds any
+//! of that. What the bubble changes is the tablet's to draw, and not the
+//! agent's, which could mislead: a part may be a view of it. What no part of
+//! an older bubble shows of that is told in words under its control. Options
+//! to choose from are drawn too, where what they make can be. A thing changed
+//! since is told as such, and a control whose things all were does nothing.
+//! Positions are in the pixels of the answers' layout, from the bubble's text
+//! corner; the session scales them with the view.
 
 use std::collections::BTreeMap;
-use std::iter;
 use std::mem;
 
 use stepanova_core::applet::Applet;
 use stepanova_core::applet::Control;
+use stepanova_core::applet::EM;
+use stepanova_core::applet::Facet;
 use stepanova_core::applet::Group;
+use stepanova_core::applet::Label;
 use stepanova_core::applet::Look as Shown;
 use stepanova_core::applet::Part;
 use stepanova_core::applet::Place;
@@ -45,7 +47,6 @@ use stepanova_core::session::Tier;
 use crate::bubble::exhibit::Exhibit;
 use crate::bubble::exhibit::side;
 use crate::bubble::laid::CORNER;
-use crate::bubble::laid::FINE;
 use crate::bubble::laid::Frame;
 use crate::bubble::laid::LINE;
 use crate::bubble::laid::Laid;
@@ -72,25 +73,23 @@ use crate::token::TEXT_DISABLED;
 use crate::token::TEXT_PRIMARY;
 use crate::token::TEXT_SECONDARY;
 use crate::token::Type;
+use crate::widget::cut;
 use crate::widget::wrap;
 
 /* CONSTANTS */
 
 /// The sizes below are in ems of the text, as an answer's are.
 ///
-/// The gap between parts, one above the other and side by side, and between
-/// what stands in a box and its outline.
+/// The gap between the parts of an older bubble, which says none, one above
+/// the other and side by side.
 const GAP: f32 = 1.3;
 const ASIDE: f32 = 1.6;
-const INSET: f32 = 1.1;
-/// The gap between columns, and how narrow one may be, or all go one below
-/// the other.
+/// How narrow a part may be beside others in an older bubble.
+const COLUMN: f32 = 10.0;
+/// The gap between options drawn side by side, and the least room a part
+/// beside others has.
 const APART: f32 = 2.4;
-const LEAST: f32 = 5.0;
-/// The least room words have beside controls, or all go one below the other;
-/// and up to how tall a row has its parts at one another's middle.
-const ROOM: f32 = 7.0;
-const TALL: f32 = 6.0;
+const LEAST: f32 = 4.0;
 /// How tall a button is, and how much wider than its words.
 const BUTTON: f32 = 2.7;
 const PAD: f32 = 2.4;
@@ -107,11 +106,11 @@ const BOX: f32 = 1.5;
 const KNOB: f32 = 1.3;
 const TRACK: f32 = 2.4;
 const THICK: f32 = 0.14;
-/// The gap above what tells more of the part over it, above what is drawn,
-/// and above what tells of another thing.
+/// The gap above what tells more of the part over it, and above options.
 const UNDER: f32 = 0.7;
 const CLEAR: f32 = 1.1;
-const NEXT: f32 = 1.9;
+/// How tall a line of words in the type of the interface is, next to them.
+const CLOSE: f32 = 1.3;
 /// How large the words a bubble begins with are.
 const TITLE: f32 = 1.12;
 /// The dot before what an option drawn is called.
@@ -122,6 +121,8 @@ const LINES: usize = 4;
 const TILES: usize = 4;
 /// More room than anything needs.
 const PLENTY: f32 = 1e6;
+/// How many letters of some words they are called by.
+const NAMED: usize = 40;
 
 /// Parts of the configuration that tell how a bubble shows things: the hours,
 /// the side panels are on, and the model asked where nothing else is said.
@@ -156,24 +157,19 @@ pub struct Things {
 
 /* STRUCTURES */
 
-/// Lays out an applet: `count` controls of it are numbered so far, and what
-/// it sets of states and of what changes is of control `about`. Of what the
-/// first changes, the things that have the places `shown` have parts that
-/// show what a tap would bring; `spoken` is whether no other says how things
-/// are. What it sets stands out as `lit` does, and keeps to `place`; `slim`
-/// is whether the last of it stands in the middle of its room, and `bare`
-/// whether it is in a box.
+/// Lays out an applet, of whose first control state `chosen` holds: `count`
+/// of its controls are numbered so far. What it sets stands out as `lit` does,
+/// keeps to `place`, and has parts `gap` ems apart; older bubbles say neither.
+/// If it is to `fit`, all of it keeps to the left, to see how wide it is.
 struct Setter<'a> {
+    chosen: Option<usize>,
     place: Option<Place>,
+    gap: Option<f32>,
     applet: &'a Applet,
     things: &'a Things,
-    shown: Vec<u16>,
-    spoken: bool,
-    about: usize,
     count: u16,
-    slim: bool,
-    bare: bool,
     laid: Laid,
+    fit: bool,
     lit: Lit,
     em: f32,
 }
@@ -215,29 +211,124 @@ impl Things {
 /// `applet` laid out `wide` pixels wide, its text `em` pixels to the em,
 /// things being as `things` say.
 pub fn lay(applet: &Applet, things: &Things, (wide, em): (f32, f32)) -> Laid {
-    let mut setter = Setter {
-        laid: Laid::default(),
-        shown: Vec::new(),
-        place: None,
-        spoken: true,
-        slim: false,
-        bare: false,
-        lit: Lit::Is,
-        about: 0,
-        count: 0,
-        applet,
-        things,
-        em,
-    };
-    let seen = setter.seen(applet.parts.iter());
-    setter.shown = setter.covered(&seen);
-    setter.spoken = !seen
-        .iter()
-        .any(|part| matches!(part, Part::Each(_)));
+    let mut setter = Setter::new(applet, things, em);
     let height = setter.stack(&applet.parts, (0.0, 0.0, wide));
     Laid {
         height,
         ..setter.laid
+    }
+}
+
+/// What the first control of `applet` changes, things being as `things` say,
+/// of which no part shows what a tap would bring, neither before it, as what
+/// would be, nor after it, as what is; of a job, its hours, its days and its
+/// words, each if it changes. Options drawn, or named as what they make, show
+/// that.
+pub fn unshown(applet: &Applet, things: &Things) -> Vec<(Told, Option<Facet>)> {
+    let setter = Setter::new(applet, things, 1.0);
+    let controls = applet.controls();
+    let Some(control) = controls.first() else {
+        return Vec::new();
+    };
+    let told = control.told(&|value| setter.now(value));
+    if setter.drawable(control, &told) {
+        return Vec::new();
+    }
+    let all: Vec<Vec<&View>> = (0..control.states.len())
+        .map(|state| {
+            applet
+                .parts
+                .iter()
+                .flat_map(|part| views(part, Some(state)))
+                .collect()
+        })
+        .collect();
+    let shows = |at: u16, facet: Option<Facet>, to: usize| {
+        let of = |view: &&&View| {
+            view.which.contains(&at)
+                && (view.facet.is_none() || view.facet == facet)
+        };
+        let would = |view: &View| {
+            view.sight == Sight::Both || view.sight == Sight::State(to as u16)
+        };
+        let is = |view: &View| would(view) || view.sight == Sight::Now;
+        all[0]
+            .iter()
+            .filter(of)
+            .any(|view| would(view))
+            || all[to]
+                .iter()
+                .filter(of)
+                .any(|view| is(view))
+    };
+    let shown = |told: &Told, facet: Option<Facet>| {
+        let states = 1..told.states.len();
+        states
+            .flat_map(|to| {
+                told.at
+                    .iter()
+                    .map(move |at| (*at, to))
+            })
+            .all(|(at, to)| shows(at, facet, to))
+    };
+    told.into_iter()
+        .filter(|told| !echoed(control, told))
+        .flat_map(|told| {
+            facets(&told)
+                .into_iter()
+                .filter(|facet| !shown(&told, *facet))
+                .map(|facet| (told.clone(), facet))
+                .collect::<Vec<(Told, Option<Facet>)>>()
+        })
+        .collect()
+}
+
+/// `applet` and `things` as a tap leaves them that has its first control go
+/// to state `to`.
+pub fn tapped(applet: &Applet, things: &Things, to: usize) -> (Applet, Things) {
+    let now = |value: &Value| applet.now(value, &|value| things.now(value));
+    let made = applet
+        .controls()
+        .first()
+        .map(|control| control.moves(to, &now))
+        .unwrap_or_default();
+    let values = things
+        .values
+        .iter()
+        .map(|is| {
+            made.iter()
+                .find(|made| made.of(is))
+                .unwrap_or(is)
+        })
+        .cloned()
+        .collect();
+    let things = Things {
+        titles: things.titles.clone(),
+        values,
+    };
+    (applet.put(&made), things)
+}
+
+impl<'a> Setter<'a> {
+    /// One that has set nothing of `applet` yet.
+    fn new(applet: &'a Applet, things: &'a Things, em: f32) -> Self {
+        let first = applet
+            .controls()
+            .into_iter()
+            .next();
+        let now = |value: &Value| applet.now(value, &|value| things.now(value));
+        Setter {
+            chosen: first.and_then(|control| control.chosen(&now)),
+            laid: Laid::default(),
+            place: None,
+            fit: false,
+            lit: Lit::Is,
+            gap: None,
+            count: 0,
+            applet,
+            things,
+            em,
+        }
     }
 }
 
@@ -260,7 +351,6 @@ impl Setter<'_> {
                 Some(Value::Config(Piece::Hand(hand))) => hand,
                 _ => Hand::default(),
             },
-            bare: self.bare,
             em: self.em,
         }
     }
@@ -283,19 +373,10 @@ impl Setter<'_> {
         Exhibit {
             titles: &self.things.titles,
             usual: self.usual(),
-            spoken: self.spoken,
-            place: self.place,
+            place: self.place.unwrap_or(Place::Start),
             kit: self.kit(),
             wide,
         }
-    }
-
-    /// The state that holds of the control its parts are about, if one does.
-    fn chosen(&self) -> Option<usize> {
-        self.applet
-            .controls()
-            .get(self.about)?
-            .chosen(&|value| self.now(value))
     }
 
     /// Whether `part` shows.
@@ -307,117 +388,27 @@ impl Setter<'_> {
             .is(values, &|value| self.things.now(value))
     }
 
-    /// Those of `parts` that show, each followed by what it holds.
-    fn seen<'p>(&self, parts: impl Iterator<Item = &'p Part>) -> Vec<&'p Part> {
-        let chosen = self.chosen();
-        parts
-            .filter(|part| self.shows(part))
-            .flat_map(|part| {
-                let within = match (part, chosen) {
-                    (Part::Each(states), Some(chosen)) => states
-                        .get(chosen)
-                        .into_iter()
-                        .flatten()
-                        .collect(),
-                    (Part::Each(_), None) => Vec::new(),
-                    _ => part.parts(),
-                };
-                let within = self.seen(within.into_iter());
-                iter::once(part).chain(within)
-            })
-            .collect()
-    }
-
-    /// The places of what the first control changes of which a part among
-    /// `seen` shows what a tap would bring: one that is of every state, or of
-    /// all there are but the first. That only the first is shown is no word
-    /// of what would be.
-    fn covered(&self, seen: &[&Part]) -> Vec<u16> {
-        let applet = self.applet;
-        let count = applet
-            .controls()
-            .first()
-            .map_or(0, |control| control.states.len());
-        let views: Vec<&View> = seen
-            .iter()
-            .filter_map(|part| match part {
-                Part::Shows(view) => Some(view),
-                _ => None,
-            })
-            .collect();
-        let sights = |at: u16| {
-            views
-                .iter()
-                .filter(move |view| view.which.contains(&at))
-                .map(|view| view.sight)
-        };
-        views
-            .iter()
-            .flat_map(|view| &view.which)
-            .copied()
-            .filter(|at| {
-                let whole =
-                    sights(*at).any(|sight| !matches!(sight, Sight::State(_)));
-                whole
-                    || (1..count).all(|n| {
-                        sights(*at).any(|sight| sight == Sight::State(n as u16))
-                    })
-            })
-            .collect()
-    }
-
     /// Sets `parts` one below the other, those not shown taking no room: the
-    /// foot of the last.
+    /// foot of the last, and of what is left free under it.
     fn stack(&mut self, parts: &[Part], (x, y, wide): Room) -> f32 {
-        let em = self.em;
-        let (_, foot) = parts.iter().enumerate().fold(
-            (None, y),
-            |(above, foot): (Option<&Part>, f32), (n, part)| {
-                let gap = above.map_or(0.0, |above| {
-                    apart(self.end(above, true), self.end(part, false))
-                });
-                let top = foot + gap * em;
-                if matches!(part, Part::Caption(_)) && !self.slim {
-                    self.slim = self.heads(&parts[n..], wide);
+        let gap = self.gap.unwrap_or(GAP);
+        let (_, free, foot) = parts.iter().fold(
+            (false, None, y),
+            |(begun, free, foot): (bool, Option<f32>, f32), part| {
+                if let Part::Space(more) = part {
+                    let more = free.unwrap_or_default() + ems(*more);
+                    return (begun, Some(more), foot);
                 }
+                let usual = if begun { gap } else { 0.0 };
+                let top = foot + free.unwrap_or(usual) * self.em;
                 let end = self.part(part, (x, top, wide));
                 match end > top {
-                    true => (Some(part), end),
-                    false => (above, foot),
+                    true => (true, None, end),
+                    false => (begun, free, foot),
                 }
             },
         );
-        foot
-    }
-
-    /// What of `part` shows first, or `last`, if it is of a few states.
-    fn end<'p>(&self, part: &'p Part, last: bool) -> &'p Part {
-        let Part::Each(states) = part else {
-            return part;
-        };
-        let parts = self
-            .chosen()
-            .and_then(|chosen| states.get(chosen));
-        parts
-            .and_then(|parts| match last {
-                false => parts.first(),
-                true => parts.last(),
-            })
-            .map_or(part, |part| self.end(part, last))
-    }
-
-    /// Whether `parts` are captions over a view that stands in the middle of
-    /// a room `wide` pixels wide.
-    fn heads(&mut self, parts: &[Part], wide: f32) -> bool {
-        let next = parts
-            .iter()
-            .map(|part| self.end(part, false))
-            .find(|part| !matches!(part, Part::Caption(_)));
-        let Some(Part::Shows(view)) = next else {
-            return false;
-        };
-        self.apart(|setter| setter.view(view, (0.0, 0.0, wide)));
-        mem::take(&mut self.slim)
+        foot + free.unwrap_or_default() * self.em
     }
 
     /// Sets `part`: its foot, or the top of its room if it is not shown.
@@ -431,61 +422,155 @@ impl Setter<'_> {
             Part::While(_, parts) => self.stack(parts, room),
             Part::Each(states) => self.state(states, room),
             Part::Control(control) => {
-                self.slim = false;
-                let number = self.count;
-                let foot = self.control(control, room);
+                let number = self.number();
+                let laid = self.apart(|setter| {
+                    setter.control(control, number, (0.0, 0.0, wide))
+                });
+                let foot = y + laid.height;
+                let name = match control.look {
+                    Shown::Button => "the button and what it is for",
+                    _ => "what there is to choose",
+                };
+                self.laid
+                    .piece(laid, name.into(), (x, y));
                 self.under((number, control), (x, foot, wide))
             },
-            Part::Caption(words) => {
-                let kind = Type::new(FINE * self.em, REGULAR);
-                let middle = self.slim.then_some(Place::Middle);
-                let place = self.place.or(middle);
-                let align = side(place.unwrap_or(Place::Start));
-                let hand = (kind, TEXT_SECONDARY, align);
-                self.laid
-                    .say(words, (hand, usize::MAX), room)
-            },
+            Part::Label(label) => self.label(label, room),
             Part::Text(blocks) if self.asked(blocks) => y,
             Part::Text(blocks) => self.text(blocks, room),
-            Part::Row(parts) => self.row(parts, room),
             Part::Shows(view) => self.view(view, room),
+            Part::Space(_) => y,
+            Part::Line => {
+                let line = (x, y, wide, STROKE_DEFAULT);
+                self.rule(line);
+                y + STROKE_DEFAULT
+            },
+            Part::Row(parts) => self.row(parts, room),
             Part::Group(group) => {
                 let (laid, edge) = self.grouped(group, wide);
                 let tall = laid.height;
-                let frame = (x, y, wide, tall);
                 if tall > 0.0 {
-                    self.framed((laid, edge), frame, 0.0);
+                    self.framed((laid, edge), (x, y, wide, tall));
                 }
                 y + tall
             },
         }
     }
 
-    /// Sets `blocks`, a figure in the middle, and all else where its parts
-    /// are kept to, a paragraph under what is in the middle there too: their
-    /// foot.
+    /// Whether `blocks`, of an older bubble, are what a job in it asks, which
+    /// is told by itself.
+    fn asked(&self, blocks: &[Block]) -> bool {
+        let said = blocks.first().and_then(quoted);
+        self.gap.is_none()
+            && self
+                .applet
+                .controls()
+                .into_iter()
+                .flat_map(jobs)
+                .any(|(_, job)| said == Some(&*job.words))
+    }
+
+    /// Sets `parts`, of an older bubble, side by side: controls as wide as
+    /// they are, and all else in the room they leave, at one another's
+    /// middle; or one below the other, if they do not fit so.
+    fn row(&mut self, parts: &[Part], room: Room) -> f32 {
+        let small = |part: &Part| match part {
+            Part::Control(control) => {
+                control.label.is_empty() && control.look != Shown::Slider
+            },
+            _ => false,
+        };
+        let widths = parts
+            .iter()
+            .map(|part| u16::from(!small(part)));
+        let row = Group {
+            gap: (ASIDE * f32::from(EM)) as u16,
+            place: Some(Place::Middle),
+            widths: widths.collect(),
+            parts: parts.to_vec(),
+            across: true,
+            ..Group::default()
+        };
+        let all: f32 = parts
+            .iter()
+            .map(|part| match small(part) {
+                true => self.natural(part, room.2),
+                false => COLUMN * self.em,
+            })
+            .sum::<f32>()
+            + parts.len() as f32 * ASIDE * self.em;
+        match all > room.2 + ASIDE * self.em {
+            true => self.stack(parts, room),
+            false => {
+                let gap = self.gap;
+                let foot = self.part(&Part::Group(row), room);
+                self.gap = gap;
+                foot
+            },
+        }
+    }
+
+    /// Adds the fine line `frame` is.
+    fn rule(&mut self, frame: Frame) {
+        let mut laid = Laid {
+            height: frame.3,
+            ..Laid::default()
+        };
+        let whole = (0.0, 0.0, frame.2, frame.3);
+        laid.put(Look::fill(LINE_DEFAULT, 0.0), whole);
+        self.laid
+            .piece(laid, "the line".into(), (frame.0, frame.1));
+    }
+
+    /// Sets `label`: its foot.
+    fn label(&mut self, label: &Label, (x, y, wide): Room) -> f32 {
+        let weight = if label.strong { STRONG } else { REGULAR };
+        let tone = match label.quiet {
+            true => TEXT_SECONDARY,
+            false => self.lit.tone(),
+        };
+        let kind = Type::new(ems(label.size) * self.em, weight);
+        let align = side(self.place.unwrap_or(Place::Start));
+        let mut laid = Laid::default();
+        let hand = ((kind, tone, align), usize::MAX, CLOSE);
+        laid.height = laid.write(&label.words, hand, (0.0, 0.0, wide));
+        let foot = y + laid.height;
+        self.laid
+            .piece(laid, called(&label.words), (x, y));
+        foot
+    }
+
+    /// Sets `blocks`, all of them where the parts are kept to, their lines
+    /// beginning at one edge: their foot.
     fn text(&mut self, blocks: &[Block], (x, y, wide): Room) -> f32 {
         let mut laid = Laid::default();
         let foot = laid.text(blocks, (self.lit, self.em), (0.0, 0.0, wide));
-        let rest = (wide - laid.reach()).max(0.0);
+        laid.height = foot;
         let drawn = blocks.iter().all(figure);
-        let under = self.slim && matches!(blocks, [Block::Para(_)]);
-        self.slim = drawn || under;
+        let from = if drawn { laid.start() } else { 0.0 };
         let left = match self.place {
-            _ if drawn => 0.0,
-            None if under => rest / 2.0,
-            Some(Place::Middle) => rest / 2.0,
-            None | Some(Place::Start) => 0.0,
-            Some(Place::End) => rest,
+            None => 0.0,
+            Some(Place::Start) => -from,
+            Some(Place::End) => wide - laid.reach(),
+            Some(Place::Middle) => (wide - laid.reach() - from) / 2.0,
         };
-        self.laid.add(laid, (x + left, y));
+        let plain: String = blocks
+            .iter()
+            .map(Block::plain)
+            .collect();
+        let name = match drawn {
+            true => "the drawing".into(),
+            false => called(&plain),
+        };
+        self.laid
+            .piece(laid, name, (x + left, y));
         y + foot
     }
 
     /// Sets that of `states` which holds, by the control they are of: its
     /// foot.
     fn state(&mut self, states: &[Vec<Part>], room: Room) -> f32 {
-        let chosen = self.chosen();
+        let chosen = self.chosen;
         states
             .iter()
             .enumerate()
@@ -501,55 +586,30 @@ impl Setter<'_> {
             })
     }
 
-    /// Has `view` in `room`: its foot. What the tablet has an arrangement of
-    /// its own for is that.
+    /// Has `view` in `room`: its foot.
     fn view(&mut self, view: &View, (x, y, wide): Room) -> f32 {
         let applet = self.applet;
         let controls = applet.controls();
-        let Some(control) = controls.get(self.about) else {
+        let Some(control) = controls.first() else {
             return y;
         };
         let told = narrowed(control.told(&|value| self.now(value)), view);
-        let under = self.slim && view.words;
-        let middle = under.then_some(Place::Middle);
-        let exhibit = Exhibit {
-            place: self.place.or(middle),
-            ..self.exhibit(wide)
-        };
-        let usual = match view.sight {
-            _ if view.words => false,
-            Sight::Both => !told
-                .iter()
-                .all(|told| exhibit.whole(told)),
-            sight => sight == Sight::Usual,
-        };
-        if usual {
-            let parts = exhibit.arranged(&told);
-            return self.stack(&parts, (x, y, wide));
-        }
-        let parts = match view.words {
-            true => Vec::new(),
-            false => exhibit.abreast(&told, view.sight),
-        };
-        if !parts.is_empty() {
-            return self.stack(&parts, (x, y, wide));
-        }
-        let laid = exhibit.seen(&told, view);
+        let laid = self
+            .exhibit(wide)
+            .seen(&told, view);
         let foot = y + laid.height;
-        let (left, right) = (laid.start(), wide - laid.reach());
-        let drawn = laid.texts().next().is_none()
-            && !told
-                .iter()
-                .any(|told| exhibit.timed(told));
-        self.slim = under
-            || !view.words
-                && self.place.is_none()
-                && told
-                    .iter()
-                    .all(|told| told.docs.is_empty())
-                && (left - right).abs() < self.em
-                && (drawn || left > self.em / 2.0);
-        self.laid.add(laid, (x, y));
+        let state = match view.sight {
+            Sight::State(n) => control
+                .states
+                .get(usize::from(n))
+                .map(|state| format!(" in \u{201c}{}\u{201d}", state.label)),
+            Sight::Both | Sight::Now => None,
+        };
+        let of = told
+            .first()
+            .map_or(String::new(), |told| told.name.clone());
+        let name = format!("the view of {of}{}", state.unwrap_or_default());
+        self.laid.piece(laid, name, (x, y));
         foot
     }
 
@@ -566,30 +626,58 @@ impl Setter<'_> {
     /// the outline it is to have around it, if it is to have one.
     fn cell(&mut self, part: &Part, wide: f32) -> (Laid, Option<Lit>) {
         let room = (0.0, 0.0, wide);
-        self.slim = false;
         match part {
             Part::Group(group) => self.grouped(group, wide),
             part => (self.apart(|setter| setter.part(part, room)), None),
         }
     }
 
+    /// How wide `part` is by itself in a room `wide` pixels wide, at its
+    /// widest in any state, so that nothing moves by a tap.
+    fn natural(&mut self, part: &Part, wide: f32) -> f32 {
+        let (count, chosen, fit) = (self.count, self.chosen, self.fit);
+        let controls = self.applet.controls();
+        let states = controls
+            .first()
+            .map_or(1, |control| control.states.len());
+        let states: Vec<Option<usize>> = match fit {
+            false => (0..states).map(Some).collect(),
+            true => vec![chosen],
+        };
+        self.fit = true;
+        let pad = match part {
+            Part::Group(group) => ems(group.pad) * ems(group.size) * self.em,
+            _ => 0.0,
+        };
+        let own = states
+            .into_iter()
+            .map(|state| {
+                self.chosen = state;
+                self.count = count;
+                self.cell(part, wide).0.reach() + pad
+            })
+            .fold(0.0, f32::max);
+        (self.count, self.chosen, self.fit) = (count, chosen, fit);
+        (own.ceil() + 1.0).min(wide)
+    }
+
     /// `group` laid out by itself in the same way.
     fn grouped(&mut self, group: &Group, wide: f32) -> (Laid, Option<Lit>) {
         let of = group
             .of
-            .map(|n| Lit::is(self.chosen() == Some(usize::from(n))));
-        let inset = if group.boxed { INSET * self.em } else { 0.0 };
-        let room = (inset, inset, wide - 2.0 * inset);
-        let lit = of.unwrap_or(self.lit);
-        let lit = mem::replace(&mut self.lit, lit);
-        let place = match group.across {
-            true => self.place,
-            false => group.place.or(self.place),
+            .map(|n| Lit::is(self.chosen == Some(usize::from(n))));
+        let own = match (self.fit, group.across) {
+            (true, _) => Some(Place::Start),
+            (false, true) => self.place,
+            (false, false) => group.place.or(self.place),
         };
-        let place = mem::replace(&mut self.place, place);
-        let bare = self.bare;
-        self.bare |= group.boxed;
-        self.slim = false;
+        let before = (self.lit, self.place, self.gap, self.em);
+        self.lit = of.unwrap_or(self.lit);
+        self.place = own.or(Some(Place::Start));
+        self.gap = Some(ems(group.gap));
+        self.em *= ems(group.size);
+        let inset = ems(group.pad) * self.em;
+        let room = (inset, inset, (wide - 2.0 * inset).max(self.em));
         let laid = self.apart(|setter| {
             let foot = match group.across {
                 true => setter.abreast(group, room),
@@ -597,260 +685,140 @@ impl Setter<'_> {
             };
             if foot > inset { foot + inset } else { 0.0 }
         });
-        (self.lit, self.place, self.bare) = (lit, place, bare);
-        self.slim &= !group.boxed;
+        (self.lit, self.place, self.gap, self.em) = before;
         let edge = group
             .boxed
             .then_some(of.unwrap_or(Lit::Not));
         (laid, edge)
     }
 
-    /// Adds a cell in `frame`, its outline around all of that, and what it
-    /// holds `down` from the top.
-    fn framed(
-        &mut self,
-        (laid, edge): (Laid, Option<Lit>),
-        frame: Frame,
-        down: f32,
-    ) {
+    /// Adds a cell in `frame`, its outline around all of that.
+    fn framed(&mut self, (laid, edge): (Laid, Option<Lit>), frame: Frame) {
         if let Some(edge) = edge {
             self.laid
                 .put(edge.edge(CORNER * self.em), frame);
         }
         self.laid
-            .add(laid, (frame.0, frame.1 + down));
+            .add(laid, (frame.0, frame.1));
     }
 
-    /// Sets the parts of `group` side by side, each as wide as its share, or
-    /// one below the other if that is too narrow: the foot of the tallest.
-    /// One that shows nothing keeps its place, so that none moves by a tap.
-    /// Boxes are as tall as the tallest; what stands in the others keeps to
-    /// the height the group says, or, of several texts, to the top, and else
-    /// to the middle. A drawing that would stand in the middle of its cell
-    /// stands at the edge of the row, if it is there, beside words.
-    fn abreast(&mut self, group: &Group, (x, y, wide): Room) -> f32 {
-        let gap = APART * self.em;
-        let count = group.parts.len();
-        let rest = wide - gap * count.saturating_sub(1) as f32;
-        let shares: Vec<f32> = match group.shares.len() == count {
-            true => group
-                .shares
-                .iter()
-                .map(|share| f32::from(*share).max(1.0))
-                .collect(),
-            false => vec![1.0; count],
-        };
-        let whole: f32 = shares.iter().sum();
-        let wides = shares
-            .iter()
-            .map(|share| rest * share / whole);
-        if wides
-            .clone()
-            .any(|own| own < LEAST * self.em)
-        {
-            return self.stack(&group.parts, (x, y, wide));
-        }
-        let beside = group.parts.iter().any(spoken);
-        let mut slim = true;
-        let cells: Vec<((Laid, Option<Lit>), f32)> = group
-            .parts
-            .iter()
-            .zip(wides.clone())
-            .enumerate()
-            .map(|(n, (part, own))| {
-                let cell = self.cell(part, own);
-                slim &= self.slim || cell.0.height == 0.0;
-                let moved = match n {
-                    _ if !beside || !self.slim => 0.0,
-                    0 => -cell.0.start(),
-                    n if n + 1 == count => own - cell.0.reach(),
-                    _ => 0.0,
-                };
-                (cell, moved)
-            })
-            .collect();
-        self.slim = slim;
-        let tall = cells
-            .iter()
-            .map(|((laid, _), _)| laid.height)
-            .fold(0.0, f32::max);
-        let texts = cells
-            .iter()
-            .filter(|((laid, _), _)| laid.texts().next().is_some())
-            .count();
-        let lefts = wides.clone().scan(x, |left, own| {
-            let at = *left;
-            *left += own + gap;
-            Some(at)
-        });
-        let frames = lefts.zip(wides);
-        cells
-            .into_iter()
-            .zip(frames)
-            .filter(|(((laid, _), _), _)| laid.height > 0.0)
-            .for_each(|((cell, moved), (left, own))| {
-                let rest = tall - cell.0.height;
-                let down = match group.place {
-                    None if texts > 1 => 0.0,
-                    None | Some(Place::Middle) => rest / 2.0,
-                    Some(Place::Start) => 0.0,
-                    Some(Place::End) => rest,
-                };
-                self.framed(cell, (left + moved, y, own, tall), down);
-            });
-        y + tall
-    }
-
-    /// Whether `blocks` are what a job in the bubble asks: servers once set
-    /// that under its control, which tells it by itself.
-    fn asked(&self, blocks: &[Block]) -> bool {
-        let said = blocks.first().and_then(quoted);
-        self.applet
-            .controls()
-            .into_iter()
-            .flat_map(jobs)
-            .any(|(_, job)| said == Some(&*job.words))
-    }
-
-    /// Sets `parts` side by side: controls as wide as they are, and words
-    /// and all else in the room they leave, in columns alike. Controls alone
-    /// go on as many lines as they take, unless several tell what they
-    /// change, each in a column of its own.
-    fn row(&mut self, parts: &[Part], (x, y, wide): Room) -> f32 {
+    /// How wide each of the parts of `group`, side by side in a room `wide`
+    /// pixels wide, is, and how far each keeps from the one before it.
+    fn widths(&mut self, group: &Group, wide: f32) -> (Vec<f32>, Vec<f32>) {
         let em = self.em;
-        let gap = ASIDE * em;
-        let owns: Vec<Option<f32>> = parts
-            .iter()
-            .map(|part| match self.shows(part) {
-                true => self.own(part, wide),
-                false => Some(-gap),
+        let parts = &group.parts;
+        let free = |part: &Part| matches!(part, Part::Space(_));
+        let gaps: Vec<f32> = (0..parts.len())
+            .map(|n| {
+                let none = n == 0 || free(&parts[n]) || free(&parts[n - 1]);
+                if none { 0.0 } else { ems(group.gap) * em }
             })
             .collect();
-        let fills = owns
+        let shares = match group.widths.len() == parts.len() {
+            true => group.widths.clone(),
+            false => vec![1; parts.len()],
+        };
+        let own: Vec<Option<f32>> = parts
             .iter()
-            .filter(|own| own.is_none())
-            .count();
-        let first = self.count;
-        let small: Vec<(u16, &Control)> = parts
-            .iter()
-            .scan(first, |next, part| {
-                let number = *next;
-                *next += part.controls().len() as u16;
-                Some((number, part))
-            })
-            .zip(&owns)
-            .filter_map(|((number, part), own)| match (part, own) {
-                (Part::Control(control), Some(_)) => Some((number, control)),
+            .zip(&shares)
+            .map(|(part, share)| match part {
+                Part::Space(own) => Some(ems(*own) * em),
+                Part::Line => Some(STROKE_DEFAULT),
+                part if *share == 0 => Some(self.natural(part, wide)),
                 _ => None,
             })
             .collect();
-        let telling = small
+        let fixed = |part: &Part| matches!(part, Part::Space(_) | Part::Line);
+        let sum = |keep: bool| -> f32 {
+            own.iter()
+                .zip(parts)
+                .filter(|(_, part)| fixed(part) == keep)
+                .filter_map(|(own, _)| *own)
+                .sum()
+        };
+        let whole: f32 = own
             .iter()
-            .filter(|control| !self.untold(**control).is_empty())
+            .zip(&shares)
+            .filter(|(own, _)| own.is_none())
+            .map(|(_, share)| f32::from(*share))
+            .sum();
+        let sharing = own
+            .iter()
+            .filter(|own| own.is_none())
             .count();
-        let foot = if fills == 0 && telling < 2 {
-            let between = -BETWEEN * em;
-            let wides = owns
-                .iter()
-                .flatten()
-                .map(|own| if *own < 0.0 { between } else { *own });
-            let sizes = (BUTTON * em, BETWEEN * em);
-            let (frames, end) = beside(wides, sizes, (x, y, wide));
-            parts.iter().zip(frames).for_each(
-                |(part, (left, top, own, tall))| {
-                    let (laid, foot) = self.set(part, (left, top, own));
-                    self.laid
-                        .add(laid, (0.0, (tall - (foot - top)) / 2.0));
-                },
-            );
-            end
-        } else {
-            let count = parts.len().max(1) as f32;
-            let rest = wide - gap * (count - 1.0);
-            let taken: f32 = owns.iter().flatten().sum();
-            let each = match fills {
-                0 => rest / count,
-                fills => (rest - taken) / fills as f32,
-            };
-            if fills > 0 && each < ROOM * em {
-                return self.stack(parts, (x, y, wide));
-            }
-            if fills == 0 {
-                return self.columns(parts, (x, y, wide), each);
-            }
-            let wides: Vec<f32> = owns
-                .iter()
-                .map(|own| own.unwrap_or(each))
-                .collect();
-            self.line(parts, &wides, (x, y))
-        };
-        small
-            .into_iter()
-            .fold(foot, |foot, control| {
-                self.under(control, (x, foot, wide))
-            })
-    }
-
-    /// Sets `parts` in columns `each` wide: the foot of the tallest.
-    fn columns(&mut self, parts: &[Part], (x, y, _): Room, each: f32) -> f32 {
-        let step = each + ASIDE * self.em;
-        (0..)
+        let rest = wide - gaps.iter().sum::<f32>() - sum(true);
+        let most = (rest - LEAST * em * sharing as f32).max(0.0);
+        let scale = (most / sum(false).max(1.0)).min(1.0);
+        let rest = (rest - sum(false) * scale).max(0.0);
+        let wides = own
+            .iter()
+            .zip(&shares)
             .zip(parts)
-            .map(|(n, part)| self.part(part, (x + n as f32 * step, y, each)))
-            .fold(y, f32::max)
-    }
-
-    /// Sets `parts` as wide as `wides` says from `x` on, at one another's
-    /// middle if they are not tall: the foot of the tallest.
-    fn line(
-        &mut self,
-        parts: &[Part],
-        wides: &[f32],
-        (x, y): (f32, f32),
-    ) -> f32 {
-        let gap = ASIDE * self.em;
-        let lefts = wides.iter().scan(x, |left, own| {
-            let at = *left;
-            *left += own + gap;
-            Some(at)
-        });
-        let set: Vec<(Laid, f32)> = parts
-            .iter()
-            .zip(wides)
-            .zip(lefts)
-            .map(|((part, own), left)| self.set(part, (left, y, *own)))
-            .collect();
-        let foot = set
-            .iter()
-            .map(|(_, foot)| *foot)
-            .fold(y, f32::max);
-        let middle = foot - y <= TALL * self.em;
-        set.into_iter()
-            .for_each(|(laid, own)| {
-                let down = if middle { (foot - own) / 2.0 } else { 0.0 };
-                self.laid.add(laid, (0.0, down));
+            .map(|((own, share), part)| match own {
+                Some(own) if fixed(part) => *own,
+                Some(own) => (own * scale).max(1.0),
+                None => (rest * f32::from(*share) / whole).max(1.0),
             });
-        foot
+        (wides.collect(), gaps)
     }
 
-    /// How wide `part` is by itself, in a row `wide` pixels wide, if it is a
-    /// control that needs no more, and not one to fill what room there is.
-    fn own(&self, part: &Part, wide: f32) -> Option<f32> {
-        let em = self.em;
-        let Part::Control(control) = part else {
-            return None;
+    /// Sets the parts of `group` side by side, each as wide as that says:
+    /// the foot of the tallest. One that shows nothing keeps its place, so
+    /// that none moves by a tap.
+    fn abreast(&mut self, group: &Group, (x, y, wide): Room) -> f32 {
+        let (wides, gaps) = self.widths(group, wide);
+        let rest = wide
+            - wides
+                .iter()
+                .chain(&gaps)
+                .sum::<f32>();
+        let left = match group.along {
+            _ if self.fit => 0.0,
+            None | Some(Place::Start) => 0.0,
+            Some(Place::Middle) => rest.max(0.0) / 2.0,
+            Some(Place::End) => rest.max(0.0),
         };
-        if !control.label.is_empty() {
-            return None;
-        }
-        match control.look {
-            Shown::Button => Some(self.width(control)),
-            Shown::Switch => Some(SWITCH.0 * em),
-            Shown::Check => Some(BOX * em),
-            Shown::Choice => Some(self.across(control)),
-            Shown::Slider => None,
-        }
-        .filter(|own| *own <= wide)
+        let cells: Vec<(Laid, Option<Lit>)> = group
+            .parts
+            .iter()
+            .zip(&wides)
+            .map(|(part, own)| match part {
+                Part::Line => (Laid::default(), None),
+                part => self.cell(part, *own),
+            })
+            .collect();
+        let tall = cells
+            .iter()
+            .map(|(laid, _)| laid.height)
+            .fold(0.0, f32::max);
+        let lefts = wides
+            .iter()
+            .zip(&gaps)
+            .scan(x + left, |at, (own, gap)| {
+                let left = *at + gap;
+                *at = left + own;
+                Some(left)
+            });
+        cells
+            .into_iter()
+            .zip(&group.parts)
+            .zip(lefts.zip(&wides))
+            .for_each(|((cell, part), (left, own))| {
+                if matches!(part, Part::Line) {
+                    return self.rule((left, y, *own, tall));
+                }
+                let high = cell.0.height;
+                let (down, high) = match group.place {
+                    None => (0.0, tall),
+                    Some(Place::Start) => (0.0, high),
+                    Some(Place::End) => (tall - high, high),
+                    Some(Place::Middle) => ((tall - high) / 2.0, high),
+                };
+                if cell.0.height > 0.0 {
+                    self.framed(cell, (left, y + down, *own, high));
+                }
+            });
+        y + tall
     }
 
     /// How wide `control`, a button, is, whatever it reads.
@@ -885,38 +853,14 @@ impl Setter<'_> {
         wides.iter().sum::<f32>() + gaps * BETWEEN * self.em
     }
 
-    /// Sets `part` in `room`, by itself: what that lays out, and its foot. A
-    /// button fills the room, and what a control changes is left out.
-    fn set(&mut self, part: &Part, room: Room) -> (Laid, f32) {
-        let before = mem::take(&mut self.laid);
-        let (x, y, wide) = room;
-        let foot = match part {
-            Part::Control(control) if self.own(part, wide).is_some() => {
-                match control.look {
-                    Shown::Button => {
-                        let face = self.face(control);
-                        let number = self.number();
-                        let tall = BUTTON * self.em;
-                        self.button(&face, number, (x, y, wide, tall));
-                        y + tall
-                    },
-                    _ => self.control(control, room),
-                }
-            },
-            _ => self.part(part, room),
-        };
-        (mem::replace(&mut self.laid, before), foot)
-    }
-
     /// The number of the control being set.
     fn number(&mut self) -> u16 {
         self.count += 1;
         self.count - 1
     }
 
-    /// Sets `control`: its foot.
-    fn control(&mut self, control: &Control, room: Room) -> f32 {
-        let number = self.number();
+    /// Sets `control`, of this number: its foot.
+    fn control(&mut self, control: &Control, number: u16, room: Room) -> f32 {
         match control.look {
             Shown::Switch | Shown::Check => self.toggle(control, number, room),
             Shown::Choice => self.choice(control, number, room),
@@ -962,8 +906,20 @@ impl Setter<'_> {
         y + tall
     }
 
-    /// What `control` changes that it does not show already.
-    fn changes(&self, control: &Control) -> Vec<Told> {
+    /// What `control`, of this number, changes that no part shows, nor it
+    /// itself.
+    fn untold(&self, (number, control): (u16, &Control)) -> Vec<Told> {
+        if number == 0
+            && self
+                .applet
+                .parts
+                .iter()
+                .flat_map(|part| views(part, None))
+                .next()
+                .is_some()
+        {
+            return Vec::new();
+        }
         let mut told = control.told(&|value| self.now(value));
         if self.drawable(control, &told) {
             return Vec::new();
@@ -972,18 +928,8 @@ impl Setter<'_> {
         told
     }
 
-    /// What `control`, of this number, changes that no part shows.
-    fn untold(&self, (number, control): (u16, &Control)) -> Vec<Told> {
-        let mut told = self.changes(control);
-        told.retain(|told| {
-            let shown = |at| self.shown.contains(at);
-            number != 0 || !told.at.iter().all(shown)
-        });
-        told
-    }
-
-    /// Shows what `control`, of this number, changes, if no other part does,
-    /// under it, `y` being its foot, as the tablet arranges it: the new foot.
+    /// Tells what `control`, of this number, changes, if no other part shows
+    /// that, in sentences under it, `y` being its foot: the new foot.
     fn under(
         &mut self,
         (number, control): (u16, &Control),
@@ -993,16 +939,15 @@ impl Setter<'_> {
         if told.is_empty() {
             return y;
         }
-        let parts = self.exhibit(wide).arranged(&told);
-        let about = mem::replace(&mut self.about, usize::from(number));
-        let laid = self.apart(|setter| setter.stack(&parts, (0.0, 0.0, wide)));
-        self.about = about;
-        let drawn = laid.boxed(0.0)
-            || laid
-                .texts()
-                .any(|(_, _, (_, top))| top < 1.0);
-        let gap = if drawn { CLEAR } else { UNDER };
-        let top = y + gap * self.em;
+        let view = View {
+            sight: Sight::Both,
+            words: true,
+            ..View::default()
+        };
+        let laid = self
+            .exhibit(wide)
+            .seen(&told, &view);
+        let top = y + UNDER * self.em;
         let foot = top + laid.height;
         self.laid.add(laid, (x, top));
         foot
@@ -1016,9 +961,18 @@ impl Setter<'_> {
             return false;
         };
         let room = (Lit::Is, PLENTY, self.kit());
-        let shown = |at| self.shown.contains(at);
+        let shown = |view: &View| {
+            told.at
+                .iter()
+                .any(|at| view.which.contains(at))
+        };
         (2..=TILES).contains(&count)
-            && !told.at.iter().any(shown)
+            && !self
+                .applet
+                .parts
+                .iter()
+                .flat_map(|part| views(part, None))
+                .any(shown)
             && told.now.is_some()
             && (0..count).all(|n| object(told, n, room).is_some())
     }
@@ -1487,16 +1441,62 @@ fn figure(block: &Block) -> bool {
     matches!(block, Block::Image(_) | Block::Math(_))
 }
 
-/// Whether `part` is but words.
-fn spoken(part: &Part) -> bool {
-    match part {
-        Part::Each(states) => states.iter().flatten().all(spoken),
-        Part::Group(group) => group.parts.iter().all(spoken),
-        Part::While(_, parts) => parts.iter().all(spoken),
-        Part::Text(blocks) => !blocks.iter().all(figure),
-        Part::Control(_) | Part::Row(_) => false,
-        Part::Shows(view) => view.words,
-        Part::Caption(_) => true,
+/// `measure`, in hundredths of an em, in ems.
+fn ems(measure: u16) -> f32 {
+    f32::from(measure) / f32::from(EM)
+}
+
+/// `words` as they are called, by how they begin.
+fn called(words: &str) -> String {
+    format!("\u{201c}{}\u{201d}", cut(words.trim(), NAMED))
+}
+
+/// The views `part` is or holds, in state `state` of the control, or in any.
+fn views(part: &Part, state: Option<usize>) -> Vec<&View> {
+    match (part, state) {
+        (Part::Shows(view), _) => vec![view],
+        (Part::Each(states), Some(state)) => states
+            .get(state)
+            .into_iter()
+            .flatten()
+            .flat_map(|part| views(part, Some(state)))
+            .collect(),
+        _ => part
+            .parts()
+            .into_iter()
+            .flat_map(|part| views(part, state))
+            .collect(),
+    }
+}
+
+/// What of `told` a tap changes that a view may be of alone: of a job, those
+/// of its sides that differ, and of all else nothing by itself.
+fn facets(told: &Told) -> Vec<Option<Facet>> {
+    let [
+        Value::Config(Piece::Routine(_, was)),
+        Value::Config(Piece::Routine(_, is)),
+    ] = &told.states[..]
+    else {
+        return vec![None];
+    };
+    let (Some(was), Some(is)) = (was, is) else {
+        let all = [Facet::Hours, Facet::Days, Facet::Words];
+        return all.map(Some).into();
+    };
+    let hours = (&was.hours, &was.zone) != (&is.hours, &is.zone);
+    let sides = [
+        (hours || was.params != is.params, Facet::Hours),
+        (was.days != is.days, Facet::Days),
+        (was.words != is.words, Facet::Words),
+    ];
+    let changed: Vec<Option<Facet>> = sides
+        .into_iter()
+        .filter(|(changed, _)| *changed)
+        .map(|(_, facet)| Some(facet))
+        .collect();
+    match changed.is_empty() {
+        false => changed,
+        true => vec![None],
     }
 }
 
@@ -1522,30 +1522,6 @@ fn narrowed(told: Vec<Told>, view: &View) -> Vec<Told> {
             (!docs.is_empty()).then_some(Told { docs, at, ..told })
         })
         .collect()
-}
-
-/// How far apart in ems a part is from the one `above` it: close if it says
-/// more of that, and further if it tells of another thing.
-fn apart(above: &Part, below: &Part) -> f32 {
-    let drawn = |part: &Part| match part {
-        Part::Shows(view) => !view.words,
-        Part::Group(_) => true,
-        _ => false,
-    };
-    match (above, below) {
-        (Part::Control(control), Part::Caption(_))
-            if control.look == Shown::Button =>
-        {
-            0.0
-        },
-        (_, Part::Caption(_)) => UNDER,
-        (Part::Shows(view), below) if view.words && drawn(below) => CLEAR,
-        (above, Part::Shows(view)) if view.words && drawn(above) => NEXT,
-        (Part::Group(one), Part::Group(two)) if !one.boxed || !two.boxed => {
-            NEXT
-        },
-        _ => GAP,
-    }
 }
 
 /// The jobs `control` makes or changes, each with what it was.
@@ -1584,6 +1560,8 @@ fn quoted(block: &Block) -> Option<&str> {
 mod test {
     use super::*;
 
+    use std::iter;
+
     use stepanova_core::applet::State;
     use stepanova_core::entry::Fact;
     use stepanova_core::hash::DeviceID;
@@ -1591,6 +1569,10 @@ mod test {
     use stepanova_core::profile::Docked;
     use stepanova_core::profile::Size;
     use stepanova_core::routine::DAILY;
+    use stepanova_core::routine::Days;
+    use stepanova_core::routine::Hours;
+    use stepanova_core::routine::LAST;
+    use stepanova_core::routine::WORK;
     use stepanova_core::shelves::PAGES;
     use stepanova_core::shelves::Page;
     use stepanova_core::shelves::Section;
@@ -1792,18 +1774,26 @@ mod test {
         assert!(places[1].0 > WIDE / 2.0, "{places:?}");
     }
 
-    fn job(words: &str) -> Value {
-        let job = Routine {
+    fn routine(words: &str) -> Routine {
+        Routine {
+            hours: Hours::At(vec![420]),
             on: Some(DeviceID::new([4; 16])),
+            zone: "Europe/Oslo".into(),
+            days: Days::Week(DAILY),
             params: Params::default(),
             title: "Rivers".into(),
             words: words.into(),
-            times: vec![420],
             session: doc(1),
-            days: DAILY,
             id: 1,
-        };
-        Value::Config(Piece::Routine(1, Some(job)))
+        }
+    }
+
+    fn asks(routine: Routine) -> Value {
+        Value::Config(Piece::Routine(1, Some(routine)))
+    }
+
+    fn job(words: &str) -> Value {
+        asks(routine(words))
     }
 
     /// Where the label that begins with `words` is, and its grey.
@@ -1850,9 +1840,31 @@ mod test {
     fn view(which: &[u16], sight: Sight, words: bool) -> Part {
         Part::Shows(View {
             which: which.into(),
+            facet: None,
             words,
             sight,
         })
+    }
+
+    fn label(words: &str) -> Part {
+        Part::Label(Label {
+            words: words.into(),
+            strong: false,
+            quiet: true,
+            size: 90,
+        })
+    }
+
+    /// Where the part of `laid` whose name begins with `name` is.
+    fn stands(laid: &Laid, name: &str) -> Frame {
+        laid.pieces
+            .iter()
+            .find(|(_, own)| {
+                own.trim_start_matches('\u{201c}')
+                    .starts_with(name)
+            })
+            .map(|(frame, _)| *frame)
+            .unwrap_or_else(|| panic!("no {name}: {:?}", laid.pieces))
     }
 
     fn row(parts: Vec<Part>) -> Group {
@@ -1912,28 +1924,16 @@ mod test {
     }
 
     #[test]
-    fn a_change_shows_as_the_thing_both_ways_what_is_so_standing_out() {
+    fn an_older_bubble_tells_its_change_in_a_sentence() {
         let shown = |now: Size| being(vec![large()], vec![sized(now)]);
-        let halves = |shown: &Laid| {
-            let halves = boxes(shown, 10.0);
-            let [(one, is), (two, would)] = halves[..] else {
-                panic!("two halves: {halves:?}");
-            };
-            assert!(
-                (one.0 + two.0 + two.2 - WIDE).abs() < 1.0,
-                "centred"
-            );
-            assert_eq!((one.1, one.2, one.3), (two.1, two.2, two.3));
-            [is, would]
-        };
-        let (before, after) = (shown(Size::Medium), shown(Size::Large));
-        assert_eq!(halves(&before), [true, false]);
-        assert_eq!(halves(&after), [false, true]);
-        assert_eq!(before.height, after.height, "nothing moves");
-        assert!(joined(&before).contains("Answers are set in medium text."));
-        assert!(joined(&after).contains("Answers are set in large text."));
-        assert!(!joined(&before).contains('→'));
-        let since = joined(&shown(Size::Small));
+        let [before, after, since] = [Size::Medium, Size::Large, Size::Small]
+            .map(|now| {
+                let shown = shown(now);
+                assert!(boxes(&shown, 10.0).is_empty(), "nothing drawn");
+                joined(&shown)
+            });
+        assert!(before.contains("Answers are set in medium text."));
+        assert!(after.contains("Answers are set in large text."));
         assert!(
             since.contains("small text. Changed since."),
             "{since}"
@@ -1942,10 +1942,13 @@ mod test {
 
     #[test]
     fn a_new_thing_is_dashed_until_it_is_there() {
-        let none = Value::Config(Piece::Routine(1, None));
-        let states = [&none, &job("News?")].map(|value| vec![value.clone()]);
-        let shown =
-            |n: usize| being(vec![button(states.clone())], states[n].clone());
+        let shown = |states: &[Vec<Value>; 2], n: usize| {
+            let both = view(&[0], Sight::Both, false);
+            being(
+                vec![button(states.clone()), both],
+                states[n].clone(),
+            )
+        };
         let dashed = |shown: &Laid| {
             shown
                 .items
@@ -1955,7 +1958,9 @@ mod test {
                 })
                 .count()
         };
-        let (before, after) = (shown(0), shown(1));
+        let none = Value::Config(Piece::Routine(1, None));
+        let states = [&none, &job("News?")].map(|value| vec![value.clone()]);
+        let [before, after] = [0, 1].map(|n| shown(&states, n));
         assert_eq!(
             (dashed(&before), dashed(&after)),
             (7, 0),
@@ -1965,79 +1970,188 @@ mod test {
         [&before, &after]
             .into_iter()
             .for_each(|shown| {
-                assert!(joined(shown).contains("07:00"));
+                let told = joined(shown);
+                assert!(told.contains("07:00 Oslo time"), "{told}");
                 assert_eq!(shown.texts().count(), 1, "what it asks");
             });
         let tags = [false, true].map(|has| vec![tag(2, has)]);
-        let shown =
-            |n: usize| being(vec![button(tags.clone())], tags[n].clone());
-        assert_eq!((dashed(&shown(0)), dashed(&shown(1))), (1, 0));
-        let told = joined(&shown(0));
+        let [before, after] = [0, 1].map(|n| shown(&tags, n));
+        assert_eq!((dashed(&before), dashed(&after)), (1, 0));
+        let told = joined(&before);
         assert!(told.ends_with("On Lakes Rivers"), "{told}");
     }
 
     #[test]
     fn where_things_stand_is_for_the_bubble_to_say() {
         let of = |n: u16| view(&[0], Sight::State(n), false);
-        let own = |parts: Vec<Part>| {
-            let parts = iter::once(large())
-                .chain(parts)
-                .collect();
-            let shown = laid(parts, &things());
-            let boxes = boxes(&shown, 5.0);
-            let [(one, is), (two, would)] = boxes[..] else {
-                panic!("two, and none of the tablet's own: {boxes:?}");
-            };
-            assert!(is && !would, "what is so stands out");
-            (one, two)
-        };
-        let (one, two) = own(vec![of(0), of(1)]);
-        assert!(two.1 >= one.1 + one.3 && one.0 == two.0, "down");
-        let shared = Group {
-            shares: vec![1, 3],
-            ..row(vec![of(0), of(1)])
-        };
-        let (one, two) = own(vec![Part::Group(shared)]);
-        assert!(
-            (two.2 / one.2 - 3.0).abs() < 0.01,
-            "as its shares say"
-        );
-        let (one, two) = own(vec![
-            side(0, vec![words("A proof.")]),
-            side(1, vec![words("An idea.")]),
-            view(&[0], Sight::Now, true),
-        ]);
+        let parts = vec![
+            large(),
+            Part::Space(300),
+            Part::Line,
+            Part::Group(Group {
+                parts: vec![of(0), Part::Space(50), label("Now"), of(1)],
+                size: 200,
+                gap: 150,
+                pad: 75,
+                ..Group::default()
+            }),
+        ];
+        let shown = laid(parts, &things());
+        let head = stands(&shown, "the button");
+        let line = stands(&shown, "the line");
         assert_eq!(
-            (one.2, two.2),
-            (WIDE, WIDE),
-            "its own in their place"
+            line.1,
+            head.1 + head.3 + 3.0 * EM,
+            "as free as it says"
         );
-        let narrow = row(vec![of(0); 9]);
-        let shown = laid(vec![large(), Part::Group(narrow)], &things());
-        let tops: Vec<f32> = boxes(&shown, 5.0)
+        assert_eq!((line.0, line.2), (0.0, WIDE));
+        let all: Vec<Frame> = shown
+            .pieces
             .iter()
-            .map(|(frame, _)| frame.1)
+            .map(|(frame, _)| *frame)
             .collect();
+        let [_, _, one, name, two] = all[..] else {
+            panic!("five parts: {all:?}");
+        };
+        let near = |one: f32, two: f32| (one - two).abs() < 0.1;
+        let gap = |one: Frame, two: Frame| two.1 - one.1 - one.3;
         assert!(
-            tops.is_sorted() && tops[0] < tops[8],
-            "no room abreast"
+            near(gap(line, one), (GAP + 1.5) * EM),
+            "and its margin"
         );
+        assert!(near(one.0, 1.5 * EM) && near(two.0, 1.5 * EM));
+        assert!(near(gap(one, name), EM), "in place of the gap");
+        assert!(near(gap(name, two), 3.0 * EM), "twice as large");
+        assert_eq!(place(&shown, "Now").1, TEXT_SECONDARY);
+        assert!(near(shown.height, two.1 + two.3 + 1.5 * EM));
     }
 
     #[test]
-    fn a_row_has_its_cells_in_place_and_boxes_alike() {
+    fn a_row_has_each_part_as_wide_as_it_says_whatever_the_state() {
+        let cells = |widths: Vec<u16>, along: Option<Place>| {
+            let swap = Part::Each(vec![
+                vec![label("Few")],
+                vec![label("Many more words")],
+            ]);
+            Part::Group(Group {
+                parts: vec![swap, Part::Line, label("Next"), label("End")],
+                place: Some(Place::Middle),
+                across: true,
+                widths,
+                along,
+                ..Group::default()
+            })
+        };
+        let shown = |cells: Part, now: Size| {
+            being(vec![large(), cells], vec![sized(now)])
+        };
+        let next = |shown: &Laid| stands(shown, "Next").0;
+        let fitted = [Size::Medium, Size::Large].map(|now| {
+            let shown = shown(cells(vec![0, 0, 0, 1], None), now);
+            (stands(&shown, "the line").0, next(&shown))
+        });
+        assert_eq!(fitted[0], fitted[1], "none moves by a tap");
+        let many = {
+            let kind = Type::new(0.9 * EM, REGULAR);
+            span("Many more words", kind)
+        };
+        let gap = fitted[0].0 - many;
+        assert!(
+            (EM..EM + 4.0).contains(&gap),
+            "as wide as it is: {gap}"
+        );
+        let shared = shown(cells(vec![1, 0, 2, 1], None), Size::Medium);
+        let (line, next, end) = (
+            stands(&shared, "the line").0,
+            next(&shared),
+            stands(&shared, "End").0,
+        );
+        let one = line - EM;
+        let two = end - next - EM;
+        assert!((two / one - 2.0).abs() < 0.01, "{one} {two}");
+        let ends = shown(cells(vec![0; 4], Some(Place::End)), Size::Medium);
+        let (x, _, wide, _) = stands(&ends, "End");
+        assert!((WIDE - x - wide).abs() < 4.0, "at the right");
+    }
+
+    #[test]
+    fn what_no_part_shows_of_a_change_is_known() {
+        let left = |states: &[Vec<Value>; 2], parts: Vec<Part>| {
+            let parts = iter::once(button(states.clone()))
+                .chain(parts)
+                .collect();
+            let things = Things {
+                values: states[0].clone(),
+                ..Things::default()
+            };
+            unshown(&holding(parts), &things).len()
+        };
+        let sizes = [Size::Medium, Size::Large].map(|is| vec![sized(is)]);
+        let of = |sight: Sight| view(&[0], sight, false);
+        let swap = |sight: Sight, state: usize| {
+            let mut states = vec![Vec::new(), Vec::new()];
+            states[state].push(of(sight));
+            Part::Each(states)
+        };
+        [
+            (vec![], 1),
+            (vec![words("Larger.")], 1),
+            (vec![of(Sight::State(0))], 1),
+            (vec![view(&[9], Sight::Now, false)], 1),
+            (vec![of(Sight::State(1))], 0),
+            (vec![of(Sight::Now)], 0),
+            (vec![view(&[0], Sight::Both, true)], 0),
+            (vec![Part::Group(row(vec![of(Sight::Both)]))], 0),
+            (vec![swap(Sight::State(1), 1)], 0),
+            (vec![swap(Sight::Now, 1)], 0),
+            (vec![swap(Sight::Now, 0)], 1),
+        ]
+        .into_iter()
+        .for_each(|(parts, count)| {
+            assert_eq!(left(&sizes, parts.clone()), count, "{parts:?}");
+        });
+        let later = Routine {
+            hours: Hours::At(vec![480]),
+            days: Days::Week(WORK),
+            ..routine("News?")
+        };
+        let jobs = [vec![job("News?")], vec![asks(later)]];
+        let facet = |facet: Facet| {
+            Part::Shows(View {
+                facet: Some(facet),
+                which: vec![0],
+                ..View::default()
+            })
+        };
+        assert_eq!(
+            left(&jobs, vec![facet(Facet::Hours)]),
+            1,
+            "not its days"
+        );
+        let both = vec![facet(Facet::Hours), facet(Facet::Days)];
+        assert_eq!(left(&jobs, both), 0, "its words are as they were");
+        let things = Things {
+            values: sizes[0].clone(),
+            ..Things::default()
+        };
+        let (_, after) = tapped(&holding(vec![large()]), &things, 1);
+        assert_eq!(after.values, sizes[1]);
+    }
+
+    #[test]
+    fn boxes_side_by_side_are_alike_and_pale_while_they_do_not_hold() {
         let hint = Part::Each(vec![Vec::new(), vec![words("Larger.")]]);
         let tall = side(0, vec![words(&"many words ".repeat(30))]);
         let cells = vec![tall, side(1, vec![words("Few.")]), hint];
         let shown = |now: Size| {
             let group = Part::Group(row(cells.clone()));
-            let both = view(&[0], Sight::Both, true);
-            being(vec![large(), group, both], vec![sized(now)])
+            being(vec![large(), group], vec![sized(now)])
         };
         let (before, after) = (shown(Size::Medium), shown(Size::Large));
         let frames = |shown: &Laid| {
             boxes(shown, 5.0)
                 .into_iter()
+                .filter(|(frame, _)| frame.1 > BUTTON * EM)
                 .map(|(frame, _)| frame)
                 .collect::<Vec<Frame>>()
         };
@@ -2074,97 +2188,79 @@ mod test {
     }
 
     #[test]
-    fn what_a_tap_would_bring_shows_if_no_part_says_it() {
-        let shown = |parts: Vec<Part>| {
-            let parts = iter::once(large())
-                .chain(parts)
-                .collect();
-            boxes(&laid(parts, &things()), 10.0).len()
-        };
-        assert_eq!(shown(Vec::new()), 2);
-        let before = view(&[0], Sight::State(0), false);
-        assert_eq!(shown(vec![before.clone()]), 3, "only what was");
-        let after = view(&[0], Sight::State(1), false);
-        assert_eq!(shown(vec![after.clone()]), 1);
-        assert_eq!(shown(vec![before, after.clone()]), 2);
-        assert_eq!(shown(vec![view(&[0], Sight::Now, false)]), 1);
-        assert_eq!(shown(vec![view(&[0], Sight::Usual, false)]), 2);
-        assert_eq!(
-            shown(vec![view(&[0], Sight::Both, true)]),
-            0,
-            "in words"
-        );
-        assert_eq!(
-            shown(vec![view(&[9], Sight::Now, false)]),
-            2,
-            "nothing"
-        );
-        let hidden = Part::Each(vec![Vec::new(), vec![after]]);
-        assert_eq!(shown(vec![hidden]), 2, "not there before the tap");
-    }
-
-    #[test]
-    fn captions_stand_with_what_they_are_of() {
-        let clocks = [Clock::Full, Clock::Half]
-            .map(|clock| vec![Value::Config(Piece::Clock(clock))]);
+    fn all_of_a_group_keeps_to_the_side_it_says() {
+        let turns = [None, Some(0)]
+            .map(|turns| vec![Value::Config(Piece::Locked(turns))]);
         let shown = |place: Option<Place>| {
-            let group = Group {
+            let within = Part::Group(Group {
+                parts: vec![view(&[0], Sight::Now, true), words("It turns.")],
+                ..Group::default()
+            });
+            let group = Part::Group(Group {
                 parts: vec![
-                    Part::Caption("Over".into()),
                     view(&[0], Sight::Now, false),
-                    Part::Caption("Under".into()),
+                    label("Now"),
+                    within,
                 ],
                 place,
                 ..Group::default()
-            };
-            let parts = vec![button(clocks.clone()), Part::Group(group)];
-            let shown = being(parts, clocks[0].clone());
-            let align = |words: &str| {
-                shown
-                    .items
-                    .iter()
-                    .find_map(|item| match item {
-                        Item::Look(Look::Label { text, align, .. }, _) => {
-                            (**text == *words).then_some(*align)
-                        },
-                        _ => None,
-                    })
-                    .unwrap()
-            };
-            let (face, _) = boxes(&shown, 10.0)[0];
-            (align("Over"), align("Under"), face.0)
+            });
+            being(
+                vec![button(turns.clone()), group],
+                turns[0].clone(),
+            )
         };
-        let (over, under, left) = shown(None);
-        assert_eq!((over, under), (Align::Center, Align::Center));
-        assert!(left > WIDE / 5.0, "both over the middle");
-        let (over, under, left) = shown(Some(Place::Start));
-        assert_eq!((over, under), (Align::Start, Align::Start));
-        assert_eq!(left, 0.0);
+        [
+            (None, 0.0),
+            (Some(Place::Start), 0.0),
+            (Some(Place::Middle), 0.5),
+            (Some(Place::End), 1.0),
+        ]
+        .into_iter()
+        .for_each(|(place, at)| {
+            let shown = shown(place);
+            shown.pieces[1..]
+                .iter()
+                .for_each(|((x, _, wide, _), name)| {
+                    let to = (WIDE - wide) * at;
+                    assert!((x - to).abs() < 1.5, "{name}: {x}, not {to}");
+                });
+            assert_eq!(shown.pieces.len(), 5);
+        });
     }
 
     #[test]
     fn options_are_drawn_as_what_they_make_unless_a_part_shows_that() {
-        let sizes = [Size::Small, Size::Medium, Size::Large];
-        let states = sizes.map(|is| vec![sized(is)]);
+        let turns = [None, Some(0), Some(1)];
+        let states = turns.map(|to| vec![Value::Config(Piece::Locked(to))]);
         let choice = || Part::Control(control(Shown::Choice, states.to_vec()));
-        let tiles = laid(vec![choice()], &things());
-        let drawn = boxes(&tiles, 5.0);
-        let is: Vec<bool> = drawn
+        let now = || states[1].clone();
+        let tiles = being(vec![choice()], now());
+        let is: Vec<bool> = boxes(&tiles, 3.0)
             .iter()
             .map(|(_, is)| *is)
             .collect();
-        assert_eq!(is, [false, true, false], "as they are listed");
-        tiles
+        assert_eq!(
+            is,
+            [false, false, true, false],
+            "as they are listed"
+        );
+        let spots: Vec<Frame> = tiles
             .spots
             .iter()
-            .zip([drawn[0].0, drawn[2].0])
-            .for_each(|((spot, _), tile)| {
-                assert!(spot.0 <= tile.0 && spot.1 <= tile.1, "all of it");
-                assert!(spot.1 + spot.3 > tile.1 + tile.3, "and its name");
-            });
-        let own = view(&[0], Sight::Now, false);
-        let chips = laid(vec![choice(), own], &things());
-        assert_eq!(boxes(&chips, 10.0).len(), 1, "that part");
+            .map(|(frame, _)| *frame)
+            .collect();
+        assert!(
+            spots
+                .iter()
+                .all(|spot| spot.3 > 7.0 * EM),
+            "all of each"
+        );
+        let chips = being(
+            vec![choice(), view(&[0], Sight::Now, false)],
+            now(),
+        );
+        assert_eq!(boxes(&chips, 5.0).len(), 1, "that part");
         assert!(chips.spots[0].0.3 < 3.0 * EM, "a line of options");
     }
 
@@ -2184,17 +2280,28 @@ mod test {
             facts("rivers_final", &[], false),
             facts("On Rivers", &["Ann Writer"], true),
         ];
-        let shown = being(vec![button(states.clone())], states[0].clone());
+        let sides = [0, 1].map(|n| {
+            Part::Group(row(vec![view(
+                &[0, 1, 2],
+                Sight::State(n),
+                false,
+            )]))
+        });
+        let parts = vec![
+            button(states.clone()),
+            Part::Group(row(sides.to_vec())),
+        ];
+        let shown = being(parts, states[0].clone());
         let told = joined(&shown);
-        let (_, old) = place(&shown, "rivers_final");
-        let (_, new) = place(&shown, "Ann Writer");
+        let (one, old) = place(&shown, "rivers_final");
+        let (two, new) = place(&shown, "Ann Writer");
         assert_eq!([old, new], [Lit::Is, Lit::Not].map(Lit::tone));
+        assert!(two.0 > one.0 + one.2, "side by side");
         assert!(told.contains("No authors"), "{told}");
         assert!(
             told.contains("On Lakes Rivers"),
             "its tag: {told}"
         );
-        assert_eq!(boxes(&shown, 10.0).len(), 2, "side by side");
     }
 
     #[test]
@@ -2210,7 +2317,9 @@ mod test {
                 .collect(),
             values: states[0].clone(),
         };
-        let told = joined(&laid(vec![button(states)], &things));
+        let both: Vec<u16> = (0..11).collect();
+        let parts = vec![button(states), view(&both, Sight::Both, false)];
+        let told = joined(&laid(parts, &things));
         assert_eq!(told.matches("Part").count(), 8, "{told}");
         assert!(told.ends_with("and 3 more"), "{told}");
     }
@@ -2222,8 +2331,15 @@ mod test {
                 let none = Value::Config(Piece::Routine(1, None));
                 vec![asks.map_or(none, job)]
             });
-            let shown = being(vec![button(states.clone())], states[0].clone());
-            shown
+            let of = |n: u16| view(&[0], Sight::State(n), false);
+            let sides = [0, 1]
+                .into_iter()
+                .filter(|n| [was, is][*n].is_some())
+                .map(|n| of(n as u16));
+            let parts = iter::once(button(states.clone()))
+                .chain(sides)
+                .collect();
+            being(parts, states[0].clone())
                 .texts()
                 .map(|(flow, plain, _)| {
                     (plain.trim_end().to_owned(), flow.height)
@@ -2263,7 +2379,8 @@ mod test {
         let told = |clock: Clock, tier: Tier| {
             let none = Value::Config(Piece::Routine(1, None));
             let button = button([vec![none.clone()], vec![job("News?")]]);
-            let applet = holding(vec![button]);
+            let both = view(&[0], Sight::Both, false);
+            let applet = holding(vec![button, both]);
             let all = Things {
                 values: vec![
                     Value::Config(Piece::Effort(Effort::Medium)),
@@ -2276,12 +2393,69 @@ mod test {
             joined(&lay(&applet, &all.of(&applet), (WIDE, EM)))
         };
         let usual = told(Clock::Half, Tier::Balanced);
-        assert!(usual.contains("7:00 AM"), "{usual}");
+        assert!(usual.contains("7:00 AM Oslo time"), "{usual}");
         assert!(!usual.contains("balanced"), "{usual}");
         let other = told(Clock::Full, Tier::Fast);
         assert!(
-            other.contains("07:00 balanced · medium"),
+            other.contains("07:00 Oslo time, balanced · medium"),
             "{other}"
+        );
+    }
+
+    #[test]
+    fn a_job_is_drawn_as_it_repeats() {
+        let shown = |facet: Facet, hours: Hours, days: Days| {
+            let job = asks(Routine {
+                hours,
+                days,
+                ..routine("News?")
+            });
+            let none = Value::Config(Piece::Routine(1, None));
+            let states = [vec![none], vec![job]];
+            let own = Part::Shows(View {
+                facet: Some(facet),
+                which: vec![0],
+                ..View::default()
+            });
+            let parts = vec![button(states.clone()), own];
+            let shown = being(parts, states[1].clone());
+            inside(&shown);
+            let dark = shown
+                .items
+                .iter()
+                .filter(|item| match item {
+                    Item::Look(Look::Fill { color, .. }, _)
+                    | Item::Look(Look::Disc { color }, _) => {
+                        *color == LINE_STRONG
+                    },
+                    _ => false,
+                })
+                .count();
+            (dark, joined(&shown))
+        };
+        let seven = || Hours::At(vec![420]);
+        let hours = |hours: Hours| shown(Facet::Hours, hours, Days::Week(WORK));
+        let days = |days: Days| shown(Facet::Days, seven(), days);
+        let (dark, told) = hours(Hours::Every(20, 540, 1020));
+        assert_eq!(dark, 9, "from nine to five: {told}");
+        let says = "Every 20 minutes 09:00 to 17:00, Oslo time";
+        assert!(told.contains(says), "{told}");
+        let (dark, told) = hours(Hours::Every(360, 60, 1439));
+        assert_eq!(dark, 4, "{told}");
+        assert!(told.contains("Every 6 hours from 01:00, Oslo time"));
+        let (dark, told) = days(Days::Week(WORK));
+        assert_eq!(dark, 5, "{told}");
+        let (dark, told) = days(Days::Month(LAST | 0b100_0000_0000_0001));
+        assert_eq!(dark, 3, "{told}");
+        assert!(told.ends_with("30 31 last day"), "{told}");
+        let (dark, told) = days(Days::Every(3, 20_521));
+        assert_eq!(dark, 5, "every third of fifteen: {told}");
+        assert!(told.ends_with("Every 3 days"), "{told}");
+        let (dark, told) = days(Days::Every(14, 20_521));
+        assert_eq!(dark, 0, "{told}");
+        assert!(
+            told.ends_with("Every other Monday from 9 March"),
+            "{told}"
         );
     }
 
@@ -2306,7 +2480,11 @@ mod test {
         let shown = |pages: [Vec<Page>; 2]| {
             let states =
                 pages.map(|pages| vec![Value::Config(Piece::Pages(pages))]);
-            being(vec![button(states.clone())], states[0].clone())
+            let after = view(&[0], Sight::State(1), false);
+            being(
+                vec![button(states.clone()), after],
+                states[0].clone(),
+            )
         };
         let all = Page::Upright(section("All", false));
         let both = Page::Each(split(true), split(false));
@@ -2328,15 +2506,11 @@ mod test {
             "a quarter down: {part}"
         );
         let turned = shown([vec![both], vec![Page::Upright(split(true))]]);
-        assert_eq!(
-            boxes(&turned, 5.0).len(),
-            3,
-            "those before, and after"
-        );
+        assert_eq!(boxes(&turned, 5.0).len(), 1, "alike both ways");
         let many: Vec<Page> = (0..PAGES)
             .map(|n| Page::Upright(section(&format!("Page {n}"), true)))
             .collect();
-        let many = shown([many, vec![all]]);
+        let many = shown([vec![all], many]);
         inside(&many);
     }
 
@@ -2401,7 +2575,6 @@ mod test {
             Sight::State(0),
             Sight::State(1),
             Sight::State(7),
-            Sight::Usual,
             Sight::Both,
             Sight::Now,
         ];
@@ -2428,21 +2601,30 @@ mod test {
         let leaves: Vec<Part> = sights
             .into_iter()
             .flat_map(views)
-            .chain([words("Few words."), Part::Caption("Small".into())])
+            .chain([
+                words("Few words."),
+                label("Small"),
+                Part::Space(150),
+                Part::Line,
+            ])
             .collect();
         let nest = |parts: &[Part], n: usize| {
             Part::Group(Group {
                 place: [None, Some(Place::End), Some(Place::Middle)][n % 3],
                 of: [None, Some(0), Some(1), Some(9)][n % 4],
-                shares: vec![1, 20, 0][..n % 4 % 3].into(),
+                along: [None, Some(Place::End), Some(Place::Middle)][n % 2],
+                widths: vec![0, 20, 0, 1][..n % 5 % 4].into(),
+                size: [100, 80, 110][n % 3],
+                gap: [100, 0, 50][n % 3],
+                pad: [0, 30][n % 2],
                 parts: parts.into(),
                 boxed: n % 5 < 2,
                 across: n.is_multiple_of(2),
             })
         };
-        let grown = (0..4).fold(leaves, |parts, deep| {
+        let grown = (0..3).fold(leaves, |parts, deep| {
             parts
-                .chunks(2 + deep % 2)
+                .chunks(3 - deep.min(1))
                 .enumerate()
                 .map(|(n, parts)| nest(parts, n + deep))
                 .collect()
@@ -2454,165 +2636,12 @@ mod test {
                 let parts = iter::once(button(states.clone()))
                     .chain(grown.clone())
                     .collect();
-                inside(&being(parts, now));
+                let titles = things().titles;
+                let things = Things {
+                    values: now,
+                    titles,
+                };
+                inside(&lay(&holding(parts), &things, (WIDE, EM / 2.0)));
             });
-    }
-
-    #[test]
-    fn a_box_has_the_only_outline_around_a_sample() {
-        let sample = |boxed: bool| {
-            let group = Part::Group(Group {
-                parts: vec![
-                    view(&[0], Sight::State(1), false),
-                    Part::Caption("Large".into()),
-                ],
-                boxed,
-                ..Group::default()
-            });
-            laid(vec![large(), group], &things())
-        };
-        let (plain, boxed) = (sample(false), sample(true));
-        assert_eq!(boxes(&plain, 10.0).len(), 1, "its own");
-        assert_eq!(boxes(&boxed, 10.0).len(), 1, "that of the box");
-        let (text, _) = place(&boxed, "Large");
-        let (_, _, (left, _)) = boxed.texts().next().unwrap();
-        assert_eq!(text.0, left, "in line with the sample");
-    }
-
-    #[test]
-    fn what_is_said_under_a_drawing_stands_in_the_middle_with_it() {
-        let turns = [None, Some(0)]
-            .map(|turns| vec![Value::Config(Piece::Locked(turns))]);
-        let below = |part: Part| {
-            let swap = Part::Each(vec![vec![part], Vec::new()]);
-            let drawing = view(&[0], Sight::Now, false);
-            let parts = vec![button(turns.clone()), drawing, swap];
-            being(parts, turns[0].clone())
-        };
-        let align = |shown: &Laid, words: &str| {
-            shown
-                .items
-                .iter()
-                .find_map(|item| match item {
-                    Item::Look(Look::Label { text, align, .. }, _) => text
-                        .starts_with(words)
-                        .then_some(*align),
-                    _ => None,
-                })
-        };
-        let caption = below(Part::Caption("Either way up".into()));
-        assert_eq!(align(&caption, "Either"), Some(Align::Center));
-        let told = below(view(&[0], Sight::Now, true));
-        assert_eq!(align(&told, "The screen"), Some(Align::Center));
-        let text = below(words("Either way up."));
-        let (flow, _, (left, _)) = text.texts().next().unwrap();
-        let middle = left + flow.reach() / 2.0;
-        assert!((middle - WIDE / 2.0).abs() < 1.0, "{middle}");
-    }
-
-    #[test]
-    fn a_drawing_beside_words_stands_at_the_edge_of_the_row() {
-        let turns = [None, Some(0)]
-            .map(|turns| vec![Value::Config(Piece::Locked(turns))]);
-        let drawing = || view(&[0], Sight::Now, false);
-        let said = || words("It turns.");
-        let ends = |parts: Vec<Part>| {
-            let row = Part::Group(Group {
-                across: true,
-                parts,
-                ..Group::default()
-            });
-            let parts = vec![button(turns.clone()), row];
-            let shown = being(parts, turns[0].clone());
-            let drawn = boxes(&shown, 0.0)
-                .into_iter()
-                .map(|(frame, _)| frame)
-                .filter(|frame| frame.1 > 3.0 * EM);
-            drawn.fold(
-                (WIDE, 0.0_f32),
-                |(left, right), (x, _, wide, _)| {
-                    (left.min(x), right.max(x + wide))
-                },
-            )
-        };
-        let (left, _) = ends(vec![drawing(), said()]);
-        assert!(left.abs() < 1.0, "at the left: {left}");
-        let (_, right) = ends(vec![said(), drawing()]);
-        assert!(
-            (right - WIDE).abs() < 1.0,
-            "at the right: {right}"
-        );
-        let (left, right) = ends(vec![said(), drawing(), said()]);
-        assert!((left + right - WIDE).abs() < EM, "between them");
-        let (left, _) = ends(vec![drawing(), drawing()]);
-        assert!(left > EM / 2.0, "in its half: {left}");
-    }
-
-    #[test]
-    fn a_caption_stands_under_the_middle_of_however_wide_a_drawing() {
-        let states = [1, PAGES].map(|count| {
-            let page = Page::Upright(section("All", false));
-            vec![Value::Config(Piece::Pages(vec![page; count]))]
-        });
-        states.iter().for_each(|now| {
-            let parts = vec![
-                button(states.clone()),
-                view(&[0], Sight::Now, false),
-                Part::Caption("As it is".into()),
-            ];
-            let shown = being(parts, now.clone());
-            let middle = shown
-                .items
-                .iter()
-                .any(|item| match item {
-                    Item::Look(Look::Label { text, align, .. }, _) => {
-                        text == "As it is" && *align == Align::Center
-                    },
-                    _ => false,
-                });
-            assert!(middle, "{now:?}");
-        });
-    }
-
-    #[test]
-    fn several_things_each_have_a_name_and_start_at_the_left() {
-        let panel = Docked {
-            items: vec![1, 2],
-            place: None,
-            edge: 0,
-        };
-        let states = [None, Some(vec![panel])].map(|panels| {
-            [Root::Pdf, Root::Epub]
-                .map(|root| Value::Config(Piece::Layout(root, panels.clone())))
-                .to_vec()
-        });
-        let shown = |parts: Vec<Part>| {
-            let parts = iter::once(button(states.clone()))
-                .chain(parts)
-                .collect();
-            being(parts, states[0].clone())
-        };
-        let both = shown(vec![view(&[0, 1], Sight::Now, false)]);
-        let screens = |shown: &Laid| {
-            let mut all = boxes(shown, 10.0);
-            all.retain(|(frame, _)| frame.3 > 10.0 * EM);
-            all
-        };
-        let own = shown(Vec::new());
-        assert_eq!(screens(&own).len(), 4, "each both ways");
-        let screens = screens(&both);
-        assert_eq!(screens.len(), 2, "each once");
-        assert_eq!(screens[0].0.1, screens[1].0.1, "side by side");
-        ["PDF", "EPUB"]
-            .into_iter()
-            .zip(screens)
-            .for_each(|(name, (screen, _))| {
-                let (name, _) = place(&both, name);
-                let middle = |frame: Frame| frame.0 + frame.2 / 2.0;
-                assert!((middle(name) - middle(screen)).abs() < 1.0);
-                assert!(name.1 >= screen.1 + screen.3, "under it");
-            });
-        let names = ["PDF", "EPUB"].map(|name| place(&own, name).0);
-        assert_eq!([names[0].0, names[1].0], [0.0, 0.0]);
     }
 }

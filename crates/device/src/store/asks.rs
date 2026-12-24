@@ -28,7 +28,6 @@ use stepanova_core::hash::Hash;
 use stepanova_core::meta::Home;
 use stepanova_core::routine::DAY;
 use stepanova_core::routine::Routine;
-use stepanova_core::routine::WEEK;
 use stepanova_core::session;
 use stepanova_core::session::Asked;
 use stepanova_core::session::Stage;
@@ -112,10 +111,14 @@ impl Store {
     fn awaited(&self) -> Option<Duration> {
         let mut routines = self.profile().ok()?.routines;
         routines.retain(|routine| routine.on == Some(self.device()));
-        let now = clock::now();
-        let [day, hour, minute] =
-            [(now.weekday + 6) % 7, now.hour, now.minute].map(u16::from);
-        let turns = turns(&routines, day * DAY + hour * 60 + minute)?;
+        let now: Vec<(Routine, i64)> = routines
+            .into_iter()
+            .map(|routine| {
+                let now = clock::minutes(&routine.zone);
+                (routine, now)
+            })
+            .collect();
+        let turns = turns(&now)?;
         Some(clock::turn() + MINUTE * u32::from(turns - 1))
     }
 
@@ -319,49 +322,62 @@ fn sets(edit: &Edit) -> Vec<(GlyphID, &Body)> {
     }
 }
 
-/// How often the minute turns, at minute `at` of the week, until what one of
-/// `routines` asks may be answered: once at the least; nothing if none is due
-/// soon, or was just now.
-fn turns(routines: &[Routine], at: u16) -> Option<u16> {
-    let due = |at: u16| {
+/// How often the minute turns until what one of `routines` asks may be
+/// answered, each with the minutes since 1970 on the clock it goes by: once
+/// at the least; nothing if none is due soon, or was just now.
+fn turns(routines: &[(Routine, i64)]) -> Option<u16> {
+    let day = i64::from(DAY);
+    let due = |by: i64| {
         routines
             .iter()
-            .any(|routine| routine.due(at % WEEK))
+            .any(|(routine, now)| {
+                let at = now + by;
+                let minute = at.rem_euclid(day) as u16;
+                routine.due((at.div_euclid(day), minute))
+            })
     };
-    (1..=AHEAD)
-        .find(|turn| (1..=ANSWERED).any(|ago| due(at + WEEK + turn - ago)))
+    (1..=AHEAD).find(|turn| {
+        (1..=ANSWERED).any(|ago| due(i64::from(*turn) - i64::from(ago)))
+    })
 }
 
 #[cfg(test)]
 mod test {
     use super::*;
 
+    use stepanova_core::routine::Days;
+    use stepanova_core::routine::Hours;
     use stepanova_core::session::Params;
 
     #[test]
     fn an_answer_is_looked_for_each_minute_once_a_routine_was_due() {
-        let sundays = [Routine {
+        let sundays = Routine {
+            hours: Hours::At(vec![DAY - 3]),
             session: DocID::new([1; 16]),
             words: "What is new?".into(),
+            days: Days::Week(0b100_0000),
             params: Params::default(),
             title: "News".into(),
-            times: vec![DAY - 3],
-            days: 0b100_0000,
+            zone: String::new(),
             on: None,
             id: 1,
-        }];
-        let at = WEEK - 3;
-        let turns = |at: u16| turns(&sundays, at % WEEK);
-        assert_eq!(turns(at - AHEAD), None, "it is not due soon");
+        };
+        let sunday = (0..)
+            .find(|day| sundays.days.has(*day))
+            .unwrap();
+        let at = (sunday + 1) * i64::from(DAY) - 3;
+        let turns = |at: i64| super::turns(&[(sundays.clone(), at)]);
+        let (ahead, answered) = (i64::from(AHEAD), i64::from(ANSWERED));
+        assert_eq!(turns(at - ahead), None, "it is not due soon");
         assert_eq!(
-            turns(at + 1 - AHEAD),
+            turns(at + 1 - ahead),
             Some(AHEAD),
             "a minute after"
         );
         assert_eq!(turns(at), Some(1));
         assert_eq!(turns(at + 5), Some(1), "on Monday");
-        assert_eq!(turns(at + ANSWERED - 1), Some(1));
-        assert_eq!(turns(at + ANSWERED), None, "not for ever");
-        assert_eq!(super::turns(&[], at), None);
+        assert_eq!(turns(at + answered - 1), Some(1));
+        assert_eq!(turns(at + answered), None, "not for ever");
+        assert_eq!(super::turns(&[]), None);
     }
 }

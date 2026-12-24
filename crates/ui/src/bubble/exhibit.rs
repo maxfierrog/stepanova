@@ -6,15 +6,14 @@
 //! documents it shows the titles, each with its tags, or as the library has
 //! it; of a job its hours, its days, and how what it asks begins. All of this
 //! is the tablet's own, so that a bubble can be trusted whatever else it
-//! says. Where each stands is not for this module: it is asked for a view,
-//! and draws that in the room it is given. For what a bubble leaves to the
-//! tablet it also has an arrangement, written in the parts any bubble has.
+//! says. Where each stands is not for this module, nor what is around it: it
+//! is asked for a view, and draws that in the room it is given, kept to the
+//! side it is told.
 
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use stepanova_core::applet::Group;
-use stepanova_core::applet::Part as Bit;
+use stepanova_core::applet::Facet;
 use stepanova_core::applet::Place;
 use stepanova_core::applet::Sight;
 use stepanova_core::applet::Told;
@@ -37,7 +36,6 @@ use crate::bubble::laid::beside;
 use crate::bubble::laid::span;
 use crate::bubble::object::Kit;
 use crate::bubble::object::Object;
-use crate::bubble::object::across;
 use crate::bubble::object::object;
 use crate::flow::flow;
 use crate::scene::Align;
@@ -66,8 +64,8 @@ const CHIP: f32 = 1.75;
 const ROUND: f32 = 1.4;
 const BETWEEN: f32 = 0.5;
 const SHARE: f32 = 0.6;
-/// How many things stand side by side.
-const ABREAST: usize = 3;
+/// How large the title of a job is.
+const LARGE: f32 = 1.5;
 /// How many letters of one word of what a job asks show.
 const LONG: usize = 60;
 /// How many lines each of what the library says of a document takes at most.
@@ -89,17 +87,14 @@ const FRESH: usize = 20;
 
 /// Shows what a control changes, in a room `wide` pixels wide, kept to
 /// `place` in it: the documents known are called `titles`, and a question
-/// asks the model by `usual` if it says nothing else. Of what is left to the
-/// tablet, a sentence goes with what is drawn if it is `spoken`.
+/// asks the model by `usual` if it says nothing else.
 pub struct Exhibit<'a> {
     /// What the documents known are called.
     pub titles: &'a BTreeMap<DocID, String>,
     /// The model asked where nothing else is said.
     pub usual: Option<Params>,
     /// What it keeps to in its room.
-    pub place: Option<Place>,
-    /// Whether a sentence goes with what is drawn.
-    pub spoken: bool,
+    pub place: Place,
     /// How wide its room is.
     pub wide: f32,
     /// How the tablet is set.
@@ -118,175 +113,10 @@ impl Exhibit<'_> {
             .into_iter()
             .map(|told| match view.words {
                 true => self.words(told, view.sight),
-                false => self.thing(told, view.sight),
+                false => self.thing(told, view),
             });
         let entries = self.entries(&entries, view.sight);
         stacked(set.chain(entries), APART * self.kit.em)
-    }
-
-    /// Whether `told` can be shown as it is and as it would be in one
-    /// drawing: a mark in its place, or a thing that only one state has.
-    pub fn whole(&self, told: &Told) -> bool {
-        if told.states.len() != 2 || told.now.is_none() {
-            return false;
-        }
-        if !told.docs.is_empty() {
-            return mark(told).is_some();
-        }
-        match self.jobs(told) {
-            [Some(was), Some(is)] => {
-                let paused = Routine {
-                    on: is.on,
-                    ..was.clone()
-                };
-                paused == *is
-            },
-            [None, None] => {
-                let there = [0, 1].map(|n| self.draws(told, n));
-                scaled(told) || there[0] != there[1]
-            },
-            _ => true,
-        }
-    }
-
-    /// Whether state `n` of `told` can be drawn.
-    fn draws(&self, told: &Told, n: usize) -> bool {
-        object(told, n, (Lit::Is, self.wide, self.kit)).is_some()
-    }
-
-    /// `told` side by side as `sight` has them, each over its name, if each
-    /// is drawn.
-    pub fn abreast(&self, told: &[Told], sight: Sight) -> Vec<Bit> {
-        let drawn = |told: &Told| {
-            let state = self.state(told, sight);
-            state.is_some_and(|(n, _)| self.draws(told, n))
-        };
-        if told.len() < 2 || !told.iter().all(drawn) {
-            return Vec::new();
-        }
-        let each = |told: &Told| {
-            Bit::Group(Group {
-                parts: vec![
-                    view(told.at.clone(), sight),
-                    Bit::Caption(told.name.clone()),
-                ],
-                ..Group::default()
-            })
-        };
-        told.chunks(if told.len() == 4 { 2 } else { ABREAST })
-            .map(|told| {
-                Bit::Group(Group {
-                    parts: told.iter().map(each).collect(),
-                    place: Some(Place::End),
-                    across: true,
-                    ..Group::default()
-                })
-            })
-            .collect()
-    }
-
-    /// How the tablet arranges `told` by itself, of the parts any bubble has:
-    /// what one drawing can show in one, and else as it is and as it would be
-    /// side by side; and what nothing shows in sentences.
-    pub fn arranged(&self, told: &[Told]) -> Vec<Bit> {
-        let (entries, set): (Vec<&Told>, Vec<&Told>) = told
-            .iter()
-            .partition(|told| !told.docs.is_empty());
-        let (marks, says): (Vec<&Told>, Vec<&Told>) = entries
-            .into_iter()
-            .partition(|told| mark(told).is_some());
-        let marks = (!marks.is_empty()).then(|| {
-            let which = marks
-                .iter()
-                .flat_map(|told| told.at.clone());
-            view(which.collect(), Sight::Both)
-        });
-        let docs = documents(&says);
-        let more = docs.len().saturating_sub(PAIRS);
-        let more = (more > 0).then(|| Bit::Caption(others(more)));
-        let pairs = docs
-            .iter()
-            .take(PAIRS)
-            .map(|doc| pair(*doc, &says));
-        let several = set.len() > 1;
-        let own = |told: &Told| match several {
-            false => self.alone(told, several),
-            true => vec![Bit::Group(Group {
-                parts: self.alone(told, several),
-                ..Group::default()
-            })],
-        };
-        set.into_iter()
-            .flat_map(own)
-            .chain(marks)
-            .chain(pairs)
-            .chain(more)
-            .collect()
-    }
-
-    /// How the tablet arranges `told`, which is of no document, and is named
-    /// if it is one of `several` and no sentence says what it is.
-    fn alone(&self, told: &Told, several: bool) -> Vec<Bit> {
-        let of = |sight| view(told.at.clone(), sight);
-        let says = |sight| {
-            Bit::Shows(View {
-                which: told.at.clone(),
-                words: true,
-                sight,
-            })
-        };
-        let two = told.states.len() == 2;
-        let whole = self.whole(told);
-        let drawn =
-            whole || (0..told.states.len()).all(|n| self.draws(told, n));
-        let shown = match (told.now, two) {
-            (None, _) => return vec![says(Sight::Usual)],
-            _ if !drawn => return vec![says(Sight::Usual)],
-            (_, false) if scaled(told) => return vec![says(Sight::Now)],
-            (_, false) => of(Sight::Now),
-            (_, true) if whole => of(Sight::Both),
-            (_, true) => self.halves(told),
-        };
-        let plain = match self.jobs(told) {
-            [None, None] => told.pages().is_none() && told.panels().is_none(),
-            [was, is] => whole && was.is_some() && is.is_some(),
-        };
-        let named = Bit::Caption(told.name.clone());
-        let head = match plain {
-            true => self
-                .spoken
-                .then(|| says(Sight::Now)),
-            false => several.then_some(named),
-        };
-        head.into_iter()
-            .chain([shown])
-            .collect()
-    }
-
-    /// Both states of `told` side by side, each over what it is called if
-    /// nothing says that.
-    fn halves(&self, told: &Told) -> Bit {
-        let sides = [0, 1].map(|n| {
-            let name = (!self.spoken)
-                .then(|| name(told, n))
-                .flatten()
-                .map(Bit::Caption);
-            let state = n as u16;
-            Bit::Group(Group {
-                parts: [view(told.at.clone(), Sight::State(state))]
-                    .into_iter()
-                    .chain(name)
-                    .collect(),
-                of: Some(state),
-                ..Group::default()
-            })
-        });
-        Bit::Group(Group {
-            place: (!self.spoken).then_some(Place::End),
-            parts: sides.into(),
-            across: true,
-            ..Group::default()
-        })
     }
 
     /// The job each of two states of `told` has, if it is of one.
@@ -295,11 +125,6 @@ impl Exhibit<'_> {
             Some(Value::Config(Piece::Routine(_, routine))) => routine.as_ref(),
             _ => None,
         })
-    }
-
-    /// Whether `told` is of a job, which its times are set beside its days for.
-    pub fn timed(&self, told: &Told) -> bool {
-        self.jobs(told) != [None, None]
     }
 
     /// Says how what `told` is of is, or, if `sight` is of another state, how
@@ -329,7 +154,7 @@ impl Exhibit<'_> {
             Some(n) if !is => clause(Some(n)).alone(two && n == 0),
             _ => clause(told.now).now(),
         };
-        let align = side(self.place.unwrap_or(Place::Start));
+        let align = side(self.place);
         let kind = Type::new(self.kit.em, REGULAR);
         let room = |y| (0.0, y, self.wide);
         let mut laid = Laid::default();
@@ -354,9 +179,10 @@ impl Exhibit<'_> {
         }
     }
 
-    /// `told`, which is of no document, drawn as `sight` has it, or in words
-    /// if there is no drawing of that.
-    fn thing(&self, told: &Told, sight: Sight) -> Laid {
+    /// `told`, which is of no document, drawn as `view` has it, or in words if
+    /// there is no drawing of that.
+    fn thing(&self, told: &Told, view: &View) -> Laid {
+        let sight = view.sight;
         let Some((n, lit)) = self.state(told, sight) else {
             return self.words(told, sight);
         };
@@ -364,8 +190,8 @@ impl Exhibit<'_> {
         if scaled(told) {
             return self.scale(told, (n, lit), both);
         }
-        if self.timed(told) {
-            return self.job(told, (n, lit), both);
+        if self.jobs(told) != [None, None] {
+            return self.job(told, (n, lit), (both, view.facet));
         }
         let room = (self.wide, self.kit);
         let is = object(told, n, (lit, room.0, room.1));
@@ -382,14 +208,13 @@ impl Exhibit<'_> {
         }
     }
 
-    /// `object` where things are kept to: in the middle, if nothing says
-    /// where.
+    /// `object` where things are kept to.
     fn placed(&self, object: Object) -> Laid {
         let rest = (self.wide - object.wide).max(0.0);
         let left = match self.place {
-            None | Some(Place::Middle) => rest / 2.0,
-            Some(Place::Start) => 0.0,
-            Some(Place::End) => rest,
+            Place::Middle => rest / 2.0,
+            Place::Start => 0.0,
+            Place::End => rest,
         };
         let mut laid = Laid {
             height: object.laid.height,
@@ -471,10 +296,15 @@ impl Exhibit<'_> {
         self.placed(Object { laid, wide })
     }
 
-    /// The job `told` is of, as state `n` has it: all of it, or, if both
-    /// states have one, what they differ by. If `both`, it is dashed while it
-    /// is not there, or does not run.
-    fn job(&self, told: &Told, (n, lit): (usize, Lit), both: bool) -> Laid {
+    /// The job `told` is of, as state `n` has it: the side of it that `facet`
+    /// says; or else all of it, or, if both states have one, what they differ
+    /// by. If `both`, it is dashed while it is not there, or does not run.
+    fn job(
+        &self,
+        told: &Told,
+        (n, lit): (usize, Lit),
+        (both, facet): (bool, Option<Facet>),
+    ) -> Laid {
         let em = self.kit.em;
         let jobs = self.jobs(told);
         let other = jobs[1 - n.min(1)];
@@ -485,54 +315,59 @@ impl Exhibit<'_> {
         let Some(one) = one else {
             return self.words(told, Sight::State(n as u16));
         };
-        let asks = |was: Option<&Routine>| {
-            let was = was
-                .map(|was| was.params)
-                .or(self.usual);
-            (was != Some(one.params)).then(|| one.params.label())
-        };
         let new = jobs.contains(&None);
         let runs = one.on.is_some() && jobs[n.min(1)].is_some();
         let lit = if runs { lit } else { Lit::Ghost };
-        let Some(other) = other.filter(|_| !both) else {
-            let room = (self.wide, self.kit);
-            let days = across(one, (lit, asks(other.filter(|_| !new))), room);
-            let words = split(&one.words);
-            let words = new.then(|| self.begins(&words, 0..0, lit));
-            let all = [Some(days.laid), words];
-            return stacked(all.into_iter().flatten(), GAP * em);
-        };
-        let title = (one.title != other.title).then(|| {
-            let object = Object::word(&one.title, lit, (self.wide, self.kit));
-            self.placed(object)
-        });
-        let timed = |job: &Routine| (job.days, job.times.clone(), job.params);
-        let days =
-            (timed(one) != timed(other) || one.on != other.on).then(|| {
-                let how = (lit, asks(Some(other)));
-                self.placed(Object::schedule(one, how, (self.wide, self.kit)))
-            });
-        let words = (one.words != other.words).then(|| {
-            let [own, old] = [one, other].map(|job| split(&job.words));
-            let head = own
-                .iter()
-                .zip(&old)
-                .take_while(|(own, old)| own == old)
-                .count();
-            let tail = own[head..]
-                .iter()
-                .rev()
-                .zip(
-                    old[head.min(old.len())..]
-                        .iter()
-                        .rev(),
+        let other = other.filter(|_| !both && !new);
+        let was = other
+            .map(|other| other.params)
+            .or(self.usual);
+        let asks = (was != Some(one.params)).then(|| one.params.label());
+        let how = (lit, side(self.place), asks);
+        let room = (self.wide, self.kit);
+        let fresh = other
+            .map(|other| fresh([one, other].map(|job| split(&job.words))))
+            .unwrap_or_default();
+        let words = || self.begins(&split(&one.words), fresh, lit);
+        match (facet, other) {
+            (Some(Facet::Hours), _) => {
+                self.placed(Object::hours(one, how, room))
+            },
+            (Some(Facet::Days), _) => {
+                self.placed(Object::days(one.days, lit, (self.wide, em)))
+            },
+            (Some(Facet::Words), _) => words(),
+            (None, None) => {
+                let times = self.placed(Object::across(one, how, room));
+                let words = (new || both).then(words);
+                stacked(
+                    [Some(times), words]
+                        .into_iter()
+                        .flatten(),
+                    GAP * em,
                 )
-                .take_while(|(own, old)| own == old)
-                .count();
-            self.begins(&own, head..own.len() - tail, lit)
-        });
-        let all = [title, days, words];
-        stacked(all.into_iter().flatten(), GAP * em)
+            },
+            (None, Some(other)) => {
+                let title = (one.title != other.title).then(|| {
+                    let size = LARGE * em;
+                    self.placed(Object::large(
+                        &one.title,
+                        lit,
+                        (self.wide, size),
+                    ))
+                });
+                let paused = Routine {
+                    words: other.words.clone(),
+                    title: other.title.clone(),
+                    ..one.clone()
+                };
+                let times = (paused != *other)
+                    .then(|| self.placed(Object::schedule(one, how, room)));
+                let words = (one.words != other.words).then(words);
+                let all = [title, times, words];
+                stacked(all.into_iter().flatten(), GAP * em)
+            },
+        }
     }
 
     /// How `words`, which a job asks, begin, or, if those `fresh` of them are
@@ -620,7 +455,7 @@ impl Exhibit<'_> {
         let chip = |told: &&Told| {
             let is = flag(&told.is) == Some(true);
             let lit = match sight {
-                Sight::Both | Sight::Usual => {
+                Sight::Both => {
                     if is {
                         Lit::Is
                     } else {
@@ -744,7 +579,7 @@ impl Exhibit<'_> {
             })
             .or(self.titles.get(&doc));
         let title = title.map_or("A document", String::as_str);
-        let align = side(self.place.unwrap_or(Place::Start));
+        let align = side(self.place);
         let room = |y| (0.0, y, self.wide);
         let mut laid = Laid::default();
         let strong = lit.hand(em, align);
@@ -776,66 +611,6 @@ pub fn side(place: Place) -> Align {
     }
 }
 
-/// A view on the things that have the places `which`, as `sight` has them.
-fn view(which: Vec<u16>, sight: Sight) -> Bit {
-    Bit::Shows(View {
-        words: false,
-        which,
-        sight,
-    })
-}
-
-/// How the tablet arranges what `told` say of document `doc`: as it is and as
-/// it would be, each in a box, side by side, or only as it is, if it was
-/// changed since or has more ways to be.
-fn pair(doc: DocID, told: &[&Told]) -> Bit {
-    let own: Vec<&&Told> = told
-        .iter()
-        .filter(|told| told.docs.contains(&doc))
-        .collect();
-    let which: Vec<u16> = own
-        .iter()
-        .flat_map(|told| told.docs.iter().zip(&told.at))
-        .filter(|(of, _)| **of == doc)
-        .map(|(_, at)| *at)
-        .collect();
-    let two = own
-        .iter()
-        .all(|told| told.now.is_some() && told.states.len() == 2);
-    let boxed = |sight, of| {
-        Bit::Group(Group {
-            parts: vec![view(which.clone(), sight)],
-            boxed: true,
-            of,
-            ..Group::default()
-        })
-    };
-    if !two {
-        return boxed(Sight::Now, None);
-    }
-    Bit::Group(Group {
-        parts: [0, 1]
-            .map(|n| boxed(Sight::State(n), Some(n)))
-            .into(),
-        across: true,
-        ..Group::default()
-    })
-}
-
-/// What state `n` of `told` is called, if it is not plain from what is drawn.
-fn name(told: &Told, n: usize) -> Option<String> {
-    match told.states.get(n)? {
-        Value::Config(
-            piece @ (Piece::Thumbs(_)
-            | Piece::Answers(_)
-            | Piece::Locked(_)
-            | Piece::Hand(_)
-            | Piece::Open(_)),
-        ) => Some(piece.told()),
-        _ => None,
-    }
-}
-
 /// Whether what `told` is of has its ways in an order.
 fn scaled(told: &Told) -> bool {
     matches!(
@@ -844,6 +619,23 @@ fn scaled(told: &Told) -> bool {
             Piece::Idle(_) | Piece::Effort(_) | Piece::Tier(_)
         ))
     )
+}
+
+/// Which of the words of the first differ from those of the second.
+fn fresh([own, old]: [Vec<&str>; 2]) -> Range<usize> {
+    let same = |(own, old): &(&&str, &&str)| own == old;
+    let head = own
+        .iter()
+        .zip(&old)
+        .take_while(same)
+        .count();
+    let tail = own[head..]
+        .iter()
+        .rev()
+        .zip(old[head..].iter().rev())
+        .take_while(same)
+        .count();
+    head..own.len() - tail
 }
 
 /// `word`, or how it begins if it is longer than words are.

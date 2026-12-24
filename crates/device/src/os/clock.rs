@@ -113,6 +113,21 @@ pub(crate) fn now() -> Now {
     local(seconds())
 }
 
+/// The minutes since 1970 on the clock of the time zone named `zone`, as if
+/// no clock ever changed: in the one the app settled on, if the system knows
+/// none by that name.
+pub(crate) fn minutes(zone: &str) -> i64 {
+    let zone = named(zone);
+    let settled = ZONE
+        .read()
+        .unwrap_or_else(PoisonError::into_inner);
+    let rules = zone.as_ref().unwrap_or(&settled);
+    let ahead = rules
+        .find_local_time_type(seconds())
+        .map_or(0, |kind| kind.ut_offset());
+    (seconds() + i64::from(ahead)).div_euclid(60)
+}
+
 /// How long until the minute turns.
 pub(crate) fn turn() -> Duration {
     Duration::from_millis(60_000 - (stamp().0 % 60_000) as u64)
@@ -183,16 +198,23 @@ pub(crate) fn ago(at: Stamp) -> String {
 /// "America/New_York", from now on. Returns whether the system knows one by
 /// that name; if not, nothing changes.
 pub(crate) fn settle(zone: &str) -> bool {
-    let plain = |c: char| c.is_ascii_alphanumeric() || "/_+-".contains(c);
-    let named = !zone.starts_with('/') && zone.chars().all(plain);
-    let rules = named.then(|| TimeZone::from_posix_tz(zone));
-    let Some(Ok(rules)) = rules else {
+    let Some(rules) = named(zone) else {
         return false;
     };
     *ZONE
         .write()
         .unwrap_or_else(PoisonError::into_inner) = rules;
     true
+}
+
+/// The rules of the time zone named `zone`, if the system knows one by that
+/// name.
+fn named(zone: &str) -> Option<TimeZone> {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/_+-".contains(c);
+    let named = !zone.starts_with('/') && zone.chars().all(plain);
+    named
+        .then(|| TimeZone::from_posix_tz(zone).ok())
+        .flatten()
 }
 
 /// Seconds since the epoch.
@@ -262,6 +284,19 @@ mod test {
             known
                 .iter()
                 .all(|name| !settle(name))
+        );
+    }
+
+    #[test]
+    fn the_minutes_of_a_place_are_those_of_its_clock() {
+        let tokyo = minutes("Asia/Tokyo");
+        assert!((539..=541).contains(&(tokyo - minutes("Etc/UTC"))));
+        let here = minutes("No/Land").rem_euclid(1_440);
+        let now = now();
+        let told = i64::from(now.hour) * 60 + i64::from(now.minute);
+        assert!(
+            (here - told).rem_euclid(1_440) < 2,
+            "the app's own"
         );
     }
 

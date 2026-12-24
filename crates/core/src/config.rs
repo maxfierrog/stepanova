@@ -211,7 +211,9 @@ impl Profile {
             },
             Piece::Routine(id, routine) => {
                 self.spent = self.spent.max(id);
-                let routine = routine.map(|routine| Routine { id, ..routine });
+                let zone = &self.zone;
+                let routine = routine
+                    .map(|routine| Routine { id, ..routine }.settled(zone));
                 seat(&mut self.routines, (id, routine), |routine| {
                     routine.id
                 });
@@ -616,6 +618,19 @@ impl Piece {
         }
     }
 
+    /// Whether it and `other` say the same of the same part: a job that does
+    /// not say by which clock it goes is as one that does.
+    pub fn same(&self, other: &Piece) -> bool {
+        match (self, other) {
+            (Piece::Routine(one, Some(is)), Piece::Routine(two, Some(was))) => {
+                let settled =
+                    |job: &Routine, by: &Routine| job.clone().settled(&by.zone);
+                one == two && settled(is, was) == settled(was, is)
+            },
+            _ => self == other,
+        }
+    }
+
     /// What it says, in a few words.
     pub fn told(&self) -> String {
         self.timed(Clock::Full)
@@ -775,6 +790,8 @@ mod test {
     use crate::profile::Lamp;
     use crate::profile::Settings;
     use crate::routine::DAILY;
+    use crate::routine::Days;
+    use crate::routine::Hours;
     use crate::session::Params;
     use crate::shelves::Section;
     use crate::shelves::Shelves;
@@ -799,8 +816,9 @@ mod test {
             params: Params::default(),
             words: "What is new?".into(),
             title: title.into(),
-            times: vec![420],
-            days: DAILY,
+            zone: "America/New_York".into(),
+            hours: Hours::At(vec![420]),
+            days: Days::Week(DAILY),
             id,
         }
     }
@@ -924,22 +942,22 @@ mod test {
         };
         let both = Routine {
             title: "Late news".into(),
-            times: vec![1200],
+            hours: Hours::At(vec![1200]),
             ..is.clone()
         };
         [
-            (Some(off), "Job “News”: Every day, 07:00 → Off"),
+            (Some(off), "Job “News”: Every day at 07:00, New York time → Off"),
             (Some(reworded), "Job “News”: New prompt"),
             (Some(renamed), "Job: “News” → “The news”"),
             (
                 Some(both),
-                "Job: “The news” · Off → “Late news” · Every day, 20:00",
+                "Job: “The news” · Off → “Late news” · Every day at 20:00, New York time",
             ),
             (
                 None,
-                "Job “Late news”: Every day, 20:00 → Removed",
+                "Job “Late news”: Every day at 20:00, New York time → Removed",
             ),
-            (Some(is), "Job “News”: Every day, 07:00"),
+            (Some(is), "Job “News”: Every day at 07:00, New York time"),
         ]
         .into_iter()
         .for_each(|(to, says)| assert_eq!(told(&mut profile, to), says));
@@ -1024,8 +1042,8 @@ mod test {
                 "Library page “Papers”: Added",
                 "Preset “Reading”: Pen, Highlighter, Eraser",
                 "Preset “Drawing”: Pen, Highlighter, Eraser",
-                "Job “News”: Every day, 7:00 AM",
-                "Job “Rivers”: Every day, 7:00 AM",
+                "Job “News”: Every day at 7:00 AM, New York time",
+                "Job “Rivers”: Every day at 7:00 AM, New York time",
                 "PDF panels: Standard → Pen, Highlighter, Eraser",
                 "Documents with a preset: 0 → 1",
                 "Thumbnails: First page → Last screen",

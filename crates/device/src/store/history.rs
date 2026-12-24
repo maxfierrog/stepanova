@@ -253,13 +253,17 @@ impl Store {
     }
 
     /// Whether the latest version says how the tablet is set: the time zone
-    /// too, if anything runs by it. One that does not read says nothing.
+    /// too, if a job goes by that for want of its own. One that does not read
+    /// says nothing.
     fn said(&self) -> Result<bool> {
         let profile = self.profile()?;
         let latest = self
             .config()?
             .and_then(|refs| self.steps(refs.head).next());
-        let timeless = profile.routines.is_empty();
+        let timeless = profile
+            .routines
+            .iter()
+            .all(|routine| !routine.zone.is_empty());
         Ok(latest.is_some_and(|Past { profile: past, .. }| {
             past.changes(&profile).is_empty()
                 && (timeless || past.zone == profile.zone)
@@ -324,6 +328,8 @@ mod test {
 
     use stepanova_core::hash::DocID;
     use stepanova_core::routine::DAILY;
+    use stepanova_core::routine::Days;
+    use stepanova_core::routine::Hours;
     use stepanova_core::routine::Routine;
     use stepanova_core::session::Params;
 
@@ -436,14 +442,17 @@ mod test {
             params: Params::default(),
             words: "News?".into(),
             title: "News".into(),
-            times: vec![420],
-            days: DAILY,
+            hours: Hours::At(vec![420]),
+            zone: String::new(),
+            days: Days::Week(DAILY),
             id: 1,
         };
         let runs = [news];
         assert_eq!(settle("Asia/Tokyo", &runs), 2);
         assert_eq!(settle("Europe/Lisbon", &runs), 3);
         assert_eq!(settle("Europe/Lisbon", &runs), 3, "as it was");
+        let runs = runs.map(|news| news.settled("Europe/Lisbon"));
+        assert_eq!(settle("Asia/Tokyo", &runs), 3, "it keeps its own");
     }
 
     #[test]

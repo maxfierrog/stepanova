@@ -33,6 +33,9 @@ use stepanova_core::profile::Preset;
 use stepanova_core::profile::Size;
 use stepanova_core::richtext::Block;
 use stepanova_core::richtext::Figure;
+use stepanova_core::routine::DAILY;
+use stepanova_core::routine::Days;
+use stepanova_core::routine::Hours;
 use stepanova_core::routine::Routine;
 use stepanova_core::session;
 use stepanova_core::session::Answer;
@@ -217,11 +220,12 @@ fn filled(root: &Path) {
     set.routines.push(Routine {
         on: Some(one.mirror.device),
         params: Params::default(),
-        times: vec![7 * 60],
+        hours: Hours::At(vec![7 * 60]),
+        zone: String::new(),
         title: "News".into(),
         words: "What is new?".into(),
         session: briefed,
-        days: 0x7f,
+        days: Days::Week(DAILY),
         id: 2,
     });
     set.spent = 2;

@@ -15,6 +15,8 @@ use stepanova_core::geom::Sp;
 use stepanova_core::hash::DeviceID;
 use stepanova_core::meta::Home;
 use stepanova_core::routine::DAILY;
+use stepanova_core::routine::Days;
+use stepanova_core::routine::Hours;
 use stepanova_core::routine::Routine;
 use stepanova_core::session;
 use stepanova_core::session::Asked;
@@ -286,10 +288,11 @@ impl Life {
             title: format!("Job {}", self.ids),
             params: Params::default(),
             on: Some(device),
-            times: vec![minute],
+            hours: Hours::At(vec![minute]),
+            zone: String::new(),
             id: self.ids,
             session: doc,
-            days: DAILY,
+            days: Days::Week(DAILY),
         };
         let id = routine.id;
         self.profiles[n]
@@ -314,7 +317,7 @@ impl Life {
         let id = routines[at].id;
         match what {
             0 => drop(routines.remove(at)),
-            1 => routines[at].times = vec![minute],
+            1 => routines[at].hours = Hours::At(vec![minute]),
             2 => {
                 let on = &mut routines[at].on;
                 *on = on.is_none().then_some(device);
@@ -605,8 +608,9 @@ fn a_job_answers_at_once_in_a_session_whose_content_is_on_the_server() {
         params: Params::default(),
         title: "News".into(),
         on: Some(device),
-        times: vec![700],
-        days: DAILY,
+        hours: Hours::At(vec![700]),
+        zone: String::new(),
+        days: Days::Week(DAILY),
         id: 1,
         session,
     }];

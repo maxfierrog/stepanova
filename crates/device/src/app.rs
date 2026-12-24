@@ -2709,6 +2709,8 @@ mod test {
     use stepanova_core::richtext::Block;
     use stepanova_core::richtext::Inline;
     use stepanova_core::routine::DAILY;
+    use stepanova_core::routine::Days;
+    use stepanova_core::routine::Hours;
     use stepanova_core::routine::Routine;
     use stepanova_core::session;
     use stepanova_core::session::Answer;
@@ -5962,8 +5964,9 @@ mod test {
             words: "News?".into(),
             title: "News".into(),
             on: Some(device),
-            times: vec![420],
-            days: DAILY,
+            hours: Hours::At(vec![420]),
+            zone: String::new(),
+            days: Days::Week(DAILY),
             session: doc,
             id: 1,
         };

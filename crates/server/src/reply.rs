@@ -50,9 +50,9 @@ const FIGURE: char = '\u{fffc}';
 /// How large a formula in a line is to the size at which its letters are as
 /// tall as those of the text: a little larger, as much of it is small.
 const LINE: f64 = 1.1;
-/// How large one set apart is to that: its first small letters, such as
-/// those under a brace, are then as tall as those of the text.
-const APART: f64 = 1.5;
+/// How large one set apart is to that: what is small in it stays easy to
+/// read, and it still sits calmly with the text.
+const APART: f64 = 1.25;
 /// How deep quotes, lists and emphasis nest: well within what is stored.
 const DEEP: usize = 12;
 
@@ -666,12 +666,12 @@ mod test {
     use stepanova_core::codec::Reader;
     use stepanova_core::codec::Writer;
 
-    /// Draws every formula but `\bad` as its own LaTeX, 100 by 50.
+    /// Draws every formula but `\bad` as its own LaTeX, 100 by 40.
     fn drawn(texs: &[Tex]) -> Vec<Option<Formula>> {
         let draw = each(|tex| {
             (!tex.contains("\\bad")).then(|| Formula {
                 svg: tex.as_bytes().to_vec(),
-                height: Sp(50),
+                height: Sp(40),
                 width: Sp(100),
                 depth: Sp(10),
             })
@@ -741,7 +741,7 @@ mod test {
     fn figure(tex: &str, size: i64) -> Figure {
         Figure {
             object: Hash::of(tex.as_bytes()),
-            height: Sp(size / 2),
+            height: Sp(size * 2 / 5),
             width: Sp(size),
         }
     }
@@ -868,7 +868,7 @@ mod test {
                     },
                     text(" and a link."),
                 ]),
-                Block::Math(figure("\\int f", 150)),
+                Block::Math(figure("\\int f", 125)),
                 Block::List {
                     items: vec![
                         vec![Block::Para(vec![text("one")])],

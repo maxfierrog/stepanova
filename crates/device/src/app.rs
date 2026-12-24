@@ -1634,11 +1634,9 @@ impl App {
                 self.shelf
                     .develop(doc, &self.ports, self.size.0, &chosen);
                 match self.shelf.away(doc) {
-                    true => {
-                        self.ports.want(doc, false);
-                        self.shelf
-                            .house(&[doc], Home::Server);
-                    },
+                    true => self
+                        .shelf
+                        .want(&[doc], false, &self.ports),
                     false if self.shelf.unload(doc, &self.ports) => {
                         self.desk
                             .forget(&[doc], &self.ports);
@@ -1648,9 +1646,8 @@ impl App {
                 self.measure();
             },
             panes::Id::Recall(doc) => {
-                self.ports.want(doc, true);
                 self.shelf
-                    .house(&[doc], Home::Wanted);
+                    .want(&[doc], true, &self.ports);
             },
             panes::Id::Sidebar(sidebar::Id::Title) | panes::Id::Pane => {},
         }
@@ -2297,8 +2294,7 @@ impl App {
         let doc = to.doc;
         self.awaited = Some(Awaited::new(to, &meta.title));
         self.shelf
-            .house(&[doc], Home::Wanted);
-        self.ports.want(doc, true);
+            .want(&[doc], true, &self.ports);
     }
 
     /// Stops waiting for a document, which stays on the server if it has
@@ -2311,8 +2307,7 @@ impl App {
             .filter(|doc| self.shelf.away(*doc));
         if let Some(doc) = doc {
             self.shelf
-                .house(&[doc], Home::Server);
-            self.ports.want(doc, false);
+                .want(&[doc], false, &self.ports);
         }
     }
 

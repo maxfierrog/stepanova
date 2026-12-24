@@ -589,7 +589,15 @@ fn separator(scene: &mut Scene<Id>, bar: &Bar) {
 mod test {
     use super::*;
 
+    use stepanova_core::codec::knows;
+
     const SIZE: (i32, i32) = (1620, 2160);
+
+    #[test]
+    fn every_order_there_is_can_be_chosen() {
+        let known = (0..64).filter(|tag| knows::<Order>(*tag));
+        assert_eq!(known.count(), ORDERS.len());
+    }
 
     #[test]
     fn a_library_is_arranged_by_taps_and_a_drag() {

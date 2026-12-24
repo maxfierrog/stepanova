@@ -39,7 +39,7 @@ use crate::version::Change;
 pub const LOST: &str = "Removed";
 
 /// The parts every profile has, but for its presets and routines.
-const PARTS: [Part; 16] = [
+pub const PARTS: [Part; 16] = [
     Part::Pages,
     Part::Layout(Root::Canvas),
     Part::Layout(Root::Pdf),
@@ -767,6 +767,10 @@ fn titled(pages: Vec<&Page>) -> String {
 mod test {
     use super::*;
 
+    use crate::codec::bytes;
+    use crate::codec::knows;
+    use crate::codec::open;
+    use crate::codec::seal;
     use crate::hash::DeviceID;
     use crate::profile::Lamp;
     use crate::profile::Settings;
@@ -858,6 +862,20 @@ mod test {
         let again = made(there, &back);
         assert!(again.changes(&bare).is_empty());
         assert_eq!(again.zone, full.zone, "where it is, not a wish");
+    }
+
+    #[test]
+    fn every_part_is_kept_and_told_when_it_changes() {
+        let full = full();
+        let tag = |piece: &Piece| u64::from(bytes(piece)[0]);
+        let told: BTreeSet<u64> = Profile::default()
+            .changes(&full)
+            .iter()
+            .map(|change| tag(&change.after))
+            .collect();
+        let known = (0..64).filter(|tag| knows::<Piece>(*tag));
+        assert_eq!(told, known.collect());
+        assert_eq!(open::<Profile>(&seal(&full)), Ok(full));
     }
 
     #[test]

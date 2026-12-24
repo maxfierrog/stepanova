@@ -1021,6 +1021,8 @@ pub(crate) mod test {
     use std::thread;
     use std::time::Duration;
 
+    use stepanova_core::codec::Decode;
+    use stepanova_core::codec::knows;
     use stepanova_core::geom::Sp;
     use stepanova_core::glyph::Body;
     use stepanova_core::glyph::Doc;
@@ -1388,6 +1390,12 @@ pub(crate) mod test {
             .all(|(word, _)| told.contains(word))
     }
 
+    /// As [`tells`], with a word among `words` for every `T` there is.
+    pub(crate) fn names<T: Decode>(name: &str, words: &[(&str, T)]) -> bool {
+        let known = (0..64).filter(|tag| knows::<T>(*tag));
+        known.count() == words.len() && tells(name, words)
+    }
+
     /// The words of a bubble that may be said in more than one shape.
     const ANY: [&str; 7] = [
         "days", "panels", "set", "sideways", "start", "to", "upright",
@@ -1405,6 +1413,16 @@ pub(crate) mod test {
             LISTED["words"].get(word).is_some() || ANY.contains(word)
         };
         with.iter().all(shaped) && tells(name, kinds) && tells(name, &with)
+    }
+
+    #[test]
+    fn every_tool_listed_is_there_to_call() {
+        let (_dir, tools) = tools();
+        listed().for_each(|tool| {
+            let name = tool["name"].as_str().unwrap();
+            let (told, _) = used(&tools, name, json!({}));
+            assert!(!told.contains("no such tool"), "{name}");
+        });
     }
 
     #[test]

@@ -984,13 +984,14 @@ pub(crate) mod test {
     use tempfile::TempDir;
     use tempfile::tempdir;
 
+    use crate::tools::test::names;
     use crate::tools::test::spells;
     use crate::tools::test::tells;
 
     #[test]
     fn the_agent_is_told_every_part_there_is() {
         assert!(spells("bubble", &SAYS) && spells("bubble", &OPTION));
-        assert!(tells("bubble", &SIGHTS) && tells("bubble", &PLACES));
+        assert!(tells("bubble", &SIGHTS) && names("bubble", &PLACES));
         assert!(tells("bubble", &SIDES.map(|side| (side, ()))));
         assert!(!tells("bubble", &[("lever", Look::Button)]));
     }

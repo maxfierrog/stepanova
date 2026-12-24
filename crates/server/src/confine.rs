@@ -152,6 +152,7 @@ const PROFILE: &str = r#"
 (deny file-write*
     (literal (param "WORK"))
     (literal (param "RUN")))
+(deny file-write-acl)
 (allow network-outbound (remote ip (param "GATE")))
 "#;
 
@@ -268,6 +269,8 @@ pub fn able() -> bool {
             "socat",
             "-V",
         ])
+        .env_clear()
+        .env("PATH", PATH)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

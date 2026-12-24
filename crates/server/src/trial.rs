@@ -14,6 +14,7 @@ use std::net::TcpStream;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::thread;
+use std::time::Duration;
 
 use serde_json::Value;
 use serde_json::json;
@@ -27,6 +28,9 @@ pub(crate) const KEY: &str = "trial-key-the-server-holds";
 
 /// The model behind every tier in a test.
 pub(crate) const MODEL: &str = "claude-sonnet-5-5";
+
+/// How long the stand-in takes to answer.
+const DELAY: Duration = Duration::from_millis(20);
 
 /* TYPE ALIASES */
 
@@ -143,6 +147,7 @@ fn reply(
         (None, Some(next)) => (Some(next), last, "tool_use"),
         (None, None) => (None, last, "end_turn"),
     };
+    thread::sleep(DELAY);
     let events = events(&body["model"], asked, (next, last, ends));
     let _ = write!(
         stream,

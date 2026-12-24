@@ -1064,22 +1064,14 @@ impl App {
                 let outcome = self
                     .desk
                     .tap(id, &self.ports, self.size);
-                let paneled = matches!(id, desk::Id::Panel(_));
-                let follows = !paneled
-                    && matches!(
-                        outcome,
-                        Outcome::Open(_, None)
-                            | Outcome::Cited(..)
-                            | Outcome::Back(_)
-                    );
+                let went = !matches!(outcome, Outcome::Drawn(_));
+                let trace = trace.filter(|_| id.leads() && went);
                 let damage = self.follow(outcome);
                 match (trace, damage, &mut self.awaited) {
-                    (Some(trace), Some(_), _) if follows => {
-                        self.desk.mark(trace);
-                    },
-                    (trace, None, Some(awaited)) if follows => {
+                    (trace, None, Some(awaited)) if trace.is_some() => {
                         awaited.trace = trace;
                     },
+                    (Some(trace), Some(_), _) => self.desk.mark(trace),
                     _ => {},
                 }
                 damage

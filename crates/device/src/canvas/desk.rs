@@ -220,6 +220,16 @@ struct Tab {
 
 /* IMPLEMENTATIONS */
 
+impl Id {
+    /// Whether it leads elsewhere, to come back from.
+    pub(crate) fn leads(self) -> bool {
+        matches!(
+            self,
+            Id::Destinations(_) | Id::Forward(_) | Id::Back(_) | Id::Lead(_)
+        )
+    }
+}
+
 impl Desk {
     /// An empty desk with the pen in hand.
     pub(crate) fn new(asks: Params) -> Self {

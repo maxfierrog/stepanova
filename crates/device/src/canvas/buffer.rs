@@ -11,11 +11,11 @@ use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DocID;
 use stepanova_core::portal;
 use stepanova_core::portal::Portal;
+use stepanova_ui::scene::Picture;
+use stepanova_ui::widget::MINI;
 
 use crate::canvas::preview;
 use crate::canvas::preview::Images;
-use crate::ui::scene::Picture;
-use crate::ui::widget::MINI;
 
 /* CONSTANTS */
 

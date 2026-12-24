@@ -16,6 +16,12 @@ use stepanova_core::glyph::Stroke;
 use stepanova_core::hash::Hash;
 use stepanova_pdf::book::Bitmap;
 use stepanova_pdf::text::Layer;
+use stepanova_ui::geom::Area;
+use stepanova_ui::geom::PANEL;
+use stepanova_ui::pixels::Pixels;
+use stepanova_ui::pixels::WHITE;
+use stepanova_ui::token::GROUND;
+use stepanova_ui::viewport::Viewport;
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -26,12 +32,6 @@ use crate::ports::Ports;
 use crate::reader::volume::Volume;
 use crate::reader::worker::Done;
 use crate::reader::worker::Job;
-use crate::ui::geom::Area;
-use crate::ui::geom::PANEL;
-use crate::ui::pixels::Pixels;
-use crate::ui::pixels::WHITE;
-use crate::ui::token::GROUND;
-use crate::ui::viewport::Viewport;
 
 /* CONSTANTS */
 
@@ -447,8 +447,7 @@ mod test {
 
     use stepanova_core::geom::Sp;
     use stepanova_core::hash::Hash;
-
-    use crate::ui::geom::Point;
+    use stepanova_ui::geom::Point;
 
     const FRAME: Area = Area::sized(0, 0, 1620, 2160);
 

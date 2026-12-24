@@ -11,17 +11,17 @@
 use std::hash::Hash;
 
 use stepanova_core::hash::DocID;
+use stepanova_ui::geom::Area;
+use stepanova_ui::list;
+use stepanova_ui::scene::Scene;
+use stepanova_ui::token::HEADING;
+use stepanova_ui::token::TEXT_PRIMARY;
+use stepanova_ui::token::TITLE;
+use stepanova_ui::widget;
 
 use crate::library::grid::Card;
 use crate::library::grid::Grid;
 use crate::library::grid::thumbnail;
-use crate::ui::geom::Area;
-use crate::ui::list;
-use crate::ui::scene::Scene;
-use crate::ui::token::HEADING;
-use crate::ui::token::TEXT_PRIMARY;
-use crate::ui::token::TITLE;
-use crate::ui::widget;
 
 /* CONSTANTS */
 
@@ -157,8 +157,7 @@ mod test {
 
     use stepanova_core::meta::Meta;
     use stepanova_core::version::Stamp;
-
-    use crate::ui::geom::Point;
+    use stepanova_ui::geom::Point;
 
     fn doc(n: u8) -> DocID {
         DocID::new([n; 16])

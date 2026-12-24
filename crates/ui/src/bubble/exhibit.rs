@@ -28,27 +28,27 @@ use stepanova_core::richtext::Inline;
 use stepanova_core::routine::Routine;
 use stepanova_core::session::Params;
 
-use crate::canvas::laid::FINE;
-use crate::canvas::laid::LINE;
-use crate::canvas::laid::Laid;
-use crate::canvas::laid::Lit;
-use crate::canvas::laid::REGULAR;
-use crate::canvas::laid::beside;
-use crate::canvas::laid::span;
-use crate::canvas::object::Kit;
-use crate::canvas::object::Object;
-use crate::canvas::object::across;
-use crate::canvas::object::object;
-use crate::ui::flow::flow;
-use crate::ui::scene::Align;
-use crate::ui::scene::Look;
-use crate::ui::token::LINE_DEFAULT;
-use crate::ui::token::LINE_STRONG;
-use crate::ui::token::PAPER;
-use crate::ui::token::STROKE_CHOSEN;
-use crate::ui::token::STROKE_DEFAULT;
-use crate::ui::token::TEXT_SECONDARY;
-use crate::ui::token::Type;
+use crate::bubble::laid::FINE;
+use crate::bubble::laid::LINE;
+use crate::bubble::laid::Laid;
+use crate::bubble::laid::Lit;
+use crate::bubble::laid::REGULAR;
+use crate::bubble::laid::beside;
+use crate::bubble::laid::span;
+use crate::bubble::object::Kit;
+use crate::bubble::object::Object;
+use crate::bubble::object::across;
+use crate::bubble::object::object;
+use crate::flow::flow;
+use crate::scene::Align;
+use crate::scene::Look;
+use crate::token::LINE_DEFAULT;
+use crate::token::LINE_STRONG;
+use crate::token::PAPER;
+use crate::token::STROKE_CHOSEN;
+use crate::token::STROKE_DEFAULT;
+use crate::token::TEXT_SECONDARY;
+use crate::token::Type;
 
 /* CONSTANTS */
 
@@ -91,20 +91,26 @@ const FRESH: usize = 20;
 /// `place` in it: the documents known are called `titles`, and a question
 /// asks the model by `usual` if it says nothing else. Of what is left to the
 /// tablet, a sentence goes with what is drawn if it is `spoken`.
-pub(super) struct Exhibit<'a> {
-    pub(super) titles: &'a BTreeMap<DocID, String>,
-    pub(super) usual: Option<Params>,
-    pub(super) place: Option<Place>,
-    pub(super) spoken: bool,
-    pub(super) wide: f32,
-    pub(super) kit: Kit,
+pub struct Exhibit<'a> {
+    /// What the documents known are called.
+    pub titles: &'a BTreeMap<DocID, String>,
+    /// The model asked where nothing else is said.
+    pub usual: Option<Params>,
+    /// What it keeps to in its room.
+    pub place: Option<Place>,
+    /// Whether a sentence goes with what is drawn.
+    pub spoken: bool,
+    /// How wide its room is.
+    pub wide: f32,
+    /// How the tablet is set.
+    pub kit: Kit,
 }
 
 /* IMPLEMENTATIONS */
 
 impl Exhibit<'_> {
     /// `told` the way `view` is of them, one below the other.
-    pub(super) fn seen(&self, told: &[Told], view: &View) -> Laid {
+    pub fn seen(&self, told: &[Told], view: &View) -> Laid {
         let (entries, set): (Vec<&Told>, Vec<&Told>) = told
             .iter()
             .partition(|told| !told.docs.is_empty() && !view.words);
@@ -120,7 +126,7 @@ impl Exhibit<'_> {
 
     /// Whether `told` can be shown as it is and as it would be in one
     /// drawing: a mark in its place, or a thing that only one state has.
-    pub(super) fn whole(&self, told: &Told) -> bool {
+    pub fn whole(&self, told: &Told) -> bool {
         if told.states.len() != 2 || told.now.is_none() {
             return false;
         }
@@ -150,7 +156,7 @@ impl Exhibit<'_> {
 
     /// `told` side by side as `sight` has them, each over its name, if each
     /// is drawn.
-    pub(super) fn abreast(&self, told: &[Told], sight: Sight) -> Vec<Bit> {
+    pub fn abreast(&self, told: &[Told], sight: Sight) -> Vec<Bit> {
         let drawn = |told: &Told| {
             let state = self.state(told, sight);
             state.is_some_and(|(n, _)| self.draws(told, n))
@@ -182,7 +188,7 @@ impl Exhibit<'_> {
     /// How the tablet arranges `told` by itself, of the parts any bubble has:
     /// what one drawing can show in one, and else as it is and as it would be
     /// side by side; and what nothing shows in sentences.
-    pub(super) fn arranged(&self, told: &[Told]) -> Vec<Bit> {
+    pub fn arranged(&self, told: &[Told]) -> Vec<Bit> {
         let (entries, set): (Vec<&Told>, Vec<&Told>) = told
             .iter()
             .partition(|told| !told.docs.is_empty());
@@ -292,7 +298,7 @@ impl Exhibit<'_> {
     }
 
     /// Whether `told` is of a job, which its times are set beside its days for.
-    pub(super) fn timed(&self, told: &Told) -> bool {
+    pub fn timed(&self, told: &Told) -> bool {
         self.jobs(told) != [None, None]
     }
 
@@ -762,7 +768,7 @@ impl Exhibit<'_> {
 }
 
 /// The side words that keep to `place` do.
-pub(super) fn side(place: Place) -> Align {
+pub fn side(place: Place) -> Align {
     match place {
         Place::Middle => Align::Center,
         Place::Start => Align::Start,
@@ -854,7 +860,7 @@ fn others(count: usize) -> String {
 }
 
 /// All of `laid` one below the other, `gap` apart.
-pub(super) fn stacked(all: impl IntoIterator<Item = Laid>, gap: f32) -> Laid {
+pub fn stacked(all: impl IntoIterator<Item = Laid>, gap: f32) -> Laid {
     all.into_iter()
         .filter(|laid| laid.height > 0.0)
         .fold(Laid::default(), |mut all, laid| {

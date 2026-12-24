@@ -29,6 +29,19 @@ use stepanova_core::session::Asked;
 use stepanova_core::version::Stamp;
 use stepanova_core::wire::JobState;
 use stepanova_core::wire::Response;
+use stepanova_ui::bubble::applet::MANNERS;
+use stepanova_ui::bubble::applet::Things;
+use stepanova_ui::geom::Area;
+use stepanova_ui::geom::Facing;
+use stepanova_ui::geom::Point;
+use stepanova_ui::icon::Icon;
+use stepanova_ui::ink::Nib;
+use stepanova_ui::paint;
+use stepanova_ui::paint::Class;
+use stepanova_ui::paint::Strip;
+use stepanova_ui::scene::Scene;
+use stepanova_ui::widget;
+use stepanova_ui::widget::Edge;
 
 use std::collections::BTreeMap;
 use std::collections::HashSet;
@@ -42,8 +55,6 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 use std::time::Instant;
 
-use crate::canvas::applet::MANNERS;
-use crate::canvas::applet::Things;
 use crate::canvas::desk;
 use crate::canvas::desk::Desk;
 use crate::canvas::desk::Held;
@@ -125,17 +136,6 @@ use crate::settings::wifi::Wish;
 use crate::store::backup::Bond;
 use crate::store::passcode::Guard;
 use crate::store::passcode::Passcode;
-use crate::ui::geom::Area;
-use crate::ui::geom::Facing;
-use crate::ui::geom::Point;
-use crate::ui::icon::Icon;
-use crate::ui::ink::Nib;
-use crate::ui::paint;
-use crate::ui::paint::Class;
-use crate::ui::paint::Strip;
-use crate::ui::scene::Scene;
-use crate::ui::widget;
-use crate::ui::widget::Edge;
 
 /* CONSTANTS */
 
@@ -2727,6 +2727,15 @@ mod test {
     use stepanova_pdf::book::Book;
     use stepanova_pdf::book::Bytes;
     use stepanova_pdf::pack::letter;
+    use stepanova_ui::ink::Ink;
+    use stepanova_ui::ink::Mark;
+    use stepanova_ui::ink::Nib;
+    use stepanova_ui::ink::Width;
+    use stepanova_ui::keyboard::Key;
+    use stepanova_ui::scene::Look;
+    use stepanova_ui::scene::Node;
+    use stepanova_ui::viewport::Viewport;
+    use stepanova_ui::widget::Edge;
     use tempfile::tempdir;
     use tiny_skia::Pixmap;
 
@@ -2752,15 +2761,6 @@ mod test {
     use crate::store::docs::test::Stocked;
     use crate::store::elsewhere::Fate;
     use crate::sync::Command;
-    use crate::ui::ink::Ink;
-    use crate::ui::ink::Mark;
-    use crate::ui::ink::Nib;
-    use crate::ui::ink::Width;
-    use crate::ui::keyboard::Key;
-    use crate::ui::scene::Look;
-    use crate::ui::scene::Node;
-    use crate::ui::viewport::Viewport;
-    use crate::ui::widget::Edge;
 
     const THUMB: Point = Point { x: 200, y: 300 };
     const BLANK: Point = Point { x: 200, y: 500 };

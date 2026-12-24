@@ -6,8 +6,7 @@
 //! steps, so a scale may be drawn anew without a word of a book changing.
 
 use stepanova_core::epub::Setting;
-
-use crate::ui::text::Face;
+use stepanova_ui::text::Face;
 
 /* CONSTANTS */
 

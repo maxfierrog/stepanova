@@ -18,6 +18,16 @@ use stepanova_core::hash::Hash;
 use stepanova_core::portal::Form;
 use stepanova_draw::sheet::Printed;
 use stepanova_pdf::book::Book;
+use stepanova_ui::geom::Area;
+use stepanova_ui::geom::Point;
+use stepanova_ui::ink::Shape;
+use stepanova_ui::paint::Class;
+use stepanova_ui::paint::Strip;
+use stepanova_ui::scene::Picture;
+use stepanova_ui::text::Face;
+use stepanova_ui::text::Line;
+use stepanova_ui::viewport::Viewport;
+use stepanova_ui::widget::PREVIEW;
 use tiny_skia::BlendMode;
 use tiny_skia::Color;
 use tiny_skia::FillRule;
@@ -41,16 +51,6 @@ use crate::canvas::note::Note;
 use crate::canvas::session::Turns;
 use crate::ports::Ports;
 use crate::reader::tome::Tome;
-use crate::ui::geom::Area;
-use crate::ui::geom::Point;
-use crate::ui::ink::Shape;
-use crate::ui::paint::Class;
-use crate::ui::paint::Strip;
-use crate::ui::scene::Picture;
-use crate::ui::text::Face;
-use crate::ui::text::Line;
-use crate::ui::viewport::Viewport;
-use crate::ui::widget::PREVIEW;
 
 /* CONSTANTS */
 
@@ -539,12 +539,11 @@ mod test {
     use stepanova_core::hash::Hash;
     use stepanova_epub::pack;
     use stepanova_pdf::book::Bytes;
-
-    use crate::ui::geom::Point;
-    use crate::ui::ink::Ink;
-    use crate::ui::ink::Mark;
-    use crate::ui::ink::Width;
-    use crate::ui::viewport::Viewport;
+    use stepanova_ui::geom::Point;
+    use stepanova_ui::ink::Ink;
+    use stepanova_ui::ink::Mark;
+    use stepanova_ui::ink::Width;
+    use stepanova_ui::viewport::Viewport;
 
     #[test]
     fn previews_show_ink_small_and_nothing_else() {

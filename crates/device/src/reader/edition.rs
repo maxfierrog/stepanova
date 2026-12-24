@@ -37,6 +37,9 @@ use stepanova_epub::text::Lead;
 use stepanova_epub::text::READER;
 use stepanova_pdf::book::Bitmap;
 use stepanova_pdf::text::Layer;
+use stepanova_ui::text::Face;
+use stepanova_ui::text::Sort;
+use stepanova_ui::token::TEXT_SECONDARY;
 use tiny_skia::Color;
 use tiny_skia::FillRule;
 use tiny_skia::FilterQuality;
@@ -47,9 +50,6 @@ use tiny_skia::Rect as Frame;
 use tiny_skia::Transform;
 
 use crate::reader::tome::Tome;
-use crate::ui::text::Face;
-use crate::ui::text::Sort;
-use crate::ui::token::TEXT_SECONDARY;
 
 /* CONSTANTS */
 
@@ -848,8 +848,7 @@ pub(crate) mod test {
 
     use stepanova_epub::pack;
     use stepanova_pdf::book::Bytes;
-
-    use crate::ui::geom::PANEL;
+    use stepanova_ui::geom::PANEL;
 
     /// The book of `pages`, by Ann, set at step `size` for an upright
     /// screen.

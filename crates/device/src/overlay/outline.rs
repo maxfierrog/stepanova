@@ -12,20 +12,19 @@ use std::hash::Hash;
 
 use stepanova_core::path::Heading;
 use stepanova_core::path::under;
-
-use crate::ui::geom::Area;
-use crate::ui::list;
-use crate::ui::list::Scroll;
-use crate::ui::scene::Align;
-use crate::ui::scene::Look;
-use crate::ui::scene::Scene;
-use crate::ui::token::BODY;
-use crate::ui::token::BODY_STRONG;
-use crate::ui::token::FILL_INVERSE;
-use crate::ui::token::SMALL;
-use crate::ui::token::TEXT_PRIMARY;
-use crate::ui::token::TEXT_SECONDARY;
-use crate::ui::widget;
+use stepanova_ui::geom::Area;
+use stepanova_ui::list;
+use stepanova_ui::list::Scroll;
+use stepanova_ui::scene::Align;
+use stepanova_ui::scene::Look;
+use stepanova_ui::scene::Scene;
+use stepanova_ui::token::BODY;
+use stepanova_ui::token::BODY_STRONG;
+use stepanova_ui::token::FILL_INVERSE;
+use stepanova_ui::token::SMALL;
+use stepanova_ui::token::TEXT_PRIMARY;
+use stepanova_ui::token::TEXT_SECONDARY;
+use stepanova_ui::widget;
 
 /* CONSTANTS */
 
@@ -212,7 +211,7 @@ fn row(
 mod test {
     use super::*;
 
-    use crate::ui::geom::Point;
+    use stepanova_ui::geom::Point;
 
     const SIZE: (i32, i32) = (1620, 2160);
 

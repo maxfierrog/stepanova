@@ -21,6 +21,20 @@ use std::time::Duration;
 use std::time::Instant;
 
 use stepanova_core::glyph::Stroke;
+use stepanova_ui::geom::Area;
+use stepanova_ui::geom::Facing;
+use stepanova_ui::geom::PANEL;
+use stepanova_ui::geom::Point;
+use stepanova_ui::ink::Ink;
+use stepanova_ui::ink::Nib;
+use stepanova_ui::paint::Class;
+use stepanova_ui::paint::Strip;
+use stepanova_ui::pixels::BLACK;
+use stepanova_ui::pixels::Palette;
+use stepanova_ui::pixels::Pixels;
+use stepanova_ui::pixels::WHITE;
+use stepanova_ui::snap;
+use stepanova_ui::snap::Exact;
 
 use crate::os::display::Content;
 use crate::os::display::Display;
@@ -35,20 +49,6 @@ use crate::ports::Leaf;
 use crate::ports::Outline;
 use crate::ports::Pen;
 use crate::ports::Report;
-use crate::ui::geom::Area;
-use crate::ui::geom::Facing;
-use crate::ui::geom::PANEL;
-use crate::ui::geom::Point;
-use crate::ui::ink::Ink;
-use crate::ui::ink::Nib;
-use crate::ui::paint::Class;
-use crate::ui::paint::Strip;
-use crate::ui::pixels::BLACK;
-use crate::ui::pixels::Palette;
-use crate::ui::pixels::Pixels;
-use crate::ui::pixels::WHITE;
-use crate::ui::snap;
-use crate::ui::snap::Exact;
 
 /* CONSTANTS */
 
@@ -871,10 +871,10 @@ fn wave(class: Class, palette: Palette) -> (Mode, Content) {
 #[cfg(test)]
 pub(crate) mod test {
     use super::*;
-    use crate::ui::ink::Mark;
-    use crate::ui::ink::Width;
-    use crate::ui::viewport::Viewport;
     use stepanova_core::color::Color;
+    use stepanova_ui::ink::Mark;
+    use stepanova_ui::ink::Width;
+    use stepanova_ui::viewport::Viewport;
 
     use std::sync::mpsc::channel;
 

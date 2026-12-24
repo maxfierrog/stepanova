@@ -262,8 +262,7 @@ fn fewest(shelves: &Shelves, size: (i32, i32)) -> usize {
 #[cfg(test)]
 mod test {
     use stepanova_core::shelves::WHOLE;
-
-    use crate::ui::geom::Area;
+    use stepanova_ui::geom::Area;
 
     use super::*;
 

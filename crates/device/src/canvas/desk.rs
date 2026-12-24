@@ -42,14 +42,31 @@ use stepanova_core::session::Stage;
 use stepanova_core::session::Turn;
 use stepanova_core::version::Mint;
 use stepanova_core::wire::JobState;
+use stepanova_ui::bubble::applet::Choice;
+use stepanova_ui::bubble::applet::Things;
+use stepanova_ui::geom::Area;
+use stepanova_ui::geom::Point;
+use stepanova_ui::icon::Icon;
+use stepanova_ui::ink::Nib;
+use stepanova_ui::ink::Shape;
+use stepanova_ui::paint::Class;
+use stepanova_ui::scene::Look;
+use stepanova_ui::scene::Picture;
+use stepanova_ui::scene::Scene;
+use stepanova_ui::token::BODY;
+use stepanova_ui::token::PAPER;
+use stepanova_ui::viewport::Viewport;
+use stepanova_ui::widget;
+use stepanova_ui::widget::Edge;
+use stepanova_ui::widget::LINK;
+use stepanova_ui::widget::Mode;
+use stepanova_ui::widget::Slot;
 
 use std::collections::BTreeMap;
 use std::hash::Hash;
 use std::mem;
 use std::time::Instant;
 
-use crate::canvas::applet::Choice;
-use crate::canvas::applet::Things;
 use crate::canvas::buffer::Buffer;
 use crate::canvas::panels;
 use crate::canvas::panels::Access;
@@ -99,23 +116,6 @@ use crate::ports::Location;
 use crate::ports::Outcome;
 use crate::ports::Ports;
 use crate::ports::Visit;
-use crate::ui::geom::Area;
-use crate::ui::geom::Point;
-use crate::ui::icon::Icon;
-use crate::ui::ink::Nib;
-use crate::ui::ink::Shape;
-use crate::ui::paint::Class;
-use crate::ui::scene::Look;
-use crate::ui::scene::Picture;
-use crate::ui::scene::Scene;
-use crate::ui::token::BODY;
-use crate::ui::token::PAPER;
-use crate::ui::viewport::Viewport;
-use crate::ui::widget;
-use crate::ui::widget::Edge;
-use crate::ui::widget::LINK;
-use crate::ui::widget::Mode;
-use crate::ui::widget::Slot;
 
 /* CONSTANTS */
 
@@ -1904,6 +1904,15 @@ pub(crate) mod test {
     use stepanova_pdf::pack::letter;
     use stepanova_pdf::pack::page;
     use stepanova_pdf::pack::pages;
+    use stepanova_ui::ink::Ink;
+    use stepanova_ui::ink::Mark;
+    use stepanova_ui::ink::Width;
+    use stepanova_ui::list::Scroll;
+    use stepanova_ui::paint::Strip;
+    use stepanova_ui::pixels::BLACK;
+    use stepanova_ui::snap;
+    use stepanova_ui::token::GROUND;
+    use stepanova_ui::viewport::Viewport;
     use tiny_skia::Color as Shade;
     use tiny_skia::Pixmap;
 
@@ -1922,15 +1931,6 @@ pub(crate) mod test {
     use crate::store::docs::Written;
     use crate::store::docs::test::Stocked;
     use crate::sync::Command;
-    use crate::ui::ink::Ink;
-    use crate::ui::ink::Mark;
-    use crate::ui::ink::Width;
-    use crate::ui::list::Scroll;
-    use crate::ui::paint::Strip;
-    use crate::ui::pixels::BLACK;
-    use crate::ui::snap;
-    use crate::ui::token::GROUND;
-    use crate::ui::viewport::Viewport;
 
     /// The size of a Paper Pro's screen.
     const SIZE: (i32, i32) = (1620, 2160);

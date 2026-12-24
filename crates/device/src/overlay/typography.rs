@@ -10,24 +10,24 @@
 use std::hash::Hash;
 
 use stepanova_core::epub::Setting;
+use stepanova_ui::geom::Area;
+use stepanova_ui::scene::Align;
+use stepanova_ui::scene::Look;
+use stepanova_ui::scene::Scene;
+use stepanova_ui::token::BODY;
+use stepanova_ui::token::LINE_DEFAULT;
+use stepanova_ui::token::LINE_STRONG;
+use stepanova_ui::token::LINE_SUBTLE;
+use stepanova_ui::token::RADIUS_M;
+use stepanova_ui::token::STROKE_CHOSEN;
+use stepanova_ui::token::STROKE_DEFAULT;
+use stepanova_ui::token::TEXT_DISABLED;
+use stepanova_ui::token::TEXT_PRIMARY;
+use stepanova_ui::token::Type;
+use stepanova_ui::widget;
 
 use crate::reader::setting::Dial;
 use crate::reader::setting::Measure;
-use crate::ui::geom::Area;
-use crate::ui::scene::Align;
-use crate::ui::scene::Look;
-use crate::ui::scene::Scene;
-use crate::ui::token::BODY;
-use crate::ui::token::LINE_DEFAULT;
-use crate::ui::token::LINE_STRONG;
-use crate::ui::token::LINE_SUBTLE;
-use crate::ui::token::RADIUS_M;
-use crate::ui::token::STROKE_CHOSEN;
-use crate::ui::token::STROKE_DEFAULT;
-use crate::ui::token::TEXT_DISABLED;
-use crate::ui::token::TEXT_PRIMARY;
-use crate::ui::token::Type;
-use crate::ui::widget;
 
 /* CONSTANTS */
 

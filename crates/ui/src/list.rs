@@ -15,29 +15,25 @@ const LEAST: i32 = 24;
 
 /// How many rows a list is scrolled past.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Scroll(usize);
+pub struct Scroll(usize);
 
 /* IMPLEMENTATIONS */
 
 impl Scroll {
     /// Past the `rows` first.
-    pub(crate) fn past(rows: usize) -> Self {
+    pub fn past(rows: usize) -> Self {
         Self(rows)
     }
 
     /// The first row that shows, `last` being the first of the last
     /// screenful.
-    pub(crate) fn first(self, last: usize) -> usize {
+    pub fn first(self, last: usize) -> usize {
         self.0.min(last)
     }
 
     /// Scrolls from what shows by a drag of `dy` pixels down over rows of
     /// `height`, no further than `last`. Returns whether it moved.
-    pub(crate) fn drag(
-        &mut self,
-        (dy, height): (i32, i32),
-        last: usize,
-    ) -> bool {
+    pub fn drag(&mut self, (dy, height): (i32, i32), last: usize) -> bool {
         let before = self.first(last);
         let rows = rows(dy, height) as isize;
         *self = Self(
@@ -51,7 +47,7 @@ impl Scroll {
 
 /// The rows of `height` pixels a drag of `dy` pixels down scrolls a list:
 /// as many as it nearly covers, at least one, down the list if it went up.
-pub(crate) fn rows(dy: i32, height: i32) -> i32 {
+pub fn rows(dy: i32, height: i32) -> i32 {
     if dy.abs() < LEAST {
         return 0;
     }
@@ -61,7 +57,7 @@ pub(crate) fn rows(dy: i32, height: i32) -> i32 {
 
 /// The first of the last screenful of rows as tall as `heights`, in `room`
 /// pixels: a list always shows one.
-pub(crate) fn last(heights: &[i32], room: i32) -> usize {
+pub fn last(heights: &[i32], room: i32) -> usize {
     let fits = heights
         .iter()
         .rev()
@@ -77,11 +73,7 @@ pub(crate) fn last(heights: &[i32], room: i32) -> usize {
 
 /// Page `page` of `rows`, `fits` to each, or the last there is; and which it
 /// is, from 0, of how many.
-pub(crate) fn page<T>(
-    rows: &[T],
-    fits: usize,
-    page: usize,
-) -> (&[T], (usize, usize)) {
+pub fn page<T>(rows: &[T], fits: usize, page: usize) -> (&[T], (usize, usize)) {
     let fits = fits.max(1);
     let pages = rows.len().div_ceil(fits).max(1);
     let page = page.min(pages - 1);

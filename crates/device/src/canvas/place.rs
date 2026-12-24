@@ -17,6 +17,10 @@ use stepanova_core::meta::Root;
 use stepanova_core::path::Path;
 use stepanova_core::path::Selector;
 use stepanova_core::path::Span;
+use stepanova_ui::geom::PANEL;
+use stepanova_ui::geom::tall;
+use stepanova_ui::viewport::FULL;
+use stepanova_ui::viewport::Viewport;
 
 use crate::canvas::layout::Layout;
 use crate::canvas::pages::Pages;
@@ -26,10 +30,6 @@ use crate::reader::edition::Edition;
 use crate::reader::edition::Spec;
 use crate::reader::tome::Tome;
 use crate::reader::volume::Volume;
-use crate::ui::geom::PANEL;
-use crate::ui::geom::tall;
-use crate::ui::viewport::FULL;
-use crate::ui::viewport::Viewport;
 
 /* API STRUCTURES */
 

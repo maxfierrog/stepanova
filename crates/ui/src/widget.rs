@@ -8,57 +8,57 @@
 use std::hash::Hash;
 use std::ops::Range;
 
-use crate::ui::geom::Area;
-use crate::ui::icon::Icon;
-use crate::ui::layout::Axis;
-use crate::ui::scene::Align;
-use crate::ui::scene::Look;
-use crate::ui::scene::Picture;
-use crate::ui::scene::Scene;
-use crate::ui::text::Line;
-use crate::ui::token::BODY;
-use crate::ui::token::BODY_STRONG;
-use crate::ui::token::CAPTION;
-use crate::ui::token::CAPTION_STRONG;
-use crate::ui::token::FILL_INVERSE;
-use crate::ui::token::FILL_LEVEL;
-use crate::ui::token::ICON_DEFAULT;
-use crate::ui::token::ICON_INVERSE;
-use crate::ui::token::ICON_MUTED;
-use crate::ui::token::LINE_DEFAULT;
-use crate::ui::token::LINE_STRONG;
-use crate::ui::token::LINE_SUBTLE;
-use crate::ui::token::PAPER;
-use crate::ui::token::RADIUS_L;
-use crate::ui::token::RADIUS_M;
-use crate::ui::token::RADIUS_S;
-use crate::ui::token::SMALL;
-use crate::ui::token::SMALL_STRONG;
-use crate::ui::token::STROKE_CHOSEN;
-use crate::ui::token::STROKE_DEFAULT;
-use crate::ui::token::STROKE_THIN;
-use crate::ui::token::TEXT_DISABLED;
-use crate::ui::token::TEXT_INVERSE;
-use crate::ui::token::TEXT_PRIMARY;
-use crate::ui::token::TEXT_SECONDARY;
-use crate::ui::token::TITLE;
-use crate::ui::token::Type;
+use crate::geom::Area;
+use crate::icon::Icon;
+use crate::layout::Axis;
+use crate::scene::Align;
+use crate::scene::Look;
+use crate::scene::Picture;
+use crate::scene::Scene;
+use crate::text::Line;
+use crate::token::BODY;
+use crate::token::BODY_STRONG;
+use crate::token::CAPTION;
+use crate::token::CAPTION_STRONG;
+use crate::token::FILL_INVERSE;
+use crate::token::FILL_LEVEL;
+use crate::token::ICON_DEFAULT;
+use crate::token::ICON_INVERSE;
+use crate::token::ICON_MUTED;
+use crate::token::LINE_DEFAULT;
+use crate::token::LINE_STRONG;
+use crate::token::LINE_SUBTLE;
+use crate::token::PAPER;
+use crate::token::RADIUS_L;
+use crate::token::RADIUS_M;
+use crate::token::RADIUS_S;
+use crate::token::SMALL;
+use crate::token::SMALL_STRONG;
+use crate::token::STROKE_CHOSEN;
+use crate::token::STROKE_DEFAULT;
+use crate::token::STROKE_THIN;
+use crate::token::TEXT_DISABLED;
+use crate::token::TEXT_INVERSE;
+use crate::token::TEXT_PRIMARY;
+use crate::token::TEXT_SECONDARY;
+use crate::token::TITLE;
+use crate::token::Type;
 
 /* CONSTANTS */
 
 /// The size of the status indicator, the same whatever it shows, so that
 /// what keeps clear of it need not know.
-pub(crate) const STATUS: (i32, i32) = (108, 42);
+pub const STATUS: (i32, i32) = (108, 42);
 /// How far it is from the screen's right and top edges.
-pub(crate) const INSET: (i32, i32) = (12, 10);
+pub const INSET: (i32, i32) = (12, 10);
 
 /// The size of a buffer entry's miniature.
-pub(crate) const MINI: (i32, i32) = (42, 36);
+pub const MINI: (i32, i32) = (42, 36);
 /// The picture of a recent document, a page of the screen's shape.
-pub(crate) const COVER: (i32, i32) = (41, 54);
+pub const COVER: (i32, i32) = (41, 54);
 
 /// The size of a link's tab without a count.
-pub(crate) const LINK: (i32, i32) = (54, 46);
+pub const LINK: (i32, i32) = (54, 46);
 
 /// The space between a link tab's arrow and its count.
 const LINK_GAP: i32 = 8;
@@ -73,47 +73,47 @@ const ARM: i32 = 30;
 const BRACKET: i32 = 2;
 
 /// The side of a tool item.
-pub(crate) const ITEM: f32 = 58.0;
+pub const ITEM: f32 = 58.0;
 
 /// A panel's padding: the layout's four pixels plus the outline's two.
-pub(crate) const PAD: f32 = 6.0;
+pub const PAD: f32 = 6.0;
 
 /// The space between a panel's items.
-pub(crate) const GAP: f32 = 4.0;
+pub const GAP: f32 = 4.0;
 
 /// The size of a document thumbnail, caption included: two go side by side,
 /// a margin apart, in half an upright screen.
-pub(crate) const THUMB: (i32, i32) = (314, 576);
+pub const THUMB: (i32, i32) = (314, 576);
 
 /// The size of a thumbnail's preview.
-pub(crate) const PREVIEW: (i32, i32) = (314, 419);
+pub const PREVIEW: (i32, i32) = (314, 419);
 
 /// The side of a pager's arrow.
 const ARROW: i32 = 34;
 
 /// The side of a close button.
-pub(crate) const CLOSE: i32 = 56;
+pub const CLOSE: i32 = 56;
 
 /// The height of a button.
-pub(crate) const BUTTON: i32 = 71;
+pub const BUTTON: i32 = 71;
 
 /// The room a button keeps around its label, both sides together.
 const MARGIN: i32 = 50;
 
 /// The height of a choice chip.
-pub(crate) const CHIP: i32 = 64;
+pub const CHIP: i32 = 64;
 
 /// How far apart choice chips are.
-pub(crate) const APART: i32 = 12;
+pub const APART: i32 = 12;
 
 /// The height of a pill.
-pub(crate) const PILL: i32 = 72;
+pub const PILL: i32 = 72;
 
 /// The size of the exit button.
-pub(crate) const EXIT: (i32, i32) = (340, 80);
+pub const EXIT: (i32, i32) = (340, 80);
 
 /// The side of a light or boost switch.
-pub(crate) const SWITCH: i32 = 60;
+pub const SWITCH: i32 = 60;
 
 const LEVEL: Type = Type::new(20.0, 600.0);
 const FLOAT_FOOT: i32 = 20;
@@ -136,12 +136,16 @@ const DOT: i32 = 4;
 
 /// One place in a floater.
 #[derive(Clone, Debug)]
-pub(crate) enum Slot<I> {
+pub enum Slot<I> {
     /// A word.
     Word {
+        /// What it reads.
         text: String,
+        /// The type of that.
         kind: Type,
+        /// How it stands.
         mode: Mode,
+        /// The widget.
         id: I,
     },
     /// A thin vertical separator.
@@ -150,7 +154,7 @@ pub(crate) enum Slot<I> {
 
 /// How a control behaves: a word in a floater, or a tool item.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Mode {
+pub enum Mode {
     /// A toggle, filled while on.
     Toggle(bool),
     /// A word that answers taps.
@@ -163,16 +167,38 @@ pub(crate) enum Mode {
 
 /// The screen edge a panel is docked to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Edge {
+pub enum Edge {
+    /// The right edge.
     Right,
+    /// The left edge.
     Left,
+    /// The top edge.
     Top,
 }
 
 /* IMPLEMENTATIONS */
 
+impl Edge {
+    /// The bit standing for the panel on this edge among those shut.
+    pub fn bit(self) -> u8 {
+        match self {
+            Edge::Right => 1,
+            Edge::Left => 2,
+            Edge::Top => 4,
+        }
+    }
+
+    /// The way a panel on this edge runs.
+    pub fn axis(self) -> Axis {
+        match self {
+            Edge::Left | Edge::Right => Axis::Vertical,
+            Edge::Top => Axis::Horizontal,
+        }
+    }
+}
+
 /// The size of a panel grip on a panel running along `axis`.
-pub(crate) fn grip_size(axis: Axis) -> (f32, f32) {
+pub fn grip_size(axis: Axis) -> (f32, f32) {
     match axis {
         Axis::Horizontal => (GRIP.1, GRIP.0),
         Axis::Vertical => GRIP,
@@ -181,7 +207,7 @@ pub(crate) fn grip_size(axis: Axis) -> (f32, f32) {
 
 /// Panel: the white frame tool items dock in, outlined on every side but
 /// the screen edge it is docked to. The whole frame is chrome.
-pub(crate) fn panel<I>(scene: &mut Scene<I>, id: I, frame: Area, edge: Edge)
+pub fn panel<I>(scene: &mut Scene<I>, id: I, frame: Area, edge: Edge)
 where
     I: Copy + Eq + Hash,
 {
@@ -196,7 +222,7 @@ where
 
 /// The place of a panel while panels are moved: its edges dashed, and
 /// nothing in it.
-pub(crate) fn place<I>(scene: &mut Scene<I>, id: I, frame: Area, edge: Edge)
+pub fn place<I>(scene: &mut Scene<I>, id: I, frame: Area, edge: Edge)
 where
     I: Copy + Eq + Hash,
 {
@@ -220,7 +246,7 @@ fn backed(frame: Area, edge: Edge) -> Area {
 
 /// Panel grip: the two rows of dots at the head of a panel running along
 /// `axis`. It is small, so it answers fingers a little way round it too.
-pub(crate) fn grip<I>(scene: &mut Scene<I>, id: I, area: Area, axis: Axis)
+pub fn grip<I>(scene: &mut Scene<I>, id: I, area: Area, axis: Axis)
 where
     I: Copy + Eq + Hash,
 {
@@ -243,13 +269,8 @@ where
 
 /// Tool item: an icon on a tile, filled only while its instrument is held
 /// (a toggle that is on). A greyed item answers no taps.
-pub(crate) fn item<I>(
-    scene: &mut Scene<I>,
-    id: I,
-    area: Area,
-    icon: Icon,
-    mode: Mode,
-) where
+pub fn item<I>(scene: &mut Scene<I>, id: I, area: Area, icon: Icon, mode: Mode)
+where
     I: Copy + Eq + Hash,
 {
     let held = mode == Mode::Toggle(true);
@@ -272,7 +293,7 @@ pub(crate) fn item<I>(
 /// Adds a modal card at `area` on a `size` screen, answering taps as
 /// `card`: the screen beneath takes no ink, and a tap anywhere outside the
 /// card answers as `outside`.
-pub(crate) fn modal<I>(
+pub fn modal<I>(
     scene: &mut Scene<I>,
     size: (i32, i32),
     (outside, id): (I, I),
@@ -288,7 +309,7 @@ pub(crate) fn modal<I>(
 
 /// The header of card `id`: `title` over `name` from `at`, and the close
 /// button `close` ending at `right`.
-pub(crate) fn header<I>(
+pub fn header<I>(
     scene: &mut Scene<I>,
     (id, close_id): (I, I),
     at: (i32, i32),
@@ -312,7 +333,7 @@ pub(crate) fn header<I>(
 /// A floating card: paper ringed in a strong line, with a thin white margin
 /// that stops whatever is beneath short of its border, since there are no
 /// shadows. It answers taps on itself as `id`, so they never fall through.
-pub(crate) fn card<I>(scene: &mut Scene<I>, id: I, area: Area)
+pub fn card<I>(scene: &mut Scene<I>, id: I, area: Area)
 where
     I: Copy + Eq + Hash,
 {
@@ -324,7 +345,7 @@ where
 }
 
 /// Where the status indicator is on a screen `width` wide.
-pub(crate) fn corner(width: i32) -> Area {
+pub fn corner(width: i32) -> Area {
     let x = width - INSET.0 - STATUS.0;
     Area::sized(x, INSET.1, STATUS.0, STATUS.1)
 }
@@ -333,7 +354,7 @@ pub(crate) fn corner(width: i32) -> Area {
 /// network's `icon`, and the battery's outline with the charge as a bare
 /// number, if it is known. It opens quick settings, so it is chrome on
 /// every screen, and answers fingers up to the corner and a little below.
-pub(crate) fn status<I>(
+pub fn status<I>(
     scene: &mut Scene<I>,
     id: I,
     width: i32,
@@ -365,7 +386,7 @@ pub(crate) fn status<I>(
 
 /// A line of text in `kind` and grey `color`, starting at the left of
 /// `area`.
-pub(crate) fn text<I>(
+pub fn text<I>(
     scene: &mut Scene<I>,
     id: I,
     area: Area,
@@ -381,7 +402,7 @@ pub(crate) fn text<I>(
 
 /// A line being typed into `area`, as `kind`: its text, or `hint` in grey
 /// while it is empty, with the caret after the text while `caret`.
-pub(crate) fn line<I>(
+pub fn line<I>(
     scene: &mut Scene<I>,
     id: I,
     area: Area,
@@ -420,7 +441,7 @@ pub(crate) fn line<I>(
 
 /// A box: paper with rounded corners, ringed in grey `color`, as fields,
 /// chips and buttons are.
-pub(crate) fn boxed<I>(scene: &mut Scene<I>, id: I, area: Area, color: u8)
+pub fn boxed<I>(scene: &mut Scene<I>, id: I, area: Area, color: u8)
 where
     I: Copy + Eq + Hash,
 {
@@ -432,7 +453,7 @@ where
 /// Document thumbnail: the preview in an outlined frame, then the title, on
 /// two lines at most, and up to two lines `under` it. `at` is its top left
 /// pixel; all of it answers taps.
-pub(crate) fn thumbnail<I>(
+pub fn thumbnail<I>(
     scene: &mut Scene<I>,
     id: I,
     at: (i32, i32),
@@ -473,7 +494,7 @@ pub(crate) fn thumbnail<I>(
 }
 
 /// Picker tile: a blank page with a plus, and its label under it.
-pub(crate) fn tile<I>(scene: &mut Scene<I>, id: I, at: (i32, i32), label: &str)
+pub fn tile<I>(scene: &mut Scene<I>, id: I, at: (i32, i32), label: &str)
 where
     I: Copy + Eq + Hash,
 {
@@ -503,7 +524,7 @@ where
 /// centred on `at`, the top of its row: the way back, "page / pages", the
 /// way on, each greyed at its end. The words are widget `id`, and the way
 /// to a page is widget `turn` of it.
-pub(crate) fn pager<I>(
+pub fn pager<I>(
     scene: &mut Scene<I>,
     (id, turn): (I, impl Fn(usize) -> I),
     (x, top): (i32, i32),
@@ -546,7 +567,7 @@ pub(crate) fn pager<I>(
 }
 
 /// Close button: a cross in a square that answers taps.
-pub(crate) fn close<I>(scene: &mut Scene<I>, id: I, at: (i32, i32))
+pub fn close<I>(scene: &mut Scene<I>, id: I, at: (i32, i32))
 where
     I: Copy + Eq + Hash,
 {
@@ -561,7 +582,7 @@ where
 
 /// The library's empty state: a faint page over "No documents", centred on
 /// a `size` screen.
-pub(crate) fn empty<I>(scene: &mut Scene<I>, id: I, room: Area)
+pub fn empty<I>(scene: &mut Scene<I>, id: I, room: Area)
 where
     I: Copy + Eq + Hash,
 {
@@ -582,7 +603,7 @@ where
 
 /// Swipe hint: the edge of a page peeking in from the right of a `size`
 /// screen, with a chevron pointing the way it comes in.
-pub(crate) fn peek<I>(scene: &mut Scene<I>, id: I, size: (i32, i32))
+pub fn peek<I>(scene: &mut Scene<I>, id: I, size: (i32, i32))
 where
     I: Copy + Eq + Hash,
 {
@@ -600,7 +621,7 @@ where
 }
 
 /// A parameter option: an icon on a tile, ringed while it is chosen.
-pub(crate) fn option<I>(
+pub fn option<I>(
     scene: &mut Scene<I>,
     id: I,
     area: Area,
@@ -627,7 +648,7 @@ pub(crate) fn option<I>(
 }
 
 /// A colour option: a disc of the colour, ringed while it is chosen.
-pub(crate) fn swatch<I>(
+pub fn swatch<I>(
     scene: &mut Scene<I>,
     id: I,
     area: Area,
@@ -646,7 +667,7 @@ pub(crate) fn swatch<I>(
 
 /// Settings group: an icon and a one-word name in the Settings column,
 /// marked by a bar while chosen. All of `area`, a 76 px row, answers taps.
-pub(crate) fn group<I>(
+pub fn group<I>(
     scene: &mut Scene<I>,
     id: I,
     area: Area,
@@ -678,7 +699,7 @@ pub(crate) fn group<I>(
 
 /// Choice chips: options in a row that ends at the top right corner `end`,
 /// twelve pixels apart, the chosen one ringed and set in medium.
-pub(crate) fn choices<I>(
+pub fn choices<I>(
     scene: &mut Scene<I>,
     end: (i32, i32),
     options: &[(I, &str, bool)],
@@ -708,7 +729,7 @@ pub(crate) fn choices<I>(
 }
 
 /// A choice chip filling `area`, ringed and set in medium if it is chosen.
-pub(crate) fn chip<I>(
+pub fn chip<I>(
     scene: &mut Scene<I>,
     id: I,
     area: Area,
@@ -732,7 +753,7 @@ pub(crate) fn chip<I>(
 
 /// What is `widths` wide in rows, each as much of it as `wide` holds with
 /// the room between chips: the numbers of each row's.
-pub(crate) fn flow(widths: &[i32], wide: i32) -> Vec<Range<usize>> {
+pub fn flow(widths: &[i32], wide: i32) -> Vec<Range<usize>> {
     let mut rows: Vec<Range<usize>> = Vec::new();
     let mut used = 0;
     widths
@@ -753,7 +774,7 @@ pub(crate) fn flow(widths: &[i32], wide: i32) -> Vec<Range<usize>> {
 
 /// Pill: an outlined button with an icon and a word, its top left at `at`.
 /// Returns its width.
-pub(crate) fn pill<I>(
+pub fn pill<I>(
     scene: &mut Scene<I>,
     id: I,
     at: (i32, i32),
@@ -788,7 +809,7 @@ where
 
 /// Exit button: Exit to reMarkable, strongly outlined, its top left at
 /// `at`.
-pub(crate) fn exit<I>(scene: &mut Scene<I>, id: I, at: (i32, i32))
+pub fn exit<I>(scene: &mut Scene<I>, id: I, at: (i32, i32))
 where
     I: Copy + Eq + Hash,
 {
@@ -814,7 +835,7 @@ where
 
 /// Light switch or boost switch: a 60 px square with a lamp, filled while
 /// on, showing the first of `icons` when on and the second when off.
-pub(crate) fn switch<I>(
+pub fn switch<I>(
     scene: &mut Scene<I>,
     id: I,
     at: (i32, i32),
@@ -845,7 +866,7 @@ pub(crate) fn switch<I>(
 
 /// A button filling `area` that says `label` on black: it does what the tap
 /// before asked for.
-pub(crate) fn firm<I>(scene: &mut Scene<I>, id: I, area: Area, label: &str)
+pub fn firm<I>(scene: &mut Scene<I>, id: I, area: Area, label: &str)
 where
     I: Copy + Eq + Hash,
 {
@@ -854,7 +875,7 @@ where
 
 /// Status dot: 16 pixels, its top left at `at`, filled while `on` (in
 /// reach, up) and a ring while not.
-pub(crate) fn dot<I>(scene: &mut Scene<I>, id: I, at: (i32, i32), on: bool)
+pub fn dot<I>(scene: &mut Scene<I>, id: I, at: (i32, i32), on: bool)
 where
     I: Copy + Eq + Hash,
 {
@@ -867,7 +888,7 @@ where
 
 /// A meter from the top left corner `x`, `y`, `wide` across, `filled` of it:
 /// what fills it keeps to its round ends, and is a dot at the least.
-pub(crate) fn meter<I>(
+pub fn meter<I>(
     scene: &mut Scene<I>,
     id: I,
     (x, y, wide): (i32, i32, i32),
@@ -889,7 +910,7 @@ pub(crate) fn meter<I>(
 /// Radio row: across `row`, 60 pixels tall, a circle `indent` in, filled
 /// if `chosen`, `name` beside it, and `kind` at the right. The whole row
 /// answers taps.
-pub(crate) fn radio<I>(
+pub fn radio<I>(
     scene: &mut Scene<I>,
     id: I,
     (row, indent): (Area, i32),
@@ -922,7 +943,7 @@ pub(crate) fn radio<I>(
 
 /// Button: outlined, reading `label`, its top left at `at`. Returns its
 /// width.
-pub(crate) fn button<I>(
+pub fn button<I>(
     scene: &mut Scene<I>,
     id: I,
     at: (i32, i32),
@@ -941,12 +962,12 @@ where
 }
 
 /// The width of a button reading `label`.
-pub(crate) fn breadth(label: &str) -> i32 {
+pub fn breadth(label: &str) -> i32 {
     measure(label, BODY) + MARGIN
 }
 
 /// A thin subtle line filling `area`, between groups of rows or columns.
-pub(crate) fn divider<I>(scene: &mut Scene<I>, id: I, area: Area)
+pub fn divider<I>(scene: &mut Scene<I>, id: I, area: Area)
 where
     I: Copy + Eq + Hash,
 {
@@ -956,7 +977,7 @@ where
 
 /// The subtle separator between a panel's items, across the panel: standing
 /// where `area` does, in a horizontal one.
-pub(crate) fn rule<I>(scene: &mut Scene<I>, id: I, area: Area)
+pub fn rule<I>(scene: &mut Scene<I>, id: I, area: Area)
 where
     I: Copy + Eq + Hash,
 {
@@ -972,7 +993,7 @@ where
 /// to, showing the instrument in hand if there is one, else a few dots. The
 /// visible square is 40 px; `frame` includes the outline's two pixels beyond
 /// the edge.
-pub(crate) fn tab<I>(
+pub fn tab<I>(
     scene: &mut Scene<I>,
     id: I,
     frame: Area,
@@ -1018,7 +1039,7 @@ pub(crate) fn tab<I>(
 /// tool item's width; numbers too wide for it spill a little into the
 /// panel's padding rather than be cut, which holds four digits. Dashes
 /// while there are no pages yet.
-pub(crate) fn paging<I>(
+pub fn paging<I>(
     scene: &mut Scene<I>,
     id: I,
     area: Area,
@@ -1057,7 +1078,7 @@ pub(crate) fn paging<I>(
 }
 
 /// Checkbox: a box, filled with a tick while on.
-pub(crate) fn checkbox<I>(scene: &mut Scene<I>, id: I, area: Area, on: bool)
+pub fn checkbox<I>(scene: &mut Scene<I>, id: I, area: Area, on: bool)
 where
     I: Copy + Eq + Hash,
 {
@@ -1082,7 +1103,7 @@ where
 
 /// A thumbnail badge: an icon on a small square of paper at `at`, or white on
 /// black if it is `told`, news to the person.
-pub(crate) fn badge<I>(
+pub fn badge<I>(
     scene: &mut Scene<I>,
     id: I,
     at: (i32, i32),
@@ -1102,7 +1123,7 @@ pub(crate) fn badge<I>(
 
 /// The room a link's tab takes, its top right at `at`, showing `count` if
 /// there is one.
-pub(crate) fn linked(at: (i32, i32), count: Option<usize>) -> Area {
+pub fn linked(at: (i32, i32), count: Option<usize>) -> Area {
     let wide = count.map_or(0, |n| {
         measure(&n.to_string(), CAPTION_STRONG) + LINK_GAP
     });
@@ -1112,7 +1133,7 @@ pub(crate) fn linked(at: (i32, i32), count: Option<usize>) -> Area {
 /// A link's tab: `icon` on a small rounded square of paper, outlined, in
 /// `area`, the room [`linked`] says it takes, followed by `count` if there is
 /// one.
-pub(crate) fn link<I>(
+pub fn link<I>(
     scene: &mut Scene<I>,
     id: I,
     area: Area,
@@ -1147,7 +1168,7 @@ pub(crate) fn link<I>(
 
 /// Corner brackets around `area`: an arm along each side from each
 /// corner.
-pub(crate) fn brackets<I>(scene: &mut Scene<I>, id: I, area: Area)
+pub fn brackets<I>(scene: &mut Scene<I>, id: I, area: Area)
 where
     I: Copy + Eq + Hash,
 {
@@ -1171,7 +1192,7 @@ where
 
 /// A buffer entry in a tool panel: its miniature `mini`, marked if it is
 /// `linked`, outlined if `chosen`.
-pub(crate) fn entry<I>(
+pub fn entry<I>(
     scene: &mut Scene<I>,
     id: I,
     area: Area,
@@ -1204,12 +1225,8 @@ pub(crate) fn entry<I>(
 }
 
 /// A recent document in a tool panel: its page `mini`, or a blank one.
-pub(crate) fn cover<I>(
-    scene: &mut Scene<I>,
-    id: I,
-    area: Area,
-    mini: Option<&Picture>,
-) where
+pub fn cover<I>(scene: &mut Scene<I>, id: I, area: Area, mini: Option<&Picture>)
+where
     I: Copy + Eq + Hash,
 {
     let (x, y, _, _) = area.bounds().unwrap_or_default();
@@ -1242,12 +1259,7 @@ fn tail(text: &str, kind: Type, room: i32) -> String {
 /// `text` broken at spaces into lines no wider than `width` in `kind`, at
 /// most `most` of them: the last ends with an ellipsis if text is left
 /// over, and a word wider than a line is left to the painter to cut.
-pub(crate) fn wrap(
-    text: &str,
-    kind: Type,
-    width: i32,
-    most: usize,
-) -> Vec<String> {
+pub fn wrap(text: &str, kind: Type, width: i32, most: usize) -> Vec<String> {
     let lines = text.split_whitespace().fold(
         Vec::new(),
         |mut lines: Vec<String>, word| {
@@ -1274,7 +1286,7 @@ pub(crate) fn wrap(
 }
 
 /// The first `most` characters of `text`, and an ellipsis if there are more.
-pub(crate) fn cut(text: &str, most: usize) -> String {
+pub fn cut(text: &str, most: usize) -> String {
     match text.char_indices().nth(most) {
         Some((end, _)) => format!("{}…", text[..end].trim_end()),
         None => text.to_owned(),
@@ -1282,14 +1294,14 @@ pub(crate) fn cut(text: &str, most: usize) -> String {
 }
 
 /// The width `text` takes in `kind`, in whole pixels.
-pub(crate) fn measure(text: &str, kind: Type) -> i32 {
+pub fn measure(text: &str, kind: Type) -> i32 {
     Line::measure(kind.face, text, kind.size, kind.weight).ceil() as i32
 }
 
 /// Floater: words and separators in a card at the bottom centre of a `size`
 /// screen, `height` pixels tall. A word filled while on is an active toggle;
 /// a word that is not live is greyed and answers no taps.
-pub(crate) fn floater<I>(
+pub fn floater<I>(
     scene: &mut Scene<I>,
     id: I,
     size: (i32, i32),
@@ -1304,7 +1316,7 @@ pub(crate) fn floater<I>(
 }
 
 /// How wide a floater or bar of `slots` is.
-pub(crate) fn wide<I>(slots: &[Slot<I>]) -> i32 {
+pub fn wide<I>(slots: &[Slot<I>]) -> i32 {
     let widths: i32 = slots
         .iter()
         .map(|slot| match slot {
@@ -1317,7 +1329,7 @@ pub(crate) fn wide<I>(slots: &[Slot<I>]) -> i32 {
 
 /// A floater's card with its top left corner at `at`, as a menu by what it
 /// acts on.
-pub(crate) fn bar<I>(
+pub fn bar<I>(
     scene: &mut Scene<I>,
     id: I,
     at: (i32, i32),
@@ -1342,7 +1354,7 @@ pub(crate) fn bar<I>(
 
 /// The slots of a bar, laid along a row `height` tall from `at`, as
 /// [`bar`] lays them on its card.
-pub(crate) fn row<I>(
+pub fn row<I>(
     scene: &mut Scene<I>,
     id: I,
     (x, y): (i32, i32),
@@ -1470,7 +1482,7 @@ mod test {
         assert_eq!(wrap("Online", BODY, 900, 2), ["Online"]);
     }
 
-    use crate::ui::geom::Point;
+    use crate::geom::Point;
 
     #[test]
     fn a_separator_goes_across_its_panel() {

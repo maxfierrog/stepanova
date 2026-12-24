@@ -14,6 +14,13 @@ use stepanova_core::profile::Clock;
 use stepanova_core::profile::Profile;
 use stepanova_core::version::Change;
 use stepanova_core::version::Stamp;
+use stepanova_ui::geom::Area;
+use stepanova_ui::scene::Scene;
+use stepanova_ui::token::HEADING;
+use stepanova_ui::token::SMALL;
+use stepanova_ui::token::TEXT_PRIMARY;
+use stepanova_ui::token::TEXT_SECONDARY;
+use stepanova_ui::widget;
 
 use crate::os::clock;
 use crate::settings::panes::LEFT;
@@ -23,13 +30,6 @@ use crate::settings::panes::lines;
 use crate::settings::panes::rule;
 use crate::settings::panes::underline;
 use crate::store::history::Past;
-use crate::ui::geom::Area;
-use crate::ui::scene::Scene;
-use crate::ui::token::HEADING;
-use crate::ui::token::SMALL;
-use crate::ui::token::TEXT_PRIMARY;
-use crate::ui::token::TEXT_SECONDARY;
-use crate::ui::widget;
 
 /* CONSTANTS */
 
@@ -444,9 +444,8 @@ mod test {
 
     use stepanova_core::hash::DeviceID;
     use stepanova_core::version::Head;
-
-    use crate::ui::scene::Look;
-    use crate::ui::scene::Node;
+    use stepanova_ui::scene::Look;
+    use stepanova_ui::scene::Node;
 
     const SIZE: (i32, i32) = (1620, 2160);
 

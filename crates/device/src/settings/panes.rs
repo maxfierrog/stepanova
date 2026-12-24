@@ -23,6 +23,30 @@ use stepanova_core::profile::Preset;
 use stepanova_core::profile::Profile;
 use stepanova_core::profile::STEPS;
 use stepanova_core::wire::AgentState;
+use stepanova_ui::geom::Area;
+use stepanova_ui::geom::Facing;
+use stepanova_ui::icon::Icon;
+use stepanova_ui::scene::Align;
+use stepanova_ui::scene::Look;
+use stepanova_ui::scene::Scene;
+use stepanova_ui::token::BODY;
+use stepanova_ui::token::BODY_STRONG;
+use stepanova_ui::token::DISPLAY;
+use stepanova_ui::token::FILL_EMPTY;
+use stepanova_ui::token::FILL_INVERSE;
+use stepanova_ui::token::FILL_LEVEL;
+use stepanova_ui::token::HEADING;
+use stepanova_ui::token::LINE_STRONG;
+use stepanova_ui::token::PAPER;
+use stepanova_ui::token::RADIUS_L;
+use stepanova_ui::token::RADIUS_S;
+use stepanova_ui::token::SMALL;
+use stepanova_ui::token::STROKE_CHOSEN;
+use stepanova_ui::token::TEXT_PRIMARY;
+use stepanova_ui::token::TEXT_SECONDARY;
+use stepanova_ui::token::TITLE;
+use stepanova_ui::token::Type;
+use stepanova_ui::widget;
 
 use std::hash::Hash;
 use std::net::Ipv4Addr;
@@ -53,30 +77,6 @@ use crate::settings::wifi;
 use crate::settings::wifi::Wifi;
 use crate::settings::wifi::Wish;
 use crate::store::docs::Footprint;
-use crate::ui::geom::Area;
-use crate::ui::geom::Facing;
-use crate::ui::icon::Icon;
-use crate::ui::scene::Align;
-use crate::ui::scene::Look;
-use crate::ui::scene::Scene;
-use crate::ui::token::BODY;
-use crate::ui::token::BODY_STRONG;
-use crate::ui::token::DISPLAY;
-use crate::ui::token::FILL_EMPTY;
-use crate::ui::token::FILL_INVERSE;
-use crate::ui::token::FILL_LEVEL;
-use crate::ui::token::HEADING;
-use crate::ui::token::LINE_STRONG;
-use crate::ui::token::PAPER;
-use crate::ui::token::RADIUS_L;
-use crate::ui::token::RADIUS_S;
-use crate::ui::token::SMALL;
-use crate::ui::token::STROKE_CHOSEN;
-use crate::ui::token::TEXT_PRIMARY;
-use crate::ui::token::TEXT_SECONDARY;
-use crate::ui::token::TITLE;
-use crate::ui::token::Type;
-use crate::ui::widget;
 
 /* CONSTANTS */
 
@@ -964,11 +964,11 @@ mod test {
 
     use crate::os::clock::Now;
     use crate::os::device::Disk;
-    use crate::ui::geom::Point;
     use stepanova_core::routine::DAILY;
     use stepanova_core::routine::Routine;
     use stepanova_core::session::Effort;
     use stepanova_core::session::Params;
+    use stepanova_ui::geom::Point;
 
     fn facts() -> Facts {
         Facts {

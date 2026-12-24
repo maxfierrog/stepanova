@@ -13,6 +13,7 @@ use stepanova_core::geom::Shape;
 use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
+use stepanova_ui::geom::Point;
 
 use std::iter;
 
@@ -20,7 +21,6 @@ use crate::canvas::selection::Kind;
 use crate::canvas::selection::Selection;
 use crate::canvas::selection::Whole;
 use crate::canvas::sheet::Sheet;
-use crate::ui::geom::Point;
 
 /* CONSTANTS */
 

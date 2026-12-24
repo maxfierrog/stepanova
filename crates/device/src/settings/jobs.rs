@@ -12,6 +12,18 @@ use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
 use stepanova_core::profile::Clock;
 use stepanova_core::routine::Routine;
+use stepanova_ui::geom::Area;
+use stepanova_ui::icon::Icon;
+use stepanova_ui::list;
+use stepanova_ui::scene::Align;
+use stepanova_ui::scene::Look;
+use stepanova_ui::scene::Scene;
+use stepanova_ui::token::BODY;
+use stepanova_ui::token::HEADING;
+use stepanova_ui::token::TEXT_PRIMARY;
+use stepanova_ui::token::TEXT_SECONDARY;
+use stepanova_ui::widget;
+use stepanova_ui::widget::Mode;
 
 use crate::settings::agent::fact;
 use crate::settings::panes::CHOICES;
@@ -21,18 +33,6 @@ use crate::settings::panes::ROW;
 use crate::settings::panes::label;
 use crate::settings::panes::lines;
 use crate::settings::panes::rule;
-use crate::ui::geom::Area;
-use crate::ui::icon::Icon;
-use crate::ui::list;
-use crate::ui::scene::Align;
-use crate::ui::scene::Look;
-use crate::ui::scene::Scene;
-use crate::ui::token::BODY;
-use crate::ui::token::HEADING;
-use crate::ui::token::TEXT_PRIMARY;
-use crate::ui::token::TEXT_SECONDARY;
-use crate::ui::widget;
-use crate::ui::widget::Mode;
 
 /* CONSTANTS */
 

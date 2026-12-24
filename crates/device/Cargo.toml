@@ -17,15 +17,14 @@ stepanova-core.workspace = true
 stepanova-draw.workspace = true
 stepanova-epub.workspace = true
 stepanova-pdf.workspace = true
+stepanova-ui.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
 derive_more.workspace = true
-harfrust = "0.16.2"
 hypher = { version = "0.1.8", default-features = false, features = ["alloc", "english"] }
 libc = "0.2.191"
 memmap2 = "0.9.12"
 strsim = "0.11.1"
-skrifa.workspace = true
 tiny-skia.workspace = true
 tz-rs.workspace = true
 ureq = { workspace = true, features = ["tls"] }

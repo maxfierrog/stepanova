@@ -7,17 +7,17 @@
 
 use std::ops::RangeInclusive;
 
-use crate::ui::geom::Area;
-use crate::ui::geom::Dot;
-use crate::ui::geom::Point;
+use crate::geom::Area;
+use crate::geom::Dot;
+use crate::geom::Point;
 
 /* CONSTANTS */
 
 /// Opaque white.
-pub(crate) const WHITE: u32 = 0xffff_ffff;
+pub const WHITE: u32 = 0xffff_ffff;
 
 /// Opaque black.
-pub(crate) const BLACK: u32 = 0xff00_0000;
+pub const BLACK: u32 = 0xff00_0000;
 
 const BAYER: [[u8; 4]; 4] = [
     [0, 8, 2, 10],
@@ -33,7 +33,7 @@ const COLOR: u32 = 0x00ff_ffff;
 /// How ink changes the pixels it covers. Every operation is idempotent, so
 /// the overlapping stamps of one stroke never darken each other.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Op {
+pub enum Op {
     /// Sets black the pixels an ordered dither of this density (of 16) picks.
     Dither(u8),
     /// Keeps the darker of each pixel and this colour, channel by channel.
@@ -45,7 +45,7 @@ pub(crate) enum Op {
 /// The most a block of pixels holds, from the least to the most demanding
 /// for the panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Palette {
+pub enum Palette {
     /// Pure black and white only.
     Mono,
     /// Greys too.
@@ -58,7 +58,7 @@ pub(crate) enum Palette {
 
 /// Mutable pixels covering `frame`, laid out in rows of `stride` pixels that
 /// start at `origin`. Writes outside `frame` are dropped.
-pub(crate) struct Pixels<'a> {
+pub struct Pixels<'a> {
     data: &'a mut [u32],
     origin: (i32, i32),
     stride: usize,
@@ -69,7 +69,7 @@ pub(crate) struct Pixels<'a> {
 
 impl<'a> Pixels<'a> {
     /// Pixels for `frame`, whose top left pixel is `data[0]`.
-    pub(crate) fn new(data: &'a mut [u32], stride: usize, frame: Area) -> Self {
+    pub fn new(data: &'a mut [u32], stride: usize, frame: Area) -> Self {
         let (x, y, _, _) = frame.bounds().unwrap_or_default();
         Self {
             origin: (x, y),
@@ -80,12 +80,12 @@ impl<'a> Pixels<'a> {
     }
 
     /// The area these pixels may write.
-    pub(crate) fn frame(&self) -> Area {
+    pub fn frame(&self) -> Area {
         self.frame
     }
 
     /// Sets every pixel of `area` to `value`.
-    pub(crate) fn fill(&mut self, area: Area, value: u32) {
+    pub fn fill(&mut self, area: Area, value: u32) {
         let Some((x0, y0, x1, y1)) = area.clip(self.frame).bounds() else {
             return;
         };
@@ -94,13 +94,7 @@ impl<'a> Pixels<'a> {
 
     /// Stamps discs from `a` to `b`, tapering between their radii, except
     /// inside `holes`. Returns the area the stamps may have changed.
-    pub(crate) fn segment(
-        &mut self,
-        a: Dot,
-        b: Dot,
-        op: Op,
-        holes: &[Area],
-    ) -> Area {
+    pub fn segment(&mut self, a: Dot, b: Dot, op: Op, holes: &[Area]) -> Area {
         let wide = (i64::from(b.0.x) - i64::from(a.0.x)).abs();
         let tall = (i64::from(b.0.y) - i64::from(a.0.y)).abs();
         let steps = wide.max(tall).max(1);
@@ -119,7 +113,7 @@ impl<'a> Pixels<'a> {
 
     /// Copies `src`, laid out row by row as `area`, over the pixels it
     /// covers, leaving those under its clear pixels as they are.
-    pub(crate) fn lay(&mut self, area: Area, src: &[u32]) {
+    pub fn lay(&mut self, area: Area, src: &[u32]) {
         let Some((x0, y0, x1, y1)) = area.clip(self.frame).bounds() else {
             return;
         };
@@ -139,7 +133,7 @@ impl<'a> Pixels<'a> {
     /// Copies `src`, laid out row by row as `area`, over the pixels it
     /// covers. Returns the part whose pixels changed, which alone needs a
     /// refresh, and the most its pixels hold, before and after.
-    pub(crate) fn blit(&mut self, area: Area, src: &[u32]) -> (Palette, Area) {
+    pub fn blit(&mut self, area: Area, src: &[u32]) -> (Palette, Area) {
         let Some((x0, y0, x1, y1)) = area.clip(self.frame).bounds() else {
             return (Palette::Mono, Area::default());
         };
@@ -164,7 +158,7 @@ impl<'a> Pixels<'a> {
 
     /// The pixels of `area` inside the frame, row by row, as
     /// [`Self::blit`] takes them back.
-    pub(crate) fn copy(&mut self, area: Area) -> Vec<u32> {
+    pub fn copy(&mut self, area: Area) -> Vec<u32> {
         let Some((x0, y0, x1, y1)) = area.clip(self.frame).bounds() else {
             return Vec::new();
         };
@@ -174,7 +168,7 @@ impl<'a> Pixels<'a> {
     }
 
     /// The most the pixels of `area` hold.
-    pub(crate) fn palette(&mut self, area: Area) -> Palette {
+    pub fn palette(&mut self, area: Area) -> Palette {
         let Some((x0, y0, x1, y1)) = area.clip(self.frame).bounds() else {
             return Palette::Mono;
         };
@@ -186,7 +180,7 @@ impl<'a> Pixels<'a> {
 
     /// The writable pixels of row `y` from `x0` to `x1`, both inclusive,
     /// which must lie inside the frame.
-    pub(crate) fn span(&mut self, y: i32, x0: i32, x1: i32) -> &mut [u32] {
+    pub fn span(&mut self, y: i32, x0: i32, x1: i32) -> &mut [u32] {
         let row = (y - self.origin.1) as usize * self.stride;
         let start = row + (x0 - self.origin.0) as usize;
         &mut self.data[start..=start + (x1 - x0) as usize]
@@ -329,7 +323,7 @@ fn isqrt(n: i32) -> i32 {
 mod test {
     use super::*;
 
-    use crate::ui::geom::Facing;
+    use crate::geom::Facing;
     use std::time::Instant;
 
     #[test]

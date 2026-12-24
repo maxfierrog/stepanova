@@ -17,12 +17,12 @@ use stepanova_core::codec::open;
 use stepanova_core::config::Part as Of;
 use stepanova_core::meta::Card;
 use stepanova_core::panels::standard;
+use stepanova_ui::geom::PANEL;
 
 use crate::reader::worker::Done;
 use crate::screen::test::Slate;
 use crate::sync::trial::Dice;
 use crate::sync::trial::seeds;
-use crate::ui::geom::PANEL;
 
 /* CONSTANTS */
 

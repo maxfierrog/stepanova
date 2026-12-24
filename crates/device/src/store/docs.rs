@@ -1713,12 +1713,12 @@ pub(crate) mod test {
     use stepanova_core::version::Bump;
     use stepanova_core::version::Semver;
 
-    use crate::ui::geom::Point;
-    use crate::ui::ink::Ink;
-    use crate::ui::ink::Mark;
-    use crate::ui::ink::Width;
-    use crate::ui::viewport::Viewport;
     use stepanova_core::color::Color;
+    use stepanova_ui::geom::Point;
+    use stepanova_ui::ink::Ink;
+    use stepanova_ui::ink::Mark;
+    use stepanova_ui::ink::Width;
+    use stepanova_ui::viewport::Viewport;
 
     fn insert(doc: &Doc, x: i32) -> Edit {
         let mut ink = Ink::new(

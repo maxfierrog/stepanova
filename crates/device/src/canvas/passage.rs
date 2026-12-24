@@ -24,6 +24,9 @@ use stepanova_core::meta::Root;
 use stepanova_core::path::Path;
 use stepanova_core::path::Selector;
 use stepanova_core::path::Span;
+use stepanova_ui::geom::Area;
+use stepanova_ui::paint::Class;
+use stepanova_ui::widget;
 
 use crate::canvas::layout::Layout;
 use crate::canvas::note::Note;
@@ -35,9 +38,6 @@ use crate::canvas::sheet::Sheet;
 use crate::overlay::typography;
 use crate::ports::Ports;
 use crate::reader::edition::Edition;
-use crate::ui::geom::Area;
-use crate::ui::paint::Class;
-use crate::ui::widget;
 
 /* CONSTANTS */
 
@@ -397,12 +397,12 @@ mod test {
     use crate::reader::edition::test::sought;
     use crate::reader::setting::Dial;
     use crate::reader::tome::Tome;
-    use crate::ui::geom::Point;
-    use crate::ui::ink::Ink;
-    use crate::ui::ink::Mark;
-    use crate::ui::ink::Width;
 
     use stepanova_epub::pack;
+    use stepanova_ui::geom::Point;
+    use stepanova_ui::ink::Ink;
+    use stepanova_ui::ink::Mark;
+    use stepanova_ui::ink::Width;
 
     const SIZE: (i32, i32) = (1620, 2160);
 

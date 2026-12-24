@@ -4,10 +4,10 @@
 //! moved as little as keeps it on the screen, off the tool panels, and off
 //! the tabs placed before it.
 
-use std::iter;
+use stepanova_ui::geom::Area;
+use stepanova_ui::geom::Point;
 
-use crate::ui::geom::Area;
-use crate::ui::geom::Point;
+use std::iter;
 
 /* CONSTANTS */
 

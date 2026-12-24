@@ -53,12 +53,20 @@ use stepanova_core::session::Turn;
 use stepanova_core::version;
 use stepanova_core::version::Bump;
 use stepanova_core::wire::JobState;
+use stepanova_ui::bubble::applet::Choice;
+use stepanova_ui::bubble::applet::Things;
+use stepanova_ui::geom::Area;
+use stepanova_ui::geom::Point;
+use stepanova_ui::ink::Shape;
+use stepanova_ui::list::Scroll;
+use stepanova_ui::paint::Class;
+use stepanova_ui::paint::Strip;
+use stepanova_ui::viewport::Viewport;
+use stepanova_ui::viewport::middle;
 
 use std::time::Duration;
 use std::time::Instant;
 
-use crate::canvas::applet::Choice;
-use crate::canvas::applet::Things;
 use crate::canvas::note::Note;
 use crate::canvas::panels::Access;
 use crate::canvas::panels::Paging;
@@ -93,14 +101,6 @@ use crate::ports::Outcome;
 use crate::ports::Ports;
 use crate::ports::Written;
 use crate::reader::worker::Done;
-use crate::ui::geom::Area;
-use crate::ui::geom::Point;
-use crate::ui::ink::Shape;
-use crate::ui::list::Scroll;
-use crate::ui::paint::Class;
-use crate::ui::paint::Strip;
-use crate::ui::viewport::Viewport;
-use crate::ui::viewport::middle;
 
 /* CONSTANTS */
 

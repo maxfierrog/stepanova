@@ -16,23 +16,23 @@ use std::ops::Range;
 use stepanova_core::hash::DocID;
 use stepanova_core::meta::Meta;
 use stepanova_core::wire::Hit;
+use stepanova_ui::geom::Area;
+use stepanova_ui::list;
+use stepanova_ui::list::Scroll;
+use stepanova_ui::scene::Align;
+use stepanova_ui::scene::Look;
+use stepanova_ui::scene::Scene;
+use stepanova_ui::text::Line;
+use stepanova_ui::token::BODY;
+use stepanova_ui::token::BODY_STRONG;
+use stepanova_ui::token::HEADING;
+use stepanova_ui::token::LINE_DEFAULT;
+use stepanova_ui::token::TEXT_PRIMARY;
+use stepanova_ui::token::TEXT_SECONDARY;
+use stepanova_ui::token::Type;
+use stepanova_ui::widget;
 
 use crate::library::search::Id;
-use crate::ui::geom::Area;
-use crate::ui::list;
-use crate::ui::list::Scroll;
-use crate::ui::scene::Align;
-use crate::ui::scene::Look;
-use crate::ui::scene::Scene;
-use crate::ui::text::Line;
-use crate::ui::token::BODY;
-use crate::ui::token::BODY_STRONG;
-use crate::ui::token::HEADING;
-use crate::ui::token::LINE_DEFAULT;
-use crate::ui::token::TEXT_PRIMARY;
-use crate::ui::token::TEXT_SECONDARY;
-use crate::ui::token::Type;
-use crate::ui::widget;
 
 /* CONSTANTS */
 

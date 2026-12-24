@@ -86,6 +86,8 @@ const VERSION: u16 = 2;
 const TAIL: u16 = 4;
 /// The hello's tag for the last item of the news the device was told of.
 const HEARD: u16 = 6;
+/// The hello's tag for when the server's vault last had all it holds.
+const VAULTED: u16 = 8;
 /// An answer's tag for the last item of the server's news.
 const LAST: u16 = 2;
 
@@ -458,6 +460,9 @@ pub struct Hello {
     /// The last sequence of a server's feed, for devices that speak no
     /// protocol newer than 6.
     pub tail: Option<u64>,
+    /// When a server's vault, its second copy elsewhere, last had all it
+    /// holds, in seconds since 1970, if it has a vault.
+    pub vaulted: Option<i64>,
     /// Who it is.
     pub device: DeviceID,
 }
@@ -560,6 +565,7 @@ impl Hello {
             version: env!("CARGO_PKG_VERSION").to_owned(),
             source: SOURCE.to_owned(),
             protocol: PROTOCOL,
+            vaulted: None,
             heard: None,
             tail: None,
             device,
@@ -877,10 +883,12 @@ impl Encode for Hello {
         w.uint(0);
         w.str(&self.source);
         let tail = self.tail.map(u64::to_le_bytes);
+        let vaulted = self.vaulted.map(i64::to_le_bytes);
         let ext = Ext::default()
             .said(VERSION, &self.version)
             .some(TAIL, tail.as_ref())
-            .some(HEARD, self.heard.as_ref());
+            .some(HEARD, self.heard.as_ref())
+            .some(VAULTED, vaulted.as_ref());
         w.put(&ext);
     }
 }
@@ -902,6 +910,9 @@ impl Decode for Hello {
             tail: ext
                 .take(TAIL)
                 .map(u64::from_le_bytes),
+            vaulted: ext
+                .take(VAULTED)
+                .map(i64::from_le_bytes),
         })
     }
 }
@@ -980,8 +991,9 @@ mod test {
             device: DeviceID::new([7; 16]),
             source: "https://example.org/source".into(),
             version: String::new(),
-            heard: None,
             tail: Some(300),
+            vaulted: Some(9),
+            heard: None,
             protocol,
         }
     }

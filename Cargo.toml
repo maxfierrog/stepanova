@@ -19,7 +19,7 @@ anyhow = "1"
 icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 thiserror = "2.0.21"
 derive_more = { version = "2", default-features = false, features = ["from"] }
-rusqlite = { version = "0.41.1", features = ["bundled", "fallible_uint"] }
+rusqlite = { version = "0.41.1", features = ["backup", "bundled", "fallible_uint"] }
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = { version = "0.1", features = ["channel"] }

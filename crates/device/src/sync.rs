@@ -533,7 +533,7 @@ impl Mirror {
         self.tell(match left.why.clone() {
             Some((doc, why)) => News::Stuck(doc, why),
             None if left.waits || !self.owed()?.is_empty() => News::Rested,
-            None => News::Synced(self.remote.key(), theirs.version),
+            None => News::Synced(self.remote.key(), Box::new(theirs)),
         });
         Ok(left)
     }
@@ -4305,7 +4305,7 @@ mod test {
         passed(&mirror, Command::Sync).unwrap();
         assert_eq!(waiting(), 0, "taken");
         let version = first(&heard, |report| match report {
-            Report::News(News::Synced(_, version)) => Some(version),
+            Report::News(News::Synced(_, theirs)) => Some(theirs.version),
             _ => None,
         });
         assert_eq!(

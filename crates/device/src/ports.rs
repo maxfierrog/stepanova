@@ -35,6 +35,7 @@ use stepanova_core::profile::Profile;
 use stepanova_core::session::Asked;
 use stepanova_core::version::Mint;
 use stepanova_core::wire::Address;
+use stepanova_core::wire::Hello;
 use stepanova_core::wire::JobState;
 use stepanova_core::wire::NOT_PAIRED;
 use stepanova_core::wire::Request;
@@ -186,8 +187,8 @@ pub(crate) enum News {
     Link(Reach),
     /// A pass over the server ended well: everything asked of it is done.
     /// With the fingerprint of the certificate it is trusted by, over TLS,
-    /// and the version it said it is, if it said.
-    Synced(Option<Hash>, String),
+    /// and what it said of itself.
+    Synced(Option<Hash>, Box<Hello>),
     /// The device has done what it can to sync for now, but something waits:
     /// for an open note to be closed, or for what was changed meanwhile.
     Rested,

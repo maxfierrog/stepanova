@@ -16,8 +16,11 @@ use std::path::Path;
 use anyhow::Result;
 use anyhow::bail;
 use rusqlite::Connection;
+use rusqlite::OpenFlags;
 use rusqlite::OptionalExtension;
 use rusqlite::Transaction;
+use rusqlite::backup::Backup;
+use rusqlite::backup::StepResult;
 use rusqlite::params;
 use stepanova_core::codec::bytes;
 use stepanova_core::codec::whole;
@@ -138,7 +141,41 @@ pub struct Db {
     sql: Connection,
 }
 
+/// A look at the tables from beside the server that writes to them.
+pub(crate) struct Watch {
+    sql: Connection,
+}
+
 /* IMPLEMENTATIONS */
+
+impl Watch {
+    /// A look at the tables in `path`.
+    pub(crate) fn over(path: &Path) -> Result<Watch> {
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY;
+        let sql = Connection::open_with_flags(path, flags)?;
+        Ok(Watch { sql })
+    }
+
+    /// A number that another takes the place of once anything in the tables
+    /// changes; it means nothing to another look.
+    pub(crate) fn state(&self) -> Result<i64> {
+        let state = "PRAGMA data_version";
+        Ok(self
+            .sql
+            .query_row(state, [], |row| row.get(0))?)
+    }
+
+    /// Copies the tables to `path`, all as they are at one moment, whoever
+    /// writes to them meanwhile.
+    pub(crate) fn copy(&self, path: &Path) -> Result<()> {
+        let mut to = Connection::open(path)?;
+        let copied = Backup::new(&self.sql, &mut to)?.step(-1)?;
+        match copied {
+            StepResult::Done => Ok(()),
+            _ => bail!("The tables are in use."),
+        }
+    }
+}
 
 impl Db {
     /// The tables in `path`, created if missing.

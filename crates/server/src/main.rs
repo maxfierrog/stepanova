@@ -14,6 +14,7 @@
 
 use std::env;
 use std::fs;
+use std::future::pending;
 use std::net::IpAddr;
 use std::net::SocketAddr;
 use std::path::Path;
@@ -55,6 +56,10 @@ use stepanova_server::math::MathJax;
 use stepanova_server::pair::HOLDS;
 use stepanova_server::pair::code;
 use stepanova_server::revoke;
+use stepanova_server::vault;
+use stepanova_server::vault::Keeping;
+use stepanova_server::vault::Vault;
+use stepanova_server::vault::recovery;
 use tokio::select;
 use tokio::signal::ctrl_c;
 use tokio::signal::unix::SignalKind;
@@ -88,7 +93,7 @@ enum Answers {
 #[derive(Subcommand)]
 enum Command {
     /// Keeps the library in `dir` and answers devices on `address`.
-    Serve(Serve),
+    Serve(Box<Serve>),
     /// Prints a code to pair a device with the server keeping its library
     /// in `dir`, running or not.
     Pair {
@@ -112,6 +117,13 @@ enum Command {
     Apart {
         /// What it does.
         task: String,
+    },
+    /// Prints what a server on another machine starts from this one's vault
+    /// with: keep it where neither this machine nor the vault is.
+    Recovery {
+        /// Where the library is kept.
+        #[arg(long)]
+        dir: PathBuf,
     },
     /// Lists the devices paired with the server keeping its library in
     /// `dir`, by identity.
@@ -149,6 +161,12 @@ struct Serve {
     /// Where the library is kept.
     #[arg(long)]
     dir: PathBuf,
+    /// Where to keep a second copy of all of it, encrypted, that a server on
+    /// any machine starts from: any place restic knows, such as
+    /// `s3:https://host/bucket`, `rclone:drive:Stepanova` or a folder. If
+    /// `dir` holds no library, the one there is brought to it.
+    #[arg(long)]
+    vault: Option<String>,
     /// Where to answer, such as the USB link's address.
     #[arg(long, default_value = "127.0.0.1:7830")]
     address: SocketAddr,
@@ -248,6 +266,7 @@ impl Serve {
     /// Keeps the library and answers devices, until told to end.
     async fn serve(self) -> Result<()> {
         ensure!(!self.open || near(self.address.ip()), OPEN);
+        let vault = self.vaulted()?;
         let service = Service::open(&self.dir)?;
         let service = match self.open {
             true => service.opened(),
@@ -274,13 +293,32 @@ impl Serve {
         if self.open {
             println!("stepanova-server: answers every device, unpaired");
         }
+        let mut keeping = vault.map(|vault| vault.attend(&service));
         let serving = http::serve(Arc::clone(&service), listener);
         select! {
             () = serving => {},
+            () = taken(keeping.as_mut()) => {},
             ended = ended() => ended?,
         }
         service.halt();
+        if let Some(keeping) = keeping {
+            keeping.end();
+        }
         Ok(())
+    }
+
+    /// The library's vault, if it is to have one, which `dir` is filled from
+    /// if it holds no library.
+    fn vaulted(&self) -> Result<Option<Vault>> {
+        let Some(place) = &self.vault else {
+            return Ok(None);
+        };
+        let key = env::var(vault::KEY).ok();
+        let vault = Vault::open(&self.dir, place, key)?;
+        let dir = self.dir.display();
+        println!("stepanova-server: vault at {place}");
+        println!("stepanova-server: keep what \"recovery --dir {dir}\" prints");
+        Ok(Some(vault))
     }
 
     /// What answers questions, if anything can: the canned answer, or the
@@ -375,6 +413,12 @@ async fn main() -> Result<()> {
                 _ => bail!("{missed} of {} not imported.", files.len()),
             }
         },
+        Command::Recovery { dir } => {
+            let (place, key) = recovery(&dir)?;
+            println!("--vault {place}");
+            println!("{}={key}", vault::KEY);
+            Ok(())
+        },
         Command::Apart { task } => Task::attend(&task),
         Command::Devices { dir } => {
             let devices = devices(&dir)?;
@@ -392,6 +436,15 @@ async fn main() -> Result<()> {
             Ok(())
         },
         Command::Serve(serve) => serve.serve().await,
+    }
+}
+
+/// Waits until another server takes the library over from `keeping`, if
+/// there is a vault to take it from.
+async fn taken(keeping: Option<&mut Keeping>) {
+    match keeping {
+        Some(keeping) => keeping.taken().await,
+        None => pending().await,
     }
 }
 
@@ -488,7 +541,7 @@ mod test {
         let line = ["stepanova-server", "serve", "--dir", "library"];
         let line = Line::try_parse_from(line.iter().chain(options)).ok()?;
         match line.command {
-            Command::Serve(serve) => Some(serve),
+            Command::Serve(serve) => Some(*serve),
             _ => None,
         }
     }

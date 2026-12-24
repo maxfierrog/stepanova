@@ -26,6 +26,7 @@ use stepanova_core::portal::Origin;
 use stepanova_core::profile::Profile;
 use stepanova_core::profile::Settings as Chosen;
 use stepanova_core::session::Asked;
+use stepanova_core::version::Stamp;
 use stepanova_core::wire::JobState;
 use stepanova_core::wire::Response;
 
@@ -65,6 +66,8 @@ use crate::os::battery;
 use crate::os::battery::Charge;
 use crate::os::clock;
 use crate::os::clock::Now;
+use crate::os::clock::ago;
+use crate::os::clock::hour;
 use crate::os::clock::stamp;
 use crate::os::input::EDGE;
 use crate::os::input::Event;
@@ -110,6 +113,7 @@ use crate::settings::history::Deed;
 use crate::settings::panes;
 use crate::settings::panes::Settings;
 use crate::settings::server;
+use crate::settings::server::Last;
 use crate::settings::server::Pairing;
 use crate::settings::server::Server;
 use crate::settings::sidebar;
@@ -806,12 +810,18 @@ impl App {
                 self.reach(reach);
                 None
             },
-            News::Synced(key, version) => {
-                let time = clock::now().time(self.chosen().clock);
-                let print = key.as_ref().map(Hash::fingerprint);
-                self.settings
-                    .server
-                    .synced((print, version), time);
+            News::Synced(key, theirs) => {
+                let clock = self.chosen().clock;
+                let copied = |seconds| {
+                    let at = Stamp(1000 * seconds);
+                    format!("{} {}", hour(at, clock), ago(at))
+                };
+                self.settings.server.synced(Last {
+                    print: key.as_ref().map(Hash::fingerprint),
+                    vaulted: theirs.vaulted.map(copied),
+                    time: clock::now().time(clock),
+                    version: theirs.version,
+                });
                 if self.view == View::Settings {
                     self.measure();
                     self.count();
@@ -2700,7 +2710,7 @@ mod test {
     use stepanova_core::shelves::Section;
     use stepanova_core::shelves::Shelves;
     use stepanova_core::version::Bump;
-    use stepanova_core::version::Stamp;
+    use stepanova_core::wire::Hello;
     use stepanova_epub::pack;
     use stepanova_pdf::book::Book;
     use stepanova_pdf::book::Bytes;
@@ -4956,7 +4966,10 @@ mod test {
         while tasks.try_recv().is_ok() {}
         act(
             &mut app,
-            Report::News(News::Synced(None, String::new())),
+            Report::News(News::Synced(
+                None,
+                Box::new(Hello::ours(DeviceID::new([1; 16]))),
+            )),
         );
         let asked = tasks
             .try_iter()
@@ -4969,7 +4982,10 @@ mod test {
         let (mut app, tasks) = deleted();
         let reports = [
             Report::News(News::Link(Reach::Up)),
-            Report::News(News::Synced(None, String::new())),
+            Report::News(News::Synced(
+                None,
+                Box::new(Hello::ours(DeviceID::new([1; 16]))),
+            )),
             Report::News(News::Queried(
                 Query::Agent,
                 Err("Offline".into()),

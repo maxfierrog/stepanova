@@ -242,10 +242,12 @@ pub(crate) struct Mirror {
 /// When each question the store lists, to ask or to take back, is next
 /// put to the server: at once when it is new to its list; [`ASKING`] after
 /// each asking the server is working on it; and otherwise after a gap that
-/// grows by half with each asking, from [`ASKING`] to [`WAITING`].
+/// grows by half with each asking, from [`ASKING`] to [`WAITING`]; and those
+/// the server was `told` of, by their tickets.
 #[derive(Default)]
 struct Pace {
     due: BTreeMap<Listed, (Instant, Duration)>,
+    told: BTreeSet<Hash>,
 }
 
 /// Why a pass ended at its hello though the server answered: not as one
@@ -486,11 +488,11 @@ impl Mirror {
     /// person waits for by then. What the server refuses for good, and lists
     /// of questions that cannot be read, are logged and passed over; what it
     /// cannot do for now is to be tried again, each document on its own. Once
-    /// done, it says what is stuck, or, if the store owes the server nothing,
-    /// that all is synced, with the server's identity; if anything is owed
-    /// still, or changed meanwhile, it says neither. Fails, for the whole pass
-    /// to be tried again, if the server or the store cannot be reached or
-    /// understood, or stops answering midway.
+    /// done, it says what is stuck, or, if the store owes the server nothing
+    /// and that has every question, that all is synced, with the server's
+    /// identity; if anything is owed still, or changed meanwhile, it says
+    /// neither. Fails, for the whole pass to be tried again, if the server or
+    /// the store cannot be reached or understood, or stops answering midway.
     fn pass(&self, command: Command, pace: &mut Pace) -> Result<Left> {
         let (theirs, anew) = self.begin()?;
         let mut pass = Pass::new(pace);
@@ -505,10 +507,11 @@ impl Mirror {
             tolerate(self.strays(), "versions linked")?;
             self.tend(true, &mut pass)?;
         }
-        let left = pass.left;
+        let Pass { left, pace, .. } = pass;
+        let waits = left.waits || self.owes()? || self.unasked(pace)?;
         self.tell(match left.why.clone() {
             Some((doc, why)) => News::Stuck(doc, why),
-            None if left.waits || self.owes()? => News::Rested,
+            None if waits => News::Rested,
             None => News::Synced(self.remote.key(), Box::new(theirs)),
         });
         Ok(left)
@@ -604,6 +607,18 @@ impl Mirror {
         self.need(why, |store| {
             Ok(store.settling() || !store.owed().is_empty())
         })
+    }
+
+    /// Whether the server has yet to be told of any question, `pace` saying of
+    /// which it was, or of one taken back; or may have, as they do not read.
+    fn unasked(&self, pace: &Pace) -> Result<bool> {
+        let told = |asked: &Asked| {
+            asked.routine() || pace.told.contains(&asked.ticket)
+        };
+        let listed = self.ask(|store| store.questions())?;
+        Ok(listed.is_none_or(|listed| {
+            !listed.cancelling.is_empty() || !listed.asking.iter().all(told)
+        }))
     }
 
     /// Tells the app the server said hello as one this build can talk to: it
@@ -859,7 +874,7 @@ impl Mirror {
                     .contains(&asked.ticket)
             })
             .try_for_each(|asked| {
-                let working = self.asked(*asked);
+                let working = self.asked(*asked, pass.pace);
                 let busy = matches!(working, Ok(true));
                 pass.pace
                     .asked((asked.ticket, false), Instant::now(), busy);
@@ -890,10 +905,10 @@ impl Mirror {
     /// question waits, asked again when due; so does an answer whose figures
     /// could not be held, which is paid for and fetched again rather than given
     /// up. The server is told what changed here that it could not be sent. Once
-    /// it is answered, what the agent added meanwhile is pulled next. Returns
-    /// whether it is working on the question. What a routine asked was never
-    /// sent from here.
-    fn asked(&self, asked: Asked) -> Result<bool> {
+    /// it is answered, what the agent added meanwhile is pulled next. Notes in
+    /// `pace` that it has the question, and returns whether it is working on
+    /// it. What a routine asked was never sent from here.
+    fn asked(&self, asked: Asked, pace: &mut Pace) -> Result<bool> {
         if !asked.routine() && !self.backed(asked)? {
             return Ok(false);
         }
@@ -905,6 +920,7 @@ impl Mirror {
             Response::Job(state) => state,
             other => bail!("Unexpected answer: {other:?}"),
         };
+        pace.told.insert(asked.ticket);
         if state == JobState::Running {
             self.follow(asked);
             return Ok(true);
@@ -2051,6 +2067,8 @@ impl Pace {
     ) -> BTreeSet<Listed> {
         self.due
             .retain(|key, _| listed.contains(key));
+        self.told
+            .retain(|ticket| listed.contains(&(*ticket, false)));
         listed
             .iter()
             .filter(|key| {
@@ -2527,7 +2545,11 @@ mod test {
     /// A store in `dir` on a thread of its own: its thread, ending once
     /// nothing holds its line, its line and its device.
     pub(super) fn kept(dir: &Path) -> (Keeper, Sender<Task>, DeviceID) {
-        let store = Store::open(dir).unwrap();
+        keeping(Store::open(dir).unwrap())
+    }
+
+    /// The same of `store`.
+    fn keeping(store: Store) -> (Keeper, Sender<Task>, DeviceID) {
         let device = store.device();
         let (tasks, inbox) = channel();
         let keeper = thread::spawn(move || store.run(inbox));
@@ -3066,6 +3088,29 @@ mod test {
             .iter()
             .filter(ran)
             .count()
+    }
+
+    #[test]
+    fn all_is_synced_only_once_the_server_has_every_question() {
+        let dir = tempdir().unwrap();
+        let yes = || answering("Yes.");
+        let (ending, first) = agent(&dir.path().join("first"), yes());
+        let (_service, second) = agent(&dir.path().join("second"), yes());
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
+        asking(&tasks);
+        ending.halt();
+        let synced = |base: &Address| {
+            let (mirror, heard) = hearing(base, &tasks, device);
+            passed(&mirror, Command::Sync).unwrap();
+            heard
+                .try_iter()
+                .any(|report| matches!(report, Report::News(News::Synced(..))))
+        };
+        assert!(
+            !synced(&first),
+            "sent, but the server takes no question"
+        );
+        assert!(synced(&second), "asked, answered or not");
     }
 
     #[test]
@@ -4338,16 +4383,22 @@ mod test {
         let dir = tempdir().unwrap();
         let (_service, base) = served(&dir.path().join("server"));
         let (_keeper, tasks, device) = kept(&dir.path().join("device"));
-        written(&tasks, "Waiting", letter(1));
         let waiting = || {
-            ask(&tasks, tell(|store| Ok(store.pushes().len())))
+            ask(&tasks, tell(|store| Ok(store.owed().len())))
                 .unwrap()
                 .unwrap()
         };
+        let (doc, _) = written(&tasks, "Waiting", letter(1));
         assert_eq!(waiting(), 1, "never sent");
         let (mirror, heard) = hearing(&base, &tasks, device);
         passed(&mirror, Command::Sync).unwrap();
         assert_eq!(waiting(), 0, "taken");
+        tasks
+            .send(Task::Delete { doc })
+            .unwrap();
+        assert_eq!(waiting(), 1, "so does its deletion");
+        passed(&mirror, Command::Sync).unwrap();
+        assert_eq!(waiting(), 0, "taken too");
         let version = first(&heard, |report| match report {
             Report::News(News::Synced(_, theirs)) => Some(theirs.version),
             _ => None,
@@ -5012,6 +5063,33 @@ mod test {
         assert_eq!(lacks(), Vec::new());
         assert_eq!(away(&tasks), BTreeSet::new());
         assert_eq!(outbox(&tasks, doc), None);
+    }
+
+    #[test]
+    fn a_tablet_short_of_room_takes_new_documents_without_their_content() {
+        let dir = tempdir().unwrap();
+        let (_service, base) = served(&dir.path().join("server"));
+        let (_keeper, one, device) = kept(&dir.path().join("one"));
+        let (doc, png) = written(&one, "Book", letter(3));
+        passed(&mirrored(&base, &one, device), Command::Sync).unwrap();
+        let store = Store::open(&dir.path().join("two")).unwrap();
+        let (_other, two, device) = keeping(store.sparing(u64::MAX));
+        let (mirror, heard) = hearing(&base, &two, device);
+        passed(&mirror, Command::Sync).unwrap();
+        assert_eq!(stuck(&heard), None, "all is as it should be");
+        assert_eq!(away(&two), BTreeSet::from([doc]));
+        let lacks =
+            move |store: &mut Store| Ok(store.lacks(&[Named::File(png)]));
+        assert_eq!(made(&two, lacks), Some(vec![png]));
+        let entries = made(&two, |store| Ok(store.catalog())).unwrap();
+        assert_eq!(entries[0].1.title, "Book");
+        assert_eq!(fetched(&mirror, (&two, doc), &heard), Ok(()));
+        let there = seal(&load(&one, doc).doc.tree());
+        assert_eq!(
+            seal(&load(&two, doc).doc.tree()),
+            there,
+            "once wanted"
+        );
     }
 
     #[test]

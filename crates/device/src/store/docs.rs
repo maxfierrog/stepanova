@@ -321,7 +321,8 @@ pub(crate) struct Minting {
 /// when what the tablet is set to is next made a version of; `parting`, the
 /// documents unloaded whose content is still here, until the server is seen to
 /// hold all of it; `behind`, those whose journal had more than their latest
-/// checkpoint as the store opened; and `shown`, the documents the app has open.
+/// checkpoint as the store opened; `shown`, the documents the app has open; and
+/// `room`, the bytes of the disk that new documents of the server leave free.
 pub(crate) struct Store {
     pub(super) guards: HashMap<Why, HashSet<Sourced>>,
     pub(super) worn: HashMap<DocID, bool>,
@@ -341,6 +342,7 @@ pub(crate) struct Store {
     pub(super) settles: Option<Instant>,
     pub(super) untidy: bool,
     epoch: u64,
+    pub(super) room: u64,
     loose: u32,
     pub(super) root: PathBuf,
     _lock: File,
@@ -415,6 +417,7 @@ impl Store {
             untidy: true,
             epoch: 0,
             loose: 0,
+            room: 0,
             guards: HashMap::new(),
             worn: HashMap::new(),
             unsaved: HashMap::new(),
@@ -606,13 +609,20 @@ impl Store {
         }
     }
 
+    /// The same store, leaving `room` bytes of the disk free: a document the
+    /// server has and the device lacks comes without its content while there
+    /// is less.
+    pub(crate) fn sparing(self, room: u64) -> Self {
+        Self { room, ..self }
+    }
+
     /// Does tasks in order until every sender is gone, making each batch
     /// durable before waiting for more. A task that panics is logged and
     /// its journals closed, and the store carries on, so one bad task never
     /// costs every write after it. Once anything may have come loose, it
-    /// sweeps when no task has come for a moment, or as it stops, so a
-    /// sweep never holds up the tasks queued behind it; and what could not
-    /// be saved it tries again in time, and last as it stops.
+    /// sweeps when no task has come for a moment, so a sweep never holds up
+    /// the tasks queued behind it, nor its end; and what could not be saved
+    /// it tries again in time, and last as it stops.
     pub(crate) fn run(mut self, tasks: Receiver<Task>) {
         loop {
             let next = match self.pause() {
@@ -656,7 +666,6 @@ impl Store {
         if let Err(e) = self.snapshot() {
             say!("store: {e:#}");
         }
-        self.tidy();
     }
 }
 
@@ -2252,6 +2261,7 @@ pub(crate) mod test {
         tasks
             .send(Task::Buffer(buffer.clone()))
             .unwrap();
+        tidied(&tasks);
         drop(tasks);
         worker.join().unwrap();
         let left = objects.list().unwrap();
@@ -2266,6 +2276,15 @@ pub(crate) mod test {
         let kept =
             store.guards[&Why::Buffer].contains(&(None, Named::File(held)));
         assert!(kept, "and from the next sweep");
+    }
+
+    /// Has the store behind `tasks` sweep, if anything may be loose.
+    fn tidied(tasks: &Sender<Task>) {
+        let (reply, answer) = channel();
+        tasks
+            .send(Task::Footprint(Reply(reply)))
+            .unwrap();
+        answer.recv().unwrap().unwrap();
     }
 
     /// A tree naming file `png`: a raster showing it.
@@ -2312,6 +2331,7 @@ pub(crate) mod test {
         let worker = thread::spawn(move || store.run(inbox));
         let loaded = load(&tasks, doc).unwrap();
         assert_eq!(seal(&loaded.doc.tree()), seal(&live.tree()));
+        tidied(&tasks);
         drop(tasks);
         worker.join().unwrap();
         assert_eq!(

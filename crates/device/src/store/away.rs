@@ -32,6 +32,7 @@ use stepanova_core::session;
 use stepanova_core::session::Asked;
 use stepanova_core::version::Refs;
 
+use crate::os::device;
 use crate::os::log::say;
 use crate::ports::News;
 use crate::store::backup::Kept;
@@ -291,11 +292,18 @@ impl Store {
             .map(|refs| refs.head)
     }
 
-    /// Those of `docs` whose content is on the server alone.
+    /// Those of `docs` whose content is on the server alone, or is to stay
+    /// there: that of those the store lacks, while the disk has no room to
+    /// spare.
     pub(crate) fn away(&self, docs: &BTreeSet<DocID>) -> BTreeSet<DocID> {
+        let short = self.room > 0
+            && device::disk(&self.root)
+                .is_some_and(|disk| disk.size - disk.used < self.room);
         docs.iter()
             .copied()
-            .filter(|doc| self.here(*doc).is_err())
+            .filter(|doc| {
+                self.here(*doc).is_err() || short && !self.exists(*doc)
+            })
             .collect()
     }
 

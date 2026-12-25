@@ -5,7 +5,9 @@
 //! `stepanova wait`, which changes nothing of the stock interface and only
 //! waits: for five fingers held on the screen, or for a person to wake the
 //! tablet after it slept. Then it becomes Stepanova again. The tablet also
-//! wakes by itself now and then, by its clock, which counts for nothing.
+//! wakes by itself now and then, by its clock, which counts for nothing; nor
+//! does what the stock interface does on battery between two touches, its
+//! page still showing: it slumbers.
 
 use anyhow::Result;
 use libc::CLOCK_MONOTONIC;
@@ -46,6 +48,9 @@ const WAITS: &str = "/run/stepanova.wait";
 const LOG: &str = "/home/root/stepanova.log";
 /// Where the kernel counts what may wake the tablet.
 const SOURCES: &str = "/sys/class/wakeup";
+/// Where the kernel tells of the last sleep, and what it calls a slumber.
+const MONITOR: &str = "/sys/devices/platform/sleep-monitor";
+const SLUMBER: &str = "AUTOSLEEP";
 /// What a person wakes it by: the button, the cover, the pen taken off.
 const PEOPLE: [&str; 3] = ["powerkey", "FOLIO_OPENED", "UNDOCKED_PEN"];
 /// How many fingers call Stepanova back, and for how long.
@@ -65,7 +70,7 @@ const BOOT: clockid_t = CLOCK_MONOTONIC;
 
 /// What tells whether a person woke the tablet: how long it has slept in
 /// all, how often a person was counted before it last did, and whether it
-/// has slept since that was read.
+/// has slept since that was read, slumbers aside.
 struct Watch {
     slept: Duration,
     people: u64,
@@ -97,7 +102,9 @@ pub(crate) fn wait(panel: (i32, i32)) -> Result<()> {
             Err(RecvTimeoutError::Timeout) => {},
         }
         let held = since.is_some_and(|at| at.elapsed() >= HOLD);
-        if held || watch.woken(slept(), people(Path::new(SOURCES))) {
+        let last = read(Path::new(MONITOR), "last_sleep_state");
+        let slept = (slept(), last.is_some_and(|last| last == SLUMBER));
+        if held || watch.woken(slept, people(Path::new(SOURCES))) {
             break;
         }
     }
@@ -141,9 +148,13 @@ pub(crate) fn relieve() {
 
 impl Watch {
     /// Whether a person has woken the tablet, which has `slept` so long in
-    /// all, `people` counted so often.
-    fn woken(&mut self, slept: Duration, people: u64) -> bool {
-        self.dozed |= slept > self.slept + DOZE;
+    /// all, in a slumber at last if so, `people` counted so often.
+    fn woken(
+        &mut self,
+        (slept, slumbered): (Duration, bool),
+        people: u64,
+    ) -> bool {
+        self.dozed |= !slumbered && slept > self.slept + DOZE;
         self.slept = slept;
         if !self.dozed {
             self.people = people;
@@ -189,9 +200,9 @@ mod test {
 
     #[test]
     fn only_a_person_waking_it_after_sleep_calls_stepanova_back() {
-        let hour = |n: u64| Duration::from_secs(3600 * n);
+        let hour = |n: u64| (Duration::from_secs(3600 * n), false);
         let mut watch = Watch {
-            slept: hour(1),
+            slept: hour(1).0,
             dozed: false,
             people: 4,
         };
@@ -204,6 +215,34 @@ mod test {
         assert!(!watch.woken(hour(2), 5));
         assert!(!watch.woken(hour(3), 5), "and again");
         assert!(watch.woken(hour(3), 6), "a person did");
+    }
+
+    #[test]
+    fn the_button_still_puts_the_stock_interface_to_sleep() {
+        let at = |secs| (Duration::from_secs(secs), true);
+        let mut watch = Watch {
+            slept: at(100).0,
+            dozed: false,
+            people: 4,
+        };
+        assert!(
+            !watch.woken(at(130), 4),
+            "slumbered, and was touched"
+        );
+        assert!(!watch.woken(at(130), 5), "the button, in use");
+        assert!(
+            !watch.woken(at(160), 6),
+            "the pen, amid a slumber"
+        );
+        let night = (at(9000).0, false);
+        assert!(
+            !watch.woken(night, 6),
+            "its clock woke it, asleep for real"
+        );
+        assert!(
+            watch.woken(at(9030), 7),
+            "a person did, amid a slumber"
+        );
     }
 
     #[test]

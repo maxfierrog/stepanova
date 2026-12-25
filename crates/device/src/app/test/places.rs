@@ -101,6 +101,23 @@ fn what_is_selected_moves_and_nothing_that_changed_since() {
 }
 
 #[test]
+fn the_map_is_pulled_down_over_a_document_and_leads_to_a_space() {
+    let (_dir, mut app, paper, _) = housed();
+    visit(&mut app, &[1, 3]);
+    tap(&mut app, grid::Id::Doc(paper));
+    let to = |id| shelf::Id::Map(map::Id::Space(id));
+    act(&mut app, swiped(Side::Top));
+    assert!(shows(&app, to(5)) && app.view == View::Note);
+    act(&mut app, swiped(Side::Top));
+    assert!(!shows(&app, to(5)), "a second pull puts it away");
+    act(&mut app, swiped(Side::Top));
+    tap(&mut app, to(5));
+    assert_eq!((app.view, app.shelf.here()), (View::Library, 5));
+    act(&mut app, swiped(Side::Left));
+    assert_eq!(app.shelf.here(), HOME, "around it");
+}
+
+#[test]
 fn an_empty_space_is_made_from_the_new_screen() {
     let (_dir, mut app, ..) = housed();
     visit(&mut app, &[1]);

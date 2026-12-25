@@ -126,10 +126,15 @@ static LISTED: LazyLock<Value> = LazyLock::new(|| {
 /// Why what is asked at set times adds nothing to the library.
 const ALONE: &str = "Nobody is here to say yes to it: name it in your answer, \
                      and add it once the user says so.";
-/// What the agent is to ask itself of a bubble it sees.
-const JUDGED: &str = "Look at it as the user will, who has just read your \
-                      answer: is what they choose between plain at a glance, \
-                      and is nothing here that they know already? If not,";
+/// What the agent is to ask itself of a bubble it sees, and what it is to do
+/// then.
+const JUDGED: &str = "Look at it as the user will, once they have read the \
+                      answer above it: is what they choose between plain at a \
+                      glance, and is nothing here that they know already? If \
+                      not,";
+/// What is left to do once a bubble is right.
+const LEFT: &str = "Then write the whole answer, as your last message: of \
+                    what you wrote before it, they see nothing.";
 /// Why an area cannot be looked at.
 const AREA: &str = "Give the area as [left, top, right, bottom], in points, \
                     as pictures and links tell theirs.";
@@ -640,8 +645,8 @@ impl Tools {
             .job
             .leave(applet, number("replaces"))?;
         let first = Part::Text(format!(
-            "Bubble {n} stands under your answer. It has:\n{told}\nIt looks \
-             so on the tablet, to the pixel."
+            "Bubble {n} will stand under your answer. It has:\n{told}\nIt \
+             looks so on the tablet, to the pixel."
         ));
         let wrong: String = wrong
             .iter()
@@ -649,7 +654,7 @@ impl Tools {
             .collect();
         let last = Part::Text(format!(
             "{wrong}{JUDGED} give the whole of it again with \"replaces\": \
-             {n}."
+             {n}. {LEFT}"
         ));
         let pictures = sheets
             .into_iter()

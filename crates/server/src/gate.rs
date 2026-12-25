@@ -18,6 +18,7 @@ use std::fs::File;
 use std::io;
 use std::io::BufRead;
 use std::io::BufReader;
+use std::io::ErrorKind;
 use std::net;
 use std::net::Ipv4Addr;
 use std::os::fd::AsRawFd;
@@ -96,6 +97,8 @@ pub(crate) const TOOLS: &str = "/mcp";
 const LIBRARY: &str = "mcp__library__";
 /// What the kind of the API's own search of the web starts with.
 const SEARCH: &str = "web_search_";
+/// What a reply sent as it comes says when the API breaks it off, before why.
+const BROKEN: &[u8] = b"event: error";
 /// What of a request goes on to the API. The rest is left out: what the API
 /// may come to offer, and what it does that costs more or reaches further,
 /// as servers of tools, a machine to run code on, or a dearer model.
@@ -591,14 +594,16 @@ impl Keeper {
     /// Passes the reply `from` on to `sender` as it comes, counting what it
     /// says it costs before it is passed on. One who hangs up pays all the
     /// same: it says that last, so it is heard to its end, for as long as
-    /// the question is not over.
+    /// the question is not over. One the API breaks off is lost, as with its
+    /// connection: told why, the program would ask for it whole, and that is
+    /// silent for longer than a reply may be.
     fn pour(
         &self,
         from: impl BufRead,
         (mut sender, door): (Sender<Bytes, io::Error>, &Handle),
     ) {
         let mut meter = Meter::default();
-        let mut gone = false;
+        let (mut gone, mut broken) = (false, false);
         for line in from.split(b'\n') {
             let mut line = match line {
                 Err(e) => {
@@ -608,6 +613,10 @@ impl Keeper {
                 Ok(line) => line,
             };
             self.hear(&mut meter, &line);
+            if broken {
+                return sender.abort(ErrorKind::ConnectionAborted.into());
+            }
+            broken = line.starts_with(BROKEN);
             line.push(b'\n');
             gone = gone
                 || door

@@ -37,9 +37,22 @@ const DELAY: Duration = Duration::from_millis(20);
 /// The use of a tool: its name, and what it is given.
 pub(crate) type Use = (&'static str, Value);
 
-/// A request, by its number from 1, that is not answered as the script has
-/// it: with a text cut off as too long, or, without one, not at all.
-pub(crate) type Odd = (usize, &'static str);
+/// A request, by its number from 1, and how it is not answered as the script
+/// has it.
+pub(crate) type Odd = (usize, Slip);
+
+/* ENUMERATIONS */
+
+/// How the stand-in fails to answer.
+#[derive(Clone, Copy)]
+pub(crate) enum Slip {
+    /// With this text, cut off as too long.
+    Long(&'static str),
+    /// By breaking off, half way, as overloaded.
+    Broken,
+    /// Not at all.
+    Silent,
+}
 
 /* API STRUCTURES */
 
@@ -134,7 +147,7 @@ fn reply(
     locked(kept).push((key, body.clone()));
     let asked = locked(kept).len();
     let odd = odd.filter(|(at, _)| *at == asked);
-    if odd.is_some_and(|(_, text)| text.is_empty()) {
+    if matches!(odd, Some((_, Slip::Silent))) {
         return;
     }
     let bare = body["tool_choice"]["type"] == "none"
@@ -143,12 +156,19 @@ fn reply(
             .is_some_and(|kind| kind.starts_with("web_search"));
     let next = uses.get(done).filter(|_| !bare);
     let (next, last, ends) = match (odd, next) {
-        (Some((_, text)), _) => (None, text, "max_tokens"),
-        (None, Some(next)) => (Some(next), last, "tool_use"),
-        (None, None) => (None, last, "end_turn"),
+        (Some((_, Slip::Long(text))), _) => (None, text, "max_tokens"),
+        (_, Some(next)) => (Some(next), last, "tool_use"),
+        (_, None) => (None, last, "end_turn"),
     };
     thread::sleep(DELAY);
-    let events = events(&body["model"], asked, (next, last, ends));
+    let mut events = events(&body["model"], asked, (next, last, ends));
+    if matches!(odd, Some((_, Slip::Broken))) {
+        let error = json!({ "type": "overloaded_error", "message": "Busy" });
+        let error = json!({ "type": "error", "error": error });
+        let half = events.find("event: content_block_stop");
+        events.truncate(half.unwrap_or_default());
+        events.push_str(&format!("event: error\ndata: {error}\n\n"));
+    }
     let _ = write!(
         stream,
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\

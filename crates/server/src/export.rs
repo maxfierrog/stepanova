@@ -845,6 +845,17 @@ mod test {
     }
 
     #[test]
+    fn the_guide_tells_of_all_a_document_can_leave_as() {
+        let guide = include_str!("../../../docs/hosting.md");
+        assert!(
+            Target::value_variants()
+                .iter()
+                .filter_map(ValueEnum::to_possible_value)
+                .all(|to| guide.contains(&format!("\n| `{}`", to.get_name())))
+        );
+    }
+
+    #[test]
     fn a_document_leaves_as_a_picture_of_each_page() {
         let (dir, _) = library();
         let to = tempdir().unwrap();

@@ -330,6 +330,7 @@ mod test {
     use super::*;
 
     use serde_json::json;
+    use stepanova_core::codec::knows;
     use stepanova_core::meta::Meta;
 
     use crate::tools::test::spells;
@@ -352,6 +353,12 @@ mod test {
         ));
         let known = |(word, _): &(&str, Said)| TAKES.contains(word);
         assert!(SAYS.iter().all(known));
+        let facts = (0..64).filter(|tag| knows::<Fact>(*tag));
+        assert_eq!(
+            facts.count(),
+            TAKES.len() + 1,
+            "`to` is none, and when it was made and last left are not said"
+        );
     }
 
     #[test]

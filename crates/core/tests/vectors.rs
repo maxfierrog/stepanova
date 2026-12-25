@@ -197,6 +197,14 @@ fn added() -> Vec<(&'static str, Vec<u8>)> {
             }),
         ),
         (
+            "response hello 3",
+            changed("response hello", |message| {
+                if let Message::Response(Response::Hello(hello), _) = message {
+                    hello.bare = true;
+                }
+            }),
+        ),
+        (
             "request seek",
             changed("request pose", |message| {
                 if let Message::Request(request) = message

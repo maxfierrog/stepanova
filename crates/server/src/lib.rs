@@ -325,7 +325,7 @@ impl Service {
 
     /// Answers `request` from a device, paired with the server if `known`:
     /// a stranger's only if it is a hello or a pairing, and the hello says no
-    /// more than who answers.
+    /// more than who answers and whether it holds anything.
     pub(crate) fn serve(
         self: &Arc<Self>,
         request: Request,
@@ -336,7 +336,7 @@ impl Service {
         }
         match (&request, known) {
             (Request::Pair { .. }, _) | (_, true) => self.handle(request),
-            (Request::Hello(_), _) => Response::Hello(Hello::ours(self.id)),
+            (Request::Hello(_), _) => Response::Hello(self.greeting()),
             _ => Response::refused(Again::Allowed, NOT_PAIRED),
         }
     }
@@ -424,6 +424,15 @@ impl Service {
 /* Utilities for Service */
 
 impl Service {
+    /// The hello a stranger is answered with.
+    fn greeting(&self) -> Hello {
+        let bare = self.tables().bare();
+        Hello {
+            bare: bare.unwrap_or_default(),
+            ..Hello::ours(self.id)
+        }
+    }
+
     /// The tables, locked; as a panic left them, if one did, SQLite having
     /// rolled back its own work.
     pub(crate) fn tables(&self) -> MutexGuard<'_, Db> {
@@ -443,6 +452,7 @@ impl Service {
                         None => None,
                     },
                     tail: Some(db.tail()?),
+                    bare: db.bare()?,
                     ..self.hello()
                 })
             },
@@ -859,6 +869,29 @@ mod test {
             .put(Hash::of(&head), &head)
             .unwrap();
         Hash::of(&head)
+    }
+
+    #[test]
+    fn a_server_says_it_is_bare_until_it_holds_a_document() {
+        let (_dir, service) = service();
+        let says = |known| {
+            let ours = Hello::ours(DeviceID::new([1; 16]));
+            match service.serve(Request::Hello(ours), known) {
+                Response::Hello(hello) => hello.bare,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert!(
+            says(true) && says(false),
+            "a stranger is told too"
+        );
+        let head = wrote(&service, 1, None, 1);
+        service.handle(Request::Commit {
+            doc: DocID::new([6; 16]),
+            base: None,
+            head,
+        });
+        assert!(!says(true) && !says(false));
     }
 
     #[test]

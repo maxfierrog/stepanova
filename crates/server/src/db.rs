@@ -450,6 +450,15 @@ impl Db {
             .transpose()
     }
 
+    /// Whether no document has a head.
+    pub fn bare(&self) -> Result<bool> {
+        Ok(self.sql.query_row(
+            "SELECT NOT EXISTS (SELECT 1 FROM docs)",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Every document with a head, with that head.
     pub fn docs(&self) -> Result<Vec<(DocID, Hash)>> {
         self.sql

@@ -95,6 +95,7 @@ use crate::store::docs::tell;
 #[cfg(test)]
 use crate::store::elsewhere::Fate;
 use crate::store::history::Past;
+use crate::store::libraries::Libraries;
 use crate::store::passcode::Passcode;
 use crate::sync;
 use crate::sync::Backup;
@@ -377,6 +378,7 @@ pub(crate) struct Leaf {
 /// The app's channels to the screen and the store.
 pub(crate) struct Ports {
     reports: Option<(Sender<Report>, DeviceID)>,
+    libraries: Option<Arc<Libraries>>,
     backup: Option<Backup>,
     mark: Option<(PathBuf, Sender<bool>)>,
     screen: Sender<Input>,
@@ -439,6 +441,7 @@ impl Ports {
     ) -> Self {
         Self {
             broken: Cell::new(false),
+            libraries: None,
             reports: None,
             backup: None,
             mark: None,
@@ -652,6 +655,14 @@ impl Ports {
         }
     }
 
+    /// The same ports, in one of `libraries`.
+    pub(crate) fn within(self, libraries: Arc<Libraries>) -> Self {
+        Self {
+            libraries: Some(libraries),
+            ..self
+        }
+    }
+
     /// The device they are of, once it is told.
     pub(crate) fn device(&self) -> Option<DeviceID> {
         self.reports
@@ -781,10 +792,17 @@ impl Ports {
         }
     }
 
-    /// Keeps `code`, in the store, as the passcode the tablet asks for, or
-    /// that it asks for none.
-    pub(crate) fn passcode(&self, code: Option<Passcode>) {
-        self.keep(Task::Passcode(code));
+    /// Has the tablet ask for `code` from now on, or for none: whether that
+    /// could be kept.
+    pub(crate) fn guard(&self, code: Option<Passcode>) -> bool {
+        let Some(libraries) = &self.libraries else {
+            return false;
+        };
+        let kept = libraries.guard(code);
+        if let Err(e) = &kept {
+            say!("lock: the passcode is not kept: {e:#}");
+        }
+        kept.is_ok()
     }
 
     /// Backs up to the server `bond` names from now on, as

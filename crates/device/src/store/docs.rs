@@ -83,7 +83,6 @@ use std::sync::mpsc::Receiver;
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::mpsc::Sender;
 use std::sync::mpsc::channel;
-use std::thread;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -100,7 +99,6 @@ use crate::store::gc;
 use crate::store::gc::Known;
 use crate::store::history::PROFILE;
 use crate::store::journal::Journal;
-use crate::store::passcode::Passcode;
 use crate::store::room::Unsaved;
 use crate::store::room::full;
 
@@ -112,11 +110,7 @@ const PROMISE: &str = "promise";
 /// The revisions read as they are: every change since only added kinds and
 /// tags, so their bytes decode unchanged (a converter that does nothing).
 pub(crate) const READS: RangeInclusive<u32> = 1..=31;
-/// The file holding the passcode.
-const PASSCODE: &str = "passcode";
 const ANSWER: Duration = Duration::from_secs(30);
-const TRIES: u32 = 20;
-const STEP: Duration = Duration::from_millis(50);
 const PAUSE: Duration = Duration::from_secs(2);
 const GENERATION: u32 = 1;
 /// How many checkpoints are replaced before a sweep takes the old ones.
@@ -214,8 +208,6 @@ pub(crate) enum Task {
     /// Makes a version of how the tablet is set, if it changed since the
     /// latest, without waiting for the person to leave it alone.
     Snapshot,
-    /// Keeps the passcode the tablet asks for, or that it asks for none.
-    Passcode(Option<Passcode>),
     /// Backs up to the server the bond names from now on, sending the
     /// token pairing gave and trusting the certificate it pins.
     Pair(Bond),
@@ -345,7 +337,6 @@ pub(crate) struct Store {
     pub(super) room: u64,
     loose: u32,
     pub(super) root: PathBuf,
-    _lock: File,
 }
 
 /// Where the store answers a task: with what was asked for, or with
@@ -383,22 +374,13 @@ impl<T> Reply<T> {
 }
 
 impl Store {
-    /// Opens the store in `root`, creating it if needed, once no other holds
-    /// it: a program that was being started as another ended holds it until
-    /// it runs. A store written by another layout or codec revision is
-    /// refused, never overwritten. A deletion that was recorded, but cut
+    /// Opens the store in `root`, creating it if needed; whoever does holds
+    /// the lock on it ([`Libraries`]). A store written by another layout or
+    /// codec revision is refused, never overwritten. A deletion that was recorded, but cut
     /// short, is finished. It sweeps once its first batch of tasks is done,
     /// off the way to the first screen.
     pub(crate) fn open(root: &Path) -> Result<Self> {
         fs::create_dir_all(root.join("docs"))?;
-        let lock = File::create(root.join("LOCK"))?;
-        let free = (0..TRIES).any(|n| {
-            thread::sleep(STEP * n.min(1));
-            lock.try_lock().is_ok()
-        });
-        if !free {
-            bail!("Another Stepanova is using {}.", root.display());
-        }
         format(root)?;
         let path = root.join("device");
         let device = identity(&path)
@@ -424,7 +406,6 @@ impl Store {
             unkept: HashMap::new(),
             answered: Vec::new(),
             known: Known::default(),
-            _lock: lock,
             objects,
             device,
         };
@@ -503,19 +484,6 @@ impl Store {
             .sound(PROFILE)?
             .or_else(latest)
             .unwrap_or_default())
-    }
-
-    /// The passcode the tablet asks for, if one is set. A file that cannot
-    /// be read, or is none, fails: it is never taken for no passcode.
-    pub(crate) fn passcode(&self) -> Result<Option<Passcode>> {
-        let path = self.root.join(PASSCODE);
-        match fs::read_to_string(&path) {
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-            Err(e) => bail!("{} cannot be read: {e}", path.display()),
-            Ok(text) => Passcode::read(&text)
-                .map(Some)
-                .with_context(|| format!("{} is damaged", path.display())),
-        }
     }
 
     /// The device's identity.
@@ -792,10 +760,6 @@ impl Store {
                 self.keep(PROMISE, kept)
             },
             Task::Snapshot => self.snapshot(),
-            Task::Passcode(code) => {
-                let text = code.map(|code| code.text().into());
-                self.keep(PASSCODE, text)
-            },
             Task::Close => Ok(()),
             Task::Buffer(buffer) => {
                 self.guards.remove(&Why::Buffer);
@@ -2143,22 +2107,6 @@ pub(crate) mod test {
         );
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
         assert_eq!(store.pending(), [one], "still listed");
-    }
-
-    #[test]
-    fn a_store_still_held_is_waited_for_a_moment() {
-        let dir = tempdir().unwrap();
-        let first = Store::open(dir.path()).unwrap();
-        assert!(
-            Store::open(dir.path()).is_err(),
-            "never two at once"
-        );
-        let ending = thread::spawn(move || {
-            thread::sleep(STEP * 3);
-            drop(first);
-        });
-        assert!(Store::open(dir.path()).is_ok());
-        ending.join().unwrap();
     }
 
     #[test]
@@ -4032,19 +3980,6 @@ pub(crate) mod test {
     }
 
     #[test]
-    fn the_passcode_persists_and_is_never_taken_for_none() {
-        let (dir, mut store, _) = noted();
-        assert_eq!(store.passcode().unwrap(), None);
-        let code = Some(Passcode::new("0417"));
-        store.task(Task::Passcode(code));
-        assert_eq!(store.passcode().unwrap(), code);
-        fs::write(dir.path().join(PASSCODE), "junk").unwrap();
-        assert!(store.passcode().is_err(), "damaged, not gone");
-        store.task(Task::Passcode(None));
-        assert_eq!(store.passcode().unwrap(), None);
-    }
-
-    #[test]
     fn the_revisions_opened_are_the_ones_documented() {
         let format = include_str!("../../../../docs/format.md");
         let (first, last) = (READS.start(), READS.end());
@@ -4079,15 +4014,12 @@ pub(crate) mod test {
         store.task(set(Clock::Full));
         mode(0o500);
         store.task(set(Clock::Half));
-        let code = Some(Passcode::new("0417"));
-        store.task(Task::Passcode(code));
         assert_eq!(clock(&store), Clock::Full, "there is no room");
         store.retry();
         assert!(store.retrying.is_some(), "it is tried again");
         mode(0o700);
         store.retry();
         assert_eq!(clock(&store), Clock::Half);
-        assert_eq!(store.passcode().unwrap(), code);
         assert!(store.retrying.is_none(), "and then no more");
         mode(0o500);
         store.task(set(Clock::Full));
@@ -4120,15 +4052,6 @@ pub(crate) mod test {
                 .join("profile.old")
                 .exists()
         );
-    }
-
-    #[test]
-    fn a_second_store_on_the_same_directory_is_refused() {
-        let dir = tempdir().unwrap();
-        let first = Store::open(dir.path()).unwrap();
-        assert!(Store::open(dir.path()).is_err());
-        drop(first);
-        assert!(Store::open(dir.path()).is_ok());
     }
 
     #[test]

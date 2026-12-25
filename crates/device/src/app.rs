@@ -565,9 +565,10 @@ impl App {
             .lock
             .as_mut()?
             .tap(id, &mut self.guard)?;
-        if let Upshot::Set(code) = upshot {
+        if let Upshot::Set(code) = upshot
+            && self.ports.guard(code)
+        {
             self.guard.code = code;
-            self.ports.passcode(code);
         }
         self.tapped = Some((at, clock::instant(), self.view()));
         self.lock = None;
@@ -2774,6 +2775,7 @@ mod test {
     use crate::store::docs::Task;
     use crate::store::docs::test::Stocked;
     use crate::store::elsewhere::Fate;
+    use crate::store::libraries::Libraries;
     use crate::sync::Command;
 
     const THUMB: Point = Point { x: 200, y: 300 };
@@ -3363,6 +3365,11 @@ mod test {
     #[test]
     fn with_a_passcode_waking_asks_for_it_and_nothing_goes_round_it() {
         let (mut app, _rx, tasks) = note();
+        let dir = tempdir().unwrap();
+        let libraries = Arc::new(Libraries::open(dir.path()).unwrap());
+        app.ports = app
+            .ports
+            .within(Arc::clone(&libraries));
         act(&mut app, Report::Pen(Pen::Stroke(1, stroke())));
         app.ask(Aim::Change);
         app.frame(Vec::new());
@@ -3380,10 +3387,13 @@ mod test {
         typed(&mut app, "0417");
         let undo = Id::from(panels::Id::Undo);
         assert!(app.scene.find(undo).is_some(), "set, and back");
-        let kept = tasks
-            .try_iter()
-            .any(|task| matches!(task, Task::Passcode(Some(_))));
-        assert!(kept);
+        assert!(
+            libraries
+                .passcode()
+                .unwrap()
+                .is_some(),
+            "kept"
+        );
         durable(tasks);
         act(&mut app, Event::Power.into());
         act(&mut app, Event::Wake.into());

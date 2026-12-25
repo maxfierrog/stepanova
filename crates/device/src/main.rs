@@ -117,6 +117,7 @@ mod store {
     mod gc;
     pub(crate) mod history;
     pub(crate) mod journal;
+    pub(crate) mod libraries;
     pub(crate) mod mend;
     mod room;
     mod worn;
@@ -128,6 +129,7 @@ use stepanova_ui::geom::PANEL;
 
 use std::env;
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::sync::mpsc::channel;
 use std::thread;
@@ -153,8 +155,8 @@ use ports::Report;
 use reader::worker;
 use screen::Screen;
 use settings::server::Server;
-use store::docs::Store;
 use store::docs::Task;
+use store::libraries::Libraries;
 
 /* CONSTANTS */
 
@@ -187,7 +189,8 @@ fn main() -> Result<()> {
         return back::wait(PANEL);
     }
     say!("{VERSION}");
-    let store = Store::open(Path::new(STORE))?;
+    let libraries = Arc::new(Libraries::open(Path::new(STORE))?);
+    let store = libraries.store()?;
     let catalog = store.catalog();
     let profile = store.profile()?;
     clock::settle(&profile.zone);
@@ -195,7 +198,7 @@ fn main() -> Result<()> {
     let coverless = store.coverless();
     let mark = store.mark();
     let bond = store.bond()?;
-    let passcode = store.passcode()?;
+    let passcode = libraries.passcode()?;
     let device = store.device();
     let takeover = Takeover::begin()?;
     let display = Display::open()?;
@@ -217,6 +220,7 @@ fn main() -> Result<()> {
     let closing = tasks.clone();
     let mut ports = Ports::new(inputs, tasks, jobs)
         .reporting(reports.clone(), device)
+        .within(Arc::clone(&libraries))
         .marking(mark);
     if let Some(bond) = &bond {
         ports.connect(bond);
@@ -239,6 +243,7 @@ fn main() -> Result<()> {
     say!("{strokes} strokes");
     let _ = closing.send(Task::Close);
     let _ = keeper.join();
+    drop(libraries);
     drop(takeover);
     match after {
         After::Restart => power::systemctl("reboot")?,

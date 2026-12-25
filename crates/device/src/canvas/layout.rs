@@ -16,6 +16,7 @@ use stepanova_core::geom::Sp;
 use stepanova_core::glyph::GlyphID;
 use stepanova_core::path::Span;
 use stepanova_ui::book::edition::Edition;
+use stepanova_ui::column::Frame;
 
 /* CONSTANTS */
 
@@ -28,7 +29,7 @@ const GAP: i64 = 18 * 65_536;
 /// as a book's are, or go on, as a session's do.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Layout {
-    frames: Vec<(GlyphID, Point, (Sp, Sp))>,
+    frames: Vec<Frame>,
     index: HashMap<GlyphID, usize>,
     edition: Option<Arc<Edition>>,
     ends: bool,
@@ -39,7 +40,7 @@ pub(crate) struct Layout {
 impl Layout {
     /// The `frames`, each a glyph, the top left corner of its space, and
     /// its size, from the top down, more to come under them.
-    pub(crate) fn new(frames: Vec<(GlyphID, Point, (Sp, Sp))>) -> Self {
+    pub(crate) fn new(frames: Vec<Frame>) -> Self {
         debug_assert!(
             frames
                 .windows(2)

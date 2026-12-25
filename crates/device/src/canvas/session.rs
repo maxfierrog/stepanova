@@ -33,6 +33,7 @@ use stepanova_core::session::Turn;
 use stepanova_draw::drawing::Drawing;
 use stepanova_ui::bubble::applet::Choice;
 use stepanova_ui::bubble::applet::Things;
+use stepanova_ui::bubble::card::ABOVE;
 use stepanova_ui::bubble::card::INSET;
 use stepanova_ui::bubble::fold::Peek;
 use stepanova_ui::bubble::laid;
@@ -43,8 +44,6 @@ use stepanova_ui::column::Column;
 use stepanova_ui::column::DESIGN;
 use stepanova_ui::column::DONE;
 use stepanova_ui::column::Inside;
-use stepanova_ui::column::LINE;
-use stepanova_ui::column::STEP;
 use stepanova_ui::column::Sheet;
 use stepanova_ui::column::answer;
 use stepanova_ui::flow::Flow;
@@ -57,10 +56,8 @@ use stepanova_ui::geom::Point;
 use stepanova_ui::ink::Shape;
 use stepanova_ui::paint::Class;
 use stepanova_ui::paint::Strip;
-use stepanova_ui::scene::Align;
 use stepanova_ui::scene::Look;
 use stepanova_ui::scene::Scene;
-use stepanova_ui::token::CAPTION;
 use stepanova_ui::token::GROUND;
 use stepanova_ui::token::ICON_DEFAULT;
 use stepanova_ui::token::ICON_MUTED;
@@ -69,9 +66,7 @@ use stepanova_ui::token::PAPER;
 use stepanova_ui::token::RADIUS_L;
 use stepanova_ui::token::STROKE_DEFAULT;
 use stepanova_ui::token::TEXT_DISABLED;
-use stepanova_ui::token::TEXT_PRIMARY;
 use stepanova_ui::token::TEXT_SECONDARY;
-use stepanova_ui::token::Type;
 use stepanova_ui::viewport::Viewport;
 use tiny_skia::Pixmap;
 
@@ -290,9 +285,7 @@ impl Turns {
             scene.push((), area, ring);
         });
         seen.iter()
-            .for_each(|bubble| self.mark(bubble, view, &mut scene));
-        seen.iter()
-            .for_each(|bubble| self.text(bubble, view, &mut scene));
+            .for_each(|bubble| self.show(bubble, view, &mut scene));
         strip.draw(&scene);
         let px = &mut strip.pixels();
         seen.iter()
@@ -366,14 +359,25 @@ impl Turns {
             .bubbles
             .iter()
             .find(|bubble| matches!(bubble.inside, Inside::Waiting { .. }))?;
-        let scale = |n: i64| view.length(Sp(n * self.column.width.0 / DESIGN));
-        let corner = view.px(sheet.rect.min);
-        Some(Area::sized(
-            corner.x + scale(INSET),
-            corner.y + scale(DONE - 4),
-            scale(BESIDE - 8),
-            scale(20),
-        ))
+        let (at, size) = ((0, DONE - 4 - ABOVE), (BESIDE - 8, 20));
+        Some(self.spot(sheet, view, at, size))
+    }
+
+    /// Where `view` shows what is at `at`, and of `size`, in `bubble`, in
+    /// pixels of its layout.
+    fn spot(
+        &self,
+        bubble: &Bubble,
+        view: &Viewport,
+        at: (i64, i64),
+        size: (i64, i64),
+    ) -> Area {
+        let [at, size] = [at, size].map(|(x, y)| (x as f32, y as f32));
+        area(
+            view,
+            self.column
+                .placed(bubble, at, size),
+        )
     }
 
     /// The boxes `view` shows meeting `part` of the screen.
@@ -385,55 +389,20 @@ impl Turns {
             .collect()
     }
 
-    /// Adds the grey lines of `bubble`, and its progress mark and step if it
-    /// waits, as `view` shows them, as in the design: set in from its
-    /// corner.
+    /// Adds the progress mark of `bubble`, if it waits, as `view` shows it.
     fn mark(&self, bubble: &Bubble, view: &Viewport, scene: &mut Scene<()>) {
-        let scale = |n: i64| view.length(Sp(n * self.column.width.0 / DESIGN));
-        let (x, y) = {
-            let corner = view.px(bubble.rect.min);
-            (corner.x + scale(INSET), corner.y)
-        };
-        let (lines, below) = bubble.lines();
-        let step = match &bubble.inside {
-            Inside::Waiting { step, .. } => Some(step),
-            Inside::Answer { .. }
-            | Inside::Failed { .. }
-            | Inside::Applet(_)
-            | Inside::Question => None,
-        };
-        let kind = Type::new(CAPTION.size * scale(1000) as f32 / 1000.0, 400.0);
-        let w = view.length(bubble.rect.max.x - bubble.rect.min.x);
-        lines
-            .iter()
-            .zip(0..)
-            .for_each(|(line, n)| {
-                let y = y + scale(below + n * STEP);
-                let w = w - 2 * scale(INSET);
-                let area = Area::sized(x, y, w, scale(LINE));
-                let look =
-                    Look::label(line, kind, TEXT_SECONDARY, Align::Start);
-                scene.push((), area, look);
-            });
+        let waits = matches!(bubble.inside, Inside::Waiting { .. });
         DOTS.iter()
             .cycle()
             .skip(DOTS.len() - self.beat.0 % DOTS.len())
             .take(DOTS.len())
             .zip(0..)
-            .filter(|_| step.is_some())
+            .filter(|_| waits)
             .for_each(|(color, n)| {
-                let (r, gap) = (scale(6), scale(35));
-                let at = (x + scale(4) + n * gap, y + scale(DONE));
-                let area = Area::sized(at.0, at.1, 2 * r, 2 * r);
+                let at = (4 + 35 * n, DONE - ABOVE);
+                let area = self.spot(bubble, view, at, (12, 12));
                 scene.push((), area, Look::Disc { color: *color });
             });
-        step.into_iter().for_each(|step| {
-            let w = w - 2 * scale(INSET) - scale(BESIDE);
-            let y = y + scale(DONE + 6 - LINE / 2);
-            let area = Area::sized(x + scale(BESIDE), y, w, scale(LINE));
-            let look = Look::label(step, kind, TEXT_PRIMARY, Align::Start);
-            scene.push((), area, look);
-        });
     }
 }
 
@@ -550,8 +519,7 @@ impl Turns {
         let (view, (w, h)) = preview::around(region, view)?;
         let mut strip = Strip::new(Area::sized(0, 0, w, h), Class::Page);
         let mut scene = Scene::new();
-        self.mark(bubble, &view, &mut scene);
-        self.text(bubble, &view, &mut scene);
+        self.show(bubble, &view, &mut scene);
         strip.draw(&scene);
         let px = &mut strip.pixels();
         self.column
@@ -639,10 +607,10 @@ impl Turns {
             })
     }
 
-    /// Adds the texts `bubble` holds, and the controls among them, as `view`
-    /// shows them: each part where [`Turns::placed`] puts it, scaled with
-    /// the view.
-    fn text(&self, bubble: &Bubble, view: &Viewport, scene: &mut Scene<()>) {
+    /// Adds all `bubble` shows as `view` shows it: each part where
+    /// [`Column::placed`] puts it, scaled with the view.
+    fn show(&self, bubble: &Bubble, view: &Viewport, scene: &mut Scene<()>) {
+        self.mark(bubble, view, scene);
         bubble
             .flows()
             .into_iter()
@@ -650,10 +618,11 @@ impl Turns {
         let scale = self.scale(view);
         bubble
             .looks()
+            .into_iter()
             .for_each(|(look, (x, y, wide, tall))| {
                 let rect = self
                     .column
-                    .placed(bubble, (*x, *y), (*wide, *tall));
+                    .placed(bubble, (x, y), (wide, tall));
                 let look = look.scaled(scale);
                 scene.push((), area(view, rect), look);
             });
@@ -897,10 +866,10 @@ pub(crate) mod test {
     use stepanova_core::color::Color;
     use stepanova_draw::drawing::Shape;
     use stepanova_draw::drawing::path;
-    use stepanova_ui::bubble::card::ABOVE;
     use stepanova_ui::bubble::card::FOOT;
     use stepanova_ui::column::APART;
     use stepanova_ui::column::BELOW;
+    use stepanova_ui::column::LINE;
     use stepanova_ui::column::LINES;
     use stepanova_ui::column::LITTLE;
     use stepanova_ui::column::OPEN;

@@ -384,7 +384,8 @@ impl App {
         self.frame(vec![(self.area(), Class::Page)]);
         self.fill();
         self.frame(Vec::new());
-        self.ports.arrive();
+        self.ports.show(Cmd::Tell);
+        self.stock();
         while !self.ports.broken()
             && let Some(first) = self.wait(&reports)
         {
@@ -899,6 +900,11 @@ impl App {
                 None
             },
             News::Zoned(zone) => self.zoned(zone),
+            News::Shown => {
+                self.ports.arrive();
+                self.ports.sweep();
+                None
+            },
             News::Versioned => {
                 self.ports.sync();
                 if self.settings.group == Group::History {
@@ -947,6 +953,7 @@ impl App {
             | News::Synced(..)
             | News::Saving(..)
             | News::Versioned
+            | News::Shown
             | News::Doing(..)
             | News::Stuck(..)
             | News::Filed(..)
@@ -1737,6 +1744,10 @@ impl App {
         match self.settings.rack.tap(id) {
             Some(libraries::Wish::Step(library)) => self.enter(library),
             Some(libraries::Wish::Pair(ask)) => self.ports.join(ask),
+            Some(libraries::Wish::Remove(library)) => {
+                self.ports.remove(library);
+                self.stock();
+            },
             None => {},
         }
     }
@@ -2165,6 +2176,13 @@ impl App {
                 self.grant(wish);
                 return self.go(View::Settings);
             },
+            quick::Id::Tile(quick::Tile::Library) => {
+                let wish = self
+                    .settings
+                    .choose(Group::Library);
+                self.grant(wish);
+                return self.go(View::Settings);
+            },
             quick::Id::Tile(quick::Tile::Sync) => {
                 self.settings.server.sync();
                 self.ports.sync();
@@ -2246,10 +2264,7 @@ impl App {
             self.settings.history.open(past);
         }
         if self.settings.group == Group::Library {
-            let inside = self.ports.device();
-            self.settings
-                .rack
-                .fill(self.ports.libraries(), inside);
+            self.stock();
         }
         if self.settings.group == Group::Storage {
             let (spare, now) = (self.ports.spare(), stamp());
@@ -2258,6 +2273,24 @@ impl App {
         }
         self.measure();
         self.count();
+    }
+
+    /// Takes in which libraries the tablet holds.
+    fn stock(&mut self) {
+        let inside = self.ports.device();
+        self.settings
+            .rack
+            .fill(self.ports.libraries(), inside);
+    }
+
+    /// What the library Stepanova is inside is called, if the tablet holds
+    /// others.
+    fn library(&self) -> Option<&str> {
+        let spaces = &self.settings.profile.spaces;
+        self.settings
+            .rack
+            .several()
+            .then(|| spaces.name(HOME))
     }
 
     /// Measures the disk again, if Storage is the pane chosen.
@@ -2722,7 +2755,7 @@ impl App {
         let mut scene = Scene::new();
         let size = self.size;
         if self.asleep.is_some() {
-            asleep::view(&mut scene, Id::Asleep, size);
+            asleep::view(&mut scene, Id::Asleep, size, self.library());
             return scene;
         }
         if let Some(lock) = &self.lock {
@@ -2774,8 +2807,8 @@ impl App {
         if self.quick {
             let facts = self.facts();
             let wifi = self.settings.told(&facts);
-            let wifi = (wifi.0.as_str(), wifi.1);
-            scene.nest(|scene| quick::view(scene, size, &facts, wifi));
+            let named = ((wifi.0.as_str(), wifi.1), self.library());
+            scene.nest(|scene| quick::view(scene, size, &facts, named));
         }
         scene
     }
@@ -5388,6 +5421,40 @@ mod test {
         act(&mut app, Report::News(News::Link(Reach::Down)));
         app.due();
         assert_eq!(app.after, Some(After::Step(other)));
+    }
+
+    #[test]
+    fn which_library_it_is_shows_while_there_are_several() {
+        let home = tempdir().unwrap();
+        let (_dir, mut app, other) = housed(&home);
+        app.stock();
+        assert_eq!(app.library(), None, "the other is empty");
+        let root = home
+            .path()
+            .join(format!("libraries/{other}"));
+        let bond = "https://other.example:7830\n\n\n";
+        fs::write(root.join("bond"), bond).unwrap();
+        app.stock();
+        app.settings
+            .profile
+            .spaces
+            .seat(HOME, "Mine", HOME);
+        tap(&mut app, Id::Status);
+        let library = quick::Id::Tile(quick::Tile::Library);
+        tap(&mut app, library);
+        assert_eq!(app.settings.group, Group::Library);
+        act(&mut app, Event::Power.into());
+        let says = |node: &Node<Id>| match &node.look {
+            Look::Label { text, .. } => **text == *"Asleep \u{b7} Mine",
+            _ => false,
+        };
+        assert!(app.view().nodes().iter().any(says));
+        act(&mut app, Event::Power.into());
+        tap(&mut app, libraries::Id::Bin(1));
+        assert!(root.exists());
+        tap(&mut app, libraries::Id::Bin(1));
+        assert!(!root.exists());
+        assert_eq!(app.library(), None);
     }
 
     #[test]

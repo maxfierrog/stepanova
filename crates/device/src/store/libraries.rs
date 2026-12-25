@@ -5,7 +5,10 @@
 //! one Stepanova at a time work on them, and the passcode. The first library
 //! is the folder that holds all of this; each of the others is one of
 //! `libraries` in it, by the id the device has in it. A running Stepanova is
-//! inside one of them, and `inside` names the one it was last in.
+//! inside one of them, and `inside` names the one it was last in. A library is
+//! called what its home is, and a new one's home what its server's address is,
+//! until it is renamed. One removed is put aside at once, and its files are
+//! deleted when there is time.
 
 use anyhow::Context;
 use anyhow::Result;
@@ -15,8 +18,10 @@ use stepanova_core::hash::Hash;
 use stepanova_core::objects::identity;
 use stepanova_core::objects::replace;
 use stepanova_core::profile::Profile;
+use stepanova_core::spaces::HOME;
 use stepanova_core::wire::Address;
 
+use std::ffi::OsStr;
 use std::fs;
 use std::fs::File;
 use std::io::ErrorKind;
@@ -50,10 +55,12 @@ const PASSCODE: &str = "passcode";
 const OTHERS: &str = "libraries";
 /// The folder of one that is being made, among those.
 const DRAFT: &str = "new";
+/// What the name of one that is being deleted begins with there.
+const GONE: &str = "gone-";
 /// The file of a library with how much its server had yet to take as it was
 /// left, if anything.
 const WAITS: &str = "waits";
-/// What a library is called whose server has no name either.
+/// What a library is called that cannot be read, and has no server either.
 const NAMELESS: &str = "Library";
 /// The file naming the library Stepanova was last inside: the first, if
 /// there is none.
@@ -77,13 +84,15 @@ pub(crate) struct Libraries {
 
 /// A library, as its folder tells without its store being opened: the id the
 /// device has in it, its name, its server's address, if it has one, how much
-/// that had yet to take as it was left, and which build wrote it last.
+/// that had yet to take as it was left, which build wrote it last, and whether
+/// it is the first, which stays.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Library {
     pub(crate) address: Option<Address>,
     pub(crate) name: String,
     pub(crate) waits: usize,
     pub(crate) id: DeviceID,
+    pub(crate) first: bool,
     pub(crate) form: Form,
 }
 
@@ -126,7 +135,8 @@ impl Draft<'_> {
     }
 
     /// Has it be a library from now on, backed up to the server `bond` names,
-    /// and set as `setup` says, if it says anything. Returns its id.
+    /// and set as `setup` says, if it says anything: called as that server is
+    /// reached, if nothing else. Returns its id.
     pub(crate) fn found(
         self,
         bond: &Bond,
@@ -138,8 +148,13 @@ impl Draft<'_> {
             _alone,
         } = self;
         let id = store.device();
+        let mut setup = setup.unwrap_or_default();
+        let spaces = &mut setup.profile.spaces;
+        if spaces.home.is_empty() {
+            spaces.seat(HOME, &bond.address.shown(), HOME);
+        }
         store.bind(bond)?;
-        setup.map_or(Ok(()), |setup| store.begin(setup))?;
+        store.begin(setup)?;
         drop(store);
         let others = libraries.home.join(OTHERS);
         fs::rename(others.join(DRAFT), libraries.root(id))?;
@@ -262,6 +277,32 @@ impl Libraries {
         })
     }
 
+    /// Removes the library `id`, which is neither the first nor the one
+    /// Stepanova is inside. Its files stay until they are next
+    /// [`Libraries::swept`].
+    pub(crate) fn remove(&self, id: DeviceID) -> Result<()> {
+        if [self.first, self.inside()].contains(&id) {
+            bail!("The library {id} stays.");
+        }
+        let others = self.home.join(OTHERS);
+        let gone = others.join(format!("{GONE}{id}"));
+        fs::rename(self.root(id), gone)?;
+        Ok(File::open(others)?.sync_all()?)
+    }
+
+    /// Deletes the files of the libraries removed.
+    pub(crate) fn swept(&self) -> Result<()> {
+        listed(self.home.join(OTHERS))
+            .into_iter()
+            .filter(|dir| {
+                let name = dir
+                    .file_name()
+                    .and_then(OsStr::to_str);
+                name.is_some_and(|name| name.starts_with(GONE))
+            })
+            .try_for_each(|dir| cleared(&dir))
+    }
+
     /// `profile`, that of the library `id`, on the tablet as it was set when
     /// it was last inside another, if it was.
     pub(crate) fn dressed(&self, profile: Profile, id: DeviceID) -> Profile {
@@ -344,17 +385,24 @@ impl Libraries {
     fn library(&self, id: DeviceID) -> Library {
         let root = self.root(id);
         let address = bonded(&root).map(|bond| bond.address);
-        let host = address
-            .as_ref()
-            .map(|address| address.host.clone());
+        let name = match stored::<Profile>(&root.join(PROFILE)) {
+            Ok(profile) => {
+                let spaces = profile.unwrap_or_default().spaces;
+                spaces.name(HOME).to_owned()
+            },
+            Err(_) => address
+                .as_ref()
+                .map_or(NAMELESS.into(), Address::shown),
+        };
         Library {
             waits: fs::read_to_string(root.join(WAITS))
                 .ok()
                 .and_then(|text| text.trim().parse().ok())
                 .unwrap_or_default(),
             form: formed(&root).unwrap_or(Form::Other),
-            name: host.unwrap_or(NAMELESS.into()),
+            first: id == self.first,
             address,
+            name,
             id,
         }
     }
@@ -509,11 +557,7 @@ pub(crate) mod test {
                 .collect()
         };
         let named = |name: &str, waits| (name.to_owned(), waits);
-        assert_eq!(
-            names(first),
-            [named("Library", 0)],
-            "no empty one"
-        );
+        assert_eq!(names(first), [named("Home", 0)], "no empty one");
         assert_eq!(names(other).len(), 1);
         [first, other]
             .iter()
@@ -522,10 +566,34 @@ pub(crate) mod test {
                 fs::write(bond, "https://home.example:7830\n\n\n").unwrap();
             });
         libraries.part(first, 3).unwrap();
-        let (home, second) = ("home.example", "home.example 2");
-        assert_eq!(names(other), [named(home, 3), named(second, 0)]);
+        let second = "Home 2";
+        assert_eq!(names(other), [named("Home", 3), named(second, 0)]);
         libraries.arrive(first).unwrap();
-        assert_eq!(names(other), [named(home, 0), named(second, 0)]);
+        assert_eq!(names(other), [named("Home", 0), named(second, 0)]);
+        let unread = libraries.root(other).join(PROFILE);
+        fs::write(unread, "of another build").unwrap();
+        let second = "home.example";
+        assert_eq!(names(other), [named("Home", 0), named(second, 0)]);
+    }
+
+    #[test]
+    fn a_library_removed_is_gone_though_its_deleting_is_cut_short() {
+        let dir = tempdir().unwrap();
+        let (libraries, other) = two(dir.path());
+        let first = libraries.first;
+        let left = || listed(dir.path().join(OTHERS)).len();
+        assert!(libraries.remove(first).is_err());
+        libraries.arrive(other).unwrap();
+        assert!(libraries.remove(other).is_err(), "it is inside");
+        libraries.arrive(first).unwrap();
+        libraries.remove(other).unwrap();
+        assert_eq!(libraries.stands().len(), 1);
+        assert_eq!(left(), 1);
+        drop(libraries);
+        let libraries = Libraries::open(dir.path()).unwrap();
+        assert_eq!(libraries.stands().len(), 1);
+        libraries.swept().unwrap();
+        assert_eq!(left(), 0);
     }
 
     #[test]

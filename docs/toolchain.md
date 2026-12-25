@@ -170,7 +170,10 @@ A device holds a library for each server it is paired with. Pairing takes
 the library the device is inside to a server that holds nothing, or that had
 it before; one that holds documents gets a library of its own, unless the one
 the device is inside is empty. So nothing is ever merged. Settings, Library,
-New library always makes one.
+New library always makes one. A library is called what its home is, and a new
+one's home is called by its server's address until it is renamed. The bin of a
+library there removes it from the device, never the first; its server keeps
+it, and lists the device until that is revoked.
 
 `serve --open` answers every device, paired or not: for the emulator, or a
 link no one else is on. It starts only at an address of this computer or of a

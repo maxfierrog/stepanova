@@ -614,8 +614,7 @@ impl Service {
     /// What version `to` of something that is no document says: an entry's
     /// card, or a tablet's profile.
     fn says<T: Object>(&self, to: Hash) -> Result<T> {
-        let head: Head = open(&self.objects.read(&to)?)?;
-        Ok(open(&self.objects.read(&head.tree)?)?)
+        Ok(version::said(&self.objects, &to)?.1)
     }
 
     /// Has `doc`'s entry say `card`, by a version of the server's own that

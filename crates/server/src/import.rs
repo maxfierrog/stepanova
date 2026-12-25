@@ -19,6 +19,7 @@ use anyhow::anyhow;
 use anyhow::bail;
 use stepanova_core::bundle::FRONT;
 use stepanova_core::bundle::Front;
+use stepanova_core::codec::Object;
 use stepanova_core::codec::seal;
 use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
@@ -27,7 +28,6 @@ use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::meta::Card;
 use stepanova_core::meta::Meta;
-use stepanova_core::meta::Sent;
 use stepanova_core::meta::Work;
 use stepanova_core::objects::Objects;
 use stepanova_core::objects::identity;
@@ -52,6 +52,9 @@ const PACKED: &[u8] = b"PK\x03\x04";
 const PIPED: &str = "-";
 
 /* TYPE ALIASES */
+
+/// Where what is written into a library is stored, and which device writes it.
+pub(crate) type By<'a> = (&'a Objects, DeviceID);
 
 /// Makes the root of the document a file becomes of the hash it is stored
 /// under.
@@ -82,7 +85,7 @@ pub struct Filed {
 pub fn import(dir: &Path, path: &Path, place: &str) -> Result<Vec<Filed>> {
     let mut db = Db::held(dir)?;
     let objects = Objects::beside(&dir.join(OBJECTS));
-    let device = identity(&dir.join(ID))?;
+    let by = (&objects, identity(&dir.join(ID))?);
     let unread = || format!("Cannot read {}", path.display());
     let mut from: Box<dyn Read> = match path == Path::new(PIPED) {
         false => Box::new(File::open(path).with_context(unread)?),
@@ -95,7 +98,6 @@ pub fn import(dir: &Path, path: &Path, place: &str) -> Result<Vec<Filed>> {
         .with_context(unread)?;
     let told = |why| anyhow!("{}: {why:#}", path.display());
     if let Some(front) = Front::read(&bytes) {
-        let by = (&objects, device);
         let from = (front, &mut from as &mut dyn Read);
         return arrived(&mut db, by, from, place).map_err(told);
     }
@@ -125,7 +127,7 @@ pub fn import(dir: &Path, path: &Path, place: &str) -> Result<Vec<Filed>> {
         work,
         ..Meta::new(title.clone(), stamp()).card()
     };
-    let doc = file(&mut db, (&objects, device), &bytes, card)?;
+    let doc = file(&mut db, by, &bytes, card)?;
     Ok(vec![Filed {
         offers: Vec::new(),
         author,
@@ -135,53 +137,59 @@ pub fn import(dir: &Path, path: &Path, place: &str) -> Result<Vec<Filed>> {
 }
 
 /// Files the PDF or EPUB in `bytes` as a new document of which the library
-/// says `card`, in `db` and `objects`, as written by `device`. It is not read
-/// here, as nobody vouches for it, but by a [`Reader`].
+/// says `card`, in `db`, as written `by` a device. It is not read here, as
+/// nobody vouches for it, but by a [`Reader`].
 pub(crate) fn file(
     db: &mut Db,
-    (objects, device): (&Objects, DeviceID),
+    by: By,
     bytes: &[u8],
     card: Card,
 ) -> Result<DocID> {
     let root = rooted(bytes).context("It is neither a PDF nor an EPUB.")?;
-    let content = Doc::new(root(objects.put(bytes)?));
-    filed(db, (objects, device), &content, card)
+    let content = Doc::new(root(by.0.put(bytes)?));
+    filed(db, by, &content, card)
 }
 
 /// Files `content` as a new document of which the library says `card`, in
-/// `db` and `objects`, as written by `device`.
+/// `db`, as written `by` a device.
 pub(crate) fn filed(
     db: &mut Db,
-    (objects, device): (&Objects, DeviceID),
+    by: By,
     content: &Doc,
     card: Card,
 ) -> Result<DocID> {
-    let head = Head {
-        tree: objects.put(&seal(&content.tree()))?,
-        next: content.next(),
-        time: stamp(),
-        parent: None,
-        device,
-    };
-    let head = objects.put(&seal(&head))?;
     let doc = DocID::new(random()?);
-    let entry = drafted((objects, device), None, card)?;
+    let head = written(by, None, (&content.tree(), content.next()))?;
+    let entry = drafted(by, None, card)?;
     db.add(vec![(doc, head, entry)])?;
     Ok(doc)
 }
 
-/// Stores a version of an entry that says `card`, as written by `device` to
+/// Stores a version of an entry that says `card`, as written `by` a device to
 /// follow `parent`. Returns it, with the card.
 pub(crate) fn drafted(
-    (objects, device): (&Objects, DeviceID),
+    by: By,
     parent: Option<Hash>,
     card: Card,
 ) -> Result<(Hash, Card)> {
-    let time = stamp();
-    let sent = Sent { card, time };
-    let [card, head] = sent.objects(device, parent);
-    objects.put(&card)?;
-    Ok((objects.put(&head)?, sent.card))
+    Ok((written(by, parent, (&card, 0))?, card))
+}
+
+/// Stores a version that says `what`, whose next glyph is `next`, as written
+/// by `device` to follow `parent`. Returns it.
+pub(crate) fn written(
+    (objects, device): By,
+    parent: Option<Hash>,
+    (what, next): (&impl Object, u64),
+) -> Result<Hash> {
+    let head = Head {
+        tree: objects.put(&seal(what))?,
+        time: stamp(),
+        parent,
+        device,
+        next,
+    };
+    Ok(objects.put(&seal(&head))?)
 }
 
 /// Whether `bytes` start as a PDF does.

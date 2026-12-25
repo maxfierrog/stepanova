@@ -26,7 +26,6 @@ use stepanova_core::bundle::numbered;
 use stepanova_core::codec::REVISION;
 use stepanova_core::codec::bytes;
 use stepanova_core::codec::open;
-use stepanova_core::codec::seal;
 use stepanova_core::config::Piece;
 use stepanova_core::geom::Point;
 use stepanova_core::geom::Rect;
@@ -35,7 +34,6 @@ use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Tree;
-use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::meta::Card;
@@ -48,7 +46,6 @@ use stepanova_core::parcel::carried;
 use stepanova_core::parcel::closed;
 use stepanova_core::session::Session;
 use stepanova_core::session::Turn;
-use stepanova_core::version::Head;
 use stepanova_draw::drawing::Drawing;
 use stepanova_draw::sheet::POINTS;
 use stepanova_draw::sheet::SHAPES;
@@ -57,10 +54,12 @@ use tiny_skia::Pixmap;
 
 use crate::db::Db;
 use crate::db::Fresh;
+use crate::import::By;
 use crate::import::Filed;
 use crate::import::drafted;
 use crate::import::rooted;
 use crate::import::stamp;
+use crate::import::written;
 use crate::offer::Offer;
 use crate::offer::TITLE;
 use crate::opener::Reader;
@@ -131,14 +130,15 @@ struct Loose {
 /* IMPLEMENTATIONS */
 
 /// Files the documents of the file that starts with `front` and goes on with
-/// `from` into `db` and `objects`, as written by `device`: all, or none. A
-/// device that gets them puts them where `place` leads.
+/// `from` into `db`, as written `by` a device: all, or none. A device that
+/// gets them puts them where `place` leads.
 pub(crate) fn arrived(
     db: &mut Db,
-    (objects, device): (&Objects, DeviceID),
+    by: By,
     (front, from): (Front, &mut dyn Read),
     place: &str,
 ) -> Result<Vec<Filed>> {
+    let (objects, _) = by;
     let unpacked = Unpacked::of(objects, front, from)?;
     let mut docs = unpacked.docs()?;
     if !unpacked.pieces.is_empty() {
@@ -160,7 +160,7 @@ pub(crate) fn arrived(
         .iter()
         .filter_map(|name| Some((name, unpacked.files.get(name)?)))
         .try_for_each(|(name, staged)| objects.adopt(name, staged))?;
-    let heads = headed((objects, device), &docs)?;
+    let heads = headed(by, &docs)?;
     let fresh = docs
         .iter()
         .map(|loose| {
@@ -169,7 +169,7 @@ pub(crate) fn arrived(
                 place: place.to_owned(),
                 ..loose.card.clone()
             };
-            let entry = drafted((objects, device), None, card)?;
+            let entry = drafted(by, None, card)?;
             Ok((loose.id, head, entry))
         })
         .collect::<Result<Vec<Fresh>>>()?;
@@ -190,27 +190,17 @@ pub(crate) fn arrived(
         .collect())
 }
 
-/// Stores a version of each of `docs`, as written by `device`, and says which.
+/// Stores a version of each of `docs`, as written `by` a device: which it is.
 /// What a link leads to is stored before it, so that the link is stamped with
 /// what is there now. Where they lead in a circle one has to be first: it is
 /// stored without its links, and then again, with them.
-fn headed(
-    (objects, device): (&Objects, DeviceID),
-    docs: &[Loose],
-) -> Result<HashMap<DocID, Hash>> {
+fn headed(by: By, docs: &[Loose]) -> Result<HashMap<DocID, Hash>> {
     let mut heads = HashMap::new();
     let mut rest: Vec<&Loose> = docs.iter().collect();
     let mut again: Vec<&Loose> = Vec::new();
     let store = |loose: &Loose, parent, heads: &HashMap<DocID, Hash>| {
         let tree = stamped(loose.doc.tree(), heads);
-        let head = Head {
-            tree: objects.put(&seal(&tree))?,
-            next: loose.doc.next(),
-            time: stamp(),
-            parent,
-            device,
-        };
-        anyhow::Ok(objects.put(&seal(&head))?)
+        written(by, parent, (&tree, loose.doc.next()))
     };
     while !rest.is_empty() {
         let ready = rest.iter().position(|loose| {
@@ -525,8 +515,10 @@ mod test {
 
     use stepanova_core::backdrop::Backdrop;
     use stepanova_core::bundle::FRONT;
+    use stepanova_core::codec::seal;
     use stepanova_core::geom::BP;
     use stepanova_core::glyph::Raster;
+    use stepanova_core::hash::DeviceID;
     use stepanova_core::portal::Portal;
     use stepanova_core::version;
     use stepanova_core::version::Stamp;

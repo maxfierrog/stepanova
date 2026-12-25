@@ -728,15 +728,8 @@ impl Store {
     /// The name of checkpoint `head`'s tree, and the tree, if the store
     /// holds them and they read.
     fn checkpointed(&self, head: Hash) -> Option<(Hash, Tree)> {
-        let checkpoint: Head = open(&self.objects.read(&head).ok()?).ok()?;
-        let tree = open(
-            &self
-                .objects
-                .read(&checkpoint.tree)
-                .ok()?,
-        )
-        .ok()?;
-        Some((checkpoint.tree, tree))
+        let (head, tree) = version::said(&self.objects, &head).ok()?;
+        Some((head.tree, tree))
     }
 
     /// Records what the server took of a push of `doc`: its new base, and

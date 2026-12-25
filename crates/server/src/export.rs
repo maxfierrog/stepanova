@@ -8,14 +8,19 @@
 //! written over, unless it is one file, named to be.
 
 use std::collections::HashSet;
+use std::fmt;
+use std::fmt::Display;
+use std::fmt::Formatter;
 use std::fs;
 use std::fs::File;
 use std::io;
+use std::io::Cursor;
 use std::io::ErrorKind;
 use std::io::Read;
 use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
+use std::process;
 
 use anyhow::Context;
 use anyhow::Error;
@@ -25,6 +30,7 @@ use anyhow::bail;
 use anyhow::ensure;
 use clap::ValueEnum;
 use stepanova_core::glyph::Body;
+use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Tree;
 use stepanova_core::meta::Root;
@@ -51,12 +57,19 @@ const FOLDER: &str = "Stepanova";
 const NOTHING: &str = "There is nothing to export so.";
 /// The most bytes of a title in the name of a file.
 const LONG: usize = 120;
+/// Why an EPUB does not leave as pictures.
+const UNPAGED: &str = "An EPUB has no pages: --to original takes it out.";
 /// What parts the names of folders, on one system or another.
 const APART: [char; 3] = ['/', '\\', ':'];
 
+/* TYPE ALIASES */
+
+/// The files of a folder, each with its name, as they are made.
+type Files = Box<dyn Iterator<Item = Result<(String, Data)>>>;
+
 /* ENUMERATIONS */
 
-/// What a document leaves as.
+/// What a document can leave as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum Target {
     /// Any document, for another Stepanova to go on with.
@@ -65,12 +78,22 @@ pub enum Target {
     Original,
     /// Any document, as it looks: an EPUB as its file came.
     Pdf,
+    /// Any document but an EPUB, as a picture of each page.
+    Png,
+}
+
+/// What a document leaves as.
+enum Shape {
+    /// A folder of files.
+    Folder(Files),
+    /// A file whose name ends so.
+    File(&'static str, Data),
 }
 
 /// Where what is exported goes.
 enum Place<'a> {
-    /// Through the pipe, as a tar.
-    Tar(Box<Builder<&'a mut dyn Write>>),
+    /// Through the pipe, as a tar, in a folder of it if that has a name.
+    Tar(&'static str, Box<Builder<&'a mut dyn Write>>),
     /// Through the pipe, being one file.
     Pipe(&'a mut dyn Write),
     /// Into this folder.
@@ -109,15 +132,17 @@ pub struct Told {
 
 /* STRUCTURES */
 
-/// The file a document leaves as.
+/// The page of a document, from 1, that could not be made.
+#[derive(Debug)]
+struct Unmade(usize);
+
+/// A document as it leaves.
 struct Leaf {
     /// What is said of it after its name.
     about: String,
     /// What could not go along, in words.
     less: Option<String>,
-    /// What its name ends in.
-    end: &'static str,
-    data: Data,
+    shape: Shape,
 }
 
 /// What a file holds, and how many bytes that is.
@@ -178,6 +203,7 @@ impl Wanted {
             Target::Stepanova => native(catalog, held, self.linked),
             Target::Original => original(catalog, held),
             Target::Pdf => printed(catalog, held),
+            Target::Png => pictured(catalog, held),
         }
     }
 
@@ -208,7 +234,10 @@ impl Wanted {
     fn outlet<'a>(&self, pipe: &'a mut dyn Write) -> Result<Outlet<'a>> {
         let place = match (&self.out, self.all) {
             _ if self.piped() && self.all => {
-                Place::Tar(Box::new(Builder::new(pipe)))
+                Place::Tar(FOLDER, Box::new(Builder::new(pipe)))
+            },
+            _ if self.piped() && self.target == Target::Png => {
+                Place::Tar("", Box::new(Builder::new(pipe)))
             },
             _ if self.piped() => Place::Pipe(pipe),
             (Some(path), true) => Place::Folder(emptied(path)?),
@@ -235,7 +264,22 @@ impl Target {
             Target::Original => catalog
                 .root(held)
                 .is_none_or(|root| matches!(root, Root::Epub | Root::Pdf)),
-            Target::Stepanova | Target::Pdf => true,
+            Target::Stepanova | Target::Pdf | Target::Png => true,
+        }
+    }
+}
+
+impl Display for Unmade {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "Page {} cannot be drawn", self.0)
+    }
+}
+
+impl From<Vec<u8>> for Data {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self {
+            len: bytes.len() as u64,
+            from: Box::new(Cursor::new(bytes)),
         }
     }
 }
@@ -268,8 +312,14 @@ impl Outlet<'_> {
                         .less
                         .as_ref()
                         .map(|less| format!("{title}: {less}"));
+                    match self.put(&title, leaf) {
+                        Err(why) if why.is::<Unmade>() => {
+                            missed.push(format!("{title}: {why:#}"));
+                            continue;
+                        },
+                        put => drop(put?),
+                    }
                     done.extend(less);
-                    self.put(&title, leaf)?;
                     count += 1;
                 },
             }
@@ -284,17 +334,47 @@ impl Outlet<'_> {
 
     /// Puts `leaf`, of a document titled `title`, there. Returns where.
     fn put(&mut self, title: &str, leaf: Leaf) -> Result<String> {
-        let Leaf { mut data, end, .. } = leaf;
-        let (name, end) = (called(title), format!(".{end}"));
+        let end = match &leaf.shape {
+            Shape::File(end, _) => format!(".{end}"),
+            Shape::Folder(_) => String::new(),
+        };
+        let name = called(title);
         let name = match &self.place {
             Place::Pipe(_) | Place::File(_) => format!("{name}{end}"),
             Place::Folder(folder) => free(&name, &end, |name| {
                 self.untaken(name) && !folder.join(name).exists()
             }),
-            Place::Tar(_) => free(&name, &end, |name| self.untaken(name)),
+            Place::Tar(..) => free(&name, &end, |name| self.untaken(name)),
         };
         self.taken
             .insert(name.to_lowercase());
+        match leaf.shape {
+            Shape::Folder(files) => self.folder(name, files),
+            Shape::File(_, data) => self.file(name, data),
+        }
+    }
+
+    /// Puts all of `files` there, in a folder called `name`. Returns where.
+    fn folder(&mut self, name: String, mut files: Files) -> Result<String> {
+        let path = match &mut self.place {
+            Place::Pipe(_) => bail!("It is a folder."),
+            Place::Folder(folder) => folder.join(&name),
+            Place::File(path) => path.clone(),
+            Place::Tar(within, tar) => {
+                let folder = Path::new(within).join(&name);
+                files.try_for_each(|file| {
+                    let (name, data) = file?;
+                    append(tar, &folder.join(name), data)
+                })?;
+                return Ok(name);
+            },
+        };
+        filled(&path, files)?;
+        Ok(path.display().to_string())
+    }
+
+    /// Puts `data` there, in a file called `name`. Returns where.
+    fn file(&mut self, name: String, mut data: Data) -> Result<String> {
         match &mut self.place {
             Place::Pipe(pipe) => {
                 io::copy(&mut data.from, pipe)?;
@@ -308,12 +388,8 @@ impl Outlet<'_> {
                 written(&path, data)?;
                 return Ok(path.display().to_string());
             },
-            Place::Tar(tar) => {
-                let mut header = Header::new_gnu();
-                header.set_size(data.len);
-                header.set_mode(0o644);
-                let path = Path::new(FOLDER).join(&name);
-                tar.append_data(&mut header, path, data.from)?;
+            Place::Tar(within, tar) => {
+                append(tar, &Path::new(within).join(&name), data)?;
             },
         }
         Ok(name)
@@ -329,10 +405,10 @@ impl Outlet<'_> {
     /// Ends what goes through the pipe. Returns where all of it is.
     fn end(self) -> Result<String> {
         match self.place {
-            Place::Tar(mut tar) => {
+            Place::Tar(within, mut tar) => {
                 tar.finish()?;
                 tar.into_inner()?.flush()?;
-                Ok(FOLDER.into())
+                Ok(within.into())
             },
             Place::Pipe(pipe) => {
                 pipe.flush()?;
@@ -360,10 +436,9 @@ fn original(catalog: &Catalog, held: &Held) -> Result<Leaf> {
         .file(&media)
         .context("The server lacks its file")?;
     Ok(Leaf {
+        shape: Shape::File(end, Data::of(file)?),
         about: String::new(),
-        data: Data::of(file)?,
         less: None,
-        end,
     })
 }
 
@@ -374,11 +449,13 @@ fn native(catalog: &Catalog, held: &Held, linked: bool) -> Result<Leaf> {
     Ok(Leaf {
         about: format!(": {}.", parcel.titles.join(", ")),
         less: parcel.less(),
-        end: "stepanova",
-        data: Data {
-            from: Box::new(parcel.from),
-            len: parcel.len,
-        },
+        shape: Shape::File(
+            "stepanova",
+            Data {
+                from: Box::new(parcel.from),
+                len: parcel.len,
+            },
+        ),
     })
 }
 
@@ -402,6 +479,41 @@ fn printed(catalog: &Catalog, held: &Held) -> Result<Leaf> {
         },
         _ => {},
     }
+    let (about, drawn) = drawn(catalog, held, doc)?;
+    let data = Data {
+        len: drawn.len,
+        from: Box::new(drawn),
+    };
+    Ok(Leaf {
+        shape: Shape::File("pdf", data),
+        less: None,
+        about,
+    })
+}
+
+/// A picture of each page of `held` of `catalog`.
+fn pictured(catalog: &Catalog, held: &Held) -> Result<Leaf> {
+    let doc = catalog.opened(held)?;
+    let epub = matches!(doc.body(GlyphID::ROOT), Some(Body::Epub(_)));
+    ensure!(!epub, UNPAGED);
+    let (about, mut drawn) = drawn(catalog, held, doc)?;
+    let wide = drawn.pages.to_string().len();
+    let files = (0..drawn.pages).map(move |n| {
+        let page = n + 1;
+        let picture = drawn
+            .picture(n)
+            .context(Unmade(page))?;
+        Ok((format!("Page {page:0wide$}.png"), picture.into()))
+    });
+    Ok(Leaf {
+        shape: Shape::Folder(Box::new(files)),
+        less: None,
+        about,
+    })
+}
+
+/// `doc`, what `held` of `catalog` is, drawn, and what is said of that.
+fn drawn(catalog: &Catalog, held: &Held, doc: Doc) -> Result<(String, Drawn)> {
     let bubbles = applets(&doc).len();
     let drawn = Drawn::of(&Order::of(catalog, held, doc))?;
     let pages = match drawn.pages {
@@ -417,15 +529,7 @@ fn printed(catalog: &Catalog, held: &Held) -> Result<Leaf> {
     );
     let now = several(bubbles, one, more).map(|now| format!(" {now}"));
     let (when, now) = (when.unwrap_or_default(), now.unwrap_or_default());
-    Ok(Leaf {
-        about: format!(", {pages}{when}.{now}"),
-        end: "pdf",
-        less: None,
-        data: Data {
-            len: drawn.len,
-            from: Box::new(drawn),
-        },
-    })
+    Ok((format!(", {pages}{when}.{now}"), drawn))
 }
 
 /// How many highlights are in `tree`.
@@ -489,6 +593,35 @@ fn written(path: &Path, mut data: Data) -> Result<()> {
     })
 }
 
+/// Writes `files` to a new folder `path`, all of them or nothing.
+fn filled(path: &Path, mut files: Files) -> Result<()> {
+    let name = path
+        .file_name()
+        .context("That is no name for a folder.")?;
+    let part = format!(".{}.{}.part", name.display(), process::id());
+    let part = path.with_file_name(part);
+    fs::create_dir(&part).map_err(|e| unwritten(path, e))?;
+    let done = files
+        .try_for_each(|file| {
+            let (name, data) = file?;
+            written(&part.join(name), data)
+        })
+        .and_then(|()| fs::rename(&part, path).map_err(|e| unwritten(path, e)));
+    done.inspect_err(|_| drop(fs::remove_dir_all(&part)))
+}
+
+/// Adds a file of `data` to `tar`, at `path` in it.
+fn append(
+    tar: &mut Builder<&mut dyn Write>,
+    path: &Path,
+    data: Data,
+) -> Result<()> {
+    let mut header = Header::new_gnu();
+    header.set_size(data.len);
+    header.set_mode(0o644);
+    Ok(tar.append_data(&mut header, path, data.from)?)
+}
+
 /// Why nothing can be written to `path`, from `why`.
 fn unwritten(path: &Path, why: io::Error) -> Error {
     match why.kind() {
@@ -510,6 +643,7 @@ mod test {
     use tar::Archive;
     use tempfile::TempDir;
     use tempfile::tempdir;
+    use tiny_skia::Pixmap;
 
     use crate::Service;
     use crate::catalog::test::file;
@@ -626,6 +760,67 @@ mod test {
             told.starts_with("On Ponds.pdf, 1 page, as of 2"),
             "{told}"
         );
+    }
+
+    #[test]
+    fn a_document_leaves_as_a_picture_of_each_page() {
+        let (dir, _) = library();
+        let to = tempdir().unwrap();
+        let png = |words: &str, out: PathBuf| Wanted {
+            target: Target::Png,
+            ..wanted(words, Some(out))
+        };
+        let size = |bytes: &[u8]| {
+            let picture = Pixmap::decode_png(bytes).unwrap();
+            let dark = picture
+                .pixels()
+                .iter()
+                .any(|pixel| pixel.red() < 60);
+            (picture.width(), picture.height(), dark)
+        };
+        let out = to.path().join("rivers");
+        let told = png("rivers", out.clone())
+            .export(dir.path(), &mut Vec::new())
+            .unwrap()
+            .done
+            .concat();
+        assert!(told.starts_with(&format!("{}, 1 page", out.display())));
+        let page = fs::read(out.join("Page 1.png")).unwrap();
+        assert_eq!(
+            size(&page),
+            (1947, 2519, true),
+            "as fine as the panel"
+        );
+        let left = fs::read_dir(to.path())
+            .unwrap()
+            .count();
+        assert_eq!(left, 1, "nothing half made");
+        let within = to.path().to_owned();
+        let all = png("", within.join("all"));
+        all.export(dir.path(), &mut Vec::new())
+            .unwrap();
+        let pond = within.join("all/On Ponds/Page 1.png");
+        assert_eq!(
+            size(&fs::read(pond).unwrap()),
+            (1619, 2160, false)
+        );
+        let mut pipe = Vec::new();
+        png("ponds", PIPE.into())
+            .export(dir.path(), &mut pipe)
+            .unwrap();
+        let mut tar = Archive::new(&pipe[..]);
+        let paths: Vec<PathBuf> = tar
+            .entries()
+            .unwrap()
+            .map(|entry| {
+                entry
+                    .unwrap()
+                    .path()
+                    .unwrap()
+                    .into()
+            })
+            .collect();
+        assert_eq!(paths, [Path::new("On Ponds/Page 1.png")]);
     }
 
     #[test]

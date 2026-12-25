@@ -27,7 +27,6 @@ use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Highlight;
-use stepanova_core::glyph::Paint;
 use stepanova_core::glyph::Raster;
 use stepanova_core::glyph::Spot;
 use stepanova_core::glyph::Stroke;
@@ -41,6 +40,8 @@ use stepanova_ui::geom::PANEL;
 use stepanova_ui::geom::Point;
 use stepanova_ui::ink;
 use stepanova_ui::ink::Shape;
+use stepanova_ui::leaf::held;
+use stepanova_ui::leaf::stacked;
 use stepanova_ui::pixels::Pixels;
 use stepanova_ui::viewport::Viewport;
 use tiny_skia::Pixmap;
@@ -97,18 +98,6 @@ pub(crate) struct Sunk {
     pub(crate) raster: Raster,
     pub(crate) id: GlyphID,
     pub(crate) area: Area,
-}
-
-/* STRUCTURES */
-
-/// A piece, or none, in the order a note is painted, and the loose ink laid
-/// over it: highlights, then the rest.
-#[derive(Debug, Default)]
-struct Tier {
-    under: Vec<GlyphID>,
-    piece: Vec<GlyphID>,
-    over: Vec<GlyphID>,
-    area: Area,
 }
 
 /* TYPE ALIASES */
@@ -731,7 +720,7 @@ impl Note {
     }
 
     /// Paints what is on the note in the pixels' frame, as
-    /// [`Note::stacked`] orders it.
+    /// [`stacked`] orders it.
     pub(crate) fn paint(&self, px: &mut Pixels) {
         let frame = px.frame();
         let sunk: HashMap<GlyphID, &Sunk> = self
@@ -746,7 +735,7 @@ impl Note {
                 .map(|shape| shape.bounds);
             shape.or_else(|| sunk.get(&id).map(|sunk| sunk.area))
         };
-        self.stacked(&self.tops(), &area)
+        stacked(&self.doc, &self.tops(), &area)
             .into_iter()
             .filter(|id| area(*id).is_some_and(|area| area.meets(frame)))
             .for_each(|id| {
@@ -783,7 +772,7 @@ impl Note {
             .filter_map(|id| self.shapes.get(&id))
     }
 
-    /// What is on the note as seen from `view`, as [`Note::stacked`] orders
+    /// What is on the note as seen from `view`, as [`stacked`] orders
     /// it.
     pub(crate) fn seen(&self, view: &Viewport) -> Vec<Layer> {
         self.shaped(self.order(), view)
@@ -809,7 +798,7 @@ impl Note {
             .flat_map(|(id, frame)| self.drawn(id, frame, view, None))
             .collect();
         let area = |id: GlyphID| drawn.get(&id).map(Layer::area);
-        self.stacked(&self.tops(), &area)
+        stacked(&self.doc, &self.tops(), &area)
             .into_iter()
             .filter_map(|id| drawn.remove(&id))
             .collect()
@@ -1079,7 +1068,7 @@ impl Note {
     fn beds(&self) -> HashMap<GlyphID, Option<GlyphID>> {
         let tops: HashSet<GlyphID> = self.tops().into_iter().collect();
         let mut bed = None;
-        self.stacked(&self.tops(), &|id| self.cover(id))
+        stacked(&self.doc, &self.tops(), &|id| self.cover(id))
             .into_iter()
             .filter(|id| tops.contains(id))
             .filter_map(|id| match self.doc.body(id)? {
@@ -1129,66 +1118,6 @@ impl Note {
         self.order()
             .into_iter()
             .map(|(id, _)| id)
-            .collect()
-    }
-
-    /// Glyphs `ids` and what they hold, in the order they are painted,
-    /// each covering `area` of the panel. What is pasted is whole: its
-    /// images, highlights and ink cover what was laid before it, and what
-    /// is laid on it covers them. A highlight lies under loose ink,
-    /// whichever was laid first, but over the pieces it was laid on.
-    fn stacked(
-        &self,
-        ids: &[GlyphID],
-        area: &dyn Fn(GlyphID) -> Option<Area>,
-    ) -> Vec<GlyphID> {
-        let cover = |piece: Vec<GlyphID>| Tier {
-            area: piece
-                .iter()
-                .filter_map(|id| area(*id))
-                .fold(Area::default(), Area::join),
-            piece,
-            ..Tier::default()
-        };
-        let ground = vec![Tier::default()];
-        let tiers = ids
-            .iter()
-            .fold(ground, |mut tiers, id| {
-                let paint = match self.doc.body(*id) {
-                    Some(Body::Highlight(highlight)) => Some(highlight.paint),
-                    Some(Body::Stroke(stroke)) => Some(stroke.paint),
-                    Some(Body::Portal(_)) => {
-                        let mut held = self.stacked(&self.held(*id), area);
-                        held.push(*id);
-                        tiers.push(cover(held));
-                        None
-                    },
-                    Some(Body::Raster(_)) => {
-                        tiers.push(cover(vec![*id]));
-                        None
-                    },
-                    _ => None,
-                };
-                let last = tiers.len() - 1;
-                match paint.map(Paint::under) {
-                    Some(true) => {
-                        let laid = area(*id).unwrap_or_default();
-                        let on = tiers
-                            .iter()
-                            .rposition(|tier| tier.area.meets(laid));
-                        tiers[on.unwrap_or(0)]
-                            .under
-                            .push(*id);
-                    },
-                    Some(false) => tiers[last].over.push(*id),
-                    None => {},
-                }
-                tiers
-            });
-        tiers
-            .into_iter()
-            .flat_map(|tier| [tier.piece, tier.under, tier.over])
-            .flatten()
             .collect()
     }
 
@@ -1340,8 +1269,7 @@ impl Note {
                     .and_then(|bounds| ink::outline(&rounded(bounds), &scaled));
                 let mask = portal.mask.first();
                 let origin = geom::Point::default();
-                let inner = self
-                    .held(id)
+                let inner = held(&self.doc, id)
                     .into_iter()
                     .flat_map(|kid| self.drawn(kid, origin, &scaled, mask));
                 outline
@@ -1377,8 +1305,7 @@ impl Note {
     fn outermost(&self, id: GlyphID) -> Vec<GlyphID> {
         match self.doc.body(id) {
             Some(Body::Portal(portal)) if portal.linked => vec![id],
-            Some(Body::Portal(_)) => self
-                .held(id)
+            Some(Body::Portal(_)) => held(&self.doc, id)
                 .into_iter()
                 .flat_map(|kid| self.outermost(kid))
                 .collect(),
@@ -1447,24 +1374,11 @@ impl Note {
         changed
     }
 
-    /// What portal `id` holds, in z-order: its snap's glyphs, then its
-    /// annotations.
-    fn held(&self, id: GlyphID) -> Vec<GlyphID> {
-        self.doc
-            .kids(id)
-            .iter()
-            .flat_map(|kid| match self.doc.body(*kid) {
-                Some(Body::Snap) => self.doc.kids(*kid).to_vec(),
-                _ => vec![*kid],
-            })
-            .collect()
-    }
-
     /// Glyph `id` and what it holds, in layer order.
     #[cfg(test)]
     fn layers(&self, id: GlyphID) -> Vec<GlyphID> {
         let inner = match self.doc.body(id) {
-            Some(Body::Portal(_)) => self.held(id),
+            Some(Body::Portal(_)) => held(&self.doc, id),
             _ => Vec::new(),
         };
         iter::once(id)

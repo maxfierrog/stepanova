@@ -190,16 +190,17 @@ fn composed() -> [Part; 2] {
 /// Water, with Still in it, which holds one document and has two pages; and a
 /// space that is gone.
 fn housed() -> Spaces {
-    let mut spaces = Spaces::default();
+    let mut profile = Profile::default();
+    let spaces = &mut profile.spaces;
     spaces.seat(1, "Water", HOME);
     spaces.seat(2, "Still", 1);
     spaces.seat(3, "Old", 2);
     spaces.file(DocID::new([5; 16]), 2);
     spaces.file(DocID::new([6; 16]), 3);
-    spaces.divide(2, vec![Page::default(), Page::default()]);
     spaces.remove(3);
     spaces.seat(HOME, "Everything", HOME);
-    spaces
+    profile.divide(2, vec![Page::default(), Page::default()]);
+    profile.spaces
 }
 
 /// A file of one note, called as the card there is, and the configuration of

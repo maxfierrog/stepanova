@@ -231,7 +231,7 @@ fn spaces() -> impl Strategy<Value = Spaces> {
         all.into_iter()
             .for_each(|(id, within, n, gone)| {
                 spaces.seat(id, ["Rivers", "Lakes", "Seas"][n], within);
-                spaces.divide(id, vec![Page::default(); n]);
+                spaces.divide(id, vec![Page::default(); 2 * n]);
                 gone.then(|| spaces.remove(id));
             });
         filed

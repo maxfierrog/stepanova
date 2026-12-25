@@ -92,5 +92,5 @@ fn a_page_resized_since_is_let_be_and_not_added_again() {
     ])]);
     app.step([]);
     choose(&mut app, bubble, 0);
-    assert_eq!(app.settings.profile.pages, [Page::default()]);
+    assert_eq!(app.settings.profile.pages, [], "one, undivided");
 }

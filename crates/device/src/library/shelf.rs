@@ -273,13 +273,8 @@ impl Shelf {
     /// Has `profile` have the spaces there are, and say how the one on view
     /// is divided.
     pub(crate) fn keep(&mut self, profile: &mut Profile) {
-        let pages = self.pages.kept();
-        let mut spaces = self.here.spaces.clone();
-        match self.here.id {
-            HOME => profile.pages = pages,
-            id => spaces.divide(id, pages),
-        }
-        profile.put(Piece::Spaces(spaces));
+        profile.put(Piece::Spaces(self.here.spaces.clone()));
+        profile.divide(self.here.id, self.pages.kept());
         self.learn(profile);
     }
 

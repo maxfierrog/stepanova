@@ -5583,6 +5583,14 @@ mod test {
             let paired = Ok(Paired::Here(bond.clone(), setup));
             Report::News(News::Paired(Door::This, paired))
         };
+        let left = Event::Drag {
+            from: Point::new(1200, 1000),
+            to: Point::new(400, 1080),
+        };
+        act(&mut app, left.into());
+        tap(&mut app, shelf::Id::Add);
+        assert_eq!(app.settings.profile.pages.len(), 2);
+        tap(&mut app, arrange::Id::Discard);
         act(&mut app, here(&setup));
         assert_eq!(app.chosen().answers, Size::Large);
         assert_eq!(

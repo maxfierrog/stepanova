@@ -322,11 +322,8 @@ impl Spaces {
         *self = self.tidy();
     }
 
-    /// Divides the space `id` into `pages`: one, undivided, is none.
-    pub fn divide(&mut self, id: u16, mut pages: Vec<Page>) {
-        if pages == [Page::default()] {
-            pages.clear();
-        }
+    /// Divides the space `id` into `pages`: none for one, undivided.
+    pub fn divide(&mut self, id: u16, pages: Vec<Page>) {
         self.made(id).pages = pages;
     }
 

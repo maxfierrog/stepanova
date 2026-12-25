@@ -3,13 +3,12 @@
 //! Quick settings: the card that opens over any screen from the status
 //! indicator, centred, like every overlay. It shows the battery, with the
 //! pen's small beside what the tablet's is doing, and the time, the light row
-//! (the lamp switch, ten equal steps, and boost), and six tiles: Wi-Fi,
-//! Airplane, Rotation lock, Refresh, Sync, and Settings. Filled means on: for
-//! the rotation lock, that the screen keeps its orientation. Wi-Fi's is wide,
-//! as it says which network the tablet is on and how it stands, and it leads
-//! to the others; Sync's says how the tablet stands with the server. If the
-//! tablet holds several libraries, a row of its own says which this is, and
-//! leads to the others too.
+//! (the lamp switch, ten equal steps, and boost), and two rows of tiles. The
+//! first has the two that say what the tablet is on, wide as they say how that
+//! stands, and lead to all there is of it: Wi-Fi, by its network, and the
+//! library, by how it stands with its server. The second has Airplane,
+//! Rotation lock, Refresh, and Settings. Filled means on: for the rotation
+//! lock, that the screen keeps its orientation.
 //! While it is open the whole screen is chrome; a tap outside closes it.
 
 use std::hash::Hash;
@@ -51,13 +50,12 @@ use crate::os::network::Link;
 
 /* CONSTANTS */
 
-/// The tiles but Wi-Fi's, each with its column and row.
-const TILES: [(Tile, i32, i32); 5] = [
-    (Tile::Airplane, 3, 0),
-    (Tile::Rotation, 0, 1),
-    (Tile::Refresh, 1, 1),
-    (Tile::Sync, 2, 1),
-    (Tile::Settings, 3, 1),
+/// The tiles of the second row, in order.
+const TILES: [Tile; 4] = [
+    Tile::Airplane,
+    Tile::Rotation,
+    Tile::Refresh,
+    Tile::Settings,
 ];
 const CARD: (i32, i32) = (800, 637);
 /// How big a tile is, and how far apart the columns and the rows are.
@@ -94,7 +92,6 @@ pub(crate) enum Tile {
     Refresh,
     Library,
     Wifi,
-    Sync,
 }
 
 /* API STRUCTURES */
@@ -142,17 +139,16 @@ pub(crate) fn lit(lamp: Lamp, id: Id) -> Lamp {
 
 /// Adds quick settings over everything else on a `size` screen, `wifi` the
 /// network the tablet is on, or Wi-Fi itself, and how it stands, and `library`
-/// the one Stepanova is inside, if the tablet holds others.
+/// the same of the library Stepanova is inside.
 pub(crate) fn view(
     scene: &mut Scene<Id>,
     size: (i32, i32),
     facts: &Facts,
-    (wifi, library): ((&str, &str), Option<&str>),
+    (wifi, library): ((&str, &str), (&str, &str)),
 ) {
-    let tall = CARD.1 + library.map_or(0, |_| ROW);
     let x = (size.0 - CARD.0) / 2;
-    let y = (size.1 - tall) / 2;
-    let card = Area::sized(x, y, CARD.0, tall);
+    let y = (size.1 - CARD.1) / 2;
+    let card = Area::sized(x, y, CARD.0, CARD.1);
     let id = Id::Card;
     widget::modal(scene, size, (Id::Outside, id), card);
     let at =
@@ -161,31 +157,21 @@ pub(crate) fn view(
     clock(scene, facts.now, facts.clock, &at);
     fill(scene, id, at(30, 157, 740, 2), LINE_SUBTLE, 0.0);
     light(scene, facts.lamp, &at);
-    let place = |col, row| (30 + col * COLUMN, 267 + row * ROW);
-    let (x, y) = place(0, 0);
-    let area = at(x, y, 2 * COLUMN + TILE.0, TILE.1);
-    wide(scene, Tile::Wifi, area, wifi);
-    if let Some(library) = library {
-        let (x, y) = place(0, 2);
-        let area = at(x, y, 3 * COLUMN + TILE.0, TILE.1);
-        let says = (library, Tile::Library.label());
-        wide(scene, Tile::Library, area, says);
-    }
+    let place =
+        |col, row, wide| at(30 + col * COLUMN, 267 + row * ROW, wide, TILE.1);
+    let half = COLUMN + TILE.0;
+    wide(scene, Tile::Wifi, place(0, 0, half), wifi);
+    wide(scene, Tile::Library, place(2, 0, half), library);
     TILES
-        .iter()
-        .for_each(|(tile, col, row)| {
-            let (x, y) = place(*col, *row);
+        .into_iter()
+        .zip(0..)
+        .for_each(|(tile, col)| {
             let on = match tile {
                 Tile::Airplane => facts.link == Link::Airplane,
                 Tile::Rotation => facts.locked,
                 _ => false,
             };
-            let says = match tile {
-                Tile::Sync => facts.server,
-                _ => "",
-            };
-            let area = at(x, y, TILE.0, TILE.1);
-            self::tile(scene, *tile, area, (on, says));
+            self::tile(scene, tile, place(col, 1, TILE.0), on);
         });
 }
 
@@ -200,7 +186,6 @@ impl Tile {
             Tile::Refresh => Icon::Refresh,
             Tile::Library => Icon::Library,
             Tile::Wifi => Icon::Network,
-            Tile::Sync => Icon::Sync,
         }
     }
 
@@ -212,7 +197,6 @@ impl Tile {
             Tile::Refresh => "Refresh",
             Tile::Library => "Library",
             Tile::Wifi => "Wi-Fi",
-            Tile::Sync => "Sync",
         }
     }
 }
@@ -372,14 +356,8 @@ fn wide(
     scene.target(id, area);
 }
 
-/// A tile filling `area`: filled if it is `on`, its name on the last lines,
-/// or, if it `says` anything, above that, as Wi-Fi's is.
-fn tile(
-    scene: &mut Scene<Id>,
-    tile: Tile,
-    area: Area,
-    (on, says): (bool, &str),
-) {
+/// A tile filling `area`: filled if it is `on`, its name on the last lines.
+fn tile(scene: &mut Scene<Id>, tile: Tile, area: Area, on: bool) {
     let id = Id::Tile(tile);
     let (x, y, _, _) = area.bounds().unwrap_or_default();
     let (inset, color, kind) = match on {
@@ -402,20 +380,6 @@ fn tile(
         Area::sized(x + inset, y + inset, 40, 40),
         icon,
     );
-    if !says.is_empty() {
-        let at = Area::sized(x + inset, y + 84, NAME, 31);
-        widget::text(
-            scene,
-            id,
-            at,
-            tile.label(),
-            SMALL_STRONG,
-            TEXT_PRIMARY,
-        );
-        let at = Area::sized(x + inset, y + 114, NAME, 27);
-        widget::text(scene, id, at, says, CAPTION, TEXT_SECONDARY);
-        return scene.target(id, area);
-    }
     let lines = widget::wrap(tile.label(), kind, NAME, 2);
     lines
         .iter()
@@ -478,7 +442,7 @@ mod test {
     #[test]
     fn the_card_floats_centred_and_closes_from_outside() {
         let mut scene: Scene<Id> = Scene::new();
-        let named = (("Home", "Connected"), None);
+        let named = (("Upstairs", "Connected"), ("Home", "Offline"));
         view(&mut scene, (1620, 2160), &facts(), named);
         assert_eq!(scene.hit(Point::new(100, 100)), Some(Id::Outside));
         assert_eq!(scene.hit(Point::new(800, 900)), Some(Id::Card));
@@ -486,44 +450,27 @@ mod test {
         assert_eq!(scene.hit(Point::new(545, 975)), Some(Id::Step(1)));
         assert_eq!(scene.hit(Point::new(1150, 975)), Some(Id::Boost));
         let tile = |x, y| scene.hit(Point::new(x, y));
-        assert_eq!(tile(720, 1286), Some(Id::Tile(Tile::Refresh)));
-        assert_eq!(
-            tile(980, 1110),
-            Some(Id::Tile(Tile::Wifi)),
-            "it is wide"
-        );
-        assert_eq!(tile(1020, 1110), Some(Id::Tile(Tile::Airplane)));
+        [
+            (780, 1110, Tile::Wifi),
+            (840, 1110, Tile::Library),
+            (780, 1286, Tile::Rotation),
+            (840, 1286, Tile::Refresh),
+        ]
+        .into_iter()
+        .for_each(|(x, y, id)| assert_eq!(tile(x, y), Some(Id::Tile(id))));
         assert_eq!(scene.holes(), &[Area::sized(0, 0, 1620, 2160)]);
         assert_eq!(tile(800, 1420), Some(Id::Outside));
-        let mut scene: Scene<Id> = Scene::new();
-        let named = (("Home", "Connected"), Some("Work"));
-        view(&mut scene, (1620, 2160), &facts(), named);
-        let library = scene.hit(Point::new(800, 1380));
-        assert_eq!(library, Some(Id::Tile(Tile::Library)));
     }
 
     #[test]
     fn every_tiles_name_fits_it() {
-        TILES
-            .iter()
-            .for_each(|(tile, ..)| {
-                let lines = widget::wrap(tile.label(), SMALL_STRONG, NAME, 2);
-                assert_eq!(
-                    lines.join(" "),
-                    tile.label(),
-                    "whole, in two lines"
-                );
-            });
-        [
-            "Not all sent",
-            "Not paired",
-            "Not usable",
-            "Connected",
-        ]
-        .iter()
-        .for_each(|says| {
-            let wide = widget::measure(says, CAPTION);
-            assert!(wide <= NAME, "{says}: {wide}");
+        TILES.iter().for_each(|tile| {
+            let lines = widget::wrap(tile.label(), SMALL_STRONG, NAME, 2);
+            assert_eq!(
+                lines.join(" "),
+                tile.label(),
+                "whole, in two lines"
+            );
         });
     }
 

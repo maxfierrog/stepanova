@@ -948,8 +948,7 @@ mod test {
     use super::*;
 
     use stepanova_core::meta::Meta;
-    use stepanova_core::session::Answer;
-    use stepanova_core::session::Reply;
+    use stepanova_core::pack::saying;
     use stepanova_core::version::Bump;
     use stepanova_core::version::Semver;
     use stepanova_core::version::Stamp;
@@ -1191,15 +1190,7 @@ mod test {
             turn: GlyphID::ROOT,
             doc,
         };
-        let answer = JobState::Done(Answer {
-            reply: Reply {
-                source: "Yes.".into(),
-                blocks: Vec::new(),
-            },
-            context: Hash::of(b"context"),
-            label: String::new(),
-            applets: Vec::new(),
-        });
+        let answer = JobState::Done(saying("Yes."));
         let end = |db: &mut Db, state: &JobState| {
             db.ended(&ask.ticket, state, Some((device, ask)))
                 .unwrap();

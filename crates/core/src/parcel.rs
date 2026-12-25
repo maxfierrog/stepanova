@@ -460,6 +460,7 @@ mod test {
     use crate::codec::seal;
     use crate::geom::Sp;
     use crate::glyph::test::stroke;
+    use crate::pack::saying;
     use crate::path::Extractor;
     use crate::session;
     use crate::session::Answer;
@@ -551,13 +552,12 @@ mod test {
         let plain = blocks[0].plain();
         let own = Applet::default();
         let answer = Answer {
-            context: Hash::of(b"context"),
             applets: vec![sample(), own],
-            label: "balanced".into(),
             reply: Reply {
                 source: format!("[On Rivers](stepanova:{FAR})"),
                 blocks,
             },
+            ..saying("")
         };
         let settling = session::settle(&doc, &ask, Some(answer)).unwrap();
         doc.apply(&settling).unwrap();

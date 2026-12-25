@@ -552,6 +552,7 @@ mod test {
     use stepanova_core::glyph::Stroke;
     use stepanova_core::glyph::Tree;
     use stepanova_core::meta::Meta;
+    use stepanova_core::pack::saying;
     use stepanova_core::path::Extractor;
     use stepanova_core::path::Path;
     use stepanova_core::path::Quote;
@@ -1215,10 +1216,8 @@ mod test {
                     .unwrap();
             });
         let answer = Answer {
-            label: "balanced \u{b7} medium".into(),
-            context: Hash::of(b"context"),
-            applets: Vec::new(),
             reply,
+            ..saying("")
         };
         let edit = session::answer(&doc, &ticket, answer).unwrap();
         doc.apply(&edit).unwrap();

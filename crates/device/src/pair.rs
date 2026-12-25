@@ -246,12 +246,8 @@ mod test {
     use std::sync::mpsc::Sender;
     use std::sync::mpsc::channel;
 
-    use stepanova_core::hash::DocID;
-    use stepanova_core::routine::DAILY;
-    use stepanova_core::routine::Days;
-    use stepanova_core::routine::Hours;
+    use stepanova_core::pack::daily;
     use stepanova_core::routine::Routine;
-    use stepanova_core::session::Params;
     use stepanova_server::Service;
     use stepanova_server::pair::code;
     use tempfile::tempdir;
@@ -374,21 +370,6 @@ mod test {
         (service, ask)
     }
 
-    /// A job that is on for `device`.
-    fn routine(device: DeviceID) -> Routine {
-        Routine {
-            session: DocID::new([3; 16]),
-            params: Params::default(),
-            hours: Hours::At(vec![0]),
-            days: Days::Week(DAILY),
-            title: "News".into(),
-            words: "News?".into(),
-            zone: "UTC".into(),
-            on: Some(device),
-            id: 1,
-        }
-    }
-
     /// Waits until all that `tasks` was told is done.
     fn flushed(tasks: &Sender<Task>) {
         let (done, heard) = channel();
@@ -414,7 +395,10 @@ mod test {
         let libraries = Libraries::open(&home).unwrap();
         let (_keeper, tasks, first) = keeping(libraries.store(None).unwrap());
         let mut profile = Profile {
-            routines: vec![routine(first)],
+            routines: vec![Routine {
+                on: Some(first),
+                ..daily()
+            }],
             ..Profile::default()
         };
         let (service, ask) = asking(&dir.path().join("one"), Door::This);

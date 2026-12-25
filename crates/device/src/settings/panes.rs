@@ -1004,9 +1004,7 @@ mod test {
 
     use crate::os::clock::Now;
     use crate::os::device::Disk;
-    use stepanova_core::routine::DAILY;
-    use stepanova_core::routine::Days;
-    use stepanova_core::routine::Hours;
+    use stepanova_core::pack::daily;
     use stepanova_core::routine::Routine;
     use stepanova_core::session::Effort;
     use stepanova_core::session::Params;
@@ -1258,12 +1256,8 @@ mod test {
                 on: mine.filter(|_| id % 2 == 1),
                 session: DocID::new([id; 16]),
                 title: format!("Job {id}"),
-                params: Params::default(),
-                words: "News?".into(),
-                hours: Hours::At(vec![420]),
-                zone: String::new(),
-                days: Days::Week(DAILY),
                 id: id.into(),
+                ..daily()
             })
             .collect();
         let name =
@@ -1322,18 +1316,14 @@ mod test {
             .map(|n| format!("Line {n} of what it asks."))
             .collect();
         settings.profile.routines = vec![Routine {
-            session: DocID::new([1; 16]),
             params: Params {
                 effort: Effort::High,
                 tier: Tier::Strongest,
             },
             words: lines.join("\n\n"),
             title: "Rivers".into(),
-            hours: Hours::At(vec![420]),
-            zone: String::new(),
-            days: Days::Week(DAILY),
             on: mine,
-            id: 1,
+            ..daily()
         }];
         let jobs = settings.jobs(mine, |_| Some("On rivers".to_owned()));
         let lost = settings.jobs(mine, |_| None);

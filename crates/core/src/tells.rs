@@ -410,6 +410,7 @@ mod test {
     use crate::hash::DeviceID;
     use crate::hash::DocID;
     use crate::meta::Root;
+    use crate::pack::daily;
     use crate::profile::Profile;
     use crate::profile::Size;
     use crate::routine::Days;
@@ -492,15 +493,8 @@ mod test {
     fn what_was_renamed_is_called_what_it_is_called_now() {
         let job = |title: Option<&str>| {
             let routine = title.map(|title| Routine {
-                session: DocID::new([2; 16]),
-                hours: Hours::At(vec![420]),
-                params: Params::default(),
                 title: title.into(),
-                words: "Why?".into(),
-                days: Days::Week(1),
-                zone: "UTC".into(),
-                on: None,
-                id: 1,
+                ..daily()
             });
             Value::Config(Piece::Routine(1, routine))
         };
@@ -567,7 +561,6 @@ mod test {
     fn a_job_that_asks_another_model_says_so() {
         let job = |tier: Tier, minute: u16| Routine {
             hours: Hours::At(vec![minute]),
-            session: DocID::new([1; 16]),
             on: Some(DeviceID::new([4; 16])),
             params: Params {
                 effort: Effort::Medium,
@@ -575,9 +568,7 @@ mod test {
             },
             days: Days::Week(0b1111),
             title: "Rivers".into(),
-            words: "Any news?".into(),
-            zone: String::new(),
-            id: 1,
+            ..daily()
         };
         let then = |is: Routine| {
             let states = [job(Tier::Fast, 420), is]

@@ -1892,12 +1892,11 @@ pub(crate) mod test {
     use stepanova_core::glyph::Tree;
     use stepanova_core::hash::DocID;
     use stepanova_core::hash::Hash;
+    use stepanova_core::pack::saying;
     use stepanova_core::path::Extractor;
     use stepanova_core::path::Span;
     use stepanova_core::portal::Portal;
-    use stepanova_core::session::Answer;
     use stepanova_core::session::Effort;
-    use stepanova_core::session::Reply;
     use stepanova_core::session::Tier;
     use stepanova_core::version::Stamp;
     use stepanova_pdf::book::Book;
@@ -4001,15 +4000,7 @@ pub(crate) mod test {
 
     #[test]
     fn an_answer_is_gone_to_from_wherever_the_person_is() {
-        let answer = Answer {
-            reply: Reply {
-                source: "Three.".into(),
-                blocks: Vec::new(),
-            },
-            label: "Sonnet 5.6 · balanced · medium".into(),
-            context: Digest::of(b"context"),
-            applets: Vec::new(),
-        };
+        let answer = saying("Three.");
         [0, 300, 4000, -900]
             .into_iter()
             .for_each(|away| {

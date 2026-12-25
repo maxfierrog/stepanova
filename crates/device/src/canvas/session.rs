@@ -858,6 +858,7 @@ pub(crate) mod test {
 
     use crate::canvas::note::Note;
     use stepanova_core::color::Color;
+    use stepanova_core::pack::saying;
     use stepanova_draw::drawing::Shape;
     use stepanova_draw::drawing::path;
     use stepanova_ui::bubble::card::FOOT;
@@ -930,9 +931,7 @@ pub(crate) mod test {
                 blocks,
                 source: words.into(),
             },
-            label: "balanced · medium".into(),
-            context: Hash::of(b"context"),
-            applets: Vec::new(),
+            ..saying("")
         };
         let mut doc = pending.clone();
         let edit = session::answer(&doc, &Hash::of(b"ticket"), answer);

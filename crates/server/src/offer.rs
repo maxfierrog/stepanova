@@ -297,12 +297,11 @@ mod test {
     use stepanova_core::glyph::Body;
     use stepanova_core::glyph::GlyphID;
     use stepanova_core::meta::Root;
+    use stepanova_core::pack::daily;
     use stepanova_core::panels::standard;
     use stepanova_core::profile::Layout;
-    use stepanova_core::routine::DAILY;
     use stepanova_core::routine::Days;
     use stepanova_core::routine::Hours;
-    use stepanova_core::session::Params;
     use stepanova_core::shelves::Filter;
     use stepanova_core::shelves::Page;
     use stepanova_core::shelves::Section;
@@ -343,11 +342,10 @@ mod test {
             hours: Hours::Every(60, 540, 1_020),
             zone: "Europe/Paris".into(),
             title: "The news".into(),
-            days: Days::Week(DAILY),
-            params: Params::default(),
             on: Some(AFAR),
             session: SESSION,
             id: 5,
+            ..daily()
         };
         let layout = Layout {
             panels: vec![standard(Root::Canvas).remove(0)],

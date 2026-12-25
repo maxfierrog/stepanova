@@ -956,6 +956,7 @@ mod test {
     use crate::path::Span;
 
     use crate::glyph::Paint;
+    use crate::pack::saying;
     use crate::richtext::Inline;
 
     fn left(applet: Applet) -> Body {
@@ -1202,15 +1203,10 @@ mod test {
     }
 
     fn answered(context: &[u8]) -> Answer {
-        let source = String::from("What is new.");
         Answer {
-            reply: Reply {
-                blocks: vec![Block::Para(vec![Inline::Text(source.clone())])],
-                source,
-            },
             context: Hash::of(context),
-            label: "Fast · low".into(),
             applets: vec![sample()],
+            ..saying("What is new.")
         }
     }
 
@@ -1360,9 +1356,8 @@ mod test {
         };
         let answered = Answer {
             applets: vec![sample()],
-            context: Hash::of(b"context"),
-            label: "Fast · low".into(),
             reply,
+            ..saying("")
         };
         assert!(
             settle(&doc, &first, Some(answered.clone())).is_none(),

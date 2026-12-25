@@ -14,6 +14,7 @@ use std::sync::atomic::AtomicBool;
 use stepanova_core::geom::Sp;
 use stepanova_core::hash::DeviceID;
 use stepanova_core::meta::Home;
+use stepanova_core::pack::daily;
 use stepanova_core::profile::Clock;
 use stepanova_core::routine::DAILY;
 use stepanova_core::routine::DAY;
@@ -628,15 +629,10 @@ fn a_job_answers_at_once_in_a_session_whose_content_is_on_the_server() {
     life.ink(0, session);
     let device = life.world.tablets[0].mirror.device;
     life.profiles[0].routines = vec![Routine {
-        words: "What is new?".into(),
-        params: Params::default(),
-        title: "News".into(),
-        on: Some(device),
         hours: Hours::At(vec![700]),
-        zone: String::new(),
-        days: Days::Week(DAILY),
-        id: 1,
+        on: Some(device),
         session,
+        ..daily()
     }];
     life.set(0);
     life.heard(0);

@@ -603,21 +603,17 @@ mod test {
 
     use crate::codec::bytes;
     use crate::codec::whole;
+    use crate::pack::daily;
 
     /// Thursday 1 January 1970 is day 0; this is Monday 9 March 2026.
     const MONDAY: i64 = 20_521;
 
     fn routine(days: Days, hours: Hours) -> Routine {
         Routine {
-            session: DocID::new([1; 16]),
-            words: "What is new?".into(),
             zone: "America/New_York".into(),
-            title: "News".into(),
-            params: Params::default(),
-            on: None,
-            id: 1,
             hours,
             days,
+            ..daily()
         }
     }
 

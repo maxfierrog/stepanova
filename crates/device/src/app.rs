@@ -2942,6 +2942,8 @@ mod test {
     use stepanova_core::glyph::Stroke;
     use stepanova_core::glyph::Tree;
     use stepanova_core::meta::Root;
+    use stepanova_core::pack::daily;
+    use stepanova_core::pack::saying;
     use stepanova_core::panels::LONGEST;
     use stepanova_core::path::Path;
     use stepanova_core::path::Selector;
@@ -2953,14 +2955,10 @@ mod test {
     use stepanova_core::profile::Size;
     use stepanova_core::richtext::Block;
     use stepanova_core::richtext::Inline;
-    use stepanova_core::routine::DAILY;
-    use stepanova_core::routine::Days;
-    use stepanova_core::routine::Hours;
     use stepanova_core::routine::Routine;
     use stepanova_core::session;
     use stepanova_core::session::Answer;
     use stepanova_core::session::Effort;
-    use stepanova_core::session::Params;
     use stepanova_core::session::Stage;
     use stepanova_core::session::Tier;
     use stepanova_core::session::Turn;
@@ -5656,9 +5654,7 @@ mod test {
                 blocks: vec![Block::Para(said.into())],
                 source: "See On Rivers.".into(),
             },
-            label: "Sonnet 5.6 · balanced · medium".into(),
-            context: Hash::of(b"context"),
-            applets: Vec::new(),
+            ..saying("")
         };
         let done = Report::News(News::Answered(asked, JobState::Done(answer)));
         (dir, app, note, done)
@@ -6345,15 +6341,8 @@ mod test {
         app.ports
             .hand(Task::Sync(Box::new(act)));
         let answer = Answer {
-            reply: session::Reply {
-                blocks: vec![Block::Para(vec![Inline::Text(
-                    "It rose.".into(),
-                )])],
-                source: "It rose.".into(),
-            },
             context: Hash::of(&[ticket, b"context"].concat()),
-            label: "balanced · medium".into(),
-            applets: Vec::new(),
+            ..saying("It rose.")
         };
         Report::News(News::Answered(asked, JobState::Done(answer)))
     }
@@ -6496,15 +6485,9 @@ mod test {
         app.ports =
             mem::replace(&mut app.ports, idle).reporting(reports, device);
         let job = Routine {
-            params: Params::default(),
-            words: "News?".into(),
-            title: "News".into(),
             on: Some(device),
-            hours: Hours::At(vec![420]),
-            zone: String::new(),
-            days: Days::Week(DAILY),
             session: doc,
-            id: 1,
+            ..daily()
         };
         app.settings
             .profile
@@ -6641,15 +6624,7 @@ mod test {
             .shelf
             .preview(doc)
             .expect("the tile, waiting");
-        let answer = Answer {
-            reply: session::Reply {
-                blocks: Vec::new(),
-                source: "Yes.".into(),
-            },
-            label: "balanced · medium".into(),
-            context: Hash::of(b"context"),
-            applets: Vec::new(),
-        };
+        let answer = saying("Yes.");
         let answered =
             Report::News(News::Answered(asked, JobState::Done(answer)));
         let damage = app.report(answered);

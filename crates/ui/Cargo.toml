@@ -19,6 +19,7 @@ skrifa.workspace = true
 tiny-skia.workspace = true
 
 [dev-dependencies]
+stepanova-core = { workspace = true, features = ["pack"] }
 stepanova-epub = { workspace = true, features = ["pack"] }
 proptest = "1"
 

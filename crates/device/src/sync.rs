@@ -2539,10 +2539,9 @@ pub(crate) mod test {
     use stepanova_core::meta::Card;
     use stepanova_core::meta::Change;
     use stepanova_core::meta::Meta;
+    use stepanova_core::pack::daily;
     use stepanova_core::portal::Buffer;
     use stepanova_core::profile::Profile;
-    use stepanova_core::routine::DAILY;
-    use stepanova_core::routine::Days;
     use stepanova_core::routine::Hours;
     use stepanova_core::routine::Routine;
     use stepanova_core::session;
@@ -3164,15 +3163,10 @@ pub(crate) mod test {
         let (mirror, answers) = hearing(&base, &tasks, device);
         passed(&mirror, Command::Sync).unwrap();
         let routine = |session, on| Routine {
-            params: Params::default(),
             hours: Hours::At(vec![0, 720]),
-            zone: String::new(),
-            title: "News".into(),
-            words: "News?".into(),
-            days: Days::Week(DAILY),
             on: Some(on),
             session,
-            id: 1,
+            ..daily()
         };
         let put = |bytes: Vec<u8>| {
             let hash = Hash::of(&bytes);

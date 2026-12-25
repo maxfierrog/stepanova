@@ -350,22 +350,16 @@ mod test {
 
     use std::iter;
 
+    use stepanova_core::pack::daily;
     use stepanova_core::routine::Days;
     use stepanova_core::routine::Hours;
-    use stepanova_core::session::Params;
 
     #[test]
     fn an_answer_is_looked_for_less_and_less_once_a_routine_was_due() {
         let sundays = Routine {
             hours: Hours::At(vec![DAY - 3]),
-            session: DocID::new([1; 16]),
-            words: "What is new?".into(),
             days: Days::Week(0b100_0000),
-            params: Params::default(),
-            title: "News".into(),
-            zone: String::new(),
-            on: None,
-            id: 1,
+            ..daily()
         };
         let sunday = (0..)
             .find(|day| sundays.days.has(*day))

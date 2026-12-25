@@ -17,5 +17,9 @@ thiserror.workspace = true
 proptest = "1"
 tempfile = "3"
 
+[features]
+# Packs what the app holds, for the tests of what reads it.
+pack = []
+
 [lints]
 workspace = true

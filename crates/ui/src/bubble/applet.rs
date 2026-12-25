@@ -1963,6 +1963,7 @@ mod test {
     use stepanova_core::geom::Sp;
     use stepanova_core::hash::DeviceID;
     use stepanova_core::hash::Hash;
+    use stepanova_core::pack::daily;
     use stepanova_core::panels::LEFT;
     use stepanova_core::panels::LONGEST;
     use stepanova_core::panels::RIGHT;
@@ -1971,7 +1972,6 @@ mod test {
     use stepanova_core::profile::Docked;
     use stepanova_core::profile::Preset;
     use stepanova_core::richtext::Figure;
-    use stepanova_core::routine::DAILY;
     use stepanova_core::routine::Days;
     use stepanova_core::routine::Hours;
     use stepanova_core::routine::LAST;
@@ -2216,15 +2216,11 @@ mod test {
 
     fn routine(words: &str) -> Routine {
         Routine {
-            hours: Hours::At(vec![420]),
             on: Some(DeviceID::new([4; 16])),
             zone: "Europe/Oslo".into(),
-            days: Days::Week(DAILY),
-            params: Params::default(),
             title: "Rivers".into(),
             words: words.into(),
-            session: doc(1),
-            id: 1,
+            ..daily()
         }
     }
 

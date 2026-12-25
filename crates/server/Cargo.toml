@@ -43,6 +43,7 @@ rustix = { version = "1", features = ["fs", "process"] }
 libc = "0.2"
 
 [dev-dependencies]
+stepanova-core = { workspace = true, features = ["pack"] }
 stepanova-epub = { workspace = true, features = ["pack"] }
 stepanova-pdf = { workspace = true, features = ["pack"] }
 proptest = "1"

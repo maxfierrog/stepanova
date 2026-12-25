@@ -14,7 +14,7 @@ use stepanova_core::path::Heading;
 /* CONSTANTS */
 
 /// The version of the rules that number a book's characters.
-pub const READER: u32 = 2;
+pub const READER: u32 = 3;
 
 /* ENUMERATIONS */
 

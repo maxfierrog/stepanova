@@ -570,6 +570,56 @@ mod test {
     }
 
     #[test]
+    fn a_formula_of_rows_roots_and_brackets_says_them_apart() {
+        let row = |[one, two]: [&str; 2]| {
+            format!("<mtr><mtd>{one}</mtd><mtd>{two}</mtd></mtr>")
+        };
+        let says = |inner: &str| {
+            let page = format!("<p><math>{inner}</math></p>");
+            lines(&text(&[&page], "")).remove(0)
+        };
+        let [n, two, three] =
+            ["<mi>n</mi>", "<mn>2</mn>", "<mn>3</mn>"].map(str::to_owned);
+        let rows = row([&n, &two]) + &row([&two, &three]);
+        assert_eq!(
+            says(&format!(
+                "<mo>[</mo><mtable>{rows}</mtable><mo>]</mo>"
+            )),
+            "[n 2; 2 3]"
+        );
+        let over = format!("<mfrac linethickness='0pt'>{n}{two}</mfrac>");
+        assert_eq!(
+            says(&format!("<mo>(</mo>{over}<mo>)</mo>")),
+            "(n; 2)"
+        );
+        assert_eq!(
+            says(&format!("<mroot>{n}{three}</mroot>")),
+            "n1/3"
+        );
+        assert_eq!(
+            says(&format!("<mfenced>{n}{two}{three}</mfenced>")),
+            "(n,2,3)"
+        );
+        let apart = format!("<mfenced close=']' separators='; |'>{n}{two}");
+        assert_eq!(says(&(apart + &three + "</mfenced>")), "(n;2|3]");
+    }
+
+    #[test]
+    fn what_is_raised_within_what_is_raised_stands_higher() {
+        let page =
+            "<p>10<sup>10<sup>9</sup></sup> e<sup>x<sub>i</sub></sup></p>";
+        let text = text(&[page], "");
+        let rises: Vec<f32> = text.paras[0]
+            .runs
+            .iter()
+            .map(|run| run.style.rise)
+            .collect();
+        assert!(rises[2] > rises[1] && rises[1] > 0.0, "{rises:?}");
+        let (raised, index) = (rises[4], rises[5]);
+        assert!(index < raised && index > 0.0, "{rises:?}");
+    }
+
+    #[test]
     fn a_place_in_the_text_is_in_a_paragraph() {
         let text = text(&["<p>ab</p><hr/><p>cd</p>"], "");
         let paras: Vec<usize> = (0..9)

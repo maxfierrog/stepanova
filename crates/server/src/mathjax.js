@@ -33,6 +33,12 @@ const page = () =>
     InputJax: new TeX({ packages, macros, formatError }),
     OutputJax: new SVG({ fontCache: "none" }),
   });
+// How the lines of tables are drawn, which MathJax leaves to the page: said
+// in each picture, as it stands alone.
+const RULES =
+  "<style>[data-line],[data-frame]{stroke-width:70;fill:none}" +
+  ".mjx-dashed{stroke-dasharray:140}" +
+  ".mjx-dotted{stroke-linecap:round;stroke-dasharray:0,140}</style>";
 const ex = (value) => parseFloat(String(value || "0").replace("ex", ""));
 
 let text = page();
@@ -46,7 +52,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     const style = adaptor.getAttribute(picture, "style") || "";
     const align = /vertical-align:\s*(-?[\d.]+)ex/.exec(style);
     answer = {
-      svg: adaptor.outerHTML(picture),
+      svg: adaptor.outerHTML(picture).replace("<g ", RULES + "<g "),
       height: ex(adaptor.getAttribute(picture, "height")),
       align: align ? parseFloat(align[1]) : 0,
     };

@@ -49,16 +49,19 @@ const APART: f32 = 6.0;
 const CELL: char = '\t';
 /// The elements of a formula whose parts are not one after another, and the
 /// most parts such a one has.
-const FORMULAS: [&str; 7] = [
+const FORMULAS: [&str; 8] = [
     "munderover",
     "msubsup",
     "munder",
     "mover",
     "mfrac",
+    "mroot",
     "msup",
     "msub",
 ];
 const PARTS: usize = 3;
+/// The most signs that part what a formula has in brackets.
+const SIGNS: usize = 16;
 /// The elements whose text is a heading, the more important first.
 const HEADS: [&str; 6] = ["h1", "h2", "h3", "h4", "h5", "h6"];
 /// How long the name of a file of the book may be, as every link and place in
@@ -329,7 +332,7 @@ impl Weaver {
                 }
                 items + u32::from(kid.tag_name().name() == "li")
             });
-        self.say(after, look, room);
+        self.say(&after, look, room);
     }
 
     /// Adds what `node`, which is too deep to look any other way than `look`
@@ -643,27 +646,40 @@ fn part<'a>(node: Node<'a, '_>) -> Option<(&'a str, usize)> {
 /// its line.
 fn lifted(node: Node) -> Option<&'static str> {
     match part(node)? {
-        ("msup" | "mover", 1) | ("msubsup" | "munderover", 2) => Some("sup"),
+        ("msup" | "mover" | "mroot", 1) | ("msubsup" | "munderover", 2) => {
+            Some("sup")
+        },
         ("msub" | "munder" | "msubsup" | "munderover", 1) => Some("sub"),
         _ => None,
     }
 }
 
 /// What a line has to say before and after `node` for how a formula draws
-/// it: that it is under another, in a fraction, or under a root; in brackets
-/// if it is of several signs.
-fn signs(node: Node) -> (String, &'static str) {
-    let part = part(node).filter(|(over, _)| *over == "mfrac");
-    let root = node.tag_name().name() == "msqrt";
-    if part.is_none() && !root {
-        return (String::new(), "");
+/// it: that it is under another, in a fraction, or under a root, in brackets
+/// if it is of several signs; and what parts it from the one before it, and
+/// what it is in, in a table or in brackets.
+fn signs(node: Node) -> (String, String) {
+    let flat = node.parent().is_some_and(|over| {
+        let line = over.attribute("linethickness");
+        let bare =
+            |line: &str| line.trim_end_matches(char::is_alphabetic) == "0";
+        line.is_some_and(bare)
+    });
+    let sign = match part(node) {
+        Some(("mfrac", 1)) if flat => return ("; ".into(), String::new()),
+        Some(("mfrac", _)) if flat => None,
+        Some(("mfrac", 1)) => Some("/"),
+        Some(("mroot", 1)) => Some("1/"),
+        Some(("mfrac" | "mroot", _)) => Some(""),
+        _ => None,
+    };
+    let root = (node.tag_name().name() == "msqrt").then_some("√");
+    let apart = apart(node);
+    if sign.or(root).is_none() {
+        let (open, close) = fence(node);
+        return (apart + open, close.to_owned());
     }
-    let under = matches!(part, Some((_, 1)));
-    let sign = [("/", under), ("√", root)]
-        .into_iter()
-        .filter(|(_, there)| *there)
-        .map(|(sign, _)| sign)
-        .collect();
+    let sign = apart + sign.unwrap_or_default() + root.unwrap_or_default();
     let several = node
         .descendants()
         .filter(Node::is_text)
@@ -672,8 +688,53 @@ fn signs(node: Node) -> (String, &'static str) {
         .nth(1)
         .is_some();
     match several {
-        true => (sign + "(", ")"),
-        false => (sign, ""),
+        true => (sign + "(", ")".into()),
+        false => (sign, String::new()),
+    }
+}
+
+/// What a formula's line says between `node` and the one before it: a table's
+/// rows and cells, and what is in brackets, are parted.
+fn apart(node: Node) -> String {
+    let before = || {
+        node.prev_siblings()
+            .skip(1)
+            .filter(Node::is_element)
+            .take(SIGNS)
+            .count()
+    };
+    let over = node.parent_element();
+    let fenced = over.filter(|over| over.tag_name().name() == "mfenced");
+    match (node.tag_name().name(), fenced) {
+        ("mtr" | "mlabeledtr", _) if before() > 0 => "; ".into(),
+        ("mtd", _) if before() > 0 => " ".into(),
+        (_, Some(over)) if before() > 0 => {
+            let signs = over.attribute("separators");
+            let signs: Vec<char> = signs
+                .unwrap_or(",")
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect();
+            let sign = signs
+                .get(before() - 1)
+                .or(signs.last());
+            sign.map(char::to_string)
+                .unwrap_or_default()
+        },
+        _ => String::new(),
+    }
+}
+
+/// The brackets `node` draws around what is in it, if it is an element of a
+/// formula that does.
+fn fence<'a>(node: Node<'a, '_>) -> (&'a str, &'a str) {
+    let says = |name, usual| {
+        node.attribute(name)
+            .unwrap_or(usual)
+    };
+    match node.tag_name().name() {
+        "mfenced" => (says("open", "("), says("close", ")")),
+        _ => ("", ""),
     }
 }
 

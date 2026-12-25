@@ -234,7 +234,7 @@ impl Sheet {
         says.sort_by_key(|(weight, _)| *weight);
         says.into_iter()
             .fold(around.inner(), |props, (_, say)| {
-                props.with(say, around.size)
+                props.with(say, around)
             })
     }
 
@@ -355,8 +355,8 @@ impl Props {
         }
     }
 
-    /// The same but for what `say` says, the text around it `around` large.
-    fn with(mut self, say: Say, around: f32) -> Self {
+    /// The same but for what `say` says, the text around it set as `around`.
+    fn with(mut self, say: Say, around: &Self) -> Self {
         match say {
             Say::Margin(side, length) => match side {
                 Side::Bottom => self.bottom = length,
@@ -375,10 +375,10 @@ impl Props {
             Say::Caps(caps) => self.caps = caps,
             Say::Bold(bold) => self.bold = bold,
             Say::Case(case) => self.case = case,
-            Say::Rise(rise) => self.rise = rise,
+            Say::Rise(rise) => self.rise = around.rise + rise * around.size,
             Say::Size(size) => {
                 self.size = match size {
-                    Size::Around(times) => around * times,
+                    Size::Around(times) => around.size * times,
                     Size::Book(size) => size,
                 }
                 .clamp(0.5, 3.0);

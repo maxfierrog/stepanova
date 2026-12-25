@@ -29,6 +29,9 @@ pub(crate) const LOCK: &str = "LOCK";
 /// The identity devices know the server by.
 pub(crate) const ID: &str = "id";
 
+/// What of it says who the server is: another library's has its own.
+pub(crate) const OWN: [&str; 3] = [CERTIFICATE, SECRET, ID];
+
 /// All of it, and how the vault keeps each: what it copies, in this order.
 pub(crate) const LISTED: [(&str, Keep); 9] = [
     (TABLES, Keep::Moment),

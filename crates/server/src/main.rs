@@ -25,8 +25,10 @@ use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::Duration;
 
+use anyhow::Context;
 use anyhow::Error;
 use anyhow::Result;
+use anyhow::anyhow;
 use anyhow::bail;
 use anyhow::ensure;
 use clap::Args;
@@ -61,6 +63,7 @@ use stepanova_server::vault;
 use stepanova_server::vault::Keeping;
 use stepanova_server::vault::PLACE;
 use stepanova_server::vault::Vault;
+use stepanova_server::vault::copied;
 use stepanova_server::vault::recovery;
 use tokio::select;
 use tokio::signal::ctrl_c;
@@ -127,6 +130,17 @@ enum Command {
         /// Where the library is kept.
         #[arg(long)]
         dir: PathBuf,
+    },
+    /// Makes a library of its own in `dir`, a new folder, of what the one in
+    /// the vault was at its last copy, such as to try things on. Nothing is
+    /// paired with it, and the server keeping the vault goes on.
+    Copy {
+        /// Where the copy is to be kept.
+        #[arg(long)]
+        dir: PathBuf,
+        /// Where the vault is.
+        #[arg(long, env = PLACE)]
+        vault: String,
     },
     /// Lists the devices paired with the server keeping its library in
     /// `dir`, by identity.
@@ -316,7 +330,10 @@ impl Serve {
     /// if it holds no library.
     fn vaulted(&self) -> Result<Option<Vault>> {
         let Some(place) = &self.vault else {
-            return Ok(None);
+            return match vault::place(&self.dir) {
+                Some(place) => Err(unkept(&self.dir, &place)),
+                None => Ok(None),
+            };
         };
         let key = env::var(vault::KEY).ok();
         let vault = Vault::open(&self.dir, place, key)?;
@@ -425,6 +442,15 @@ async fn main() -> Result<()> {
             println!("{}={key}", vault::KEY);
             Ok(())
         },
+        Command::Copy { dir, vault } => {
+            let key = env::var(vault::KEY);
+            let key = key.with_context(|| {
+                format!("{} is not set: it opens the vault.", vault::KEY)
+            })?;
+            let time = copied(&dir, &vault, &key)?;
+            println!("{} holds a copy, as of {time}.", dir.display());
+            Ok(())
+        },
         Command::Apart { task } => Task::attend(&task),
         Command::Devices { dir } => {
             let devices = devices(&dir)?;
@@ -452,6 +478,18 @@ async fn taken(keeping: Option<&mut Keeping>) {
         Some(keeping) => keeping.taken().await,
         None => pending().await,
     }
+}
+
+/// Why the library in `dir`, which has a vault at `place`, is not served
+/// without it.
+fn unkept(dir: &Path, place: &str) -> Error {
+    let (dir, place) = (dir.display(), vault::shown(place));
+    anyhow!(
+        "The library in {dir} has a vault at {place}, from which another \
+         server may keep it now. Start with that vault; or, for one to try \
+         things on, make a copy (see `copy`); or, to go on here without a \
+         vault, remove {dir}/vault/held."
+    )
 }
 
 /// Whether only what is on a link with this computer reaches `ip`, or this

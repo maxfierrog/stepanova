@@ -60,9 +60,11 @@ use stepanova_core::objects::replace;
 use tokio::sync::oneshot;
 
 use crate::Service;
+use crate::db::Db;
 use crate::db::Watch;
 use crate::folder::ID;
 use crate::folder::Keep;
+use crate::folder::OWN;
 use crate::folder::TABLES;
 use crate::folder::VAULT;
 use crate::folder::kept;
@@ -137,6 +139,8 @@ pub struct Vault {
     dir: PathBuf,
     key: String,
     held: Held,
+    /// Whether another server keeps it, and nothing is written there.
+    lent: bool,
 }
 
 /// The keeping of a vault up to date, beside the server.
@@ -231,6 +235,7 @@ impl Vault {
             tidied: Instant::now(),
             watch: None,
             known: None,
+            lent: false,
             seen: None,
             dir,
         };
@@ -317,6 +322,46 @@ pub fn shown(place: &str) -> String {
     }
 }
 
+/// Fills `dir`, which holds no library, with what the one in the vault at
+/// `place`, locked by `key`, was at its last copy: when that was. It is a
+/// library of its own from then on, with nothing paired. The vault is only
+/// read, and whoever keeps it goes on.
+pub fn copied(dir: &Path, place: &str, key: &str) -> Result<String> {
+    ensure!(
+        !dir.join(TABLES).exists(),
+        "{} holds a library already.",
+        dir.display()
+    );
+    let own = dir.join(VAULT);
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&own)?;
+    let dir = dir.canonicalize()?;
+    fs::set_permissions(&dir, Permissions::from_mode(0o700))?;
+    let vault = Vault::lent(&dir, place, key)?;
+    vault.usable()?;
+    let last = vault
+        .last()?
+        .context("There is no library in the vault that reads.")?;
+    vault.restore(&last)?;
+    if let Some(Err(e)) = vault.work()? {
+        log(format_args!(
+            "not all the agent left is there: {e:#}"
+        ));
+    }
+    let tables = dir.join(COPY);
+    Db::open(&tables)?.part()?;
+    fs::rename(tables, dir.join(TABLES))?;
+    fs::remove_dir_all(own)?;
+    Ok(last.time)
+}
+
+/// Where the vault of the library in `dir` is, if it ever had one.
+pub fn place(dir: &Path) -> Option<String> {
+    Held::read(dir).map(|held| held.place)
+}
+
 /// What a server elsewhere starts from the vault of the library in `dir`
 /// with: the place, and the key.
 pub fn recovery(dir: &Path) -> Result<(String, String)> {
@@ -330,6 +375,27 @@ pub fn recovery(dir: &Path) -> Result<(String, String)> {
 /* Utilities for Vault */
 
 impl Vault {
+    /// The vault at `place`, locked by `key`, which another server keeps,
+    /// for `dir` to be filled from.
+    fn lent(dir: &Path, place: &str, key: &str) -> Result<Self> {
+        Ok(Self {
+            library: DeviceID::new([0; 16]),
+            key: key.trim().to_owned(),
+            place: place.to_owned(),
+            looked: Instant::now(),
+            tidied: Instant::now(),
+            dir: dir.to_owned(),
+            held: Held {
+                turn: Turn::first()?,
+                place: place.to_owned(),
+            },
+            watch: None,
+            known: None,
+            seen: None,
+            lent: true,
+        })
+    }
+
     /// Copies what changes until told to end, by `stopped`; whether the
     /// library is still this server's then. What goes wrong is said once.
     fn keep(&mut self, service: &Service, stopped: &Receiver<()>) -> bool {
@@ -486,10 +552,7 @@ impl Vault {
         self.restore(copy)?;
         self.held.turn.number = copy.turn.number + 1;
         self.library = identity(&self.dir.join(ID))?;
-        let work = self
-            .copies(WORK)?
-            .and_then(|mut copies| copies.pop());
-        if let Some(Err(e)) = work.map(|work| self.restore(&work)) {
+        if let Some(Err(e)) = self.work()? {
             log(format_args!(
                 "not all the agent left is back: {e:#}"
             ));
@@ -501,7 +564,17 @@ impl Vault {
         Ok(())
     }
 
-    /// Writes all that `copy` holds here.
+    /// Brings what the agent's sessions left here: how that went, if the
+    /// vault has any of it.
+    fn work(&self) -> Result<Option<Result<()>>> {
+        let work = self
+            .copies(WORK)?
+            .and_then(|mut copies| copies.pop());
+        Ok(work.map(|work| self.restore(&work)))
+    }
+
+    /// Writes all that `copy` holds here, but who the server is if the vault
+    /// is another's.
     fn restore(&self, copy: &Copy) -> Result<()> {
         let dir = self.dir.to_string_lossy();
         let line = [
@@ -512,6 +585,12 @@ impl Vault {
             "--target",
             &dir,
         ];
+        let left = OWN.map(|name| format!("--exclude=/{name}"));
+        let left = left.iter().filter(|_| self.lent);
+        let line: Vec<&str> = line
+            .into_iter()
+            .chain(left.map(String::as_str))
+            .collect();
         self.run(&line, LONG)?.well()
     }
 
@@ -608,6 +687,7 @@ impl Vault {
     fn run(&self, line: &[&str], limit: Duration) -> Result<Ran> {
         let mut child = Command::new(PROGRAM)
             .args(line)
+            .args(self.lent.then_some("--no-lock"))
             .env(
                 "RESTIC_CACHE_DIR",
                 self.dir.join(VAULT).join("cache"),
@@ -861,6 +941,20 @@ mod test {
         }
     }
 
+    /// The files under `dir`, with how long each is.
+    fn files(dir: &Path) -> Vec<(PathBuf, u64)> {
+        let mut found: Vec<(PathBuf, u64)> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .flat_map(|path| match path.is_dir() {
+                false => vec![(path.clone(), path.metadata().unwrap().len())],
+                true => files(&path),
+            })
+            .collect();
+        found.sort();
+        found
+    }
+
     #[test]
     fn a_server_elsewhere_goes_on_from_the_vault_and_the_first_ends() {
         if !ready() {
@@ -910,6 +1004,62 @@ mod test {
         drop((first, vault));
         let taken = trial.open("first", None);
         assert!(taken.is_err_and(|e| e.to_string() == TAKEN));
+    }
+
+    #[test]
+    fn a_copy_is_a_library_of_its_own_and_leaves_the_vault_as_it_was() {
+        if !ready() {
+            return;
+        }
+        let trial = Trial::new();
+        let (first, mut vault) = trial.server("first", None);
+        let bytes = b"what a page holds";
+        let hash = Hash::of(bytes);
+        first.put(hash, bytes).unwrap();
+        first
+            .tables()
+            .pair(DEVICE, Hash::of(b"token"))
+            .unwrap();
+        let work = "agent/session/work";
+        let theirs = trial.at("first").join(work);
+        fs::create_dir_all(&theirs).unwrap();
+        fs::write(theirs.join("plan"), "a plan").unwrap();
+        assert!(vault.look(&first).unwrap());
+        let kept = files(&trial.at("place"));
+
+        let (dir, place) = (trial.at("copy"), trial.at("place"));
+        let place = place.to_str().unwrap();
+        assert!(copied(&dir, place, "another").is_err());
+        assert!(
+            !dir.join(TABLES).exists(),
+            "nothing is taken for one"
+        );
+        copied(&dir, place, &trial.key("first")).unwrap();
+        assert_eq!(
+            files(&trial.at("place")),
+            kept,
+            "nothing written there"
+        );
+        assert!(copied(&dir, place, &trial.key("first")).is_err());
+        assert_eq!(super::place(&dir), None, "it has no vault");
+
+        let copy = Service::open(&dir).unwrap();
+        assert_eq!(copy.get(hash).unwrap(), bytes);
+        assert!(
+            dir.join(work)
+                .join("plan")
+                .is_file()
+        );
+        assert_ne!(copy.hello().device, first.hello().device);
+        assert_ne!(
+            copy.key(),
+            first.key(),
+            "no tablet takes it for that"
+        );
+        let token = Hash::of(b"token");
+        let paired = copy.tables().paired(token);
+        assert!(!paired.unwrap(), "nor does it know one");
+        assert!(vault.look(&first).unwrap(), "the first goes on");
     }
 
     #[test]

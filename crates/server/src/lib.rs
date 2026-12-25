@@ -1082,6 +1082,12 @@ mod test {
         assert!(matches!(taken, Response::Ack { .. }));
         assert_eq!(told(line, None), [second, first], "each its own");
         assert_eq!(told(new, None), [theirs, second, first]);
+        let newer = Line::Config(DeviceID::new([3; 16]));
+        assert_eq!(
+            told(newer, None),
+            told(new, None),
+            "the last of two"
+        );
         let doc = Line::Content(DocID::new([1; 16]));
         assert_eq!(told(doc, None), [], "no document has the id");
         let Response::News { items, last } =

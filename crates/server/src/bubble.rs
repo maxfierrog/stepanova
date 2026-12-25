@@ -200,8 +200,9 @@ struct Composer<'a> {
 
 impl Service {
     /// The interactive bubble `args` describe, for the tablet and the session
-    /// of `asker`, under the answer of `job`: one at a time, so that no two
-    /// give what they would make the same id.
+    /// of `asker`, under the answer of `job`: one at a time, and again if a
+    /// file was taken in meanwhile, so that no two things offered have the
+    /// same id.
     pub(crate) fn composed(
         &self,
         args: &Json,
@@ -209,9 +210,28 @@ impl Service {
         job: &Job,
     ) -> Result<Applet> {
         let _one = locked(&self.composing);
+        loop {
+            let spent = self.tables().spent(asker.0)?;
+            let applet = self.draft(args, (asker, spent), job)?;
+            let to = given(&applet);
+            if self
+                .tables()
+                .spend(asker.0, (spent, to))?
+            {
+                return Ok(applet);
+            }
+        }
+    }
+
+    /// The same, all ids up to `spent` being given.
+    fn draft(
+        &self,
+        args: &Json,
+        (asker, spent): ((DeviceID, DocID), u16),
+        job: &Job,
+    ) -> Result<Applet> {
         let mut profile = self.profile(asker.0)?;
         if let Some(profile) = &mut profile {
-            let spent = self.tables().spent(asker.0)?;
             profile.spent = profile.spent.max(spent);
         }
         let gone = profile
@@ -261,8 +281,6 @@ impl Service {
         if held != applet {
             bail!("It holds something a bubble cannot.");
         }
-        self.tables()
-            .spend(asker.0, given(&applet))?;
         Ok(applet)
     }
 
@@ -1117,7 +1135,7 @@ fn asks(value: &Value) -> bool {
 
 /// The highest id that anything `applet` would make has, so that no other
 /// is given it: 0 if it makes nothing.
-fn given(applet: &Applet) -> u16 {
+pub(crate) fn given(applet: &Applet) -> u16 {
     applet
         .controls()
         .into_iter()
@@ -1370,6 +1388,7 @@ pub(crate) mod test {
     use tempfile::TempDir;
     use tempfile::tempdir;
 
+    use crate::db::Db;
     use crate::layout;
     use crate::tools::test::names;
     use crate::tools::test::spells;
@@ -2283,6 +2302,26 @@ pub(crate) mod test {
                 .collect()
         });
         assert_eq!(ids.len(), 12);
+    }
+
+    #[test]
+    fn two_programs_never_give_the_same_id() {
+        let (dir, service, _) = served();
+        let beside = Db::held(dir.path()).unwrap();
+        let spent = service
+            .tables()
+            .spent(DEVICE)
+            .unwrap();
+        let spends = |db: &Db| {
+            db.spend(DEVICE, (spent, spent + 2))
+                .unwrap()
+        };
+        assert!(spends(&beside), "the one that is first");
+        assert!(!spends(&service.tables()), "and not another");
+        let set = json!({ "job": "Rivers", "times": ["07:00"],
+            "words": "What is new?" });
+        let id = given(&setting(&service, set).unwrap());
+        assert!(id > spent + 2, "{id}");
     }
 
     #[test]

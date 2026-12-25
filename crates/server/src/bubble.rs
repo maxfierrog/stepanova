@@ -62,6 +62,8 @@ use crate::jobs::Job;
 use crate::locked;
 use crate::settings;
 use crate::shelf::clipped;
+use crate::spaces;
+use crate::spaces::Founded;
 use crate::tools::Kind;
 use crate::tools::fits;
 use crate::tools::identified;
@@ -75,7 +77,14 @@ use crate::work::flat;
 /* CONSTANTS */
 
 /// What sets something of a document names it by, and what may go with that.
-const NAMES: [Kind; 2] = [("doc", &TAKES), ("docs", &TAKES)];
+const NAMES: [Kind; 3] = [
+    (
+        "space",
+        &["doc", "docs", "pages", "name", "in", "remove"],
+    ),
+    ("doc", &TAKES),
+    ("docs", &TAKES),
+];
 /// The most parts one has, the most states a control has, the most things a
 /// control changes, the most characters of a label or a title, and the most
 /// of what is quoted back to the agent.
@@ -163,11 +172,13 @@ const ALL: &str = "all";
 /* STRUCTURES */
 
 /// How things are, or are to be: how the tablet is set, if it has told, with
-/// the sessions its jobs answer in that are gone, and what the library says
-/// of the documents looked at so far.
+/// the sessions its jobs answer in that are gone, what the library says of
+/// the documents looked at so far, and the ids given to new spaces, if the
+/// tablet shows any.
 #[derive(Clone, Default)]
 struct World {
     cards: BTreeMap<DocID, Card>,
+    founded: Option<Founded>,
     profile: Option<Profile>,
     gone: Vec<DocID>,
 }
@@ -210,6 +221,9 @@ impl Service {
         let now = World {
             gone: gone.unwrap_or_default(),
             cards: BTreeMap::new(),
+            founded: self
+                .spaces(asker.0)
+                .map(|_| Founded::new()),
             profile,
         };
         let args = &asked(args);
@@ -843,8 +857,13 @@ impl Composer<'_> {
         let drafts = states
             .iter()
             .map(|(_, set)| {
+                let made = self
+                    .now
+                    .drafted(items(set), self.asker)?;
                 self.now
-                    .drafted(items(set), self.asker)
+                    .founded
+                    .clone_from(&made.0.founded);
+                Ok(made)
             })
             .collect::<Result<Vec<(World, Vec<Value>)>>>()?;
         let things = drafts
@@ -896,6 +915,7 @@ impl Composer<'_> {
                     Value::Config(
                         Piece::Layout(_, Some(_))
                         | Piece::Preset(_, Some(_))
+                        | Piece::Spaces(_)
                         | Piece::Pages(_),
                     ),
                 ] => BEFORE.into(),
@@ -988,6 +1008,9 @@ impl World {
     ) -> Result<Vec<Value>> {
         let item = &fits(item, &NAMES)?;
         let docs = documents(item)?;
+        if let Some(way) = plainly(&item["space"]) {
+            return self.house((&way, item), &docs);
+        }
         if docs.is_empty()
             && let Some(value) = self.arrange(item, asker)?
         {
@@ -1037,6 +1060,25 @@ impl World {
         let part = settings::set(profile, item, asker, &self.gone)?;
         Ok(part.map(|part| Value::Config(profile.piece(part))))
     }
+
+    /// Has the space at the end of `way` be as `item` says, and hold `docs`:
+    /// what that is of.
+    fn house(
+        &mut self,
+        (way, item): (&str, &Json),
+        docs: &[DocID],
+    ) -> Result<Vec<Value>> {
+        let (Some(profile), Some(founded)) =
+            (&mut self.profile, &mut self.founded)
+        else {
+            bail!("cannot be: the tablet is too old a build to have spaces.");
+        };
+        let parts = spaces::set(profile, founded, (way, item), docs)?;
+        Ok(parts
+            .into_iter()
+            .map(|part| Value::Config(profile.piece(part)))
+            .collect())
+    }
 }
 
 /// `given`, or, if all it asks is yes or no to one way of a setting that has a
@@ -1085,6 +1127,7 @@ fn given(applet: &Applet) -> u16 {
             Value::Config(Piece::Preset(id, _) | Piece::Routine(id, _)) => {
                 Some(*id)
             },
+            Value::Config(Piece::Spaces(spaces)) => Some(spaces.highest()),
             _ => None,
         })
         .max()
@@ -1317,14 +1360,17 @@ pub(crate) mod test {
     use stepanova_core::profile::Clock;
     use stepanova_core::profile::Size;
     use stepanova_core::session::Tier;
+    use stepanova_core::spaces::HOME;
     use stepanova_core::version::Head;
     use stepanova_core::version::Stamp;
+    use stepanova_core::wire::Hello;
     use stepanova_core::wire::Request;
     use stepanova_core::wire::Response;
     use stepanova_ui::bubble::applet::subtitle;
     use tempfile::TempDir;
     use tempfile::tempdir;
 
+    use crate::layout;
     use crate::tools::test::names;
     use crate::tools::test::spells;
     use crate::tools::test::tells;
@@ -1364,6 +1410,16 @@ pub(crate) mod test {
         (dir, service, docs)
     }
 
+    /// Has the server greeted by [`DEVICE`], of this build.
+    pub(crate) fn greeted(service: &Arc<Service>) {
+        let hello = Request::Hello(Hello::ours(DEVICE));
+        let greeted = service.serve(hello, true);
+        assert!(
+            matches!(greeted, Response::Hello(_)),
+            "{greeted:?}"
+        );
+    }
+
     /// Has the server told that [`DEVICE`] is set as `profile` says.
     pub(crate) fn set_so(service: &Arc<Service>, profile: &Profile) {
         set_at(service, profile, Stamp(1));
@@ -1401,6 +1457,7 @@ pub(crate) mod test {
     /// A view of each thing that `sets` set.
     fn viewed(sets: &[&Json]) -> Json {
         let of = |item: &Json| match item {
+            item if item["space"].is_string() => "Spaces".into(),
             item if item["doc"].is_string() => item["doc"].clone(),
             item if !item["docs"].is_null() => item["docs"].clone(),
             item if item["setting"].is_string() => item["setting"].clone(),
@@ -2084,8 +2141,8 @@ pub(crate) mod test {
         });
         let applet = setting(&service, json!([job])).unwrap();
         let [
-            Piece::Routine(1, None),
-            Piece::Routine(1, Some(routine)),
+            Piece::Routine(2, None),
+            Piece::Routine(2, Some(routine)),
         ] = &pieces(&applet)[..]
         else {
             panic!("none, then one: {applet:?}");
@@ -2103,7 +2160,8 @@ pub(crate) mod test {
         let mut profile = Profile::default();
         profile.put(Piece::Routine(1, Some(routine.clone())));
         set_so(&service, &profile);
-        let told = settings::told(&profile, DEVICE, &[]);
+        let told =
+            settings::told(&profile, (DEVICE, &[]), &layout::pages(&profile));
         let line = format!(
             "- \"Rivers\", on: Mondays and Thursdays at 07:00 and 18:30, fast · \
              medium, answered in the session {SESSION}, asked: \"What is new \
@@ -2253,6 +2311,93 @@ pub(crate) mod test {
     }
 
     #[test]
+    fn a_space_two_options_make_is_one_and_all_others_are_not() {
+        let (_dir, service, [rivers, lakes]) = served();
+        let into = |space: &str, doc: DocID| json!({ "space": space, "docs": [doc.to_string()] });
+        let args = json!({ "options": [
+            { "label": "By water", "set": [
+                into("Water / Rivers", rivers), into("Water / Lakes", lakes)] },
+            { "label": "By place", "set": [
+                into("Water", lakes), into("Alps", rivers)] },
+        ] });
+        let old = made(&service, args.clone()).unwrap_err();
+        assert!(old.contains("too old a build"), "{old}");
+        greeted(&service);
+        let applet = made(&service, args).unwrap();
+        let [none, water, place] = &applet.controls()[0].states[..] else {
+            panic!("{applet:?}");
+        };
+        let ways = [none, water, place].map(|state| match &state.says[..] {
+            [Value::Config(Piece::Spaces(spaces))] => spaces.clone(),
+            says => panic!("{says:?}"),
+        });
+        let ids = ways
+            .each_ref()
+            .map(|way| way.below(HOME)[1..].to_vec());
+        assert_eq!(ids, [vec![], vec![2, 6, 4], vec![8, 2]]);
+        assert_eq!(labels(applet.controls()[0])[0], BEFORE);
+        assert_eq!(given(&applet), 8, "for no other bubble to use");
+    }
+
+    /// Whether each view within `part` is in words.
+    fn worded(part: &Part) -> Vec<bool> {
+        match part {
+            Part::Shows(view) => vec![view.words],
+            part => part
+                .parts()
+                .into_iter()
+                .flat_map(worded)
+                .collect(),
+        }
+    }
+
+    /// The bubble `set` makes with no parts of its own.
+    fn plain(service: &Service, set: Json) -> Applet {
+        let args = json!({ "title": "Trial", "button": "Do", "set": set });
+        service
+            .composed(&args, (DEVICE, SESSION), &Job::begun(None))
+            .unwrap()
+    }
+
+    #[test]
+    fn spaces_are_seen_as_a_map_and_what_is_slight_is_told() {
+        let (_dir, service, [rivers, _]) = served();
+        greeted(&service);
+        let filed = json!({ "space": "Water / Rivers",
+                            "docs": [rivers.to_string()] });
+        let made = plain(&service, filed);
+        let words = |applet: &Applet| -> Vec<bool> {
+            applet
+                .parts
+                .iter()
+                .flat_map(worded)
+                .collect()
+        };
+        assert_eq!(
+            words(&made),
+            [false],
+            "on one map, a button over it"
+        );
+        assert_eq!(made.controls()[0].look, Look::Button);
+        let mut profile = Profile::default();
+        pieces(&made)
+            .into_iter()
+            .for_each(|piece| profile.put(piece));
+        set_so(&service, &profile);
+        let name = json!({ "space": "Water", "name": "Hydrology" });
+        let renamed = plain(&service, name);
+        assert_eq!(renamed.controls()[0].look, Look::Button);
+        assert_eq!(words(&renamed), [true]);
+        let gone = json!({ "space": "Water / Rivers", "remove": true });
+        let removed = plain(&service, gone);
+        assert_eq!(
+            removed.controls()[0].look,
+            Look::Choice,
+            "either way"
+        );
+    }
+
+    #[test]
     fn what_several_bubbles_would_make_never_shares_an_id() {
         let (_dir, service, _) = served();
         let offer = |title: &str| {
@@ -2278,7 +2423,7 @@ pub(crate) mod test {
                 })
                 .collect()
         };
-        assert_eq!(ids(&first), [1, 2, 3]);
+        assert_eq!(ids(&first), [2, 4, 6]);
         let args = json!({ "title": "News", "button": "Add",
             "set": offer("Seas"), "parts": [{ "view": "Seas" }] });
         let job = Job::begun(None);
@@ -2286,7 +2431,7 @@ pub(crate) mod test {
         let second = service
             .composed(&args, (DEVICE, SESSION), &job)
             .unwrap();
-        assert_eq!(ids(&second), [4], "nor under one answer");
+        assert_eq!(ids(&second), [8], "nor under one answer");
     }
 
     #[test]

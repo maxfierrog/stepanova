@@ -170,6 +170,7 @@ Defined tags:
 | `Profile` | 34  | `KNOWS`  | `u16`, little-endian               |
 | `Profile` | 36  | `SPENT`  | `u16`, little-endian               |
 | `Profile` | 38  | `ROUTINES`| the scheduled jobs, as below      |
+| `Profile` | 40  | `SPACES` | the library's spaces, as below     |
 
 `Body`, `Edit`, `Head`, `Card`, `Path`, `Portal`, `Buffer`, `Message` and
 `Hello` end with a map that has no defined tags.
@@ -575,8 +576,8 @@ A `Piece` is what a `Profile` says of one part, each as the profile has it: 0
 preset, if there is one; 2 `Uses`; 3 `Locked`; 4 `Zone`, none if it follows the
 tablet; 5 `Pages`; 7 `Answers`; 8 `Thumbs`; 9 `Clock`; 10 `Open`; 11 `Hand`;
 12 `Idle`; 13 `Routine`, an id and the job, if there is one; 14 `Effort`; 15
-`Tier`. 6 was the last two in one, and is not used again. No piece is of a
-passcode, a pairing or a network. A `Fact`
+`Tier`; 16 `Spaces`. 6 was the last two before that in one, and is not used
+again. No piece is of a passcode, a pairing or a network. A `Fact`
 is what a `Card` says of one thing: 0 `Title`; 1 `Authors`; 2 `Date`; 3
 `Publisher`; 4 `Edition`; 5 `Language`; 6 `Id`; 7 `Source`; 8 `About`; 9 `Tag`,
 a tag and whether it has it; 10 `Created`; 11 `Hidden`; 12 `Locked`; 13 `Last`.
@@ -585,7 +586,9 @@ Any other tag of any of these is `Range`. (`core::config`, `core::entry`.)
 What a value is of is read where it is as the bubble is shown or used; the
 bubble holds nothing of it but what its states say. A control does something
 only while all it is of is as one of its states says, its library pages each
-taken by itself.
+taken by itself, and of the spaces only what its states say otherwise than one
+another. A bubble with `Spaces` in it is only for a device that speaks protocol
+10: an older one reads none of the answer it is in.
 
 ### Stroke
 
@@ -1078,6 +1081,25 @@ opened, 1 last created, 2 title) and whether it shows rows `bool`; or
 true, then a split, whether the second part is below the first `bool`, how
 much the first takes `uint` (of 1,000, held within 100 and 900), and its two
 parts. A part more than 8 deep is refused.
+
+`SPACES` is the library's spaces (`core::spaces`), written unless there are
+none: what the library itself is called `str`, blank for "Home"; which space
+each document is in, a `uint` count, then for each its id `raw 16` and that of
+the space `uint16`, in order, those in none left out; and the spaces, by id:
+
+| Field  | Encoding | Notes                                               |
+| ------ | -------- | --------------------------------------------------- |
+| id     | `uint16` | never that of another: odd if a person made it, and |
+|        |          | even if the server offered it, as presets and jobs  |
+|        |          | have; 0 is the library itself                       |
+| within | `uint16` | the space it is in, 0 for the library itself        |
+| gone   | `bool`   | removed: what is in it counts as in `within`        |
+| name   | `str`    | at most 40 letters                                  |
+| pages  | `[Page]` | as in `PAGES`; none for one undivided page          |
+
+A space removed is left as a trace for as long as a document or a space is in
+it, so that it can come back with all of that. Spaces are the only place that
+says where a document is: nothing in the document or on disk does.
 
 ## Content digests
 

@@ -194,6 +194,18 @@ impl Spaces {
             .collect()
     }
 
+    /// How many of `docs` are in each space, or deeper.
+    pub fn counts(
+        &self,
+        docs: impl Iterator<Item = DocID>,
+    ) -> BTreeMap<u16, usize> {
+        docs.flat_map(|doc| self.path(self.at(&doc)))
+            .fold(BTreeMap::new(), |mut counts, id| {
+                *counts.entry(id).or_default() += 1;
+                counts
+            })
+    }
+
     /// The space `doc` is seen in, of those that are not around another.
     pub fn at(&self, doc: &DocID) -> u16 {
         self.filed
@@ -401,6 +413,70 @@ impl Spaces {
         told.iter()
             .all(|key| key.of(ways) == id)
             .then_some(id)
+    }
+
+    /// The documents that are not seen in the same space in all of `ways`.
+    pub fn moving(ways: &[&Spaces]) -> Vec<DocID> {
+        let docs: BTreeSet<DocID> = ways
+            .iter()
+            .flat_map(|way| way.filed.keys().copied())
+            .collect();
+        docs.into_iter()
+            .filter(|doc| {
+                ways.windows(2)
+                    .any(|two| two[0].at(doc) != two[1].at(doc))
+            })
+            .collect()
+    }
+
+    /// The spaces that `ways` do not all divide into the same pages.
+    pub fn divided(ways: &[&Spaces]) -> BTreeSet<u16> {
+        Spaces::told(ways)
+            .into_iter()
+            .filter_map(|key| match key {
+                Key::Pages(id) => Some(id),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The spaces that `ways` do not all have, call the same, and have in the
+    /// same one.
+    pub fn seated(ways: &[&Spaces]) -> BTreeSet<u16> {
+        let seat = |way: &Spaces, id| {
+            let there = id == HOME || way.get(id).is_some();
+            there.then(|| (way.name(id).to_owned(), way.around(id)))
+        };
+        let ids: BTreeSet<u16> = ways
+            .iter()
+            .flat_map(|way| way.below(HOME))
+            .collect();
+        ids.into_iter()
+            .filter(|id| {
+                ways.windows(2)
+                    .any(|two| seat(two[0], *id) != seat(two[1], *id))
+            })
+            .collect()
+    }
+
+    /// Whether `then` has all of these as they are, and what it says otherwise
+    /// is only what else there is, and where documents are.
+    pub fn grows(&self, then: &Spaces) -> bool {
+        let ways = [self, then];
+        Spaces::seated(&ways)
+            .into_iter()
+            .chain(Spaces::divided(&ways))
+            .all(|id| id != HOME && self.get(id).is_none())
+    }
+
+    /// Whether all that `then` says otherwise is of one of these, and that
+    /// only what it is called, or in, or that it is gone.
+    pub fn slight(&self, then: &Spaces) -> bool {
+        let ways = [self, then];
+        let there = |id| id == HOME || self.get(id).is_some();
+        let still = Spaces::moving(&ways).is_empty()
+            && Spaces::divided(&ways).is_empty();
+        still && Spaces::lone(&ways).is_some_and(there)
     }
 
     /// All of what `ways` say that they do not say alike, but for traces of

@@ -40,6 +40,8 @@ use stepanova_core::meta::Meta;
 use stepanova_core::meta::Root;
 use stepanova_core::meta::Work;
 use stepanova_core::session::Asked;
+use stepanova_core::spaces::HOME;
+use stepanova_core::spaces::Spaces;
 use stepanova_core::version::Stamp;
 use stepanova_core::wire::Hit;
 use stepanova_core::wire::Response;
@@ -59,6 +61,7 @@ use crate::import::file;
 use crate::import::rooted;
 use crate::jobs::Job;
 use crate::jobs::today;
+use crate::layout;
 use crate::opener::Opening;
 use crate::opener::Reader;
 use crate::opener::TEXT;
@@ -74,6 +77,7 @@ use crate::sight::area;
 use crate::sketch::Script;
 use crate::sketch::Sketch;
 use crate::sketch::mark;
+use crate::spaces;
 use crate::template::Paper;
 use crate::work::SHORT;
 use crate::work::added;
@@ -245,9 +249,18 @@ impl Tools {
     fn list(&self, args: &Value) -> Result<Vec<Part>> {
         let (text, from) = (said(args, "text"), counted(args, "from"));
         self.job.does(LOOKS);
-        let list = self
-            .service
-            .listed(text.unwrap_or_default(), from.unwrap_or(1))?;
+        let spaces = self
+            .job
+            .device()
+            .and_then(|device| self.service.spaces(device))
+            .unwrap_or_default();
+        let within = said(args, "space")
+            .map(|way| spaces::named(&spaces, way))
+            .transpose()?;
+        let list = self.service.listed(
+            (text.unwrap_or_default(), from.unwrap_or(1)),
+            (&spaces, within.unwrap_or(HOME)),
+        )?;
         Ok(vec![Part::Text(list)])
     }
 
@@ -271,7 +284,9 @@ impl Tools {
             .iter()
             .filter_map(|hit| self.hit(hit))
             .collect();
-        let titled = self.service.listed(text, 1)?;
+        let titled = self
+            .service
+            .listed((text, 1), (&Spaces::default(), HOME))?;
         let lines = match lines.is_empty() {
             true => "None.".to_owned(),
             false => lines.join("\n"),
@@ -653,9 +668,12 @@ impl Tools {
             .profile(device)?
             .context("The tablet has not told yet how it is set.")?;
         let gone = self.service.gone(&profile)?;
-        Ok(vec![Part::Text(settings::told(
-            &profile, device, &gone,
-        ))])
+        let library = match self.service.spaces(device) {
+            Some(_) => spaces::told(&profile, &self.service.held()?),
+            None => layout::pages(&profile),
+        };
+        let told = settings::told(&profile, (device, &gone), &library);
+        Ok(vec![Part::Text(told)])
     }
 
     /// The tablet that waits for the answer, if it shows bubbles.
@@ -869,8 +887,14 @@ fn shaped(shapes: &Value, given: &Value) -> Result<Value> {
 
 /// `said` in `shape`, if it can be: a number, a truth or a list written as
 /// text is what it says, also where any shape will do, a number where text
-/// goes its digits, and one thing where a list goes a list of it.
+/// goes its digits, and one thing where a list goes a list of it; of several
+/// shapes, in the first it can be.
 fn cast(shape: &Value, said: &Value) -> Option<Value> {
+    if let Some(kinds) = shape["type"].as_array() {
+        return kinds
+            .iter()
+            .find_map(|kind| cast(&json!({ "type": kind }), said));
+    }
     let read = said
         .as_str()
         .and_then(|said| serde_json::from_str(said.trim()).ok());

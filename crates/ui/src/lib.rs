@@ -27,5 +27,6 @@ pub mod bubble {
     pub mod card;
     pub mod exhibit;
     pub mod laid;
+    pub mod map;
     pub mod object;
 }

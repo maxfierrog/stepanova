@@ -352,6 +352,7 @@ impl Harness {
             .into_iter()
             .chain(service.lagging(job.behind(), ask.doc))
             .chain(service.unnamed(ask.doc))
+            .chain(service.housed(job, ask.doc))
             .collect();
         let asked = question(prompt, &given, &self.mark(ask.doc));
         let effort = prompt.params.effort.name();

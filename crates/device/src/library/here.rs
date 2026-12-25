@@ -223,21 +223,6 @@ impl Here {
         [HOME, at].contains(&self.id) || self.under.contains_key(&at)
     }
 
-    /// How many of `docs` are in each space, or deeper.
-    pub(crate) fn counts(
-        &self,
-        docs: impl Iterator<Item = DocID>,
-    ) -> HashMap<u16, usize> {
-        docs.flat_map(|doc| {
-            self.spaces
-                .path(self.spaces.at(&doc))
-        })
-        .fold(HashMap::new(), |mut counts, id| {
-            *counts.entry(id).or_default() += 1;
-            counts
-        })
-    }
-
     /// The spaces right within this one, by name, and what of `docs` is in
     /// each, the last opened first.
     pub(crate) fn within(

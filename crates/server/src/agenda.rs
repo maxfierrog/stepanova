@@ -190,7 +190,7 @@ fn fresh(
     }
     Ok(Routine {
         id: profile
-            .vacant()
+            .offered()
             .context("There are as many jobs as there may be.")?,
         title: flat(title),
         params: profile.settings.asks,

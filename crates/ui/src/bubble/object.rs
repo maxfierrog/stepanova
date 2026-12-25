@@ -8,9 +8,12 @@
 //! look as a control does, since nothing in a picture can be tapped: what has
 //! no picture is told in words. Sizes are in ems of the bubble's text.
 
+use std::collections::BTreeMap;
+
 use stepanova_core::applet::Told;
 use stepanova_core::applet::Value;
 use stepanova_core::config::Piece;
+use stepanova_core::hash::DocID;
 use stepanova_core::meta::Root;
 use stepanova_core::panels::Listed;
 use stepanova_core::panels::PARTS;
@@ -44,6 +47,7 @@ use crate::bubble::laid::Lit;
 use crate::bubble::laid::REGULAR;
 use crate::bubble::laid::inner;
 use crate::bubble::laid::span;
+use crate::bubble::map::state;
 use crate::flow::em;
 use crate::icon::Icon;
 use crate::scene::Align;
@@ -151,11 +155,13 @@ type Shown<'a> = (&'a Told, &'a Option<Vec<Vec<Page>>>);
 
 /* API STRUCTURES */
 
-/// How the tablet is set that shows a bubble: how its notes' panels are
-/// arranged, which hand its person writes with, how it tells hours, and how
-/// many pixels an em has.
+/// How the tablet is set that shows a bubble: what its documents are called,
+/// how its notes' panels are arranged, which hand its person writes with, how
+/// it tells hours, and how many pixels an em has.
 #[derive(Clone, Copy, Debug)]
 pub struct Kit<'a> {
+    /// What the documents known are called.
+    pub titles: &'a BTreeMap<DocID, String>,
     /// The panels of its notes, or none if they are as the device has them.
     pub notes: Option<&'a [Docked]>,
     /// How it tells hours.
@@ -195,7 +201,7 @@ impl Object {
     /// `pages` of the library as they are divided, one that is divided
     /// another way with the screen sideways both ways, in lines of as many as
     /// a room `room` wide has.
-    fn pages(pages: &[Page], lit: Lit, (room, em): (f32, f32)) -> Object {
+    pub fn pages(pages: &[Page], lit: Lit, (room, em): (f32, f32)) -> Object {
         let leaves: Vec<(&Shelves, (f32, f32))> = pages
             .iter()
             .flat_map(|page| {
@@ -238,6 +244,22 @@ impl Object {
             });
         object.laid.height = (foot - gap).max(0.0);
         object
+    }
+
+    /// It, in a room `tall` pixels high, and `below` under that, `gap` apart,
+    /// both in the middle.
+    pub fn over(self, below: Object, (tall, gap): (f32, f32)) -> Object {
+        let wide = self.wide.max(below.wide);
+        let top = tall + gap;
+        let mut both = Object::sized(wide, top + below.laid.height);
+        let place = (
+            (wide - self.wide) / 2.0,
+            (tall - self.laid.height) / 2.0,
+        );
+        both.laid.add(self.laid, place);
+        both.laid
+            .add(below.laid, ((wide - below.wide) / 2.0, top));
+        both
     }
 
     /// Draws a page of the library divided as `shelves` in `frame`.
@@ -767,6 +789,7 @@ fn drawn(
         Piece::Answers(size) => Object::sample(*size, lit, room),
         Piece::Locked(turns) => Object::tablet(*turns, lit, em),
         Piece::Clock(clock) => Object::clock(*clock, lit, em),
+        Piece::Spaces(_) => return state(told, n, (lit, room, kit)),
         Piece::Hand(hand) => {
             let (hand, em) = (*hand, SMALL * em);
             let own = kit

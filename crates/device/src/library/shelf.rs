@@ -16,6 +16,7 @@
 
 use derive_more::From;
 use stepanova_core::config::Piece;
+use stepanova_core::config::own;
 use stepanova_core::entry::Fact;
 use stepanova_core::hash::DocID;
 use stepanova_core::meta::Change;
@@ -61,6 +62,7 @@ use stepanova_ui::widget;
 use stepanova_ui::widget::COVER;
 
 use std::cmp::Reverse;
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::hash::Hash;
@@ -1344,18 +1346,21 @@ impl Shelf {
             None => (first.filter(|_| alone), self.here.spaces.clone()),
             Some((id, spaces)) => (Some(id), spaces),
         };
-        let vacant = self
-            .here
-            .vacant
-            .max(spaces.highest().checked_add(1));
+        let vacant = self.here.vacant.max(
+            spaces
+                .highest()
+                .checked_add(1)
+                .map(own),
+        );
         let all = (spaces, self.counts());
         Some(Tree::new(all, (chosen, vacant), size))
     }
 
     /// How many documents are in each space, or deeper.
-    fn counts(&self) -> HashMap<u16, usize> {
+    fn counts(&self) -> BTreeMap<u16, usize> {
         let recent = self.catalog.recent().iter();
         self.here
+            .spaces
             .counts(recent.map(|(doc, _)| *doc))
     }
 
@@ -2573,7 +2578,7 @@ mod test {
         tap(tree::Id::Space(1).into());
         tap(space::Id::Close.into());
         assert_eq!(profile.spaces.trail(3), "Physics / physics 2");
-        assert_eq!(profile.vacant(), Some(4));
+        assert_eq!(profile.vacant(), Some(5));
         assert!(shelf.open.is_none() && shelf.tree.is_none());
     }
 

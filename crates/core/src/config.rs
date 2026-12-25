@@ -279,10 +279,23 @@ impl Profile {
             .collect()
     }
 
-    /// An id for a new preset, routine or space, if there is one left: one
-    /// that none ever had, as versions, bubbles and documents may still mean
-    /// one gone by its id.
+    /// An id for a new preset, routine or space of the person's own, if there
+    /// is one left: one that none ever had, as versions, bubbles and documents
+    /// may still mean one gone by its id. These are odd, and those of what is
+    /// offered to them even, so that nothing that waits for a tap has the id of
+    /// something they made meanwhile.
     pub fn vacant(&self) -> Option<u16> {
+        self.last().checked_add(1).map(own)
+    }
+
+    /// The same, for one that is offered to the person.
+    pub fn offered(&self) -> Option<u16> {
+        let next = self.last().checked_add(1)?;
+        next.checked_add(next % 2)
+    }
+
+    /// The highest id there ever was.
+    fn last(&self) -> u16 {
         self.presets
             .iter()
             .map(|preset| preset.id)
@@ -294,7 +307,6 @@ impl Profile {
             .chain(self.uses.values().copied())
             .chain([self.spaces.highest()])
             .fold(self.spent, u16::max)
-            .checked_add(1)
     }
 
     /// The parts the person made and named: presets, then routines.
@@ -837,6 +849,11 @@ fn seat<T>(
     all.splice(place..place + usize::from(taken), thing);
 }
 
+/// The first id from `id` on that something of the person's own may have.
+pub fn own(id: u16) -> u16 {
+    id | 1
+}
+
 /// What `ways` say of the one space that they tell otherwise than one another,
 /// if it is one: what it is called, or where it is, or only whether it is
 /// there.
@@ -1122,8 +1139,15 @@ mod test {
         profile.put(Piece::Preset(4, None));
         assert_eq!(profile.vacant(), Some(5), "4 may still be meant");
         assert_eq!(Profile::default().vacant(), Some(1));
+        assert_eq!(Profile::default().offered(), Some(2));
+        profile.spent = 5;
+        let ids = (profile.vacant(), profile.offered());
+        assert_eq!(ids, (Some(7), Some(6)), "never the same one");
         profile.spent = u16::MAX;
-        assert_eq!(profile.vacant(), None);
+        assert_eq!(
+            (profile.vacant(), profile.offered()),
+            (None, None)
+        );
     }
 
     #[test]

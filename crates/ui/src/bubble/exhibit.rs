@@ -10,7 +10,6 @@
 //! is asked for a view, and draws that in the room it is given, kept to the
 //! side it is told.
 
-use std::collections::BTreeMap;
 use std::ops::Range;
 
 use stepanova_core::applet::Facet;
@@ -31,6 +30,7 @@ use crate::bubble::laid::FINE;
 use crate::bubble::laid::Laid;
 use crate::bubble::laid::Lit;
 use crate::bubble::laid::REGULAR;
+use crate::bubble::map::both;
 use crate::bubble::object::Kit;
 use crate::bubble::object::Object;
 use crate::bubble::object::object;
@@ -69,11 +69,9 @@ const FRESH: usize = 20;
 /* STRUCTURES */
 
 /// Shows what a control changes, in a room `wide` pixels wide, kept to
-/// `place` in it: the documents known are called `titles`, and a question
-/// asks the model by `usual` if it says nothing else.
+/// `place` in it: a question asks the model by `usual` if it says nothing
+/// else.
 pub struct Exhibit<'a> {
-    /// What the documents known are called.
-    pub titles: &'a BTreeMap<DocID, String>,
     /// The model asked where nothing else is said.
     pub usual: Option<Params>,
     /// What it keeps to in its room.
@@ -129,7 +127,7 @@ impl Exhibit<'_> {
     fn known(&self, told: &Told) -> Vec<&str> {
         told.docs
             .iter()
-            .filter_map(|doc| self.titles.get(doc))
+            .filter_map(|doc| self.kit.titles.get(doc))
             .map(String::as_str)
             .collect()
     }
@@ -195,9 +193,10 @@ impl Exhibit<'_> {
         }
         let turns = !matches!(sight, Sight::State(_));
         let room = (self.wide, self.kit);
-        let among = || shelf(told, (room.0, room.1.em));
-        if let Some(shelf) = turns.then(among).flatten() {
-            return self.placed(shelf);
+        let among =
+            || shelf(told, (room.0, room.1.em)).or_else(|| both(told, room));
+        if let Some(all) = turns.then(among).flatten() {
+            return self.placed(all);
         }
         let is = object(told, n, (lit, room.0, room.1));
         let would = || {
@@ -448,7 +447,7 @@ impl Exhibit<'_> {
         };
         let lit = Lit::is(n.is_none_or(|n| {
             own.clone()
-                .all(|told| told.now == Some(n))
+                .all(|told| told.holds(n))
         }));
         let mut facts: Vec<&Fact> = own
             .filter_map(|told| {
@@ -468,7 +467,7 @@ impl Exhibit<'_> {
                 Fact::Title(title) => Some(title),
                 _ => None,
             })
-            .or(self.titles.get(&doc));
+            .or(self.kit.titles.get(&doc));
         let title = title.map_or("A document", String::as_str);
         let align = side(self.place);
         let room = |y| (0.0, y, self.wide);
@@ -531,7 +530,7 @@ fn clipped(word: &str) -> String {
 }
 
 /// That there are `count` more.
-fn others(count: usize) -> String {
+pub fn others(count: usize) -> String {
     format!("and {count} more")
 }
 

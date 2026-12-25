@@ -139,6 +139,18 @@ impl Drawing {
         });
     }
 
+    /// Whether some of it reaches out of its sides.
+    pub fn spills(&self) -> bool {
+        let (wide, tall) = self.size;
+        self.shapes.iter().any(|shape| {
+            let bounds = shape.path.bounds();
+            bounds.left() < -OVER
+                || bounds.top() < -OVER
+                || bounds.right() > wide + OVER
+                || bounds.bottom() > tall + OVER
+        })
+    }
+
     /// What of a picture of `size` it may be painted on, `at` taking its
     /// points there, if not all: it is there once, as `again` says, and some
     /// of it reaches out of its sides.
@@ -148,17 +160,10 @@ impl Drawing {
         at: Transform,
         again: Again,
     ) -> Option<Mask> {
-        let own = Rect::from_xywh(0.0, 0.0, self.size.0, self.size.1)?;
-        let out = |shape: &Shape| {
-            let bounds = shape.path.bounds();
-            bounds.left() < -OVER
-                || bounds.top() < -OVER
-                || bounds.right() > own.right() + OVER
-                || bounds.bottom() > own.bottom() + OVER
-        };
-        if again != Again::Never || !self.shapes.iter().any(out) {
+        if again != Again::Never || !self.spills() {
             return None;
         }
+        let own = Rect::from_xywh(0.0, 0.0, self.size.0, self.size.1)?;
         let mut mask = Mask::new(size.0, size.1)?;
         let own = PathBuilder::from_rect(own);
         mask.fill_path(&own, FillRule::Winding, true, at);

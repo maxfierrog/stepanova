@@ -4,6 +4,7 @@
 //! read from the store once and painted under all that is written.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use stepanova_core::backdrop::Again;
 use stepanova_core::backdrop::Backdrop;
@@ -37,7 +38,7 @@ const POINT: f64 = 65_536.0;
 /// looked for so far: nothing for one that is not there or does not read.
 #[derive(Default)]
 pub struct Printed {
-    drawings: HashMap<Hash, Option<Drawing>>,
+    drawings: HashMap<Hash, Option<Arc<Drawing>>>,
     backdrops: Vec<Backdrop>,
 }
 
@@ -77,7 +78,7 @@ impl Printed {
                     .entry(backdrop.drawing)
                     .or_insert_with(|| {
                         let file = file(backdrop.drawing)?;
-                        Drawing::read(file.as_ref())
+                        Drawing::read(file.as_ref()).map(Arc::new)
                     });
             });
     }
@@ -121,7 +122,7 @@ impl Printed {
     }
 
     /// The drawings read, the lowest first, each with where it is again.
-    fn read(&self) -> impl Iterator<Item = (&Drawing, Again)> {
+    pub fn read(&self) -> impl Iterator<Item = (&Arc<Drawing>, Again)> {
         self.backdrops
             .iter()
             .filter_map(|backdrop| {

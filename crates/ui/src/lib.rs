@@ -16,6 +16,7 @@ pub mod leaf;
 pub mod list;
 pub mod paint;
 pub mod pixels;
+pub mod print;
 pub mod scene;
 pub mod snap;
 pub mod snippet;

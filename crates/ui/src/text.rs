@@ -28,6 +28,7 @@ use stepanova_draw::faces::MONO;
 use tiny_skia::Path;
 use tiny_skia::PathBuilder;
 
+use std::ops::Range;
 use std::sync::OnceLock;
 
 /* CONSTANTS */
@@ -114,6 +115,22 @@ struct Sink {
 }
 
 /* IMPLEMENTATIONS */
+
+impl Run {
+    /// Which bytes of what it says each of its glyphs does, from left to
+    /// right: those of a letter made of several say all of it.
+    pub fn says(&self) -> impl Iterator<Item = Range<usize>> {
+        self.glyphs.iter().map(|cast| {
+            let next = self
+                .glyphs
+                .iter()
+                .map(|other| other.from)
+                .filter(|from| *from > cast.from)
+                .min();
+            cast.from..next.unwrap_or(self.text.len())
+        })
+    }
+}
 
 impl Line {
     /// Shapes `text` in Inter at `size` pixels per em and weight `weight`.
@@ -328,18 +345,33 @@ impl Face {
         }
     }
 
-    /// The face at `size` pixels per em and weight `weight`: Literata's
-    /// optical size follows the size.
-    fn instance(self, size: f32, weight: f32) -> Font {
+    /// Its file.
+    pub fn file(self) -> &'static [u8] {
+        match self {
+            Face::Inter | Face::Exact => INTER,
+            Face::Serif => LITERATA,
+            Face::Italic => ITALIC,
+            Face::Math => MATH,
+            Face::Mono => MONO,
+        }
+    }
+
+    /// Where on the axes of its file it is at `size` pixels per em and weight
+    /// `weight`: Literata's optical size follows the size.
+    pub fn axes(self, size: f32, weight: f32) -> Vec<(&'static str, f32)> {
         let optical = ("opsz", size * POINT);
-        let axes = match self {
+        match self {
             Face::Italic | Face::Serif => vec![("wght", weight), optical],
             Face::Inter | Face::Exact | Face::Mono => vec![("wght", weight)],
             Face::Math => Vec::new(),
-        };
+        }
+    }
+
+    /// The face at `size` pixels per em and weight `weight`.
+    fn instance(self, size: f32, weight: f32) -> Font {
         self.font()
             .instance_builder()
-            .variations(axes)
+            .variations(self.axes(size, weight))
             .build()
     }
 
@@ -349,14 +381,16 @@ impl Face {
         static ITALICS: OnceLock<Font> = OnceLock::new();
         static MATHS: OnceLock<Font> = OnceLock::new();
         static MONOS: OnceLock<Font> = OnceLock::new();
-        let (cell, bytes) = match self {
-            Face::Italic => (&ITALICS, ITALIC),
-            Face::Serif => (&SERIFS, LITERATA),
-            Face::Inter | Face::Exact => (&INTERS, INTER),
-            Face::Math => (&MATHS, MATH),
-            Face::Mono => (&MONOS, MONO),
+        let cell = match self {
+            Face::Inter | Face::Exact => &INTERS,
+            Face::Italic => &ITALICS,
+            Face::Serif => &SERIFS,
+            Face::Math => &MATHS,
+            Face::Mono => &MONOS,
         };
-        cell.get_or_init(|| Font::new(bytes, 0).expect("a bundled font parses"))
+        cell.get_or_init(|| {
+            Font::new(self.file(), 0).expect("a bundled font parses")
+        })
     }
 }
 

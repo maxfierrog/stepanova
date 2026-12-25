@@ -1,7 +1,8 @@
 //! # Outline Module
 //!
 //! A PDF's outline (its bookmarks): each entry's title, nesting depth, and
-//! where it goes, read from the document catalog. Destinations may be
+//! where it goes, read from the document catalog; and the links on its pages,
+//! to others of them and to the web. Destinations may be
 //! explicit, named in the catalog's `Dests`, or named in the `Dests` name
 //! tree, directly or through a go-to action. Reading is bounded in depth and
 //! size and survives cycles, so a malformed outline yields what could be
@@ -12,10 +13,13 @@ use hayro::hayro_syntax::Pdf;
 use hayro::hayro_syntax::object;
 use hayro::hayro_syntax::object::Array;
 use hayro::hayro_syntax::object::Dict;
+use hayro::hayro_syntax::object::MaybeRef;
 use hayro::hayro_syntax::object::Object;
 use hayro::hayro_syntax::object::ObjectIdentifier;
+use hayro::hayro_syntax::page::Page;
 use hayro::kurbo;
 use stepanova_core::geom::Point;
+use stepanova_core::geom::Rect;
 use stepanova_core::path::Heading;
 
 use std::collections::HashMap;
@@ -32,7 +36,9 @@ const PUNCTUATION: [char; 33] = [
     'ž', '\u{fffd}', '€',
 ];
 const ACCENTS: [char; 8] = ['˘', 'ˇ', 'ˆ', '˙', '˝', '˛', '˚', '˜'];
+const SCHEMES: [&str; 3] = ["https://", "http://", "mailto:"];
 const ENTRIES: usize = 2000;
+const LINKS: usize = 50_000;
 const DEPTH: u8 = 8;
 
 /* TYPE ALIASES */
@@ -40,6 +46,28 @@ const DEPTH: u8 = 8;
 /// An entry of an outline, and where on its page it goes: the page's top left
 /// corner, where that is not told.
 pub type Entry = (Heading, Point);
+
+/* ENUMERATIONS */
+
+/// Where a link leads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Goal {
+    /// A page of the same file, and where on it.
+    Page(u32, Point),
+    /// An address on the web.
+    Web(String),
+}
+
+/* API STRUCTURES */
+
+/// A link on a page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Lead {
+    /// The part of the page that leads there.
+    pub area: Rect,
+    /// Where it leads.
+    pub goal: Goal,
+}
 
 /* STRUCTURES */
 
@@ -56,33 +84,105 @@ struct Reading<'a> {
 
 /// The outline of `pdf`, in reading order.
 pub fn read(pdf: &Pdf) -> Vec<Entry> {
-    let xref = pdf.xref();
-    let Some(catalog) = xref.get::<Dict>(xref.root_id()) else {
+    let Some(mut reading) = Reading::of(pdf) else {
         return Vec::new();
     };
-    let pages = pdf
-        .pages()
-        .iter()
-        .enumerate()
-        .filter_map(|(n, page)| Some((page.raw().obj_id()?, n)))
-        .collect();
-    let first = catalog
+    let first = reading
+        .catalog
         .get::<Dict>(b"Outlines")
         .and_then(|o| o.get::<Dict>(b"First"));
-    let mut reading = Reading {
-        seen: HashSet::new(),
-        out: Vec::new(),
-        catalog,
-        pages,
-        pdf,
-    };
     reading.walk(first, 0);
     reading.out
 }
 
-/* Utilities for read */
+/// The links on each page of `pdf`.
+pub fn leads(pdf: &Pdf) -> Vec<Vec<Lead>> {
+    let Some(reading) = Reading::of(pdf) else {
+        return Vec::new();
+    };
+    let mut left = LINKS;
+    pdf.pages()
+        .iter()
+        .map(|page| {
+            let notes = page.raw().get::<Array>(b"Annots");
+            let leads: Vec<Lead> = notes
+                .iter()
+                .flat_map(|notes| notes.iter::<Dict>())
+                .take(left)
+                .filter_map(|note| reading.lead(page, &note))
+                .collect();
+            left -= leads.len();
+            leads
+        })
+        .collect()
+}
 
-impl Reading<'_> {
+/* Utilities for read and leads */
+
+impl<'a> Reading<'a> {
+    /// About to read `pdf`, if it has a catalog.
+    fn of(pdf: &'a Pdf) -> Option<Self> {
+        let xref = pdf.xref();
+        let pages = pdf
+            .pages()
+            .iter()
+            .enumerate()
+            .filter_map(|(n, page)| Some((page.raw().obj_id()?, n)))
+            .collect();
+        Some(Self {
+            catalog: xref.get::<Dict>(xref.root_id())?,
+            seen: HashSet::new(),
+            out: Vec::new(),
+            pages,
+            pdf,
+        })
+    }
+
+    /// The link that annotation `note` of `page` is, if it is one that leads
+    /// somewhere.
+    fn lead(&self, page: &Page<'_>, note: &Dict<'_>) -> Option<Lead> {
+        let kind = note.get::<object::Name>(b"Subtype")?;
+        if kind.as_ref() != b"Link" {
+            return None;
+        }
+        let sides: Vec<f64> = note
+            .get::<Array>(b"Rect")?
+            .iter::<f64>()
+            .collect();
+        let [left, foot, right, top] = sides.as_slice() else {
+            return None;
+        };
+        let [a, b] = [(*left, *foot), (*right, *top)].map(|at| on(page, at));
+        let area = Rect {
+            min: Point::new(a.x.min(b.x), a.y.min(b.y)),
+            max: Point::new(a.x.max(b.x), a.y.max(b.y)),
+        };
+        let goal = match self.web(note) {
+            Some(address) => Goal::Web(address),
+            None => {
+                let (n, spot) = self.target(note)?;
+                Goal::Page(n as u32, spot)
+            },
+        };
+        Some(Lead { area, goal })
+    }
+
+    /// The address on the web that annotation `note` opens, if it does.
+    fn web(&self, note: &Dict<'_>) -> Option<String> {
+        let address = note
+            .get::<Dict>(b"A")?
+            .get::<object::String>(b"URI")?;
+        let address = str::from_utf8(address.as_bytes()).ok()?;
+        SCHEMES
+            .iter()
+            .any(|scheme| {
+                address
+                    .get(..scheme.len())
+                    .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+            })
+            .then(|| address.to_owned())
+    }
+
     /// Reads `item` and the siblings after it, each followed by its kids.
     fn walk(&mut self, item: Option<Dict<'_>>, depth: u8) {
         let siblings: Vec<Dict> = iter::successors(item, |i| i.get(b"Next"))
@@ -111,12 +211,13 @@ impl Reading<'_> {
             });
     }
 
-    /// The page an outline item goes to, and where on it.
+    /// The page an outline item or a link goes to, and where on it.
     fn target(&self, item: &Dict<'_>) -> Option<(usize, Point)> {
         let dest = item
             .get::<Object>(b"Dest")
             .or_else(|| {
-                item.get::<Dict>(b"A")?
+                item.get::<Dict>(b"A")
+                    .filter(|way| !way.contains_key(b"F"))?
                     .get::<Object>(b"D")
             })?;
         self.page(dest, 0)
@@ -155,33 +256,42 @@ impl Reading<'_> {
         }
     }
 
-    /// The page an explicit destination's first element refers to.
+    /// The page an explicit destination's first element refers to, which is
+    /// not looked up: it may be the page the link is on, still being read.
     fn first(&self, array: &Array<'_>) -> Option<usize> {
-        let Some(page) = array.iter::<Dict>().next() else {
-            let n = array.iter::<i32>().next()?;
-            return usize::try_from(n)
-                .ok()
-                .filter(|n| *n < self.pages.len());
-        };
-        self.pages
-            .get(&page.obj_id()?)
-            .copied()
+        match array.raw_iter().next()? {
+            MaybeRef::Ref(page) => self
+                .pages
+                .get(&page.into())
+                .copied(),
+            MaybeRef::NotRef(Object::Number(n)) => {
+                Some(n.as_f64() as usize).filter(|n| *n < self.pages.len())
+            },
+            MaybeRef::NotRef(_) => None,
+        }
     }
 
     /// Where on its page `n` an explicit destination goes, in the page's
     /// space: its top left corner, if it tells of no height.
     fn spot(&self, n: usize, array: &Array<'_>) -> Point {
-        let mut parts = array.iter::<Object>().skip(1);
+        let xref = self.pdf.xref();
+        let mut parts = array
+            .raw_iter()
+            .skip(1)
+            .map(|part| match part {
+                MaybeRef::Ref(id) => xref.get::<Object>(id.into()),
+                MaybeRef::NotRef(part) => Some(part),
+            });
         let kind = parts.next();
         let told: Vec<Option<f64>> = parts
             .map(|part| match part {
-                Object::Number(n) => Some(n.as_f64()),
+                Some(Object::Number(n)) => Some(n.as_f64()),
                 _ => None,
             })
             .collect();
         let told = |n: usize| told.get(n).copied().flatten();
         let (x, y) = match &kind {
-            Some(Object::Name(kind)) => match kind.as_ref() {
+            Some(Some(Object::Name(kind))) => match kind.as_ref() {
                 b"FitH" | b"FitBH" => (None, told(0)),
                 b"FitR" => (told(0), told(3)),
                 b"XYZ" => (told(0), told(1)),
@@ -191,16 +301,18 @@ impl Reading<'_> {
         };
         let page = self.pdf.pages().get(n);
         page.zip(y)
-            .map(|(page, y)| {
-                let at = kurbo::Point::new(x.unwrap_or(0.0), y);
-                let at = page
-                    .initial_transform(true)
-                    .to_kurbo()
-                    * at;
-                Point::new(sp(at.x as f32), sp(at.y as f32))
-            })
+            .map(|(page, y)| on(page, (x.unwrap_or(0.0), y)))
             .unwrap_or_default()
     }
+}
+
+/// Where the point the file calls `(x, y)` is in the space of `page`.
+fn on(page: &Page<'_>, (x, y): (f64, f64)) -> Point {
+    let at = page
+        .initial_transform(true)
+        .to_kurbo()
+        * kurbo::Point::new(x, y);
+    Point::new(sp(at.x as f32), sp(at.y as f32))
 }
 
 /// The value of `key` in the name tree under `node`. Each node is read at
@@ -327,6 +439,7 @@ mod test {
     use crate::book::Bytes;
     use crate::pack::document;
     use crate::pack::pages;
+    use crate::pack::sheet;
 
     #[test]
     fn entries_go_to_explicit_named_and_tree_destinations() {
@@ -403,6 +516,47 @@ mod test {
             layer.near(past),
             layer.text.len(),
             "nothing there"
+        );
+    }
+
+    #[test]
+    fn links_lead_to_pages_and_to_the_web_from_where_they_show() {
+        let link = |rest: &str| {
+            format!("<< /Subtype /Link /Rect [72 700 172 712] {rest} >>")
+        };
+        let notes = [
+            link("/Dest [3 0 R /XYZ 100 500 null]"),
+            link("/A << /S /URI /URI (https://example.org/a) >>"),
+            link("/A << /S /URI /URI (javascript:alert) >>"),
+            link("/A << /S /GoToR /F (other.pdf) /D [0 /Fit] >>"),
+            link("/A << /S /GoTo /D (nowhere) >>"),
+            "<< /Subtype /Text /Rect [0 0 9 9] /Dest [0 /Fit] >>".into(),
+        ];
+        let read = |extra: &str| {
+            let notes = notes.join(" ");
+            let extra = format!("/Annots [{notes}] {extra}");
+            let bytes = Bytes::new(sheet("", &extra));
+            let book = Book::open(bytes, Hash::of(b"links")).unwrap();
+            book.leads().remove(0)
+        };
+        let point = |(x, y)| Point::new(sp(x), sp(y));
+        let lead = |(min, max), goal| Lead {
+            area: Rect {
+                min: point(min),
+                max: point(max),
+            },
+            goal,
+        };
+        let web = || Goal::Web("https://example.org/a".into());
+        let area = ((72.0, 80.0), (172.0, 92.0));
+        let place = Goal::Page(0, point((100.0, 292.0)));
+        assert_eq!(read(""), [lead(area, place), lead(area, web())]);
+        let area = ((700.0, 72.0), (712.0, 172.0));
+        let place = Goal::Page(0, point((500.0, 100.0)));
+        assert_eq!(
+            read("/Rotate 90"),
+            [lead(area, place), lead(area, web())],
+            "turned with its page"
         );
     }
 

@@ -71,6 +71,9 @@ const UNDER: f32 = 2.0;
 /// The blank around a session's boxes, and around what is written past the
 /// edges of a note, in points.
 const MARGIN: f32 = 18.0;
+/// How far past the edge of a book's page ink may go before the page is given
+/// more room for it, in points.
+const SPILL: f32 = 4.0;
 /// The part of its height after which a leaf may end, and how many times as
 /// tall it is at most, to end between two lines.
 const SOON: f32 = 1.0 / 4.0;
@@ -249,7 +252,8 @@ impl Walk<'_> {
         })
     }
 
-    /// A book's, a leaf for each page.
+    /// A book's, a leaf for each page, with more room where ink goes past an
+    /// edge of it.
     fn pages(mut self) -> Option<Leaves> {
         let root = Space::of(geom::Point::default());
         let places = self.known.pages;
@@ -267,10 +271,28 @@ impl Walk<'_> {
             .map(|(id, place)| (*id, place.min))
             .collect();
         self.written(&frames);
+        let ink: HashMap<GlyphID, Bounds> = self
+            .marks
+            .iter()
+            .map(|(id, printed)| (*id, printed.area))
+            .fold(HashMap::new(), |mut ink, (id, area)| {
+                ink.entry(id)
+                    .and_modify(|all| *all = all.join(area))
+                    .or_insert(area);
+                ink
+            });
+        let leaf = |(id, area): (GlyphID, Bounds)| {
+            self.doc
+                .kids(id)
+                .iter()
+                .filter_map(|kid| ink.get(kid))
+                .map(|ink| past(ink.grown(-SPILL), area))
+                .fold(area, Bounds::join)
+        };
         (!pages.is_empty()).then(|| Leaves {
             leaves: pages
                 .into_iter()
-                .map(|(_, area)| area)
+                .map(leaf)
                 .collect(),
             marks: self.marks,
         })
@@ -986,7 +1008,7 @@ mod test {
             .unwrap();
         let place = |top| geom::Rect {
             min: point((0, top)),
-            max: point((300, top + 400)),
+            max: point((500, top + 400)),
         };
         let pages = [0, 1_000].map(place);
         let pages = [(GlyphID::page(0), pages[0]), (page, pages[1])];
@@ -1010,6 +1032,16 @@ mod test {
                 .meets(&of.leaves[1])
         );
         assert!((written[0].area.top - 1_019.0).abs() < 0.5);
+        assert_eq!(of.leaves[1].size(), (500.0, 400.0), "as it was");
+        write(&mut doc, page, (490, 390), (540, 390));
+        write(&mut doc, page, (490, 100), (503, 100));
+        let of = leaves(&doc, &pages);
+        assert_eq!(of.leaves[0].size(), (500.0, 400.0));
+        let (across, down) = of.leaves[1].size();
+        assert!(
+            (across - 555.0).abs() < 1.0 && down == 400.0,
+            "wider"
+        );
     }
 
     #[test]

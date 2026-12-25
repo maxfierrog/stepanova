@@ -38,6 +38,7 @@ use std::sync::Arc;
 use tiny_skia::Pixmap as Sheet;
 
 use crate::outline;
+use crate::outline::Lead;
 use crate::text;
 use crate::text::Layer;
 
@@ -153,6 +154,12 @@ impl Book {
             .into_iter()
             .map(|(entry, spot)| Some((entry.at?, spot)))
             .collect()
+    }
+
+    /// The links on each page, or none if they cannot be read.
+    pub fn leads(&self) -> Vec<Vec<Lead>> {
+        catch_unwind(AssertUnwindSafe(|| outline::leads(&self.pdf)))
+            .unwrap_or_default()
     }
 
     /// The hash the store keeps the file under.

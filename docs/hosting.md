@@ -179,9 +179,10 @@ stepanova-server export --dir ~/Stepanova on rivers
 | `stepanova` | Any document, with its writing, for another Stepanova       |
 | `original`  | The PDF or EPUB as it came, with nothing written on it      |
 
-Without `--to`, it leaves as a PDF, whose words can be searched and copied and
-whose links lead within it. A PDF nobody wrote on leaves as it came, and so
-does an EPUB, without its highlights.
+Without `--to`, it leaves as a PDF, whose words can be searched and copied. A
+link in it leads to its place in the same file, and a book keeps its table of
+contents. A PDF nobody wrote on leaves as it came, and so does an EPUB, without
+its highlights.
 
 A document in a `.stepanova` file is cut loose from the library: a link to
 another document is a copy there, unless `--linked` takes along what it links

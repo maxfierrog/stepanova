@@ -35,9 +35,12 @@ use crate::paint::rounded;
 use crate::scene::Align;
 use crate::scene::Look;
 use crate::scene::Picture;
+use crate::text::Line;
 use crate::text::Run;
 use crate::token::PAPER;
 use crate::token::Type;
+use crate::widget::measure;
+use crate::widget::wrap;
 
 /* CONSTANTS */
 
@@ -45,6 +48,11 @@ use crate::token::Type;
 pub const PIXEL: f32 = 72.0 / 229.0;
 /// A line this long has no length to see, and is drawn all the same.
 const HAIR: f32 = 0.01;
+/// How words nobody sees are set, how far their lines are apart, in sizes of
+/// theirs, and the part of a line that is above where it sits.
+const SAID: Type = Type::new(22.0, 400.0);
+const LED: f32 = 1.3;
+const SITS: f32 = 0.8;
 
 /* ENUMERATIONS */
 
@@ -73,6 +81,9 @@ pub enum Mark {
     Page(usize),
     /// Nothing to see: a way to what is there.
     Lead(Target),
+    /// Nothing to see: words that a picture under them shows, for whoever
+    /// searches or copies them.
+    Said(Vec<Run>),
 }
 
 /* API STRUCTURES */
@@ -424,6 +435,43 @@ pub fn words(
     (bounds, at): (Rect, Transform),
 ) -> Option<Printed> {
     Printed::new(Mark::Words(runs.to_vec(), ink), bounds, at)
+}
+
+/// `words`, which a picture over `area` shows, unseen in lines all over it.
+pub fn said(words: &str, area: Bounds) -> Vec<Printed> {
+    let (wide, tall) = area.size();
+    let long = measure(words, SAID) as f32;
+    let by = (wide * tall / (long * SAID.size * LED)).sqrt();
+    if !by.is_normal() {
+        return Vec::new();
+    }
+    let lines = wrap(words, SAID, (wide / by) as i32, usize::MAX);
+    let step = tall / lines.len() as f32;
+    lines
+        .iter()
+        .zip(0..)
+        .map(|(line, n): (_, i32)| {
+            let line = format!("{line} ");
+            let set = Line::set(SAID.face, &line, SAID.size, SAID.weight);
+            let top = area.top + step * n as f32;
+            Printed {
+                at: Transform::from_row(
+                    by,
+                    0.0,
+                    0.0,
+                    by,
+                    area.left,
+                    top + step * SITS,
+                ),
+                area: Bounds {
+                    foot: top + step,
+                    top,
+                    ..area
+                },
+                mark: Mark::Said(set.runs),
+            }
+        })
+        .collect()
 }
 
 /// The black hair around `rect` of `space`, with round corners, as links have.

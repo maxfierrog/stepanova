@@ -1028,6 +1028,33 @@ mod test {
     }
 
     #[test]
+    fn a_quotation_is_drawn_with_its_words_there_to_find_and_not_to_see() {
+        let words = "Rivers end where the lakes begin, and lakes in the sea";
+        let quoted = pasted(10, marked(12, (words, 3), None));
+        let doc = Tree {
+            kids: vec![line(1, [point(40, 300), point(300, 300)]), quoted],
+            ..Tree::leaf(GlyphID::ROOT, Body::Canvas)
+        };
+        let doc = Doc::from(doc, 13).unwrap();
+        let book = drawn(doc, BTreeMap::new());
+        let found: Vec<String> = said(&book, 0)
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(found.join(" "), words);
+        let area = Rect {
+            min: point(0, 0),
+            max: point(200, 200),
+        };
+        let shown = book.picture(0, area, 1.0).unwrap();
+        let seen = shown
+            .pixels()
+            .iter()
+            .any(|pixel| pixel.red() < 250);
+        assert!(!seen);
+    }
+
+    #[test]
     fn a_note_in_words_is_a_picture_of_each_page_written_on() {
         let doc = Tree {
             kids: vec![line(1, [point(40, 80), point(300, 80)])],

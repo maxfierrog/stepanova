@@ -458,6 +458,14 @@ impl Press<'_> {
                     surface.pop();
                 }
             },
+            Mark::Said(runs) => {
+                surface.set_stroke(None);
+                surface.set_fill(Some(Fill {
+                    opacity: NormalizedF32::ZERO,
+                    ..Fill::default()
+                }));
+                self.words(runs, printed.at, surface);
+            },
             Mark::Lead(_) => {},
         }
     }

@@ -15,6 +15,7 @@ use stepanova_core::meta::Meta;
 use stepanova_core::meta::Root;
 use stepanova_core::spaces::LONG;
 use stepanova_ui::geom::Area;
+use stepanova_ui::icon::Icon;
 use stepanova_ui::keyboard::Key;
 use stepanova_ui::scene::Align;
 use stepanova_ui::scene::Look;
@@ -214,6 +215,16 @@ pub(crate) fn dates(meta: &Meta) -> String {
         day(meta.created),
         day(meta.opened)
     )
+}
+
+/// The icon that says what a document is.
+pub(crate) const fn icon(meta: &Meta) -> Icon {
+    match meta.root {
+        Root::Session => Icon::Agent,
+        Root::Canvas => Icon::Note,
+        Root::Epub => Icon::Book,
+        Root::Pdf => Icon::File,
+    }
 }
 
 /// What goes under a document's title, in lines for `width` pixels: who

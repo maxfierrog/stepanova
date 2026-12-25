@@ -490,14 +490,14 @@ where
 }
 
 /// Document thumbnail: the preview in an outlined frame, then the title, on
-/// two lines at most, and up to two lines `under` it. `at` is its top left
-/// pixel; all of it answers taps.
+/// two lines at most, what is `told` of it, and the lines `under` that. `at`
+/// is its top left pixel; all of it answers taps.
 pub fn thumbnail<I>(
     scene: &mut Scene<I>,
     id: I,
     at: (i32, i32),
     preview: Option<Picture>,
-    (title, under): (&str, &[String]),
+    words: (&str, Option<&str>, &[String]),
 ) where
     I: Copy + Eq + Hash,
 {
@@ -511,6 +511,20 @@ pub fn thumbnail<I>(
             ring(LINE_DEFAULT, STROKE_DEFAULT, RADIUS_M),
         );
     }
+    caption(scene, id, at, words);
+}
+
+/// What is written under a thumbnail at `at`: a title on two lines at most,
+/// what is `told` of it, and the lines `under` that. All of the thumbnail
+/// answers taps.
+pub fn caption<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    at: (i32, i32),
+    (title, told, under): (&str, Option<&str>, &[String]),
+) where
+    I: Copy + Eq + Hash,
+{
     let titled = wrap(title, BODY_STRONG, PREVIEW.0, 2);
     titled
         .iter()
@@ -520,14 +534,21 @@ pub fn thumbnail<I>(
             let head = Area::sized(at.0, y, PREVIEW.0, 36);
             text(scene, id, head, line, BODY_STRONG, TEXT_PRIMARY);
         });
-    under
+    let told = told.map(|line| (line, SMALL_STRONG, TEXT_PRIMARY));
+    let under = under
         .iter()
+        .map(|line| (line.as_str(), SMALL, TEXT_SECONDARY));
+    told.into_iter()
+        .chain(under)
         .zip(titled.len().max(1) as i32..)
-        .for_each(|(line, n)| {
+        .for_each(|((line, kind, color), n)| {
             let y = at.1 + BELOW + 6 + 34 * n;
             let area = Area::sized(at.0, y, PREVIEW.0, 31);
-            let look = Look::label(line, SMALL, TEXT_SECONDARY, Align::Start);
-            scene.push(id, area, look);
+            scene.push(
+                id,
+                area,
+                Look::label(line, kind, color, Align::Start),
+            );
         });
     scene.target(id, Area::sized(at.0, at.1, THUMB.0, THUMB.1));
 }
@@ -1140,23 +1161,17 @@ where
     }
 }
 
-/// A thumbnail badge: an icon on a small square of paper at `at`, or white on
-/// black if it is `told`, news to the person.
-pub fn badge<I>(
-    scene: &mut Scene<I>,
-    id: I,
-    at: (i32, i32),
-    (icon, told): (Icon, bool),
-) where
+/// An icon on a thumbnail, its top left at `at`, on paper of its own.
+pub fn badge<I>(scene: &mut Scene<I>, id: I, at: (i32, i32), icon: Icon)
+where
     I: Copy + Eq + Hash,
 {
-    let (paper, color) = match told {
-        true => (FILL_INVERSE, ICON_INVERSE),
-        false => (PAPER, ICON_DEFAULT),
-    };
-    let fill = Look::fill(paper, RADIUS_M);
+    let fill = Look::fill(PAPER, RADIUS_M);
     scene.push(id, Area::sized(at.0, at.1, 48, 48), fill);
-    let look = Look::Icon { color, icon };
+    let look = Look::Icon {
+        color: ICON_DEFAULT,
+        icon,
+    };
     scene.push(id, Area::sized(at.0 + 8, at.1 + 8, 32, 32), look);
 }
 
@@ -1584,7 +1599,7 @@ mod test {
         let lines = |title: &str| -> Vec<(String, i32)> {
             let mut scene = Scene::new();
             let under = ["Ann Lee".to_owned(), "1895".to_owned()];
-            thumbnail(&mut scene, 1, (0, 0), None, (title, &under));
+            thumbnail(&mut scene, 1, (0, 0), None, (title, None, &under));
             let lines = scene.nodes().iter();
             lines
                 .filter_map(|node| match &node.look {

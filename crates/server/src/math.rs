@@ -150,6 +150,10 @@ mod test {
 
     use std::env;
 
+    use stepanova_core::backdrop::Again;
+    use tiny_skia::Pixmap;
+    use tiny_skia::Transform;
+
     #[test]
     fn formulas_are_drawn_when_mathjax_is_there() {
         let Ok(dir) = env::var("STEPANOVA_MATHJAX") else {
@@ -179,9 +183,6 @@ mod test {
         );
         assert!(one("\\frac{1}{").is_none(), "unreadable");
         assert!(one("\\sum_i i").is_some(), "and on after it");
-        let ruled = one("\\begin{array}{c|c}a&b\\end{array}").unwrap();
-        let apart = one("\\begin{array}{cc}a&b\\end{array}").unwrap();
-        assert!(ruled.svg.len() > apart.svg.len(), "with its line");
         let stretched = [
             "\\underbrace{a + b + c + d + e + f + g}_{h}",
             "\\xrightarrow{\\text{and so on}}",
@@ -219,6 +220,78 @@ mod test {
         assert!(one("\\half").is_none(), "and forgotten with it");
         let named = "x \\label{a}";
         assert!(one(named).is_some() && one(named).is_some());
+    }
+
+    #[test]
+    fn a_table_is_drawn_with_its_lines_and_what_is_in_it() {
+        let Ok(dir) = env::var("STEPANOVA_MATHJAX") else {
+            return;
+        };
+        let math = MathJax::new(PathBuf::from(dir));
+        let runs = |tex: &str| {
+            let drawn = math
+                .draw(&[tex_of(tex, true)])
+                .remove(0);
+            runs(&Drawing::read(&drawn.unwrap().svg).unwrap())
+        };
+        let (across, down, _) = runs(
+            "\\begin{array}{r|rr} 3 & 2 & 5 \\\\ \\hline & 6 & 3 \\end{array}",
+        );
+        assert!(across > 0.9 && down > 0.9, "{across}, {down}");
+        let (_, down, _) = runs(
+            "\\left(\\begin{array}{r|r} 1 & 7 \\\\ 2 & 2 \\end{array}\\right)",
+        );
+        assert!(down > 0.7, "{down}: more than its brackets");
+        let (across, down, dark) = runs(
+            "\\begin{array}{|c|c|} \\hline p & q \\\\ \\hline 1 & 0 \\\\ \
+             \\hline \\end{array}",
+        );
+        assert!(across > 0.9 && down > 0.9, "{across}, {down}");
+        assert!(dark < 0.3, "{dark}: a frame, and no box");
+    }
+
+    /// The longest lines of ink across and down `drawing`, as parts of its
+    /// width and height, and how much of all of it is ink.
+    fn runs(drawing: &Drawing) -> (f32, f32, f32) {
+        let scale = 600.0 / drawing.size.0;
+        let (w, h) = (600, (drawing.size.1 * scale) as u32);
+        let mut sheet = Pixmap::new(w, h).unwrap();
+        drawing.paint(
+            &mut sheet.as_mut(),
+            Transform::from_scale(scale, scale),
+            Again::Never,
+        );
+        let dark = |x, y| sheet.pixel(x, y).unwrap().alpha() > 127;
+        let longest = |line: Vec<bool>| {
+            line.split(|dark| !dark)
+                .map(<[bool]>::len)
+                .max()
+                .unwrap_or(0) as f32
+        };
+        let rows = (0..h).map(|y| {
+            (0..w)
+                .map(|x| dark(x, y))
+                .collect()
+        });
+        let columns = (0..w).map(|x| {
+            (0..h)
+                .map(|y| dark(x, y))
+                .collect()
+        });
+        let across = rows
+            .map(longest)
+            .fold(0.0, f32::max);
+        let down = columns
+            .map(longest)
+            .fold(0.0, f32::max);
+        let ink = (0..w * h)
+            .filter(|at| dark(at % w, at / w))
+            .count() as f32;
+        (
+            across / w as f32,
+            down / h as f32,
+            ink / (w * h) as f32,
+        )
     }
 
     fn tex_of(tex: &str, display: bool) -> Tex {

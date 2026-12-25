@@ -6,6 +6,7 @@
 //! track the backup: the documents deleting, the feed's cursor, the server
 //! served, and its address.
 
+use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;
 use stepanova_core::codec::open;
@@ -21,6 +22,7 @@ use stepanova_core::meta::Meta;
 use stepanova_core::meta::Root;
 use stepanova_core::meta::Synced;
 use stepanova_core::objects::Staged;
+use stepanova_core::objects::present;
 use stepanova_core::objects::replace;
 use stepanova_core::version;
 use stepanova_core::version::Head;
@@ -34,7 +36,6 @@ use std::collections::HashSet;
 use std::fmt;
 use std::fs;
 use std::io;
-use std::io::ErrorKind;
 use std::iter;
 
 use crate::import::Facts;
@@ -267,11 +268,9 @@ impl Store {
     /// read fails, rather than read as never paired.
     pub(crate) fn bond(&self) -> Result<Option<Bond>> {
         let path = self.root.join(BOND);
-        match fs::read_to_string(&path) {
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-            Err(e) => bail!("{} cannot be read: {e}", path.display()),
-            Ok(text) => Ok(Bond::read(&text)),
-        }
+        let text = present(fs::read_to_string(&path))
+            .with_context(|| format!("{} cannot be read", path.display()))?;
+        Ok(text.and_then(|text| Bond::read(&text)))
     }
 
     /// Forgets the token the server gave, keeping its address.

@@ -16,7 +16,6 @@
 
 use std::fmt;
 use std::io;
-use std::io::ErrorKind;
 use std::iter;
 use std::result;
 
@@ -40,6 +39,7 @@ use crate::hash::DeviceID;
 use crate::hash::DocID;
 use crate::hash::Hash;
 use crate::objects::Objects;
+use crate::objects::present;
 
 /* CONSTANTS */
 
@@ -245,10 +245,9 @@ pub fn ancestry(
     let mut at = Some(head);
     iter::from_fn(move || {
         let hash = at.take()?;
-        let bytes = match objects.read(&hash) {
-            Err(e) if e.kind() == ErrorKind::NotFound => return None,
+        let bytes = match present(objects.read(&hash)) {
             Err(e) => return Some(Err(Unread::Io(e))),
-            Ok(bytes) => bytes,
+            Ok(bytes) => bytes?,
         };
         let checkpoint = open::<Head>(&bytes);
         if let Ok(head) = &checkpoint {

@@ -15,7 +15,6 @@
 use std::collections::BTreeSet;
 use std::collections::HashSet;
 use std::fs;
-use std::io::ErrorKind;
 
 use anyhow::Context;
 use anyhow::Result;
@@ -27,6 +26,7 @@ use stepanova_core::hash::Hash;
 use stepanova_core::link::Link;
 use stepanova_core::meta::Home;
 use stepanova_core::meta::Meta;
+use stepanova_core::objects::present;
 use stepanova_core::objects::replace;
 use stepanova_core::session;
 use stepanova_core::session::Asked;
@@ -98,10 +98,8 @@ impl Store {
         self.file(doc, &meta)?;
         self.dismiss(doc);
         self.parting.insert(doc);
-        match fs::remove_dir_all(dir.join("journal")) {
-            Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),
-            _ => Ok(()),
-        }
+        present(fs::remove_dir_all(dir.join("journal")))?;
+        Ok(())
     }
 
     /// Has `doc`, whose content is on the server alone, come back once that

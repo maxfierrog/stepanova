@@ -53,7 +53,9 @@ use stepanova_core::meta::Meta;
 use stepanova_core::meta::Root;
 use stepanova_core::objects::Objects;
 use stepanova_core::objects::identity;
+use stepanova_core::objects::present;
 use stepanova_core::objects::replace;
+use stepanova_core::objects::settled;
 use stepanova_core::portal::Buffer;
 use stepanova_core::profile::Profile;
 use stepanova_core::session;
@@ -69,9 +71,7 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fmt::Display;
 use std::fs;
-use std::fs::File;
 use std::io;
-use std::io::ErrorKind;
 use std::iter;
 use std::mem;
 use std::ops::RangeInclusive;
@@ -997,9 +997,7 @@ impl Store {
             fs::remove_dir_all(&dir)?;
         }
         fs::create_dir(&dir)?;
-        let docs = self.root.join("docs");
-        let made = File::open(docs)
-            .and_then(|folder| folder.sync_all())
+        let made = settled(&dir)
             .map_err(anyhow::Error::from)
             .and_then(|()| refs(self))
             .and_then(|refs| {
@@ -1076,9 +1074,9 @@ impl Store {
 
     /// Removes the entry of `doc`, durably, after which it is no document.
     pub(super) fn unlist(&self, doc: DocID) -> Result<()> {
-        let dir = self.dir(doc);
-        fs::remove_file(dir.join(META))?;
-        Ok(File::open(dir)?.sync_all()?)
+        let path = self.dir(doc).join(META);
+        fs::remove_file(&path)?;
+        Ok(settled(&path)?)
     }
 
     /// Lets go of what undo might bring back in `doc`, unless the app has
@@ -1104,9 +1102,9 @@ impl Store {
 
     fn delete(&mut self, doc: DocID) -> Result<()> {
         self.dismiss(doc);
-        fs::remove_dir_all(self.dir(doc))?;
-        File::open(self.root.join("docs"))?.sync_all()?;
-        Ok(())
+        let dir = self.dir(doc);
+        fs::remove_dir_all(&dir)?;
+        Ok(settled(&dir)?)
     }
 
     fn journal(&mut self, doc: DocID, seq: u64, edit: &Edit) -> Result<()> {
@@ -1267,10 +1265,8 @@ impl Store {
     pub(super) fn shelve(&mut self, doc: DocID, aside: &str) -> Result<()> {
         self.journals.remove(&doc);
         let dir = self.dir(doc);
-        match fs::rename(dir.join("journal"), dir.join(aside)) {
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
-            moved => Ok(moved?),
-        }
+        present(fs::rename(dir.join("journal"), dir.join(aside)))?;
+        Ok(())
     }
 
     fn head(
@@ -1358,11 +1354,9 @@ impl Store {
         name: &str,
         parse: impl Fn(&str) -> Option<T>,
     ) -> Result<Vec<T>> {
-        let text = match fs::read_to_string(self.root.join(name)) {
-            Err(e) if e.kind() == ErrorKind::NotFound => String::new(),
-            read => read?,
-        };
+        let text = present(fs::read_to_string(self.root.join(name)))?;
         Ok(text
+            .unwrap_or_default()
             .lines()
             .filter_map(parse)
             .collect())
@@ -1577,17 +1571,17 @@ fn weight(dir: &Path) -> u64 {
 /// Which build wrote the store in `root` last.
 pub(crate) fn formed(root: &Path) -> Result<Form> {
     let path = root.join("FORMAT");
-    let found = match fs::read_to_string(&path) {
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Form::Ours),
-        Err(e) => bail!("{} cannot be read: {e}.", path.display()),
-        Ok(found) => found,
+    let Some(line) = present(fs::read_to_string(&path))
+        .with_context(|| format!("{} cannot be read", path.display()))?
+    else {
+        return Ok(Form::Ours);
     };
     Ok(
         match READS
             .clone()
-            .any(|revision| found == marked(revision))
+            .any(|revision| line == marked(revision))
         {
-            _ if found == marked(REVISION) => Form::Ours,
+            _ if line == marked(REVISION) => Form::Ours,
             false => Form::Other,
             true => Form::Older,
         },
@@ -1616,11 +1610,10 @@ fn format(root: &Path) -> Result<()> {
 
 /// The sealed file at `path`, if there is one.
 pub(super) fn stored<T: Object>(path: &Path) -> Result<Option<T>> {
-    match fs::read(path) {
-        Ok(bytes) => Ok(Some(open(&bytes)?)),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.into()),
-    }
+    let bytes = present(fs::read(path))?;
+    Ok(bytes
+        .map(|bytes| open(&bytes))
+        .transpose()?)
 }
 
 /// The sealed bytes of `value`, refused unless they open again: the store
@@ -1649,6 +1642,7 @@ pub(crate) mod test {
 
     use std::cell::Cell;
     use std::collections::BTreeSet;
+    use std::io::ErrorKind;
     use std::thread::JoinHandle;
 
     use stepanova_core::glyph::Arrange;

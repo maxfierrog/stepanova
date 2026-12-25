@@ -16,7 +16,10 @@ use anyhow::bail;
 use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::Hash;
 use stepanova_core::objects::identity;
+use stepanova_core::objects::lay;
+use stepanova_core::objects::present;
 use stepanova_core::objects::replace;
+use stepanova_core::objects::settled;
 use stepanova_core::profile::Profile;
 use stepanova_core::spaces::HOME;
 use stepanova_core::wire::Address;
@@ -24,7 +27,6 @@ use stepanova_core::wire::Address;
 use std::ffi::OsStr;
 use std::fs;
 use std::fs::File;
-use std::io::ErrorKind;
 use std::iter;
 use std::path::Path;
 use std::path::PathBuf;
@@ -156,9 +158,15 @@ impl Draft<'_> {
         store.bind(bond)?;
         store.begin(setup)?;
         drop(store);
-        let others = libraries.home.join(OTHERS);
-        fs::rename(others.join(DRAFT), libraries.root(id))?;
-        File::open(others)?.sync_all()?;
+        let root = libraries.root(id);
+        fs::rename(
+            libraries
+                .home
+                .join(OTHERS)
+                .join(DRAFT),
+            &root,
+        )?;
+        settled(&root)?;
         Ok(id)
     }
 }
@@ -179,7 +187,7 @@ impl Libraries {
         let path = home.join("device");
         let first = identity(&path)
             .with_context(|| format!("No identity in {}.", path.display()))?;
-        cleared(&home.join(OTHERS).join(DRAFT))?;
+        present(fs::remove_dir_all(home.join(OTHERS).join(DRAFT)))?;
         Ok(Self {
             drafts: Mutex::default(),
             first,
@@ -268,7 +276,7 @@ impl Libraries {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let root = self.home.join(OTHERS).join(DRAFT);
-        cleared(&root)?;
+        present(fs::remove_dir_all(&root))?;
         fs::create_dir_all(&root)?;
         Ok(Draft {
             store: Store::open(&root)?,
@@ -284,10 +292,10 @@ impl Libraries {
         if [self.first, self.inside()].contains(&id) {
             bail!("The library {id} stays.");
         }
-        let others = self.home.join(OTHERS);
-        let gone = others.join(format!("{GONE}{id}"));
-        fs::rename(self.root(id), gone)?;
-        Ok(File::open(others)?.sync_all()?)
+        let gone = format!("{GONE}{id}");
+        let gone = self.home.join(OTHERS).join(gone);
+        fs::rename(self.root(id), &gone)?;
+        Ok(settled(&gone)?)
     }
 
     /// Deletes the files of the libraries removed.
@@ -300,7 +308,7 @@ impl Libraries {
                     .and_then(OsStr::to_str);
                 name.is_some_and(|name| name.starts_with(GONE))
             })
-            .try_for_each(|dir| cleared(&dir))
+            .try_for_each(|dir| Ok(present(fs::remove_dir_all(dir)).map(drop)?))
     }
 
     /// `profile`, that of the library `id`, on the tablet as it was set when
@@ -339,25 +347,21 @@ impl Libraries {
     /// be read, or is none, fails: it is never taken for no passcode.
     pub(crate) fn passcode(&self) -> Result<Option<Passcode>> {
         let path = self.home.join(PASSCODE);
-        match fs::read_to_string(&path) {
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-            Err(e) => bail!("{} cannot be read: {e}", path.display()),
-            Ok(text) => Passcode::read(&text)
-                .map(Some)
-                .with_context(|| format!("{} is damaged", path.display())),
-        }
+        let Some(text) = present(fs::read_to_string(&path))
+            .with_context(|| format!("{} cannot be read", path.display()))?
+        else {
+            return Ok(None);
+        };
+        Passcode::read(&text)
+            .map(Some)
+            .with_context(|| format!("{} is damaged", path.display()))
     }
 
     /// Has the tablet ask for `code` from now on, or for none, durably.
     pub(crate) fn guard(&self, code: Option<Passcode>) -> Result<()> {
-        let path = self.home.join(PASSCODE);
-        if let Some(code) = code {
-            return Ok(replace(&path, code.text().as_bytes())?);
-        }
-        match fs::remove_file(&path) {
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
-            gone => Ok(gone.and_then(|()| File::open(&self.home)?.sync_all())?),
-        }
+        let text = code.map(|code| code.text());
+        let bytes = text.as_deref().map(str::as_bytes);
+        Ok(lay(&self.home.join(PASSCODE), bytes)?)
     }
 }
 
@@ -425,14 +429,6 @@ impl Libraries {
     }
 }
 
-/// Removes the folder at `path`, if there is one.
-fn cleared(path: &Path) -> Result<()> {
-    match fs::remove_dir_all(path) {
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
-        gone => Ok(gone?),
-    }
-}
-
 /// Whether the library in `root` holds a document.
 fn holds(root: &Path) -> bool {
     fs::read_dir(root.join("docs")).is_ok_and(|mut docs| docs.next().is_some())
@@ -440,10 +436,9 @@ fn holds(root: &Path) -> bool {
 
 /// Whether its server has yet to hear of what was deleted from it.
 fn owes(root: &Path) -> bool {
-    fs::read(root.join(DELETING)).map_or_else(
-        |e| e.kind() != ErrorKind::NotFound,
-        |deleted| !deleted.is_empty(),
-    )
+    present(fs::read(root.join(DELETING))).map_or(true, |deleted| {
+        deleted.is_some_and(|all| !all.is_empty())
+    })
 }
 
 /// The server the library in `root` is backed up to, or was, if any.

@@ -19,6 +19,8 @@ use std::path::PathBuf;
 use stepanova_core::codec::Reader;
 use stepanova_core::codec::Writer;
 use stepanova_core::hash::Hash;
+use stepanova_core::objects::present;
+use stepanova_core::objects::settled;
 
 use crate::os::log::say;
 
@@ -153,18 +155,14 @@ impl Journal {
         match fs::create_dir(&self.dir) {
             Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(e),
             Err(_) => {},
-            Ok(()) => File::open(
-                self.dir
-                    .parent()
-                    .unwrap_or(&self.dir),
-            )?
-            .sync_all()?,
+            Ok(()) => settled(&self.dir)?,
         }
+        let path = self.dir.join(format!("{seq:020}"));
         let file = OpenOptions::new()
             .create(true)
             .append(true)
-            .open(self.dir.join(format!("{seq:020}")))?;
-        File::open(&self.dir)?.sync_all()?;
+            .open(&path)?;
+        settled(&path)?;
         Ok(file)
     }
 }
@@ -172,9 +170,8 @@ impl Journal {
 /// The segments in `dir`, in order: none if there is no such folder. One
 /// that cannot be listed fails, rather than read as an empty journal.
 fn segments(dir: &Path) -> io::Result<Vec<PathBuf>> {
-    let entries = match fs::read_dir(dir) {
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-        read => read?,
+    let Some(entries) = present(fs::read_dir(dir))? else {
+        return Ok(Vec::new());
     };
     let mut paths = entries
         .map(|entry| entry.map(|e| e.path()))

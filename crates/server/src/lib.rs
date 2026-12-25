@@ -76,7 +76,6 @@ use std::fs::DirBuilder;
 use std::fs::File;
 use std::fs::Permissions;
 use std::io;
-use std::io::ErrorKind;
 use std::io::Write;
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::fs::PermissionsExt;
@@ -106,6 +105,7 @@ use stepanova_core::hash::NewsID;
 use stepanova_core::meta::Card;
 use stepanova_core::objects::Objects;
 use stepanova_core::objects::identity;
+use stepanova_core::objects::present;
 use stepanova_core::session::Tier;
 use stepanova_core::version;
 use stepanova_core::version::Head;
@@ -759,9 +759,8 @@ impl Service {
     /// Whether the server holds checkpoint `head` and its tree; one that
     /// cannot be read is an error, not a checkpoint it lacks.
     fn shows(&self, head: Hash) -> Result<bool> {
-        let bytes = match self.objects.read(&head) {
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
-            read => read?,
+        let Some(bytes) = present(self.objects.read(&head))? else {
+            return Ok(false);
         };
         let checkpoint: Head = open(&bytes)?;
         Ok(self.objects.has(&checkpoint.tree))

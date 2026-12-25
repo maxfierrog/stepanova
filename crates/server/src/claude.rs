@@ -357,7 +357,7 @@ fn messages(prompt: &Prompt, hour: bool) -> Vec<Value> {
         .map(|(speaker, content)| {
             let role = match speaker {
                 Speaker::Agent => "assistant",
-                Speaker::User => "user",
+                Speaker::User | Speaker::Other => "user",
             };
             json!({ "role": role, "content": content })
         })

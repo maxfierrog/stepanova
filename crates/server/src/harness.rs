@@ -947,6 +947,7 @@ fn question(prompt: &Prompt, given: &[Part], mark: &str) -> String {
             let who = match said.speaker {
                 Speaker::Agent => "You answered:",
                 Speaker::User => "The user wrote:",
+                Speaker::Other => "This was in the session when it came here:",
             };
             let who = Part::Text(format!("[{mark}] {who}"));
             iter::once(content(&who)).chain(said.parts.iter().map(content))

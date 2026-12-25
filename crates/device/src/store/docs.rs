@@ -256,6 +256,17 @@ pub(super) enum Why {
     Synced,
 }
 
+/// Which build wrote a store last, by the line it left.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Form {
+    /// One before this, whose stores this one takes as they are.
+    Older,
+    /// One this build cannot follow.
+    Other,
+    /// One that writes as this does, or none yet.
+    Ours,
+}
+
 /* API STRUCTURES */
 
 /// What the store takes of its disk: the bytes its documents take (their
@@ -1563,37 +1574,46 @@ fn weight(dir: &Path) -> u64 {
         .sum()
 }
 
+/// Which build wrote the store in `root` last.
+pub(crate) fn formed(root: &Path) -> Result<Form> {
+    let path = root.join("FORMAT");
+    let found = match fs::read_to_string(&path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Form::Ours),
+        Err(e) => bail!("{} cannot be read: {e}.", path.display()),
+        Ok(found) => found,
+    };
+    Ok(
+        match READS
+            .clone()
+            .any(|revision| found == marked(revision))
+        {
+            _ if found == marked(REVISION) => Form::Ours,
+            false => Form::Other,
+            true => Form::Older,
+        },
+    )
+}
+
+/// The line a build of `revision` leaves in the stores it writes.
+fn marked(revision: u32) -> String {
+    format!("stepanova-store {GENERATION} {revision} blake3\n")
+}
+
 /// Checks the store's revision. A store from a revision in [`READS`] is
 /// taken as it is and marked with this one, so older builds then refuse it
 /// rather than misread what this one writes; any other is refused.
 fn format(root: &Path) -> Result<()> {
-    let path = root.join("FORMAT");
-    let line = |revision: u32| {
-        format!("stepanova-store {GENERATION} {revision} blake3\n")
-    };
-    let expected = line(REVISION);
-    match fs::read_to_string(&path) {
-        Ok(found) if found == expected => Ok(()),
-        Ok(found)
-            if READS
-                .clone()
-                .any(|r| found == line(r)) =>
-        {
-            Ok(replace(&path, expected.as_bytes())?)
-        },
-        Ok(found) => bail!(
-            "Store {} is {found:?}, not {expected:?}.",
-            root.display()
-        ),
-        Err(e) if e.kind() == ErrorKind::NotFound => {
-            Ok(replace(&path, expected.as_bytes())?)
-        },
-        Err(e) => bail!(
-            "Store {} FORMAT is unreadable: {e}.",
-            root.display()
-        ),
+    if formed(root)? == Form::Other {
+        bail!("Another Stepanova wrote {}.", root.display());
     }
+    let path = root.join("FORMAT");
+    let ours = marked(REVISION);
+    if fs::read_to_string(&path).is_ok_and(|found| found == ours) {
+        return Ok(());
+    }
+    Ok(replace(&path, ours.as_bytes())?)
 }
+
 /// The sealed file at `path`, if there is one.
 pub(super) fn stored<T: Object>(path: &Path) -> Result<Option<T>> {
     match fs::read(path) {

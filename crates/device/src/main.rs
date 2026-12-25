@@ -190,7 +190,7 @@ fn main() -> Result<()> {
     }
     say!("{VERSION}");
     let libraries = Arc::new(Libraries::open(Path::new(STORE))?);
-    let store = libraries.store()?;
+    let store = libraries.store(None)?;
     let catalog = store.catalog();
     let profile = store.profile()?;
     clock::settle(&profile.zone);

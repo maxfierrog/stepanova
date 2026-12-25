@@ -1,5 +1,5 @@
-//! Following links: in a book, wherever the page is seen from, and back;
-//! and back to a document that is no more.
+//! Reading a book, and following links: in it, wherever the page is seen
+//! from, and back; to it from a note; and back to a document that is no more.
 
 use super::*;
 
@@ -14,10 +14,7 @@ fn book(pages: &[&str]) -> (Stocked, App, Receiver<Report>) {
         .ports
         .reporting(reports, DeviceID::new([1; 16]));
     let bytes = pack::book(("A Book", "Ann"), pages, &[]);
-    let content = Doc::new(Body::Epub(Epub {
-        media: app.ports.put(bytes).unwrap(),
-        setting: Setting::default(),
-    }));
+    let content = Doc::new(Body::epub(app.ports.put(bytes).unwrap()));
     let doc = DocID::new([7; 16]);
     let meta = Meta {
         root: Root::Epub,
@@ -27,11 +24,17 @@ fn book(pages: &[&str]) -> (Stocked, App, Receiver<Report>) {
         .fork(doc, meta.clone(), &content)
         .unwrap();
     app.follow(Outcome::Open(doc.into(), Some(Box::new(meta))));
-    app.frame(Vec::new());
-    let set = |report: &Report| matches!(report, Report::News(News::Set(_)));
-    let set = heard.iter().find(set).unwrap();
-    act(&mut app, set);
+    set(&mut app, &heard);
     (dir, app, heard)
+}
+
+/// Waits for the book on view to be set as it is now asked for.
+fn set(app: &mut App, heard: &Receiver<Report>) {
+    app.frame(Vec::new());
+    let within = Duration::from_secs(20);
+    let set = iter::from_fn(|| heard.recv_timeout(within).ok())
+        .find(|report| matches!(report, Report::News(News::Set(_))));
+    act(app, set.expect("the book set"));
 }
 
 /// Takes all the reader says, until it is done.
@@ -168,4 +171,107 @@ fn nothing_leads_back_to_a_document_that_is_no_more() {
     assert!(shows(&app, desk::Id::Return));
     act(&mut app, Report::News(News::Gone(session)));
     assert!(!shows(&app, desk::Id::Return));
+}
+
+#[test]
+fn a_link_in_a_book_is_followed_and_come_back_from() {
+    let page = format!(
+        "<p>Rain<a href='#n'><sup>7</sup></a> falls.</p><p>{}</p>\
+         <p id='n'>7. It <a href='#n'>does</a>.</p><p>{}</p>",
+        counted(3_000),
+        counted(900)
+    );
+    let (_dir, mut app, heard) = book(&[&page]);
+    let doc = app.desk.doc();
+    assert_eq!(app.desk.sheet.paging().unwrap().0, 1);
+    follow(&mut app, &heard);
+    let (at, of) = app.desk.sheet.paging().unwrap();
+    assert!(at > 5, "at the note: {at} of {of}");
+    lead(&app);
+    tap(&mut app, panels::Id::Type);
+    tap(&mut app, typography::Id::Turn(Dial::Size, 7));
+    set(&mut app, &heard);
+    tap(&mut app, typography::Id::Outside);
+    let (at, more) = app.desk.sheet.paging().unwrap();
+    assert!(more > of && at > 5, "{at} of {more}");
+    tap(&mut app, desk::Id::Return);
+    assert_eq!(app.desk.doc(), doc);
+    assert_eq!(
+        app.desk.sheet.paging().unwrap().0,
+        1,
+        "back at the mark"
+    );
+    lead(&app);
+}
+
+#[test]
+fn an_epub_is_read_quoted_and_come_back_to_from_a_link() {
+    let page = format!("<h1>One</h1><p>{}</p>", counted(3_000));
+    let (_dir, mut app, heard) = book(&[&page]);
+    let doc = app.desk.doc();
+    let pages = app.desk.sheet.paging().unwrap();
+    assert!(pages.0 == 1 && pages.1 > 5, "{pages:?}");
+    tap(&mut app, panels::Id::Paging(Paging::Next));
+    tap(&mut app, panels::Id::Paging(Paging::Next));
+    tap(&mut app, panels::Id::Type);
+    tap(&mut app, typography::Id::Turn(Dial::Size, 7));
+    set(&mut app, &heard);
+    let (at, of) = app.desk.sheet.paging().unwrap();
+    assert!(
+        at > 3 && of > 2 * pages.1,
+        "further on: {at} of {of}"
+    );
+    tap(&mut app, typography::Id::Outside);
+    tap(&mut app, panels::Id::Tool(Tool::Lasso));
+    let still = [(700, 1000), (701, 1000)];
+    act(
+        &mut app,
+        Report::Pen(Pen::Stroke(1, drawn(Width::Thin, &still))),
+    );
+    tap(&mut app, Act::Link);
+    act(&mut app, swiped(Side::Right));
+    act(&mut app, Event::Tap(BLANK).into());
+    paste(&mut app, 900);
+    let back = back(&app);
+    tap(&mut app, back);
+    set(&mut app, &heard);
+    assert_eq!(app.desk.doc(), doc);
+    assert_eq!(app.desk.sheet.paging().unwrap().1, of);
+    forward(&app);
+    tap(&mut app, panels::Id::Type);
+    tap(&mut app, typography::Id::Turn(Dial::Size, 0));
+    set(&mut app, &heard);
+    let (_, fewer) = app.desk.sheet.paging().unwrap();
+    assert!(
+        fewer < pages.1,
+        "though the link's version is older"
+    );
+}
+
+#[test]
+fn an_epub_that_is_gone_is_read_as_its_link_kept_it() {
+    let page = format!("<h1>One</h1><p>{}</p>", counted(3_000));
+    let (_dir, mut app, heard) = book(&[&page]);
+    let pages = app.desk.sheet.paging();
+    mint(&mut app);
+    let mint = app.desk.mints()[0].clone();
+    app.follow(Outcome::Back(Box::new(Origin {
+        version: Stamped {
+            number: mint.number,
+            head: mint.head,
+        },
+        path: Path {
+            sel: Selector::Whole,
+            chain: Vec::new(),
+            doc: DocID::new([9; 16]),
+        },
+        cite: "A Book".into(),
+        when: Stamp(0),
+    })));
+    set(&mut app, &heard);
+    assert_eq!(app.desk.sheet.paging(), pages);
+    app.scene = app.view();
+    tap(&mut app, panels::Id::Type);
+    app.scene = app.view();
+    assert!(!shows(&app, typography::Id::Turn(Dial::Size, 7)));
 }

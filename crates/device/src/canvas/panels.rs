@@ -36,6 +36,7 @@ use stepanova_core::session::Params;
 use stepanova_core::session::Tier;
 
 use std::hash::Hash;
+use std::iter;
 
 use crate::canvas::buffer::Buffer;
 use crate::canvas::buffer::Entry;
@@ -80,7 +81,7 @@ const TINTS: [Color; 4] = [
     Color::Pink,
     Color::Grey,
 ];
-/// Whether an instrument is free, or not: see [`Id::Free`].
+/// Whether an instrument is free, or not: see [`Param::Free`].
 const MODES: [bool; 2] = [false, true];
 /// The items that go through the pages of a book, or the turns of a session.
 const PAGING: [Item; 5] = [
@@ -125,22 +126,11 @@ const TAB: i32 = 40;
 pub(crate) enum Id {
     /// A buffer entry, by its place, newest first.
     Entry(usize),
-    /// How wide the instrument in hand marks, or erases.
-    Width(Width),
-    Color(Color),
-    /// A highlighter colour.
-    Tint(Color),
-    /// Whether the highlighter keeps to where it is drawn, rather than to
-    /// the text it is drawn across, or the eraser to where it goes, rather
-    /// than taking all it touches, or what is pasted takes the size drawn
-    /// for it, rather than its own.
-    Free(bool),
     Panel(Edge),
+    Param(Param),
     Tool(Tool),
     Grip(Edge),
     Paging(Paging),
-    Effort(Effort),
-    Tier(Tier),
     /// The prompt item.
     Prompt,
     /// One of the recent documents, latest first.
@@ -165,6 +155,26 @@ pub(crate) enum Id {
     /// Where the item in hand goes: before the item at this place of the
     /// panel on this edge.
     Place(Edge, usize),
+}
+
+/// What a parameter of an instrument may be set to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Param {
+    /// The cutoff's.
+    Effort(Effort),
+    /// How wide the instrument in hand marks, or erases.
+    Width(Width),
+    /// The pen's.
+    Color(Color),
+    /// The highlighter's colour.
+    Tint(Color),
+    /// Whether the highlighter keeps to where it is drawn, rather than to
+    /// the text it is drawn across, or the eraser to where it goes, rather
+    /// than taking all it touches, or what is pasted takes the size drawn
+    /// for it, rather than its own.
+    Free(bool),
+    /// The cutoff's.
+    Tier(Tier),
 }
 
 /// What may be done to the note on view, or why nothing may.
@@ -263,15 +273,10 @@ pub(crate) struct Agent {
 enum Slot<'a> {
     Entry(usize, &'a Entry, bool),
     Visit(usize, &'a Visit),
-    Width(Width),
-    Color(Color),
-    Tint(Color),
-    Free(bool),
+    Param(Param),
     Item(Item),
     /// An item while the panels are edited, and its place.
     Held(Item, usize),
-    Effort(Effort),
-    Tier(Tier),
     /// Where the item in hand goes, by the place it takes.
     Plus(usize),
     Grip,
@@ -460,9 +465,8 @@ impl Kit {
         }
     }
 
-    /// Applies a tap on a panel widget. Returns the new nib if the pen now
-    /// does something else.
-    pub(crate) fn tap(&mut self, id: Id) -> Option<Nib> {
+    /// Applies a tap on a panel widget.
+    pub(crate) fn tap(&mut self, id: Id) {
         self.panels.recent = id == Id::Recent && !self.panels.recent;
         match id {
             Id::Tool(tool) if tool == self.held => {
@@ -472,55 +476,38 @@ impl Kit {
                 );
                 self.panels.params ^= options;
                 self.panels.cut ^= tool == Tool::Cutoff;
-                None
             },
             Id::Tool(tool) => {
                 self.before = self.held;
                 self.held = tool;
-                Some(self.nib())
             },
-            Id::Width(width) => {
-                match self.held {
-                    Tool::Highlighter => self.marker.width = width,
-                    Tool::Eraser => self.rubber.width = width,
-                    _ => self.pen.width = width,
-                }
-                self.armed()
+            Id::Grip(edge) => self.panels.shut ^= edge.bit(),
+            Id::Param(param) => self.set(param),
+            Id::Panel(_) | Id::Undo | Id::Redo | Id::Version => {},
+            Id::Type => {},
+            Id::Item(..) | Id::Place(..) => {},
+            Id::Back | Id::Recent | Id::Visit(_) => {},
+            Id::Prompt => {},
+            Id::Paging(_) | Id::Page | Id::Contents | Id::Entry(_) => {},
+        }
+    }
+
+    /// Sets a parameter to `param`: of the instrument in hand, if several
+    /// have it.
+    fn set(&mut self, param: Param) {
+        match (param, self.held) {
+            (Param::Width(width), Tool::Highlighter) => {
+                self.marker.width = width;
             },
-            Id::Free(free) => {
-                match self.held {
-                    Tool::Eraser => self.rubber.free = free,
-                    Tool::Paste => self.sizes = free,
-                    _ => self.marker.free = free,
-                }
-                None
-            },
-            Id::Color(color) => {
-                self.pen.color = color;
-                self.armed()
-            },
-            Id::Tint(color) => {
-                self.marker.color = color;
-                (self.held == Tool::Highlighter).then(|| self.nib())
-            },
-            Id::Grip(edge) => {
-                self.panels.shut ^= edge.bit();
-                None
-            },
-            Id::Effort(effort) => {
-                self.cut.effort = effort;
-                None
-            },
-            Id::Tier(tier) => {
-                self.cut.tier = tier;
-                None
-            },
-            Id::Panel(_) | Id::Undo | Id::Redo | Id::Version => None,
-            Id::Type => None,
-            Id::Item(..) | Id::Place(..) => None,
-            Id::Back | Id::Recent | Id::Visit(_) => None,
-            Id::Prompt => None,
-            Id::Paging(_) | Id::Page | Id::Contents | Id::Entry(_) => None,
+            (Param::Width(width), Tool::Eraser) => self.rubber.width = width,
+            (Param::Free(free), Tool::Eraser) => self.rubber.free = free,
+            (Param::Free(free), Tool::Paste) => self.sizes = free,
+            (Param::Effort(effort), _) => self.cut.effort = effort,
+            (Param::Tint(color), _) => self.marker.color = color,
+            (Param::Color(color), _) => self.pen.color = color,
+            (Param::Width(width), _) => self.pen.width = width,
+            (Param::Free(free), _) => self.marker.free = free,
+            (Param::Tier(tier), _) => self.cut.tier = tier,
         }
     }
 }
@@ -920,80 +907,62 @@ fn listed<'a>(panel: &Panel, state: &State<'_>) -> Vec<Slot<'a>> {
 /// are open: the pen's widths and colours, the highlighter's widths, modes
 /// (but on an EPUB, where it always keeps to text) and colours, the eraser's
 /// widths and modes, the buffer to paste from, or, while the cutoff's are
-/// open, the tiers and efforts to ask with; after a rule. The recent
-/// documents, if they are open, come instead.
+/// open, the tiers and efforts to ask with; each kind after a rule. The
+/// recent documents, if they are open, come instead.
 fn extension<'a>(panel: &Panel, kit: &Kit, state: &State<'a>) -> Vec<Slot<'a>> {
-    if kit.panels.recent && panel.items.contains(&Item::Recent) {
-        let visits = state.recent.iter().enumerate();
-        return [RULE]
-            .into_iter()
-            .chain(visits.map(|(n, visit)| Slot::Visit(n, visit)))
-            .collect();
-    }
-    let holds = |tool| {
-        panel
-            .items
-            .contains(&Item::Tool(tool))
-    };
-    let held = holds(kit.held).then_some(kit.held);
-    let entries = state.buffer.entries();
-    let chosen = state
-        .buffer
-        .chosen()
-        .map(|(n, _)| n);
-    let modes = match state.root {
-        Root::Epub => &[][..],
-        _ => &[Slot::Free(false), Slot::Free(true), RULE],
-    };
-    let options: Vec<Slot> = match held {
-        Some(Tool::Pen) if kit.panels.params => WIDTHS
-            .map(Slot::Width)
-            .into_iter()
-            .chain([RULE])
-            .chain(COLORS.map(Slot::Color))
-            .collect(),
-        Some(Tool::Highlighter) if kit.panels.params => WIDTHS
-            .map(Slot::Width)
-            .into_iter()
-            .chain([RULE])
-            .chain(modes.iter().copied())
-            .chain(TINTS.map(Slot::Tint))
-            .collect(),
-        Some(Tool::Eraser) if kit.panels.params => WIDTHS
-            .map(Slot::Width)
-            .into_iter()
-            .chain([RULE])
-            .chain(MODES.map(Slot::Free))
-            .collect(),
-        Some(tool) if tool.places() => {
-            let modes = MODES.map(Slot::Free);
-            let shown = kit.panels.params && !entries.is_empty();
-            modes
-                .into_iter()
-                .chain([RULE])
-                .filter(|_| shown)
-                .chain(
-                    entries
-                        .iter()
-                        .enumerate()
-                        .map(|(n, e)| Slot::Entry(n, e, chosen == Some(n))),
-                )
-                .collect()
+    let holds = |item| panel.items.contains(&item);
+    let held = holds(Item::Tool(kit.held));
+    let open = held && kit.panels.params;
+    let widths = params(WIDTHS.map(Param::Width));
+    let modes = params(MODES.map(Param::Free));
+    let kinds = match kit.held {
+        _ if kit.panels.recent && holds(Item::Recent) => {
+            let visits = state.recent.iter().enumerate();
+            vec![
+                visits
+                    .map(|(n, visit)| Slot::Visit(n, visit))
+                    .collect(),
+            ]
         },
-        _ if holds(Tool::Cutoff) && kit.panels.cut => Tier::ALL
-            .map(Slot::Tier)
-            .into_iter()
-            .chain([RULE])
-            .chain(Effort::ALL.map(Slot::Effort))
-            .collect(),
+        _ if state.past => Vec::new(),
+        Tool::Pen if open => vec![widths, params(COLORS.map(Param::Color))],
+        Tool::Highlighter if open => {
+            let tints = params(TINTS.map(Param::Tint));
+            match state.root {
+                Root::Epub => vec![widths, tints],
+                _ => vec![widths, modes, tints],
+            }
+        },
+        Tool::Eraser if open => vec![widths, modes],
+        Tool::Paste if open && !state.buffer.entries().is_empty() => {
+            vec![modes, kept(state.buffer)]
+        },
+        Tool::Paste if held => vec![kept(state.buffer)],
+        _ if holds(Item::Tool(Tool::Cutoff)) && kit.panels.cut => vec![
+            params(Tier::ALL.map(Param::Tier)),
+            params(Effort::ALL.map(Param::Effort)),
+        ],
         _ => Vec::new(),
     };
-    let shown = !state.past && !options.is_empty();
-    [RULE]
+    kinds
         .into_iter()
-        .chain(options)
-        .filter(|_| shown)
+        .filter(|kind| !kind.is_empty())
+        .flat_map(|kind| iter::once(RULE).chain(kind))
         .collect()
+}
+
+/// What `buffer` holds to paste, newest first.
+fn kept(buffer: &Buffer) -> Vec<Slot<'_>> {
+    let chosen = buffer.chosen().map(|(n, _)| n);
+    let entries = buffer.entries().iter().enumerate();
+    entries
+        .map(|(n, entry)| Slot::Entry(n, entry, chosen == Some(n)))
+        .collect()
+}
+
+/// A place for each of `all` that a parameter may be set to.
+fn params<'a, const N: usize>(all: [Param; N]) -> Vec<Slot<'a>> {
+    all.map(Slot::Param).to_vec()
 }
 
 /// The edge a panel the design docks to `edge` docks to, for the hand
@@ -1014,14 +983,6 @@ fn tab(edge: Edge, frame: Area, width: i32) -> Area {
         Edge::Left => Area::sized(-OUTLINE, y, TAB + OUTLINE, TAB),
         Edge::Right => Area::sized(width - TAB, y, TAB + OUTLINE, TAB),
         Edge::Top => Area::sized(x, -OUTLINE, TAB, TAB + OUTLINE),
-    }
-}
-
-impl Kit {
-    /// The nib, if what is in hand marks: its settings are the nib's.
-    fn armed(&self) -> Option<Nib> {
-        let marks = matches!(self.held, Tool::Highlighter | Tool::Pen);
-        marks.then(|| self.nib())
     }
 }
 
@@ -1301,11 +1262,6 @@ impl Tool {
     pub(crate) fn selects(self) -> bool {
         matches!(self, Tool::Lasso | Tool::Rect)
     }
-
-    /// Whether the instrument places something rather than marks.
-    pub(crate) fn places(self) -> bool {
-        self == Tool::Paste
-    }
 }
 
 impl Slot<'_> {
@@ -1360,45 +1316,7 @@ fn place(
             let id = Id::Place(edge, n);
             widget::item(scene, id, area, Icon::Plus, Mode::Button);
         },
-        Slot::Width(width) => {
-            let (now, icon) = match kit.held {
-                Tool::Highlighter => (kit.marker.width, width.icon()),
-                Tool::Eraser => (kit.rubber.width, width.rubber()),
-                _ => (kit.pen.width, width.icon()),
-            };
-            let id = Id::Width(width);
-            widget::option(scene, id, area, icon, width == now);
-        },
-        Slot::Free(free) => {
-            let (now, icons) = match kit.held {
-                Tool::Eraser => (kit.rubber.free, [Icon::Whole, Icon::Part]),
-                Tool::Paste => (kit.sizes, [Icon::Natural, Icon::Fitted]),
-                _ => (kit.marker.free, [Icon::Text, Icon::Free]),
-            };
-            let icon = icons[usize::from(free)];
-            widget::option(scene, Id::Free(free), area, icon, free == now);
-        },
-        Slot::Color(color) => {
-            let chosen = color == kit.pen.color;
-            let id = Id::Color(color);
-            widget::swatch(scene, id, area, color.rgb(), chosen);
-        },
-        Slot::Tint(color) => {
-            let chosen = color == kit.marker.color;
-            let id = Id::Tint(color);
-            widget::swatch(scene, id, area, color.tint(), chosen);
-        },
-        Slot::Effort(effort) => {
-            let chosen = effort == kit.cut.effort;
-            let icon = Icon::Effort(level(&Effort::ALL, effort));
-            let id = Id::Effort(effort);
-            widget::option(scene, id, area, icon, chosen);
-        },
-        Slot::Tier(tier) => {
-            let chosen = tier == kit.cut.tier;
-            let icon = Icon::Tier(level(&Tier::ALL, tier));
-            widget::option(scene, Id::Tier(tier), area, icon, chosen);
-        },
+        Slot::Param(param) => option(scene, param, area, kit),
         Slot::Visit(n, visit) => {
             let id = Id::Visit(n);
             widget::cover(scene, id, area, visit.mini.as_ref());
@@ -1410,6 +1328,46 @@ fn place(
         },
         Slot::Grip => {
             widget::grip(scene, Id::Grip(edge), area, edge.axis());
+        },
+    }
+}
+
+/// Adds `param` in `area`, chosen if that is what `kit` has it set to.
+fn option(scene: &mut Scene<Id>, param: Param, area: Area, kit: &Kit) {
+    let id = Id::Param(param);
+    match param {
+        Param::Width(width) => {
+            let (now, icon) = match kit.held {
+                Tool::Highlighter => (kit.marker.width, width.icon()),
+                Tool::Eraser => (kit.rubber.width, width.rubber()),
+                _ => (kit.pen.width, width.icon()),
+            };
+            widget::option(scene, id, area, icon, width == now);
+        },
+        Param::Free(free) => {
+            let (now, icons) = match kit.held {
+                Tool::Eraser => (kit.rubber.free, [Icon::Whole, Icon::Part]),
+                Tool::Paste => (kit.sizes, [Icon::Natural, Icon::Fitted]),
+                _ => (kit.marker.free, [Icon::Text, Icon::Free]),
+            };
+            let icon = icons[usize::from(free)];
+            widget::option(scene, id, area, icon, free == now);
+        },
+        Param::Color(color) => {
+            let chosen = color == kit.pen.color;
+            widget::swatch(scene, id, area, color.rgb(), chosen);
+        },
+        Param::Tint(color) => {
+            let chosen = color == kit.marker.color;
+            widget::swatch(scene, id, area, color.tint(), chosen);
+        },
+        Param::Effort(effort) => {
+            let icon = Icon::Effort(level(&Effort::ALL, effort));
+            widget::option(scene, id, area, icon, effort == kit.cut.effort);
+        },
+        Param::Tier(tier) => {
+            let icon = Icon::Tier(level(&Tier::ALL, tier));
+            widget::option(scene, id, area, icon, tier == kit.cut.tier);
         },
     }
 }
@@ -1583,8 +1541,8 @@ mod test {
             "under the finger still"
         );
         let picks = [
-            Id::Tier(Tier::Strongest),
-            Id::Effort(Effort::High),
+            Id::Param(Param::Tier(Tier::Strongest)),
+            Id::Param(Param::Effort(Effort::High)),
         ];
         picks.into_iter().for_each(|id| {
             let at = middle(&shown, id).unwrap();
@@ -1623,26 +1581,23 @@ mod test {
     #[test]
     fn tapping_the_held_pen_toggles_its_parameters() {
         let mut kit = Kit::default();
-        assert_eq!(kit.tap(Id::Tool(Tool::Pen)), None);
+        kit.tap(Id::Tool(Tool::Pen));
         assert!(kit.panels.params);
         let scene = scene(&kit);
         let thick = scene.hit(Point::new(33, 1390));
-        assert_eq!(thick, Some(Id::Width(Width::Thick)));
-        let nib = kit.tap(Id::Color(Color::Red));
+        assert_eq!(thick, Some(Id::Param(Param::Width(Width::Thick))));
+        kit.tap(Id::Param(Param::Color(Color::Red)));
         let mark = Mark::ink(Width::Medium, Color::Red);
-        assert_eq!(nib, Some(Nib::Mark(mark)));
-        assert!(
-            kit.tap(Id::Tool(Tool::Eraser))
-                .is_some()
-        );
+        assert_eq!(kit.nib(), Nib::Mark(mark));
+        kit.tap(Id::Tool(Tool::Eraser));
         assert!(kit.panels.params);
-        assert_eq!(kit.tap(Id::Width(Width::Thin)), None);
+        kit.tap(Id::Param(Param::Width(Width::Thin)));
         assert_eq!(kit.rubber.width, Width::Thin);
         assert_eq!(kit.pen.width, Width::Medium, "the pen's stays");
         kit.tap(Id::Tool(Tool::Highlighter));
-        let wide = kit.tap(Id::Width(Width::Thick));
+        kit.tap(Id::Param(Param::Width(Width::Thick)));
         let mark = Mark::highlight(Width::Thick, Color::Yellow);
-        assert_eq!(wide, Some(Nib::Mark(mark)));
+        assert_eq!(kit.nib(), Nib::Mark(mark));
         kit.tap(Id::Tool(Tool::Pen));
         kit.tap(Id::Tool(Tool::Pen));
         assert!(!kit.panels.params);
@@ -1651,21 +1606,21 @@ mod test {
     #[test]
     fn the_highlighter_has_colours_of_its_own() {
         let mut kit = Kit::default();
-        let nib = kit.tap(Id::Tool(Tool::Highlighter));
+        kit.tap(Id::Tool(Tool::Highlighter));
         let yellow = Mark::highlight(Width::Medium, Color::Yellow);
-        assert_eq!(nib, Some(Nib::Mark(yellow)), "yellow at first");
+        assert_eq!(kit.nib(), Nib::Mark(yellow), "yellow at first");
         kit.tap(Id::Tool(Tool::Highlighter));
         assert!(
             kit.panels.params,
             "tapped again, its colours show"
         );
         let pink = scene(&kit)
-            .find(Id::Tint(Color::Pink))
+            .find(Id::Param(Param::Tint(Color::Pink)))
             .is_some();
         assert!(pink, "its own swatches");
-        let nib = kit.tap(Id::Tint(Color::Pink));
+        kit.tap(Id::Param(Param::Tint(Color::Pink)));
         let mark = Mark::highlight(Width::Medium, Color::Pink);
-        assert_eq!(nib, Some(Nib::Mark(mark)));
+        assert_eq!(kit.nib(), Nib::Mark(mark));
         assert_eq!(kit.pen.color, Color::Black, "the pen's stays");
         let paint = mark.paint;
         assert_eq!(paint.shown(), Color::Pink.tint(), "dries pink");
@@ -1966,7 +1921,7 @@ mod test {
         kit.tap(Id::Recent);
         let open = draw(&kit, &recent);
         assert_eq!(at(&open, Id::Visit(1)), Some(Id::Visit(1)));
-        assert_eq!(kit.tap(Id::Tool(Tool::Pen)), None);
+        kit.tap(Id::Tool(Tool::Pen));
         assert_eq!(draw(&kit, &recent).find(Id::Visit(0)), None);
         let alone = draw(&kit, &[]);
         assert_ne!(

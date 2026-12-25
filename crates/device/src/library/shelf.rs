@@ -1206,14 +1206,20 @@ impl Shelf {
             Err(back) => back,
         };
         self.pages = pages;
+        self.reveal(next, size);
+    }
+
+    /// Shows the space `id`, right within the one on view, where that shows
+    /// its spaces, on a `size` screen.
+    fn reveal(&mut self, id: u16, size: (i32, i32)) {
         let (n, spot) = self.pages.lead(sideways(size));
         self.screen = n;
         let shelves = self.pages.layout(n, size);
         let (plots, _) = plots(&shelves, size);
-        let nested = self.nested();
-        let at = nested
+        let at = self
+            .nested()
             .iter()
-            .position(|within| within.space.id == next);
+            .position(|within| within.space.id == id);
         let first = plots
             .iter()
             .find(|plot| plot.spot == spot)
@@ -1393,7 +1399,7 @@ impl Shelf {
                 self.here.spaces.remove(at);
                 return Outcome::Shelve(Some(page(size)));
             },
-            space::Id::New => self.make(at),
+            space::Id::New => return self.make(at, size),
             space::Id::Move => {
                 let around = Some(self.here.spaces.around(at));
                 let all = (self.here.spaces.clone(), self.counts());
@@ -1431,11 +1437,12 @@ impl Shelf {
         true
     }
 
-    /// Makes a space within the space `id`, and has the card be of that, its
-    /// name about to be typed over. Returns whether it could.
-    fn make(&mut self, id: u16) -> bool {
+    /// Makes a space within the space `id`, shown behind the card if that is
+    /// on view on a `size` screen, and has the card be of the new one, its
+    /// name about to be typed over.
+    fn make(&mut self, id: u16, size: (i32, i32)) -> Outcome {
         let (Some(open), Some(new)) = (&mut self.open, self.here.vacant) else {
-            return false;
+            return Outcome::Drawn(None);
         };
         let name = self
             .here
@@ -1446,7 +1453,10 @@ impl Shelf {
             .seat(new, &name, id);
         *open = space::Opened::new(new, open.from);
         open.naming.begin(&name);
-        true
+        if id == self.here.id {
+            self.reveal(new, size);
+        }
+        Outcome::Shelve(Some(page(size)))
     }
 
     /// Applies a tap on the card that chooses a space, on a `size` screen:

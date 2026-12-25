@@ -8,6 +8,7 @@
 
 pub mod book;
 mod bulk;
+mod flat;
 pub mod outline;
 pub mod text;
 

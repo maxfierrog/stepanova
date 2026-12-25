@@ -12,13 +12,18 @@ use anyhow::Context;
 use anyhow::Result;
 use anyhow::anyhow;
 use krilla::Document;
+use krilla::SerializeSettings;
 use krilla::action::Action;
 use krilla::action::LinkAction;
 use krilla::annotation::LinkAnnotation;
 use krilla::annotation::Target as Way;
 use krilla::blend::BlendMode;
 use krilla::color::rgb::Color;
+use krilla::configure::ConfigurationBuilder;
+use krilla::configure::PdfVersion;
 use krilla::destination::XyzDestination;
+use krilla::error::KrillaError;
+use krilla::error::KrillaResult;
 use krilla::geom::Path as Trace;
 use krilla::geom::PathBuilder as Tracer;
 use krilla::geom::Point;
@@ -39,6 +44,7 @@ use krilla::paint::LineJoin;
 use krilla::paint::Stroke;
 use krilla::paint::StrokeDash;
 use krilla::pdf::PdfDocument;
+use krilla::pdf::PdfError;
 use krilla::surface::Surface;
 use krilla::text::Font;
 use krilla::text::GlyphId;
@@ -173,8 +179,20 @@ impl From<&Edition> for Paper {
 }
 
 impl Source<'_> {
-    /// The PDF, a page for each leaf.
+    /// The PDF, a page for each leaf, of the version of the book's own, if
+    /// that is a later one than is usual.
     pub(crate) fn printed(&self) -> Result<Vec<u8>> {
+        let made = match self.made(PdfVersion::default())? {
+            Err(KrillaError::Pdf(_, PdfError::VersionMismatch(own), _)) => {
+                self.made(own)?
+            },
+            made => made,
+        };
+        made.map_err(|why| anyhow!("It cannot be a PDF: {why:?}"))
+    }
+
+    /// The PDF as one of `version`, or why there is none.
+    fn made(&self, version: PdfVersion) -> Result<KrillaResult<Vec<u8>>> {
         let mut press = Press {
             pictures: HashMap::new(),
             parts: HashMap::new(),
@@ -182,7 +200,14 @@ impl Source<'_> {
             fonts: HashMap::new(),
             source: self,
         };
-        let mut document = Document::new();
+        let configuration = ConfigurationBuilder::new()
+            .with_version(version)
+            .finish()
+            .map_err(|why| anyhow!("It cannot be a PDF: {why:?}"))?;
+        let mut document = Document::new_with(SerializeSettings {
+            configuration,
+            ..SerializeSettings::default()
+        });
         document.set_metadata(self.about());
         document.set_outline(self.contents());
         self.leaves
@@ -209,9 +234,7 @@ impl Source<'_> {
                 page.finish();
                 anyhow::Ok(())
             })?;
-        document
-            .finish()
-            .map_err(|why| anyhow!("It cannot be a PDF: {why:?}"))
+        Ok(document.finish())
     }
 
     /// What the file says of itself.

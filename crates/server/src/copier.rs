@@ -81,8 +81,9 @@ const LIMITS: Limits = (3 << 30, Duration::from_secs(300));
 /// The most bytes of the file told at once.
 const PART: usize = 3 << 20;
 /// How far apart the pages of a book are laid, in points, for what is written
-/// past the edge of one to show on no other.
-const APART: i64 = 10_000;
+/// past the edge of one to show on no other: no farther, as the finest a place
+/// can be told to grows with how far down it is.
+const APART: i64 = 1_000;
 /// Why there is no picture of a page.
 const UNSEEN: &str = "It cannot be read.";
 
@@ -462,13 +463,18 @@ fn read(bytes: &[u8]) -> Result<Book> {
         .context("Its PDF cannot be read.")
 }
 
-/// The PDF in `bytes`, to print pages of, and where each of them is laid, one
-/// under another.
+/// The PDF in `bytes`, to print pages of, with all that shows on them, and
+/// where each of them is laid, one under another.
 fn opened(bytes: Vec<u8>) -> Result<(Paper, Vec<(GlyphID, Rect)>)> {
     let book = read(&bytes)?;
-    let tops = iter::successors(Some(Sp(0)), |top| Some(*top + Sp(APART * BP)));
-    let pages = book
-        .sizes()
+    let sizes = book.sizes();
+    let tallest = sizes
+        .iter()
+        .map(|(_, tall)| *tall)
+        .max();
+    let step = tallest.unwrap_or_default() + Sp(APART * BP);
+    let tops = iter::successors(Some(Sp(0)), |top| Some(*top + step));
+    let pages = sizes
         .into_iter()
         .zip(tops)
         .zip(0..)
@@ -478,7 +484,10 @@ fn opened(bytes: Vec<u8>) -> Result<(Paper, Vec<(GlyphID, Rect)>)> {
             (GlyphID::page(n), Rect { min, max })
         })
         .collect();
-    let pdf = Pdf::new(book.bytes())
+    let bytes = book
+        .flat()
+        .map_or_else(|| book.bytes(), Bytes::new);
+    let pdf = Pdf::new(bytes)
         .map_err(|why| anyhow!("Its PDF cannot be copied: {why:?}"))?;
     let paper = Paper {
         print: Print::Pdf(PdfDocument::new(Arc::new(pdf))),
@@ -590,8 +599,10 @@ mod test {
     use stepanova_epub::pack;
     use stepanova_pdf::outline::Goal;
     use stepanova_pdf::pack::document;
+    use stepanova_pdf::pack::file;
     use stepanova_pdf::pack::printed;
     use stepanova_pdf::pack::sheet;
+    use stepanova_pdf::pack::stream;
     use tiny_skia::Color;
     use tiny_skia::Pixmap;
 
@@ -707,6 +718,116 @@ mod test {
             .unwrap();
         let made = drawn(doc, [(media, file.clone())].into());
         [made, Book::open(Bytes::new(file), media).unwrap()]
+    }
+
+    /// How dark the darkest pixel of `area` is on the first page of `book`, in
+    /// points: from the left and the top, across and down.
+    fn darkest(book: &Book, (x, y, w, h): (i64, i64, i64, i64)) -> u8 {
+        let area = Rect {
+            min: point(x, y),
+            max: point(x + w, y + h),
+        };
+        let shown = book.picture(0, area, 1.0).unwrap();
+        let dark = shown
+            .pixels()
+            .iter()
+            .map(|px| px.green());
+        dark.min().unwrap()
+    }
+
+    #[test]
+    fn what_was_on_a_book_before_it_came_leaves_with_it() {
+        let look = |drawn: &str| {
+            let head = "/Type /XObject /Subtype /Form /BBox [0 0 50 10] \
+                        /Matrix [2 0 0 2 0 0] \
+                        /Resources << /Font << /F1 5 0 R >> >>";
+            stream(head, drawn)
+        };
+        let note = |kind: &str, foot: i64, look: &str| {
+            format!(
+                "<< /Subtype /{kind} /Rect [72 {foot} 172 {}] {look} >>",
+                foot + 20
+            )
+        };
+        let file = file(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
+             /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R \
+             /Annots [6 0 R 7 0 R 8 0 R] >>"
+                .to_owned(),
+            stream(
+                "",
+                "q 3 0 0 3 0 0 cm BT /F1 9 Tf 9 230 Td (Rivers) Tj ET",
+            ),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
+            note("Highlight", 600, "/AP << /N 9 0 R >>"),
+            note(
+                "Widget",
+                500,
+                "/AS /On /AP << /N << /On 10 0 R >> >>",
+            ),
+            note("FreeText", 400, "/F 2 /AP << /N 9 0 R >>"),
+            look("1 0 1 rg 0 0 50 10 re f"),
+            look("BT /F1 8 Tf 0 2 Td (Ada) Tj ET"),
+        ]);
+        let ink = line(1, [point(300, 30), point(400, 30)]);
+        let books = copied(file, ink);
+        let shown = books.each_ref().map(|book| {
+            [90, 172, 272, 372].map(|top| darkest(book, (27, top, 145, 20)))
+        });
+        assert_eq!(shown[0], shown[1], "as the tablet shows it");
+        let [words, mark, field, hidden] = shown[0].map(|dark| dark < 128);
+        assert_eq!(
+            [words, mark, field, hidden],
+            [true, true, true, false]
+        );
+    }
+
+    #[test]
+    fn a_book_of_the_newest_kind_of_pdf_leaves_too() {
+        let mut file = sheet("BT /F1 12 Tf 72 700 Td (Rivers end.) Tj ET", "");
+        file[5..8].copy_from_slice(b"2.0");
+        let ink = line(1, [point(300, 30), point(400, 30)]);
+        let [made, came] = copied(file, ink);
+        assert_eq!(made.sizes(), came.sizes());
+        assert_eq!(&made.bytes()[5..8], b"2.0");
+    }
+
+    #[test]
+    fn writing_far_into_a_long_book_is_as_smooth_as_on_its_first_page() {
+        let file = printed(&[""; 900]);
+        let media = Hash::of(&file);
+        let slope = |n: u32, id: u64| Tree {
+            kids: vec![line(id, [point(100, 300), point(400, 303)])],
+            ..Tree::leaf(GlyphID::page(n), Body::Page)
+        };
+        let mut doc = Doc::new(Body::pdf(media));
+        [slope(0, 1), slope(899, 2)]
+            .into_iter()
+            .zip(0..)
+            .for_each(|(page, n)| {
+                doc.apply(&Edit::insert(GlyphID::ROOT, n, page))
+                    .unwrap();
+            });
+        let made = drawn(doc, [(media, file)].into());
+        let area = Rect {
+            min: point(90, 290),
+            max: point(410, 310),
+        };
+        let [first, last] = [0, 899].map(|n| {
+            let shown = made.picture(n, area, 3.0).unwrap();
+            shown
+                .pixels()
+                .iter()
+                .map(|px| px.green())
+                .collect::<Vec<u8>>()
+        });
+        let far = first
+            .iter()
+            .zip(&last)
+            .map(|(a, b)| a.abs_diff(*b));
+        assert!(far.max() < Some(80), "of 255");
     }
 
     #[test]

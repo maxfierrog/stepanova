@@ -253,13 +253,13 @@ pub fn stamped(count: usize, glyph: &str) -> Vec<u8> {
 }
 
 /// The object of `head` that holds `drawn`.
-fn stream(head: &str, drawn: &str) -> String {
+pub fn stream(head: &str, drawn: &str) -> String {
     let size = drawn.len();
     format!("<< {head} /Length {size} >>\nstream\n{drawn}\nendstream")
 }
 
 /// A PDF file of `objects`, numbered from 1, the first its catalog.
-fn file(objects: &[String]) -> Vec<u8> {
+pub fn file(objects: &[String]) -> Vec<u8> {
     let mut body = b"%PDF-1.4\n".to_vec();
     let offsets: Vec<usize> = objects
         .iter()

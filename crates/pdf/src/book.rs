@@ -37,6 +37,7 @@ use std::panic::catch_unwind;
 use std::sync::Arc;
 use tiny_skia::Pixmap as Sheet;
 
+use crate::flat;
 use crate::outline;
 use crate::outline::Lead;
 use crate::text;
@@ -170,6 +171,13 @@ impl Book {
     /// The file's bytes.
     pub fn bytes(&self) -> Arc<Bytes> {
         Arc::clone(&self.bytes)
+    }
+
+    /// The file, with what the annotations on its pages look like drawn by the
+    /// pages themselves; none if there are none, or it cannot be done.
+    pub fn flat(&self) -> Option<Vec<u8>> {
+        let flat = || flat::flat(&self.bytes, &self.pdf);
+        catch_unwind(AssertUnwindSafe(flat)).ok()?
     }
 
     /// Page `n`'s text, unless it cannot be read.

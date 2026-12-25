@@ -8,9 +8,9 @@
 //! and a line under the code says how that goes. Once paired: the server's
 //! address, whether it is in reach (or why not), its version, when its vault
 //! last had all it holds, if it has one, the fingerprint of the certificate
-//! the device pinned, how much waits to be sent, Sync now, Change address, for a server that moved, which the certificate still tells from
-//! any other, and Unpair, which acts at once and offers Undo while the pane
-//! shows.
+//! the device pinned, how much waits to be sent, Sync now, Change address, for
+//! a server that moved, which the certificate still tells from any other, and
+//! Unpair, which acts at once and offers Undo while the pane shows.
 
 use std::hash::Hash;
 
@@ -97,8 +97,9 @@ pub(crate) enum Pairing {
 /// down, the address typed for another server and whether the keyboard
 /// types it rather than the code, the code typed, a line saying how
 /// pairing goes, whether the server is in reach, or why not, whether a
-/// sync asked for is under way, how much waits to be sent, the last sync, if there was one, and what it left behind, if anything, and
-/// how many documents have their content on the server alone.
+/// sync asked for is under way, how much waits to be sent, the last sync, if
+/// there was one, and what it left behind, if anything, and how many documents
+/// have their content on the server alone.
 pub(crate) struct Server {
     synced: Option<Last>,
     pub(crate) away: usize,

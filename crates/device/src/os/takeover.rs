@@ -22,9 +22,12 @@
 
 use anyhow::Context;
 use anyhow::Result;
+use anyhow::bail;
 use libc::_exit;
 use libc::F_GETFL;
+use libc::F_SETFD;
 use libc::F_SETFL;
+use libc::FD_CLOEXEC;
 use libc::O_NONBLOCK;
 use libc::SIG_BLOCK;
 use libc::SIGHUP;
@@ -37,12 +40,17 @@ use libc::sigaddset;
 use libc::sigemptyset;
 use libc::sigwait;
 use libc::write;
+use stepanova_core::hash::DeviceID;
 
 use std::env;
 use std::fs;
 use std::io;
 use std::io::ErrorKind;
 use std::mem::zeroed;
+use std::os::fd::AsRawFd;
+use std::os::fd::FromRawFd;
+use std::os::fd::OwnedFd;
+use std::os::fd::RawFd;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::ChildStdin;
@@ -59,6 +67,7 @@ use crate::os::back;
 use crate::os::back::WAIT;
 use crate::os::log::say;
 use crate::os::power::systemctl;
+use crate::os::sysfs::listed;
 
 /* CONSTANTS */
 
@@ -66,6 +75,8 @@ const LOCKFILES: [&str; 2] = ["/tmp/epframebuffer.lock", "/tmp/epd.lock"];
 const UNLOCK: &str = "/sys/power/wake_unlock";
 const LOCK: &str = "/sys/power/wake_lock";
 const NAME: &str = "stepanova";
+/// What the program is told, to go on in another library.
+pub(crate) const STEP: &str = "step";
 /// The file there is while the screen is locked, gone with a restart.
 const SEAL: &str = "/run/stepanova.locked";
 
@@ -74,7 +85,7 @@ const SEAL: &str = "/run/stepanova.locked";
 /// Takeover of the panel, released on drop.
 pub(crate) struct Takeover {
     stop: Arc<AtomicBool>,
-    _pipe: ChildStdin,
+    pipe: OwnedFd,
 }
 
 /* IMPLEMENTATIONS */
@@ -91,10 +102,52 @@ impl Takeover {
         if let Err(e) = systemctl("stop xochitl") {
             say!("{e:#}");
         }
-        LOCKFILES
+        clear();
+        Ok(Self {
+            pipe: pipe.into(),
+            stop,
+        })
+    }
+
+    /// Goes on with the takeover this process began as another program, which
+    /// handed it the end of its watchdog's `pipe` ([`Takeover::step`]). No
+    /// other thread may have started, as for [`Takeover::begin`].
+    pub(crate) fn resume(pipe: RawFd) -> Result<Self> {
+        if unsafe { fcntl(pipe, F_SETFD, FD_CLOEXEC) } != 0 {
+            bail!("There is no takeover to go on with.");
+        }
+        let pipe = unsafe { OwnedFd::from_raw_fd(pipe) };
+        let stop = heed().context("Failed to wait for signals.")?;
+        clear();
+        Ok(Self { pipe, stop })
+    }
+
+    /// Becomes this very build started anew, told to step into `library`:
+    /// the same process under the same watchdog, the panel still its own, and
+    /// nothing else left of what it was. Returns only if it cannot, and why.
+    pub(crate) fn step(&self, library: DeviceID) -> io::Error {
+        let pipe = self.pipe.as_raw_fd();
+        let rest = listed(Path::new("/proc/self/fd"))
             .iter()
-            .for_each(|f| drop(fs::remove_file(f)));
-        Ok(Self { _pipe: pipe, stop })
+            .filter_map(|dir| {
+                dir.file_name()?
+                    .to_str()?
+                    .parse()
+                    .ok()
+            })
+            .filter(|fd: &RawFd| *fd > STDERR_FILENO && *fd != pipe)
+            .collect::<Vec<RawFd>>();
+        rest.into_iter().for_each(|fd| {
+            unsafe { fcntl(fd, F_SETFD, FD_CLOEXEC) };
+        });
+        unsafe { fcntl(pipe, F_SETFD, 0) };
+        let itself = env::args_os()
+            .next()
+            .unwrap_or_default();
+        Command::new("/proc/self/exe")
+            .arg0(itself)
+            .args([STEP, &library.to_string(), &pipe.to_string()])
+            .exec()
     }
 
     /// Whether a termination signal has been received.
@@ -154,6 +207,13 @@ pub(crate) fn end(why: &str) -> ! {
 }
 
 /* Utilities for Takeover */
+
+/// Has the vendor engine find the screen held by no other.
+fn clear() {
+    LOCKFILES
+        .iter()
+        .for_each(|f| drop(fs::remove_file(f)));
+}
 
 /// Blocks the signals that end the process, in this thread and in those it
 /// starts from now on, and waits for one on a thread of its own: whether

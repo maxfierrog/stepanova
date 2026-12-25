@@ -100,6 +100,7 @@ mod settings {
     pub(crate) mod agent;
     pub(crate) mod history;
     pub(crate) mod jobs;
+    pub(crate) mod libraries;
     pub(crate) mod panes;
     pub(crate) mod server;
     pub(crate) mod sidebar;
@@ -123,8 +124,10 @@ mod store {
     mod worn;
 }
 
+use anyhow::Context;
 use anyhow::Result;
 use stepanova_core::VERSION;
+use stepanova_core::hash::DeviceID;
 use stepanova_ui::geom::PANEL;
 
 use std::env;
@@ -142,11 +145,14 @@ use os::back::WAIT;
 use os::clock;
 use os::deep::deep;
 use os::display::Display;
+use os::input;
+use os::input::Event;
 use os::input::listen;
 use os::log::say;
 use os::power;
 use os::rotation;
 use os::takeover;
+use os::takeover::STEP;
 use os::takeover::Takeover;
 use ports::Cmd;
 use ports::Input;
@@ -160,6 +166,8 @@ use store::libraries::Libraries;
 
 /* CONSTANTS */
 
+/// What the program is told, to file books.
+const IMPORT: &str = "import";
 const STORE: &str = "/home/root/.local/share/stepanova";
 const ESCAPE: Duration = Duration::from_secs(15);
 /// What new documents of the server leave free of the disk.
@@ -182,25 +190,42 @@ impl Drop for Farewell {
 
 fn main() -> Result<()> {
     let args: Vec<String> = env::args().collect();
-    if args.get(1).map(String::as_str) == Some("import") {
-        return import::run(Path::new(STORE), &args[2..]);
+    let words: Vec<&str> = args
+        .iter()
+        .skip(1)
+        .map(String::as_str)
+        .collect();
+    match words[..] {
+        [IMPORT, ..] => import::run(Path::new(STORE), &args[2..]),
+        [STEP, library, pipe] => {
+            let library = DeviceID::parse(library)
+                .with_context(|| format!("{library} names no library."))?;
+            run(Some((library, Takeover::resume(pipe.parse()?)?)))
+        },
+        [WAIT] => back::wait(PANEL),
+        _ => run(None),
     }
-    if args.get(1).map(String::as_str) == Some(WAIT) {
-        return back::wait(PANEL);
-    }
+}
+
+/// Runs Stepanova in the library last inside; or, once `stepped`, in that
+/// one, going on with the takeover there is, and unlocked as it was.
+fn run(stepped: Option<(DeviceID, Takeover)>) -> Result<()> {
     say!("{VERSION}");
+    let (library, takeover) = stepped.unzip();
     let libraries = Arc::new(Libraries::open(Path::new(STORE))?);
-    let store = libraries.store(None)?;
+    let store = libraries.store(library)?;
+    let device = store.device();
     let catalog = store.catalog();
-    let profile = store.profile()?;
+    let kept = store.profile()?;
+    let profile = libraries.dressed(kept.clone(), device);
     clock::settle(&profile.zone);
     let buffer = store.buffer()?;
     let coverless = store.coverless();
     let mark = store.mark();
     let bond = store.bond()?;
     let passcode = libraries.passcode()?;
-    let device = store.device();
-    let takeover = Takeover::begin()?;
+    let open = takeover.is_some();
+    let takeover = takeover.map_or_else(Takeover::begin, Ok)?;
     let display = Display::open()?;
     let size = (display.width(), display.height());
     if size != PANEL {
@@ -211,6 +236,12 @@ fn main() -> Result<()> {
     let (tasks, queue) = channel();
     listen(size.0, size.1, inputs.clone(), reports.clone())?;
     rotation::listen(reports.clone());
+    if open && input::shut() {
+        reports.send(Event::Cover(true).into())?;
+    }
+    if profile != kept {
+        let _ = tasks.send(Task::Profile(profile.clone()));
+    }
     let store = store
         .telling(reports.clone())
         .sparing(ROOM);
@@ -228,7 +259,7 @@ fn main() -> Result<()> {
     let app = deep(move || {
         let _farewell = farewell;
         App::new(ports, size, catalog, profile)
-            .guarded(passcode)
+            .guarded(passcode, open)
             .resuming(Server::new(bond), coverless, buffer)
             .run(inbox)
     })?;
@@ -244,11 +275,17 @@ fn main() -> Result<()> {
     let _ = closing.send(Task::Close);
     let _ = keeper.join();
     drop(libraries);
+    if let After::Step(library) = after
+        && !takeover.stopping()
+    {
+        say!("stepping into {library}");
+        say!("it cannot: {}", takeover.step(library));
+    }
     drop(takeover);
     match after {
         After::Restart => power::systemctl("reboot")?,
         After::Shutdown => power::systemctl("poweroff")?,
-        After::Return => {},
+        After::Return | After::Step(_) => {},
     }
     Ok(())
 }

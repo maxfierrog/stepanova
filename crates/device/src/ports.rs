@@ -96,6 +96,7 @@ use crate::store::docs::tell;
 use crate::store::elsewhere::Fate;
 use crate::store::history::Past;
 use crate::store::libraries::Libraries;
+use crate::store::libraries::Library;
 use crate::store::passcode::Passcode;
 use crate::sync;
 use crate::sync::Backup;
@@ -789,6 +790,45 @@ impl Ports {
     pub(crate) fn connect(&mut self, bond: &Bond) {
         if let Some(backup) = &mut self.backup {
             backup.start(bond);
+        }
+    }
+
+    /// The libraries the tablet holds.
+    pub(crate) fn libraries(&self) -> Vec<Library> {
+        self.libraries
+            .as_ref()
+            .zip(self.device())
+            .map(|(libraries, inside)| libraries.list(inside))
+            .unwrap_or_default()
+    }
+
+    /// Records that the library they are of is the one Stepanova is inside.
+    pub(crate) fn arrive(&self) {
+        let Some((libraries, id)) = self
+            .libraries
+            .as_ref()
+            .zip(self.device())
+        else {
+            return;
+        };
+        if let Err(e) = libraries.arrive(id) {
+            say!("libraries: {e:#}");
+        }
+    }
+
+    /// Records how much the server of the library they are of has yet to
+    /// take, as Stepanova leaves it.
+    pub(crate) fn part(&self) {
+        let waits = self.waiting().unwrap_or_default();
+        let Some((libraries, id)) = self
+            .libraries
+            .as_ref()
+            .zip(self.device())
+        else {
+            return;
+        };
+        if let Err(e) = libraries.part(id, waits) {
+            say!("libraries: {e:#}");
         }
     }
 

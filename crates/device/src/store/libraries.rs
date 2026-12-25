@@ -13,19 +13,26 @@ use anyhow::bail;
 use stepanova_core::hash::DeviceID;
 use stepanova_core::objects::identity;
 use stepanova_core::objects::replace;
+use stepanova_core::profile::Profile;
 
 use std::fs;
 use std::fs::File;
 use std::io::ErrorKind;
+use std::iter;
 use std::path::Path;
 use std::path::PathBuf;
 use std::thread;
 use std::time::Duration;
 
 use crate::os::log::say;
+use crate::os::sysfs::listed;
+use crate::store::backup::BOND;
+use crate::store::backup::Bond;
 use crate::store::docs::Form;
 use crate::store::docs::Store;
 use crate::store::docs::formed;
+use crate::store::docs::stored;
+use crate::store::history::PROFILE;
 use crate::store::passcode::Passcode;
 
 /* CONSTANTS */
@@ -34,6 +41,11 @@ use crate::store::passcode::Passcode;
 const PASSCODE: &str = "passcode";
 /// The folder of the libraries after the first.
 const OTHERS: &str = "libraries";
+/// The file of a library with how much its server had yet to take as it was
+/// left, if anything.
+const WAITS: &str = "waits";
+/// What a library is called whose server has no name either.
+const NAMELESS: &str = "Library";
 /// The file naming the library Stepanova was last inside: the first, if
 /// there is none.
 const INSIDE: &str = "inside";
@@ -51,6 +63,17 @@ pub(crate) struct Libraries {
     first: DeviceID,
     home: PathBuf,
     _lock: File,
+}
+
+/// A library, as its folder tells without its store being opened: the id the
+/// device has in it, its name, how much its server had yet to take as it was
+/// left, and which build wrote it last.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Library {
+    pub(crate) name: String,
+    pub(crate) waits: usize,
+    pub(crate) id: DeviceID,
+    pub(crate) form: Form,
 }
 
 /* IMPLEMENTATIONS */
@@ -101,6 +124,67 @@ impl Libraries {
             })
     }
 
+    /// The libraries there are, the first of them first and the others by
+    /// name: `inside`, and all that have a server or a document. Those of one
+    /// name are numbered.
+    pub(crate) fn list(&self, inside: DeviceID) -> Vec<Library> {
+        let there = |id: &DeviceID| {
+            let root = self.root(*id);
+            let docs = fs::read_dir(root.join("docs"))
+                .is_ok_and(|mut docs| docs.next().is_some());
+            *id == inside || docs || root.join(BOND).exists()
+        };
+        let mut others: Vec<Library> = listed(self.home.join(OTHERS))
+            .iter()
+            .filter_map(|dir| DeviceID::parse(dir.file_name()?.to_str()?))
+            .filter(there)
+            .map(|id| self.library(id))
+            .collect();
+        others.sort_by(|a, b| (&a.name, a.id).cmp(&(&b.name, b.id)));
+        Some(self.first)
+            .filter(there)
+            .map(|id| self.library(id))
+            .into_iter()
+            .chain(others)
+            .fold(Vec::new(), |mut named, library| {
+                let name = numbered(&library.name, &named);
+                named.push(Library { name, ..library });
+                named
+            })
+    }
+
+    /// `profile`, that of the library `id`, on the tablet as it was set when
+    /// it was last inside another, if it was.
+    pub(crate) fn dressed(&self, profile: Profile, id: DeviceID) -> Profile {
+        let left = self.inside();
+        let tablet = (left != id)
+            .then(|| stored::<Profile>(&self.root(left).join(PROFILE)))
+            .and_then(Result::ok)
+            .flatten();
+        match tablet {
+            Some(tablet) => profile.on(&tablet),
+            None => profile,
+        }
+    }
+
+    /// Records that Stepanova is inside the library `id` from now on, of
+    /// which nothing waits that it does not itself know of.
+    pub(crate) fn arrive(&self, id: DeviceID) -> Result<()> {
+        let _ = fs::remove_file(self.root(id).join(WAITS));
+        if self.inside() == id {
+            return Ok(());
+        }
+        let name = id.to_string();
+        Ok(replace(&self.home.join(INSIDE), name.as_bytes())?)
+    }
+
+    /// Records that the server of the library `id` has yet to take so much of
+    /// it, as it `waits` when Stepanova leaves it.
+    pub(crate) fn part(&self, id: DeviceID, waits: usize) -> Result<()> {
+        let path = self.root(id).join(WAITS);
+        Ok(replace(&path, waits.to_string().as_bytes())?)
+    }
+
     /// The passcode the tablet asks for, if one is set. A file that cannot
     /// be read, or is none, fails: it is never taken for no passcode.
     pub(crate) fn passcode(&self) -> Result<Option<Passcode>> {
@@ -147,6 +231,24 @@ impl Libraries {
         Store::open(&root)
     }
 
+    /// The library `id`, as its folder has it.
+    fn library(&self, id: DeviceID) -> Library {
+        let root = self.root(id);
+        let host = fs::read_to_string(root.join(BOND))
+            .ok()
+            .and_then(|text| Bond::read(&text))
+            .map(|bond| bond.address.host);
+        Library {
+            waits: fs::read_to_string(root.join(WAITS))
+                .ok()
+                .and_then(|text| text.trim().parse().ok())
+                .unwrap_or_default(),
+            form: formed(&root).unwrap_or(Form::Other),
+            name: host.unwrap_or(NAMELESS.into()),
+            id,
+        }
+    }
+
     /// The folder of `library`.
     fn root(&self, library: DeviceID) -> PathBuf {
         if library == self.first {
@@ -158,11 +260,27 @@ impl Libraries {
     }
 }
 
+/// `name`, or the first number after it that none of `others` is called by.
+fn numbered(name: &str, others: &[Library]) -> String {
+    iter::once(name.to_owned())
+        .chain((2..).map(|n| format!("{name} {n}")))
+        .find(|name| {
+            others
+                .iter()
+                .all(|other| other.name != *name)
+        })
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
-mod test {
+pub(crate) mod test {
     use super::*;
 
+    use stepanova_core::profile::Clock;
+    use stepanova_core::profile::Size;
     use tempfile::tempdir;
+
+    use crate::store::docs::Task;
 
     use std::fs::Permissions;
     use std::os::unix::fs::PermissionsExt;
@@ -184,7 +302,7 @@ mod test {
     }
 
     /// The libraries in `home`, the first and one more, each opened once.
-    fn two(home: &Path) -> (Libraries, DeviceID) {
+    pub(crate) fn two(home: &Path) -> (Libraries, DeviceID) {
         let libraries = Libraries::open(home).unwrap();
         let other = DeviceID::new([7; 16]);
         let root = libraries.root(other);
@@ -231,6 +349,59 @@ mod test {
             Some(first),
             "but when asked for"
         );
+    }
+
+    #[test]
+    fn the_libraries_are_listed_as_they_were_left() {
+        let dir = tempdir().unwrap();
+        let (libraries, other) = two(dir.path());
+        let first = libraries.first;
+        let names = |inside| -> Vec<(String, usize)> {
+            libraries
+                .list(inside)
+                .into_iter()
+                .map(|library| (library.name, library.waits))
+                .collect()
+        };
+        let named = |name: &str, waits| (name.to_owned(), waits);
+        assert_eq!(
+            names(first),
+            [named("Library", 0)],
+            "no empty one"
+        );
+        assert_eq!(names(other).len(), 1);
+        [first, other]
+            .iter()
+            .for_each(|id| {
+                let bond = libraries.root(*id).join(BOND);
+                fs::write(bond, "https://home.example:7830\n\n\n").unwrap();
+            });
+        libraries.part(first, 3).unwrap();
+        let (home, second) = ("home.example", "home.example 2");
+        assert_eq!(names(other), [named(home, 3), named(second, 0)]);
+        libraries.arrive(first).unwrap();
+        assert_eq!(names(other), [named(home, 0), named(second, 0)]);
+    }
+
+    #[test]
+    fn a_library_is_set_as_the_tablet_was_when_it_is_stepped_into() {
+        let dir = tempdir().unwrap();
+        let (libraries, other) = two(dir.path());
+        let mut tablet = Profile::default();
+        tablet.settings.clock = Clock::Half;
+        tablet.settings.answers = Size::Large;
+        let mut store = libraries.store(None).unwrap();
+        store.task(Task::Profile(tablet.clone()));
+        let dressed = |id| libraries.dressed(Profile::default(), id);
+        let settings = dressed(other).settings;
+        assert_eq!(settings.clock, Clock::Half, "the tablet's");
+        assert_eq!(settings.answers, Size::Medium, "the library's");
+        let first = libraries.first;
+        assert_eq!(dressed(first), Profile::default(), "it stayed");
+        libraries.arrive(other).unwrap();
+        assert_eq!(dressed(other), Profile::default(), "it is there");
+        let store = libraries.store(None).unwrap();
+        assert_eq!(store.device(), other);
     }
 
     #[test]

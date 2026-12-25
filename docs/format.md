@@ -1133,6 +1133,7 @@ The store's directory is `/home/root/.local/share/stepanova` (`STORE` in
 | `passcode`                     | the passcode asked for on waking         |
 | `inside`                       | the library Stepanova was last inside    |
 | `libraries/<id>/`              | another library: all of this once more   |
+| `waits`                        | how much waited as the library was left  |
 | `promise`                      | what a tap in a bubble is having be so   |
 | `deleting`                     | documents the server has yet to delete   |
 | `asking`                       | questions awaiting their answers         |
@@ -1178,6 +1179,8 @@ The store's directory is `/home/root/.local/share/stepanova` (`STORE` in
 - `LOCK`, `passcode`, `inside` and `libraries` are the tablet's, and only in
   the first library's directory. `inside` holds one `DeviceID`, that of the
   library, which also names its directory; without it, the first is meant.
+- `waits` is one decimal number: how much the library's server had yet to take
+  as Stepanova stepped into another. It goes once Stepanova is back in it.
 - `passcode` is two lines of 64 hex digits: a random salt, and the secret
   `core::pairing::Secret` makes of the four digits with the salt in the
   place of a certificate's fingerprint. There is none until one is set. A

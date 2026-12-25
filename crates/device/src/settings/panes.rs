@@ -69,6 +69,8 @@ use crate::settings::history;
 use crate::settings::history::History;
 use crate::settings::jobs::Job;
 use crate::settings::jobs::Spot;
+use crate::settings::libraries;
+use crate::settings::libraries::Rack;
 use crate::settings::server;
 use crate::settings::server::Server;
 use crate::settings::sidebar;
@@ -104,6 +106,8 @@ pub(crate) enum Id {
     Server(server::Id),
     #[from]
     Wifi(wifi::Id),
+    #[from]
+    Rack(libraries::Id),
     /// A part of the light row, as in quick settings.
     Light(quick::Id),
     /// What a setting may be, by its place among the choices of its part.
@@ -153,6 +157,7 @@ pub(crate) struct Settings {
     pub(crate) profile: Profile,
     pub(crate) history: History,
     pub(crate) wifi: Wifi,
+    pub(crate) rack: Rack,
     pub(crate) period: Period,
     /// Where the person is among the scheduled jobs.
     pub(crate) spot: Spot,
@@ -209,6 +214,7 @@ impl Settings {
             server: Server::new(None),
             history: History::default(),
             wifi: Wifi::default(),
+            rack: Rack::default(),
             system: System::default(),
             period: Period::default(),
             footprint: None,
@@ -238,6 +244,7 @@ impl Settings {
         self.spot.going = None;
         match self.group {
             Group::Network => return self.wifi.leave(),
+            Group::Library => self.rack.stay(),
             Group::Server => self.server.leave(),
             _ => {},
         }
@@ -462,6 +469,12 @@ impl Settings {
                 display(scene, (y, right), facts, &self.profile);
             },
             Group::Library => {
+                let mut y = y;
+                scene.nest(|scene| {
+                    y = self
+                        .rack
+                        .view(scene, (y, right), facts.server);
+                });
                 let y = setting(scene, (y, right), &self.profile, Part::Thumbs);
                 setting(scene, (y, right), &self.profile, Part::Open);
             },

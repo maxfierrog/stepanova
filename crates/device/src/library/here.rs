@@ -70,6 +70,8 @@ pub(crate) struct Here {
     /// For every space deeper in this one, the space right within this one
     /// that leads there.
     under: HashMap<u16, u16>,
+    /// The way from home to this space, as it was when the person got here.
+    way: Vec<u16>,
     /// The id a new space has, if there can be one.
     pub(crate) vacant: Option<u16>,
     pub(crate) id: u16,
@@ -116,7 +118,7 @@ impl Here {
         self.spaces
             .clone_from(&profile.spaces);
         self.vacant = profile.vacant();
-        let id = self.spaces.near(self.id);
+        let id = self.nearest();
         let moved = id != self.id;
         let back = moved
             .then(|| self.back(id))
@@ -142,6 +144,17 @@ impl Here {
         }
     }
 
+    /// This space, or the nearest around it that is there. Of one that is not,
+    /// and that held nothing, the way to it is the only trace there is.
+    fn nearest(&self) -> u16 {
+        self.way
+            .iter()
+            .rev()
+            .map(|id| self.spaces.near(*id))
+            .find(|id| *id != HOME)
+            .unwrap_or(HOME)
+    }
+
     /// `left`, divided as it is now, seen from its first documents if that is
     /// otherwise than as it was left.
     fn renewed(&self, left: Left) -> Left {
@@ -165,6 +178,7 @@ impl Here {
                     .map(|deep| (deep, space.id))
             })
             .collect();
+        self.way = self.spaces.path(id);
         self.id = id;
     }
 
@@ -329,6 +343,37 @@ fn fitting<'a>(
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn a_space_that_goes_leaves_one_in_the_space_around_it() {
+        let mut profile = Profile::default();
+        profile
+            .spaces
+            .seat(1, "Science", HOME);
+        profile
+            .spaces
+            .seat(3, "Physics", 1);
+        profile
+            .spaces
+            .seat(5, "New space", 3);
+        let mut here = Here::default();
+        let pages = Pages::new(Vec::new());
+        here.learn(&profile, (1, &pages));
+        [1, 3, 5]
+            .into_iter()
+            .for_each(|id| {
+                here.enter(id, (2, Pages::new(Vec::new())));
+            });
+        let mut gone = |id| {
+            profile.spaces.remove(id);
+            here.spaces.remove(id);
+            let left = here.learn(&profile, (1, &pages));
+            (here.id, left.map(|left| left.screen))
+        };
+        assert_eq!(gone(5), (3, Some(2)), "as it was left");
+        assert_eq!(gone(3), (1, Some(2)));
+        assert_eq!(gone(1), (HOME, Some(2)));
+    }
 
     #[test]
     fn the_way_leaves_out_the_middle_if_it_is_long() {

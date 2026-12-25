@@ -31,6 +31,8 @@ use crate::routine::Routine;
 use crate::session::Effort;
 use crate::session::Tier;
 use crate::shelves::Page;
+use crate::spaces::HOME;
+use crate::spaces::Spaces;
 use crate::version::Change;
 
 /* CONSTANTS */
@@ -39,8 +41,9 @@ use crate::version::Change;
 pub const LOST: &str = "Removed";
 
 /// The parts every profile has, but for its presets and routines.
-pub const PARTS: [Part; 16] = [
+pub const PARTS: [Part; 17] = [
     Part::Pages,
+    Part::Spaces,
     Part::Layout(Root::Canvas),
     Part::Layout(Root::Pdf),
     Part::Layout(Root::Epub),
@@ -86,6 +89,8 @@ pub enum Part {
     Locked,
     /// What library thumbnails show.
     Thumbs,
+    /// The spaces of the library.
+    Spaces,
     /// How the library is divided.
     Pages,
     /// How the clock counts hours.
@@ -126,6 +131,8 @@ pub enum Piece {
     Zone(Option<String>),
     /// The library's pages.
     Pages(Vec<Page>),
+    /// The library's spaces, their pages, and what is filed in them.
+    Spaces(Spaces),
     /// The effort a new question starts with.
     Effort(Effort),
     /// How large the text of answers is.
@@ -182,6 +189,7 @@ impl Profile {
                 true => vec![Page::default()],
                 false => self.pages.clone(),
             }),
+            Part::Spaces => Piece::Spaces(self.spaces.tidy()),
             Part::Clock => Piece::Clock(settings.clock),
             Part::Uses => Piece::Uses(self.uses.clone()),
             Part::Effort => Piece::Effort(settings.asks.effort),
@@ -236,6 +244,10 @@ impl Profile {
             Piece::Effort(effort) => settings.asks.effort = effort,
             Piece::Tier(tier) => settings.asks.tier = tier,
             Piece::Idle(minutes) => settings.idle = minutes,
+            Piece::Spaces(spaces) => {
+                self.spent = self.spent.max(spaces.highest());
+                self.spaces = spaces.tidy();
+            },
             Piece::Pages(pages) => self.pages = pages,
             Piece::Open(open) => settings.open = open,
             Piece::Hand(hand) => settings.hand = hand,
@@ -250,7 +262,7 @@ impl Profile {
             .named()
             .chain(then.named())
             .filter(|part| known.insert(*part));
-        let (pages, rest) = PARTS.split_at(1);
+        let (pages, rest) = PARTS.split_at(2);
         pages
             .iter()
             .copied()
@@ -264,9 +276,9 @@ impl Profile {
             .collect()
     }
 
-    /// An id for a new preset or routine, if there is one left: one that none
-    /// ever had, as versions, bubbles and documents may still mean one gone
-    /// by its id.
+    /// An id for a new preset, routine or space, if there is one left: one
+    /// that none ever had, as versions, bubbles and documents may still mean
+    /// one gone by its id.
     pub fn vacant(&self) -> Option<u16> {
         self.presets
             .iter()
@@ -277,6 +289,7 @@ impl Profile {
                     .map(|routine| routine.id),
             )
             .chain(self.uses.values().copied())
+            .chain([self.spaces.highest()])
             .fold(self.spent, u16::max)
             .checked_add(1)
     }
@@ -359,6 +372,7 @@ impl Part {
             Part::Layout(_)
             | Part::Preset(_)
             | Part::Routine(_)
+            | Part::Spaces
             | Part::Pages
             | Part::Zone
             | Part::Uses => Vec::new(),
@@ -375,6 +389,7 @@ impl Part {
             Part::Uses => "Documents with a preset",
             Part::Answers => "Text of answers",
             Part::Pages => "Library pages",
+            Part::Spaces => "Spaces",
             Part::Thumbs => "Thumbnails",
             Part::Hand => "Writing hand",
             Part::Preset(_) => "Preset",
@@ -400,6 +415,7 @@ impl Piece {
             Piece::Answers(_) => Part::Answers,
             Piece::Locked(_) => Part::Locked,
             Piece::Thumbs(_) => Part::Thumbs,
+            Piece::Spaces(_) => Part::Spaces,
             Piece::Pages(_) => Part::Pages,
             Piece::Clock(_) => Part::Clock,
             Piece::Zone(_) => Part::Zone,
@@ -488,6 +504,9 @@ impl Piece {
                     some(n.max(gone.count()), "document")
                 )
             },
+            (Piece::Spaces(was), Piece::Spaces(is)) if was.refiled(is) > 0 => {
+                format!("{} moved", some(was.refiled(is), "document"))
+            },
             (Piece::Routine(_, Some(was)), Piece::Routine(_, Some(is)))
                 if was.words != is.words =>
             {
@@ -512,6 +531,12 @@ impl Piece {
             },
             Some(Piece::Pages(_)) => {
                 format!("Library page \u{201c}{own}\u{201d}")
+            },
+            Some(Piece::Spaces(_)) if own.contains(", ") => {
+                format!("{name} {own}")
+            },
+            Some(Piece::Spaces(_)) => {
+                format!("Space \u{201c}{own}\u{201d}")
             },
             _ => format!("{name} with {own}"),
         };
@@ -600,6 +625,19 @@ impl Piece {
             let own = (0..count).map(|n| titled(graft.own(n)));
             return Some(own.collect());
         }
+        if let Some(ways) = Piece::spaces(pieces) {
+            let own = Spaces::own(&ways);
+            let told = own
+                .iter()
+                .any(|own| !own.is_empty());
+            let few = |own: &Vec<String>| {
+                few(&own
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<&str>>())
+            };
+            return told.then(|| own.iter().map(few).collect());
+        }
         let items: Vec<Vec<&str>> = pieces
             .iter()
             .map(|piece| {
@@ -623,6 +661,18 @@ impl Piece {
         (1..=NAMED + 1)
             .contains(&most)
             .then(|| own.map(|own| few(&own)).into())
+    }
+
+    /// The library's spaces as each of `pieces` has them, if they are of
+    /// those.
+    pub fn spaces<'a>(pieces: &[&'a Piece]) -> Option<Vec<&'a Spaces>> {
+        pieces
+            .iter()
+            .map(|piece| match piece {
+                Piece::Spaces(spaces) => Some(spaces),
+                _ => None,
+            })
+            .collect()
     }
 
     /// The panels it arranges, if it does.
@@ -677,6 +727,10 @@ impl Piece {
             Piece::Zone(None) => "Automatic".into(),
             Piece::Zone(Some(zone)) => zone.replace('_', " "),
             Piece::Pages(pages) => titled(pages.iter().collect()),
+            Piece::Spaces(spaces) => {
+                let there = spaces.below(HOME).len() - 1;
+                some(there, "space")
+            },
             Piece::Effort(effort) => capital(effort.name()),
             Piece::Tier(tier) => capital(tier.name()),
             Piece::Uses(uses) => uses.len().to_string(),
@@ -718,6 +772,7 @@ tagged!(Piece {
     13 => Routine(id, routine),
     14 => Effort(effort),
     15 => Tier(tier),
+    16 => Spaces(spaces),
 });
 
 /// Puts `thing` in the place of the one of `all` with its id, or else where
@@ -858,7 +913,11 @@ mod test {
             spent: 4,
             ..Profile::default()
         };
+        let mut spaces = Spaces::default();
+        spaces.seat(3, "Physics", HOME);
+        spaces.file(DocID::new([1; 16]), 3);
         [
+            Piece::Spaces(spaces),
             Piece::Layout(Root::Pdf, Some(preset(1, "").panels)),
             Piece::Zone(Some("Europe/Rome".into())),
             Piece::Effort(Effort::High),
@@ -880,7 +939,7 @@ mod test {
     fn making_the_changes_makes_it_the_other_and_back_again() {
         let (bare, full) = (Profile::default(), full());
         let changes = bare.changes(&full);
-        assert_eq!(changes.len(), 17, "{changes:#?}");
+        assert_eq!(changes.len(), 18, "{changes:#?}");
         let made = |mut profile: Profile, changes: &[Change<Piece>]| {
             changes
                 .iter()
@@ -1057,6 +1116,7 @@ mod test {
             told,
             [
                 "Library page “Papers”: Added",
+                "Space “Physics”: Added",
                 "Preset “Reading”: Pen, Highlighter, Eraser",
                 "Preset “Drawing”: Pen, Highlighter, Eraser",
                 "Job “News”: Every day at 7:00 AM, New York time",

@@ -29,6 +29,7 @@ use crate::routine::Routine;
 use crate::session::Params;
 use crate::shelves::Page;
 use crate::shelves::Shelves;
+use crate::spaces::Spaces;
 
 /* CONSTANTS */
 
@@ -52,6 +53,7 @@ const ANSWERS: u16 = 32;
 const KNOWS: u16 = 34;
 const SPENT: u16 = 36;
 const ROUTINES: u16 = 38;
+const SPACES: u16 = 40;
 
 /// How many minutes left alone the tablet goes to sleep after, unless the
 /// person says otherwise.
@@ -130,12 +132,14 @@ pub struct Profile {
     /// The library's pages, as the person divided them; empty while it has
     /// one, undivided.
     pub pages: Vec<Page>,
+    /// The spaces in it, each with pages of its own.
+    pub spaces: Spaces,
     /// The highest code of a panel item the device had when the person's
     /// arrangements were last brought up to what it has; 0 if that was
     /// before revision 28.
     pub knows: u16,
-    /// The highest id a preset or a routine ever had, still there or not; 0
-    /// if none had one, or not since revision 30.
+    /// The highest id a preset, a routine or a space ever had, still there or
+    /// not; 0 if none had one, or not since revision 30.
     pub spent: u16,
     /// Tags this build does not know, kept as they were.
     pub ext: Ext,
@@ -332,6 +336,7 @@ impl Encode for Profile {
                 .own(ROUTINES, &self.routines)
                 .own(LAYOUTS, &self.layouts)
                 .own(ANSWERS, &set.answers)
+                .own(SPACES, &self.spaces)
                 .own(PAGES, &self.pages)
                 .own(STAYS, &!set.roams)
                 .own(USES, &self.uses)
@@ -393,6 +398,7 @@ impl Decode for Profile {
             presets: ext.pull(PRESETS),
             routines,
             layouts: ext.pull(LAYOUTS),
+            spaces: ext.pull(SPACES),
             uses: ext.pull(USES),
             settings,
             ext,

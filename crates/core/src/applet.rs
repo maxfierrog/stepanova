@@ -52,6 +52,7 @@ use crate::profile::Docked;
 use crate::richtext::Block;
 use crate::shelves::PAGES;
 use crate::shelves::Page;
+use crate::spaces::Spaces;
 
 /* CONSTANTS */
 
@@ -581,6 +582,12 @@ impl Control {
             (Some(graft), Value::Config(Piece::Pages(now))) => {
                 graft.stands(now)
             },
+            (_, Value::Config(Piece::Spaces(now))) => {
+                self.ways(at).map_or_else(
+                    || vec![false; self.states.len()],
+                    |ways| Spaces::stands(&ways, now),
+                )
+            },
             _ => self
                 .states
                 .iter()
@@ -596,6 +603,10 @@ impl Control {
         Some(match (self.graft(at), is) {
             (Some(graft), Value::Config(Piece::Pages(now))) => {
                 Value::Config(Piece::Pages(graft.moved(to, now)))
+            },
+            (_, Value::Config(Piece::Spaces(now))) => {
+                let moved = Spaces::moved(&self.ways(at)?, to, now);
+                Value::Config(Piece::Spaces(moved))
             },
             _ => says.clone(),
         })
@@ -624,6 +635,18 @@ impl Control {
             })
             .collect::<Option<Vec<&[Page]>>>()?;
         Graft::new(lists, Page::kin)
+    }
+
+    /// The library's spaces as its states have them, if those are what is at
+    /// `at`.
+    fn ways(&self, at: usize) -> Option<Vec<&Spaces>> {
+        self.states
+            .iter()
+            .map(|state| match state.says.get(at) {
+                Some(Value::Config(Piece::Spaces(spaces))) => Some(spaces),
+                _ => None,
+            })
+            .collect()
     }
 
     /// The things it is of, in the order its states say them, each as it is

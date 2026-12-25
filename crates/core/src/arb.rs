@@ -64,6 +64,7 @@ use crate::profile::Profile;
 use crate::session::Session;
 use crate::session::Turn;
 use crate::shelves::Page;
+use crate::spaces::Spaces;
 use crate::version::Head;
 use crate::version::Refs;
 use crate::version::Semver;
@@ -208,7 +209,32 @@ fn world() -> impl Strategy<Value = (Profile, Card, u16)> {
             card.put(Fact::Tag("Rivers".into(), tagged));
             card
         });
-    (any_of::<Profile>(), card, 0..3u16)
+    let profile =
+        (any_of::<Profile>(), spaces()).prop_map(|(mut profile, spaces)| {
+            profile.put(Piece::Spaces(spaces));
+            profile
+        });
+    (profile, card, 0..3u16)
+}
+
+/// Spaces within one another any way they can be said to be, some removed,
+/// and what is filed in them.
+fn spaces() -> impl Strategy<Value = Spaces> {
+    let space = (1..6u16, 0..6u16, 0..3usize, any::<bool>());
+    let filed = vec((0..4u8, 0..6u16), 0..4);
+    (vec(space, 0..6), filed).prop_map(|(all, filed)| {
+        let mut spaces = Spaces::default();
+        all.into_iter()
+            .for_each(|(id, within, n, gone)| {
+                spaces.seat(id, ["Rivers", "Lakes", "Seas"][n], within);
+                spaces.divide(id, vec![Page::default(); n]);
+                gone.then(|| spaces.remove(id));
+            });
+        filed
+            .into_iter()
+            .for_each(|(doc, id)| spaces.file(DocID::new([doc; 16]), id));
+        spaces
+    })
 }
 
 /// A control of some of all that [`said`] tells of.

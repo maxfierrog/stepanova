@@ -1193,6 +1193,19 @@ impl Decode for Tree {
     }
 }
 
+impl Encode for Doc {
+    fn encode(&self, w: &mut Writer) {
+        w.put(&self.tree());
+        w.uint(self.next());
+    }
+}
+
+impl Decode for Doc {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        Doc::from(r.get()?, r.uint()?).map_err(|_| Error::Range)
+    }
+}
+
 tagged!(Body {
     0 => Canvas,
     1 => Stroke(stroke),

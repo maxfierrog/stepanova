@@ -26,12 +26,8 @@ use serde_json::Value as Json;
 use serde_json::json;
 use stepanova_core::applet::Applet;
 use stepanova_core::applet::Value;
-use stepanova_core::codec;
-use stepanova_core::codec::Decode;
-use stepanova_core::codec::Encode;
-use stepanova_core::codec::Reader;
-use stepanova_core::codec::Writer;
 use stepanova_core::codec::bytes;
+use stepanova_core::codec::record;
 use stepanova_core::codec::whole;
 use stepanova_core::epub::Epub as Root;
 use stepanova_core::geom::BP;
@@ -41,7 +37,6 @@ use stepanova_core::geom::Sp;
 use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
-use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::meta::Card;
@@ -89,7 +84,8 @@ const UNSEEN: &str = "It cannot be read.";
 
 /* API STRUCTURES */
 
-/// What there is to know to draw a document.
+/// What there is to know to draw a document. It goes from this program to a
+/// copy of it, and is stored nowhere: what it says may change.
 pub(crate) struct Order {
     /// What the documents its interactive bubbles tell of are called.
     pub(crate) titles: BTreeMap<DocID, String>,
@@ -207,38 +203,16 @@ impl Read for Drawn {
     }
 }
 
-impl Encode for Order {
-    fn encode(&self, w: &mut Writer) {
-        w.put(&self.titles);
-        w.put(&self.files);
-        w.put(&self.values);
-        w.put(&self.beside);
-        w.put(&self.size);
-        w.put(&self.card);
-        w.put(&self.doc.tree());
-        w.uint(self.doc.next());
-        w.put(&self.id);
-    }
-}
-
-impl Decode for Order {
-    fn decode(r: &mut Reader<'_>) -> codec::Result<Self> {
-        Ok(Self {
-            titles: r.get()?,
-            files: r.get()?,
-            values: r.get()?,
-            beside: r.get()?,
-            size: r.get()?,
-            card: r.get()?,
-            doc: {
-                let tree: Tree = r.get()?;
-                let next = r.uint()?;
-                Doc::from(tree, next).map_err(|_| codec::Error::Range)?
-            },
-            id: r.get()?,
-        })
-    }
-}
+record!(Order {
+    titles,
+    files,
+    values,
+    beside,
+    size,
+    card,
+    doc,
+    id
+});
 
 impl Order {
     /// To draw `doc`, what `held` of `catalog` is, as it stands now, or to put
@@ -271,7 +245,7 @@ impl Order {
 
     /// What it makes: a PDF nobody wrote on is its own.
     fn made(&self) -> Result<Made> {
-        let file = |name| self.files.get(&name).cloned();
+        let file = |name| self.file(name);
         let media = match self.doc.body(GlyphID::ROOT) {
             Some(Body::Epub(epub)) if self.beside.is_none() => {
                 return self.set(epub);
@@ -311,20 +285,17 @@ impl Order {
             return self.told((leaves, beside), &known, book);
         }
         let leaves = leaves.context("There is nothing in it to draw.")?;
-        let source = Source {
-            leaves: &leaves,
-            card: &self.card,
-            file: &file,
-            id: self.id,
-            book,
-        };
-        Ok(Made::pdf(source.printed()?, leaves.leaves.len()))
+        Ok(Made::pdf(
+            self.printed(&leaves, book)?,
+            leaves.leaves.len(),
+        ))
     }
 
     /// The PDF of the EPUB it is, as an upright panel shows it.
     fn set(&self, epub: &Root) -> Result<Made> {
-        let file = |name| self.files.get(&name).cloned();
-        let bytes = file(epub.media).context("It has no file.")?;
+        let bytes = self
+            .file(epub.media)
+            .context("It has no file.")?;
         let tome = Tome::open(Bytes::new(bytes), epub.media)
             .context("Its EPUB cannot be read.")?;
         let spec = Spec {
@@ -336,14 +307,28 @@ impl Order {
             .set(spec)
             .context("Its EPUB cannot be set.")?;
         let leaves = Leaves::set(&self.doc, &edition);
+        let book = Some(Paper::from(&edition));
+        Ok(Made::pdf(
+            self.printed(&leaves, book)?,
+            leaves.leaves.len(),
+        ))
+    }
+
+    /// The PDF of `leaves`, on the pages of `book` if it is one.
+    fn printed(&self, leaves: &Leaves, book: Option<Paper>) -> Result<Vec<u8>> {
         let source = Source {
-            book: Some(Paper::from(&edition)),
-            leaves: &leaves,
+            file: &|name| self.file(name),
             card: &self.card,
-            file: &file,
             id: self.id,
+            leaves,
+            book,
         };
-        Ok(Made::pdf(source.printed()?, leaves.leaves.len()))
+        source.printed()
+    }
+
+    /// The file it names so, if it came along.
+    fn file(&self, name: Hash) -> Option<Vec<u8>> {
+        self.files.get(&name).cloned()
     }
 
     /// It in words, `leaves` being what it shows, on the pages of `book` if it
@@ -355,7 +340,8 @@ impl Order {
         book: Option<Paper>,
     ) -> Result<Made> {
         let heads = match self.doc.body(GlyphID::ROOT) {
-            Some(Body::Epub(epub)) => (known.file)(epub.media)
+            Some(Body::Epub(epub)) => self
+                .file(epub.media)
                 .and_then(|file| headings(&file))
                 .unwrap_or_default(),
             _ => Vec::new(),
@@ -377,29 +363,24 @@ impl Order {
         let prose = words.told();
         let (mut names, areas): (Vec<String>, Vec<Bounds>) =
             prose.pictures.into_iter().unzip();
-        let source = Source {
-            leaves: &Leaves {
-                marks: leaves.marks,
-                leaves: areas,
-            },
-            book: book.map(|book| Paper {
-                contents: Vec::new(),
-                leads: Vec::new(),
-                print: book.print,
-            }),
-            card: &self.card,
-            file: known.file,
-            id: self.id,
+        let leaves = Leaves {
+            marks: leaves.marks,
+            leaves: areas,
         };
+        let book = book.map(|book| Paper {
+            contents: Vec::new(),
+            leads: Vec::new(),
+            print: book.print,
+        });
         let count = names.len();
         let pages = match count {
             0 => Vec::new(),
-            _ => source.printed()?,
+            _ => self.printed(&leaves, book)?,
         };
         let (drawn, drawings): (Vec<String>, Vec<Vec<u8>>) = prose
             .drawings
             .into_iter()
-            .filter_map(|(name, drawing)| Some((name, (known.file)(drawing)?)))
+            .filter_map(|(name, drawing)| Some((name, self.file(drawing)?)))
             .unzip();
         names.extend(drawn);
         Ok(Made {
@@ -576,6 +557,7 @@ mod test {
     use stepanova_core::glyph::Paint;
     use stepanova_core::glyph::Spot;
     use stepanova_core::glyph::Stroke;
+    use stepanova_core::glyph::Tree;
     use stepanova_core::meta::Meta;
     use stepanova_core::path::Extractor;
     use stepanova_core::path::Path;
@@ -627,12 +609,12 @@ mod test {
         Tree::leaf(GlyphID(id), Body::Stroke(stroke))
     }
 
-    /// `doc`, which names `files`, drawn or put in words, and that file.
-    fn made(
+    /// To draw `doc`, which names `files`, or to put it in words.
+    fn order(
         (doc, beside): (Doc, Option<BTreeMap<DocID, String>>),
         files: BTreeMap<Hash, Vec<u8>>,
-    ) -> (Drawn, Vec<u8>) {
-        let order = Order {
+    ) -> Order {
+        Order {
             card: Meta::new("On Rivers".into(), Stamp::default()).card(),
             id: DocID::new([7; 16]),
             titles: BTreeMap::new(),
@@ -641,8 +623,12 @@ mod test {
             beside,
             files,
             doc,
-        };
-        let mut drawn = Drawn::of(&order).unwrap();
+        }
+    }
+
+    /// What `order` makes, and that file.
+    fn made(order: &Order) -> (Drawn, Vec<u8>) {
+        let mut drawn = Drawn::of(order).unwrap();
         let mut file = Vec::new();
         drawn
             .read_to_end(&mut file)
@@ -653,7 +639,7 @@ mod test {
 
     /// `doc`, which names `files`, drawn and read back.
     fn drawn(doc: Doc, files: BTreeMap<Hash, Vec<u8>>) -> Book {
-        let (Drawn { pages, .. }, pdf) = made((doc, None), files);
+        let (Drawn { pages, .. }, pdf) = made(&order((doc, None), files));
         let book = Book::open(Bytes::new(pdf), Hash::of(b"made")).unwrap();
         assert_eq!(book.count(), pages);
         book
@@ -915,7 +901,7 @@ mod test {
     ) -> (String, Vec<(String, Vec<u8>)>) {
         let lakes = (DocID::new([4; 16]), "../On (Lakes)/On.md".into());
         let beside = Some([lakes].into());
-        let (mut drawn, text) = made((doc, beside), files);
+        let (mut drawn, text) = made(&order((doc, beside), files));
         let named = mem::take(&mut drawn.names)
             .into_iter()
             .enumerate()
@@ -1204,16 +1190,8 @@ mod test {
             kids,
             ..Tree::leaf(GlyphID::ROOT, Body::Canvas)
         };
-        let order = Order {
-            card: Meta::new("On Rivers".into(), Stamp::default()).card(),
-            doc: Doc::from(doc, 1 << 40).unwrap(),
-            beside: Some(BTreeMap::new()),
-            id: DocID::new([7; 16]),
-            titles: BTreeMap::new(),
-            files: BTreeMap::new(),
-            values: Vec::new(),
-            size: Size::Medium,
-        };
+        let doc = Doc::from(doc, 1 << 40).unwrap();
+        let order = order((doc, Some(BTreeMap::new())), BTreeMap::new());
         let since = Instant::now();
         assert_eq!(order.made().unwrap().count, 40);
         assert!(since.elapsed() < Duration::from_secs(10));

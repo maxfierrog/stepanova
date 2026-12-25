@@ -154,6 +154,7 @@ pub trait Object: Encode + Decode {
 /// The encoding of a structure, as `record!(Name { fields })`: its fields in
 /// the order given; then, if `ext` follows, a map with no defined tags. The
 /// order is the format, as `docs/format.md` has it: it is never sorted.
+#[macro_export]
 macro_rules! record {
     ($name:ident { $($field:ident),+ } $($ext:ident)?) => {
         impl $crate::codec::Encode for $name {
@@ -225,7 +226,7 @@ macro_rules! tagged {
     };
 }
 
-pub(crate) use record;
+pub use record;
 pub(crate) use tagged;
 
 /// The bytes of `value` alone.

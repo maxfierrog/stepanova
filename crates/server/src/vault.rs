@@ -152,11 +152,13 @@ pub struct Keeping {
 
 /* STRUCTURES */
 
-/// What a server knows the vault by: where it is, and whose turn it is
-/// there, the server's own.
+/// What a server knows the vault by: where it is, whose turn it is there,
+/// the server's own, and when it last had all of the library, by the clock of
+/// the day, or 0.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Held {
     place: String,
+    whole: i64,
     turn: Turn,
 }
 
@@ -226,6 +228,10 @@ impl Vault {
                 None => made()?,
             },
             held: Held {
+                whole: held
+                    .as_ref()
+                    .filter(|held| held.at(place))
+                    .map_or(0, |held| held.whole),
                 turn: held.map_or_else(Turn::first, |held| Ok(held.turn))?,
                 place: place.to_owned(),
             },
@@ -274,9 +280,11 @@ impl Vault {
     }
 
     /// Copies what the server keeping the library changes, soon after it
-    /// does, until that ends, or another took the library over.
+    /// does, until that ends, or another took the library over. Until the
+    /// first copy, `service` tells of the last that was made.
     pub fn attend(mut self, service: &Arc<Service>) -> Keeping {
         let service = Arc::clone(service);
+        service.vaulted(self.held.whole);
         let (stop, stopped) = channel();
         let (told, taken) = oneshot::channel();
         let thread = thread::spawn(move || {
@@ -388,6 +396,7 @@ impl Vault {
             held: Held {
                 turn: Turn::first()?,
                 place: place.to_owned(),
+                whole: 0,
             },
             watch: None,
             known: None,
@@ -453,7 +462,9 @@ impl Vault {
             self.known = self.last()?;
             self.seen = Some(state);
         }
-        service.vaulted(now());
+        self.held.whole = now();
+        service.vaulted(self.held.whole);
+        self.kept()?;
         if due {
             self.spare()?;
         }
@@ -771,6 +782,9 @@ impl Held {
         let held: Value = serde_json::from_slice(&raw).ok()?;
         Some(Self {
             place: held["place"].as_str()?.to_owned(),
+            whole: held["whole"]
+                .as_i64()
+                .unwrap_or_default(),
             turn: Turn {
                 keeper: held["keeper"].as_str()?.to_owned(),
                 number: held["turn"].as_u64()?,
@@ -784,6 +798,7 @@ impl Held {
             "keeper": self.turn.keeper,
             "turn": self.turn.number,
             "place": self.place,
+            "whole": self.whole,
         })
         .to_string()
     }
@@ -1350,6 +1365,23 @@ mod test {
             other.is_err(),
             "or one would take the other's place"
         );
+    }
+
+    #[test]
+    fn a_vault_out_of_reach_is_told_of_by_its_last_copy() {
+        if !ready() {
+            return;
+        }
+        let trial = Trial::new();
+        let (service, mut vault) = trial.server("server", None);
+        assert!(vault.look(&service).unwrap());
+        let whole = service.hello().vaulted;
+        assert!(whole.is_some());
+        drop((service, vault));
+        fs::rename(trial.at("place"), trial.at("away")).unwrap();
+        let (service, vault) = trial.server("server", None);
+        vault.attend(&service).end();
+        assert_eq!(service.hello().vaulted, whole);
     }
 
     #[test]

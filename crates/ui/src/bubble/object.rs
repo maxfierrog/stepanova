@@ -38,6 +38,7 @@ use stepanova_core::shelves::SCREEN;
 use stepanova_core::shelves::Section;
 use stepanova_core::shelves::Shelves;
 
+use crate::bubble::fold::Peek;
 use crate::bubble::laid::CORNER;
 use crate::bubble::laid::FINE;
 use crate::bubble::laid::Frame;
@@ -164,6 +165,8 @@ pub struct Kit<'a> {
     pub titles: &'a BTreeMap<DocID, String>,
     /// The panels of its notes, or none if they are as the device has them.
     pub notes: Option<&'a [Docked]>,
+    /// What of which space is looked at, if a tap can look at another.
+    pub peek: Option<Peek>,
     /// How it tells hours.
     pub clock: Clock,
     /// Which hand its person writes with.
@@ -687,6 +690,7 @@ pub fn option(
     n: usize,
     (lit, rooms, kit): (Lit, &[f32], Kit),
 ) -> Option<Object> {
+    let kit = Kit { peek: None, ..kit };
     fitted((told, &told.divided()), n, (lit, rooms, kit))
 }
 

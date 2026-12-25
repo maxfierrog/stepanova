@@ -44,6 +44,7 @@ use stepanova_core::version::Mint;
 use stepanova_core::wire::JobState;
 use stepanova_ui::bubble::applet::Choice;
 use stepanova_ui::bubble::applet::Things;
+use stepanova_ui::bubble::fold::Peek;
 use stepanova_ui::column::blank;
 use stepanova_ui::column::left;
 use stepanova_ui::geom::Area;
@@ -200,6 +201,8 @@ pub(crate) enum Id {
     Again,
     /// A state of a control of an interactive bubble.
     State(GlyphID, Choice),
+    /// What of a space such a bubble can show.
+    Peek(GlyphID, Peek),
 }
 
 /* STRUCTURES */
@@ -450,6 +453,10 @@ impl Desk {
             Id::State(id, choice) => match self.sheet.pick(id, choice, ports) {
                 values if values.is_empty() => Outcome::Drawn(None),
                 values => Outcome::Change(values),
+            },
+            Id::Peek(id, peek) => {
+                self.sheet.peek(id, peek);
+                Outcome::Drawn(self.arrange())
             },
             Id::Unsaved => Outcome::Drawn(None),
             Id::Return => self.back(),
@@ -1056,6 +1063,13 @@ impl Desk {
             .into_iter()
             .for_each(|(area, (id, choice))| {
                 scene.target(Id::State(id, choice), area);
+                scene.pad(area);
+            });
+        self.sheet
+            .peeks()
+            .into_iter()
+            .for_each(|(area, (id, peek))| {
+                scene.target(Id::Peek(id, peek), area);
                 scene.pad(area);
             });
         let tabs = self.tabs(size);

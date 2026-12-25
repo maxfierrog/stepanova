@@ -54,6 +54,7 @@ use stepanova_core::session::Tier;
 use crate::bubble::exhibit::Exhibit;
 use crate::bubble::exhibit::listed;
 use crate::bubble::exhibit::side;
+use crate::bubble::fold::Peek;
 use crate::bubble::laid::CORNER;
 use crate::bubble::laid::Frame;
 use crate::bubble::laid::LINE;
@@ -168,6 +169,8 @@ pub struct Things {
     pub titles: BTreeMap<DocID, String>,
     /// How the things known are.
     pub values: Vec<Value>,
+    /// What of which space the person looks at in the bubble they are for.
+    pub peek: Peek,
     /// Whether no other bubble stands by the one they are for, so that what
     /// it is about is plain from the answer.
     pub alone: bool,
@@ -240,6 +243,7 @@ impl Things {
                 .filter_map(|doc| Some((doc, self.titles.get(&doc)?.clone())))
                 .collect(),
             alone: self.alone,
+            peek: self.peek,
             values,
         }
     }
@@ -369,6 +373,7 @@ pub fn tapped(applet: &Applet, things: &Things, to: usize) -> (Applet, Things) {
     let things = Things {
         titles: things.titles.clone(),
         alone: things.alone,
+        peek: things.peek,
         values,
     };
     (applet.put(&made), things)
@@ -464,6 +469,7 @@ impl Setter<'_> {
                 _ => Hand::default(),
             },
             titles: &self.things.titles,
+            peek: Some(self.things.peek),
             notes: self.things.notes(),
             em: self.em,
         }
@@ -2017,11 +2023,11 @@ mod test {
     fn things() -> Things {
         let titles = [(1, "On Rivers"), (2, "On Lakes")];
         Things {
-            alone: false,
             values: vec![tag(1, true), tag(2, false), sized(Size::Medium)],
             titles: titles
                 .map(|(n, title)| (doc(n), title.to_owned()))
                 .into(),
+            ..Things::default()
         }
     }
 
@@ -2291,9 +2297,9 @@ mod test {
         laid(
             parts,
             &Things {
-                alone: false,
                 titles,
                 values,
+                ..Things::default()
             },
         )
     }
@@ -3231,11 +3237,11 @@ mod test {
                 .collect::<Vec<Value>>()
         });
         let things = Things {
-            alone: false,
             titles: (1..=11)
                 .map(|n| (doc(n), format!("Part {n}")))
                 .collect(),
             values: states[0].clone(),
+            ..Things::default()
         };
         let both: Vec<u16> = (0..11).collect();
         let parts = vec![button(states), view(&both, Sight::Both, false)];
@@ -3987,9 +3993,9 @@ mod test {
                     .collect();
                 let titles = things().titles;
                 let things = Things {
-                    alone: false,
                     values: now,
                     titles,
+                    ..Things::default()
                 };
                 inside(&lay(&holding(parts), &things, (WIDE, EM / 2.0)));
             });

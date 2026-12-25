@@ -1556,9 +1556,9 @@ impl App {
             .filter_map(|doc| Some((doc, self.entry(doc)?.title)))
             .collect();
         Things {
-            alone: false,
             titles,
             values,
+            ..Things::default()
         }
     }
 

@@ -34,6 +34,8 @@ use stepanova_draw::drawing::Drawing;
 use stepanova_ui::bubble::applet::Choice;
 use stepanova_ui::bubble::applet::Things;
 use stepanova_ui::bubble::card::INSET;
+use stepanova_ui::bubble::fold::Peek;
+use stepanova_ui::bubble::laid;
 use stepanova_ui::column;
 use stepanova_ui::column::BESIDE;
 use stepanova_ui::column::Bubble;
@@ -193,6 +195,12 @@ impl Turns {
     /// How large its answers' text is.
     pub(crate) fn size(&self) -> Size {
         self.column.size
+    }
+
+    /// Has interactive bubble `id` show `peek` from when they are arranged
+    /// next.
+    pub(crate) fn peek(&mut self, id: GlyphID, peek: Peek) {
+        self.column.peek = Some((id, peek));
     }
 
     /// The turns of `doc`, another version of the same session, arranged
@@ -568,6 +576,21 @@ impl Turns {
     /// Where a tap chooses which state of a control of which interactive
     /// bubble, in document space.
     pub(crate) fn choices(&self) -> Vec<(Rect, (GlyphID, Choice))> {
+        self.taps(|laid| &laid.spots)
+    }
+
+    /// Where a tap shows what of which space, in which interactive bubble, in
+    /// document space.
+    pub(crate) fn peeks(&self) -> Vec<(Rect, (GlyphID, Peek))> {
+        self.taps(|laid| &laid.peeks)
+    }
+
+    /// Where a tap does what in which interactive bubble, of what `of` says
+    /// one as laid out has of them, in document space.
+    fn taps<T: Copy>(
+        &self,
+        of: fn(&laid::Laid) -> &Vec<(laid::Frame, T)>,
+    ) -> Vec<(Rect, (GlyphID, T))> {
         self.column
             .bubbles
             .iter()
@@ -576,16 +599,14 @@ impl Turns {
                 _ => None,
             })
             .flat_map(|(bubble, posed)| {
-                posed
-                    .laid
-                    .spots
+                of(&posed.laid)
                     .iter()
-                    .map(|((x, y, wide, tall), choice)| {
+                    .map(|((x, y, wide, tall), does)| {
                         let size = (*wide, *tall);
                         let rect = self
                             .column
                             .placed(bubble, (*x, *y), size);
-                        (rect, (posed.id, *choice))
+                        (rect, (posed.id, *does))
                     })
             })
             .collect()

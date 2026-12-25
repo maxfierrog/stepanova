@@ -85,6 +85,9 @@ const WRITE: Duration = Duration::from_secs(30);
 /// How long a message and its answer may take in all: one that drips in
 /// would keep every read in time, and never end.
 const ANSWER: Duration = Duration::from_secs(120);
+/// The largest object, in bytes, sent over a kept connection, and so whole
+/// in the time of a message.
+const LIGHT: usize = 1 << 20;
 /// An address no machine is ever at (RFC 5737): what answers there is the
 /// network itself, as one does that wants a sign-in first.
 const NOWHERE: SocketAddr =
@@ -116,6 +119,7 @@ pub(crate) struct Remote {
     agreed: Cell<Option<u16>>,
     untrusted: Arc<AtomicBool>,
     tls: Option<Arc<ClientConfig>>,
+    patience: Duration,
     token: Option<String>,
     base: String,
     near: bool,
@@ -187,6 +191,7 @@ impl Remote {
             line: RefCell::new((agent(tls.clone()), SystemTime::now())),
             base: address.to_string(),
             near: near(&address.host),
+            patience: ANSWER,
             token: None,
             untrusted,
             tls,
@@ -256,7 +261,7 @@ impl Remote {
         let url = format!("{}{MESSAGES}", self.base);
         let reply = self
             .bearing(self.agent().post(&url))
-            .timeout(ANSWER)
+            .timeout(self.patience)
             .send_bytes(&body)
             .map_err(|e| self.failed(denied(e)))?;
         let answer = open::<Message>(&read(reply, most)?)?;
@@ -273,11 +278,12 @@ impl Remote {
     }
 
     /// Object `hash`, as the server sends it, to read as it arrives: the
-    /// reader checks nothing (see `Objects::stage`).
+    /// reader checks nothing (see `Objects::stage`). It comes over a
+    /// connection of its own, as one kept bounds no step (see [`agent`]).
     pub(crate) fn stream(&self, hash: Hash) -> Result<Body> {
         let url = format!("{}{OBJECTS}{hash}", self.base);
         let reply = self
-            .bearing(self.agent().get(&url))
+            .bearing(self.fresh().get(&url))
             .call();
         let reader = reply
             .map_err(|e| self.failed(absent(e)))?
@@ -285,14 +291,24 @@ impl Remote {
         Ok(Body { reader, cut: false })
     }
 
-    /// Object `hash`, refused unless its bytes are that object.
+    /// Object `hash`, refused unless its bytes are that object. One that
+    /// does not come whole in the time of a message is asked for again over a
+    /// connection of its own, where it may take as long as it keeps coming.
     pub(crate) fn get(&self, hash: Hash) -> Result<Vec<u8>> {
         let url = format!("{}{OBJECTS}{hash}", self.base);
-        let reply = self
-            .bearing(self.agent().get(&url))
-            .call();
-        let reply = reply.map_err(|e| self.failed(absent(e)))?;
-        let bytes = read(reply, OBJECT)?;
+        let whole = |request| {
+            let reply = self.bearing(request).call();
+            let reply = reply.map_err(|e| self.failed(absent(e)))?;
+            read(reply, OBJECT)
+        };
+        let kept = self
+            .agent()
+            .get(&url)
+            .timeout(self.patience);
+        let bytes = match whole(kept) {
+            Err(e) if late(&e) => whole(self.fresh().get(&url)),
+            kept => kept,
+        }?;
         if Hash::of(&bytes) != hash {
             let refused = Refused {
                 why: DAMAGED.into(),
@@ -306,7 +322,14 @@ impl Remote {
     /// Sends object `hash`, whose bytes are `bytes`.
     pub(crate) fn put(&self, hash: Hash, bytes: &[u8]) -> Result<()> {
         let url = format!("{}{OBJECTS}{hash}", self.base);
-        self.bearing(self.agent().put(&url))
+        let request = match bytes.len() <= LIGHT {
+            true => self
+                .agent()
+                .put(&url)
+                .timeout(self.patience),
+            false => self.fresh().put(&url),
+        };
+        self.bearing(request)
             .send_bytes(bytes)
             .map_err(|e| self.failed(denied(e)))?;
         Ok(())
@@ -327,10 +350,15 @@ impl Remote {
         let mut line = self.line.borrow_mut();
         let quiet = line.1.elapsed();
         if quiet.map_or(true, |quiet| quiet > IDLE) {
-            line.0 = agent(self.tls.clone());
+            line.0 = self.fresh();
         }
         line.1 = SystemTime::now();
         line.0.clone()
+    }
+
+    /// What sends one request over a connection of its own.
+    fn fresh(&self) -> Agent {
+        agent(self.tls.clone())
     }
 
     /// `e`, a request's failure, as a refusal if the server showed a
@@ -515,6 +543,14 @@ pub(crate) fn lost(e: &anyhow::Error) -> bool {
     cut || e.is::<io::Error>()
 }
 
+/// Whether `e` is time running out.
+fn late(e: &anyhow::Error) -> bool {
+    e.chain().any(|e| {
+        e.downcast_ref::<io::Error>()
+            .is_some_and(|e| e.kind() == ErrorKind::TimedOut)
+    })
+}
+
 /// When the request `e` failed is worth sending again, if the server
 /// refused it.
 pub(crate) fn again(e: &anyhow::Error) -> Option<Again> {
@@ -535,8 +571,10 @@ fn read(reply: Reply, most: u64) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// What sends requests over connections of its own, each step bounded in
-/// time, trusting servers as `tls` says.
+/// What sends requests over connections of its own, trusting servers as `tls`
+/// says. Each step of the first request over one is bounded in time; ureq
+/// lifts that as it keeps the connection, so whatever is sent over one kept
+/// needs a time of its own.
 fn agent(tls: Option<Arc<ClientConfig>>) -> Agent {
     let agent = AgentBuilder::new()
         .timeout_connect(CONNECT)
@@ -554,6 +592,8 @@ mod test {
 
     use std::net::TcpListener;
     use std::thread;
+
+    const HELLO: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello";
 
     #[test]
     fn a_network_that_answers_for_nowhere_wants_a_sign_in() {
@@ -578,6 +618,60 @@ mod test {
                 == [true; 3]
         );
         assert!(["203.0.113.7", "home.example"].map(near) == [false; 2]);
+    }
+
+    #[test]
+    fn a_connection_gone_quiet_ends_what_is_sent_over_it() {
+        let hash = Hash::of(b"hello");
+        let put = |remote: &Remote| remote.put(hash, b"hello");
+        let get = |remote: &Remote| remote.get(hash).map(drop);
+        let stream = |remote: &Remote| -> Result<()> {
+            let mut body = remote.stream(hash)?;
+            Ok(body
+                .read_to_end(&mut Vec::new())
+                .map(drop)?)
+        };
+        let used = || {
+            let mut remote = Remote::new(&quiet());
+            remote.patience = Duration::from_millis(300);
+            remote.get(hash).unwrap();
+            remote
+        };
+        assert!(put(&used()).is_err_and(|e| lost(&e)));
+        get(&used()).unwrap();
+        stream(&used()).unwrap();
+    }
+
+    /// The address of a server whose first connection answers one request
+    /// and goes quiet; the others answer all.
+    fn quiet() -> Address {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = server.local_addr().unwrap();
+        thread::spawn(move || {
+            server
+                .incoming()
+                .enumerate()
+                .for_each(|(nth, stream)| {
+                    let most = if nth == 0 { 1 } else { usize::MAX };
+                    let mut stream = stream.unwrap();
+                    thread::spawn(move || {
+                        let mut asked = [0; 4096];
+                        let mut answered = 0;
+                        while stream
+                            .read(&mut asked)
+                            .is_ok_and(|n| n > 0)
+                        {
+                            let answer: &[u8] = match answered < most {
+                                true => HELLO,
+                                false => b"",
+                            };
+                            stream.write_all(answer).unwrap();
+                            answered += 1;
+                        }
+                    });
+                });
+        });
+        Address::parse(&format!("http://{at}")).unwrap()
     }
 
     #[test]

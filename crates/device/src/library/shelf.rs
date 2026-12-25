@@ -157,7 +157,6 @@ pub(crate) struct Shelf {
     catalog: Catalog,
     select: Option<Selection>,
     failed: HashSet<DocID>,
-    pub(crate) spared: HashSet<DocID>,
     /// Whether a document is waited for, which the foot of the screen says.
     pub(crate) awaits: bool,
     about: Option<Opened>,
@@ -242,7 +241,6 @@ impl Shelf {
             previews: HashMap::new(),
             select: None,
             failed: HashSet::new(),
-            spared: HashSet::new(),
             awaits: false,
             search: Search::default(),
             about: None,
@@ -539,9 +537,7 @@ impl Shelf {
 
     /// Whether `doc` has no preview though one could be drawn.
     pub(crate) fn lacks(&self, doc: DocID) -> bool {
-        !self.drew(doc)
-            && !self.failed.contains(&doc)
-            && !self.spared.contains(&doc)
+        !self.drew(doc) && !self.failed.contains(&doc)
     }
 
     /// Draws the preview of `doc`, unless there is one or it cannot be, on
@@ -567,12 +563,11 @@ impl Shelf {
         };
         let picture = match meta.home {
             Home::Server | Home::Wanted => ports.cover(doc),
-            Home::Device => {
-                ports.covering(Some(doc));
-                let picture = sketch(doc, last, ports, (width, chosen.answers));
-                ports.covering(None);
-                picture
-            },
+            Home::Device => ports
+                .covering(doc)
+                .then(|| sketch(doc, last, ports, (width, chosen.answers)))
+                .inspect(|_| ports.covered(doc))
+                .flatten(),
         };
         match picture {
             Some(picture) => {
@@ -817,11 +812,6 @@ impl Shelf {
         self.pages
             .scroll(self.screen, spot, skip);
         (skip != before).then_some(area)
-    }
-
-    /// Whether `doc`'s previews are never drawn.
-    pub(crate) fn spares(&self, doc: DocID) -> bool {
-        self.spared.contains(&doc)
     }
 
     /// Forgets every preview, to draw them afresh.
@@ -2049,6 +2039,7 @@ fn sketch(
 mod test {
     use super::*;
 
+    use std::fs;
     use std::sync::mpsc::Receiver;
     use std::sync::mpsc::channel;
     use std::thread;
@@ -2944,7 +2935,6 @@ mod test {
     #[test]
     fn the_mark_is_up_while_a_file_is_read_and_parsed() {
         let dir = tempdir().unwrap();
-        let mark = dir.path().join("covering");
         let media = Digest::of(&letter(1));
         let doc = DocID::new([9; 16]);
         let meta = Meta {
@@ -2953,8 +2943,11 @@ mod test {
         };
         let (store, tasks) = channel();
         let (seen, marks) = channel();
-        let watch = mark.clone();
-        let mut held = Store::open(&dir.path().join("store")).unwrap();
+        let mut held = Store::open(dir.path()).unwrap();
+        let covering = held.covering();
+        let mark = dir.path().join("covering");
+        let up = move || fs::read(&mark).is_ok_and(|mark| !mark.is_empty());
+        let marked = up.clone();
         held.import(&letter(1), &meta, Body::Canvas)
             .unwrap();
         thread::spawn(move || {
@@ -2972,14 +2965,14 @@ mod test {
                         }));
                     },
                     Task::Tell(act) => {
-                        let _ = seen.send(watch.exists());
+                        let _ = seen.send(marked());
                         act(&mut held).unwrap();
                     },
                     _ => {},
                 })
         });
         let ports =
-            Ports::new(channel().0, store, channel().0).marking(mark.clone());
+            Ports::new(channel().0, store, channel().0).marking(covering);
         let mut shelf = Shelf::new(vec![(doc, meta)]);
         shelf.fill(&ports, (1620, 2160), &Settings::default());
         let drawn = shelf.previews.contains_key(&doc);
@@ -2989,6 +2982,6 @@ mod test {
             marked,
             "a fault opening the file spares it next start"
         );
-        assert!(!mark.exists(), "and the mark is down after");
+        assert!(!up(), "and the mark is down after");
     }
 }

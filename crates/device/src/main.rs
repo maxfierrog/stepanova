@@ -122,6 +122,7 @@ mod store {
     pub(crate) mod libraries;
     pub(crate) mod mend;
     mod room;
+    pub(crate) mod stops;
     mod worn;
 }
 
@@ -221,8 +222,7 @@ fn run(stepped: Option<(DeviceID, Takeover)>) -> Result<()> {
     let profile = libraries.dressed(kept.clone(), device);
     clock::settle(&profile.zone);
     let buffer = store.buffer()?;
-    let coverless = store.coverless();
-    let mark = store.mark();
+    let covering = store.covering();
     let bond = store.bond()?;
     let passcode = libraries.passcode()?;
     let open = takeover.is_some();
@@ -253,7 +253,7 @@ fn run(stepped: Option<(DeviceID, Takeover)>) -> Result<()> {
     let mut ports = Ports::new(inputs, tasks, jobs)
         .reporting(reports.clone(), device)
         .within(Arc::clone(&libraries))
-        .marking(mark);
+        .marking(covering);
     if let Some(bond) = &bond {
         ports.connect(bond);
     }
@@ -261,7 +261,7 @@ fn run(stepped: Option<(DeviceID, Takeover)>) -> Result<()> {
         let _farewell = farewell;
         App::new(ports, size, catalog, profile)
             .guarded(passcode, open)
-            .resuming(Server::new(bond), coverless, buffer)
+            .resuming(Server::new(bond), buffer)
             .run(inbox)
     })?;
     let screen = Screen::new(display, reports.clone());

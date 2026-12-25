@@ -54,10 +54,8 @@ use tiny_skia::Pixmap;
 
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::fs;
 use std::panic;
 use std::panic::AssertUnwindSafe;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::Receiver;
@@ -94,7 +92,6 @@ use crate::store::backup::Bond;
 use crate::store::docs;
 use crate::store::docs::Footprint;
 use crate::store::docs::Reply;
-use crate::store::docs::SUSPECT;
 use crate::store::docs::Task;
 use crate::store::docs::tell;
 #[cfg(test)]
@@ -103,6 +100,7 @@ use crate::store::history::Past;
 use crate::store::libraries::Libraries;
 use crate::store::libraries::Library;
 use crate::store::passcode::Passcode;
+use crate::store::stops::Stops;
 use crate::sync;
 use crate::sync::Backup;
 use crate::sync::Command;
@@ -391,7 +389,7 @@ pub(crate) struct Ports {
     reports: Option<(Sender<Report>, DeviceID)>,
     libraries: Option<Arc<Libraries>>,
     backup: Option<Backup>,
-    mark: Option<(PathBuf, Sender<bool>)>,
+    mark: Option<(Stops, Sender<Option<DocID>>)>,
     screen: Sender<Input>,
     broken: Cell<bool>,
     store: Sender<Task>,
@@ -977,31 +975,34 @@ impl Ports {
         }
     }
 
-    /// Marks `doc` as the document whose preview is being drawn, or clears
-    /// the mark, in the file at `mark` if there is one. The app writes it
-    /// itself, before drawing, so it is down whatever the drawing does to
-    /// the process; it is a few bytes, and needs no sync to outlive one.
-    pub(crate) fn covering(&self, doc: Option<DocID>) {
-        let Some((mark, watch)) = &self.mark else {
-            return;
-        };
-        let _ = match doc {
-            Some(doc) => fs::write(mark, doc.to_string()),
-            None => fs::remove_file(mark),
-        };
-        let _ = watch.send(doc.is_some());
+    /// Marks the preview of `doc` as begun, until it is
+    /// [`Ports::covered`]. Whether it may be drawn: not once that stopped
+    /// the app twice. The app writes the mark itself, before it draws.
+    pub(crate) fn covering(&self, doc: DocID) -> bool {
+        self.mark
+            .as_ref()
+            .is_none_or(|(mark, watch)| {
+                mark.begun(doc) && watch.send(Some(doc)).is_ok()
+            })
     }
 
-    /// The ports, marking previews being drawn in the file at `mark`. One
-    /// that has no end would hold the app for ever: it ends the process
-    /// instead, and is not drawn again.
-    pub(crate) fn marking(mut self, mark: PathBuf) -> Self {
+    /// Takes the mark of `doc`, whose preview is drawn, down.
+    pub(crate) fn covered(&self, doc: DocID) {
+        if let Some((mark, watch)) = &self.mark {
+            mark.ended(doc);
+            let _ = watch.send(None);
+        }
+    }
+
+    /// The ports, marking the previews being drawn in `mark`. One that has
+    /// no end would hold the app for ever: it ends the process instead, as
+    /// if it had twice, and is not drawn again.
+    pub(crate) fn marking(mut self, mark: Stops) -> Self {
         let (watch, marks) = channel();
-        let suspect = mark.with_file_name(SUSPECT);
-        let at = mark.clone();
+        let begun = mark.clone();
         thread::spawn(move || {
-            if stuck(&marks, DRAWN) {
-                let _ = fs::copy(at, suspect);
+            if let Some(doc) = stuck(&marks, DRAWN) {
+                begun.begun(doc);
                 takeover::end("a preview has no end");
             }
         });
@@ -1090,12 +1091,12 @@ fn tried<T>(asked: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
         .unwrap_or_else(|_| Err(FAILED.to_owned()))
 }
 
-/// Whether something that `marks` says was begun was not ended in `time`;
-/// not if there is nothing more to begin.
-fn stuck(marks: &Receiver<bool>, time: Duration) -> bool {
-    marks.iter().any(|begun| {
+/// What `marks` says was begun, and was not ended in `time`; none if there is
+/// nothing more to begin.
+fn stuck(marks: &Receiver<Option<DocID>>, time: Duration) -> Option<DocID> {
+    marks.iter().find_map(|begun| {
         let ended = marks.recv_timeout(time);
-        begun && ended == Err(RecvTimeoutError::Timeout)
+        begun.filter(|_| ended == Err(RecvTimeoutError::Timeout))
     })
 }
 
@@ -1106,15 +1107,16 @@ mod test {
     #[test]
     fn only_a_preview_that_does_not_end_is_stuck() {
         let (watch, marks) = channel();
-        [true, false, true, false]
+        let doc = Some(DocID::new([1; 16]));
+        [doc, None, doc, None]
             .into_iter()
             .for_each(|begun| watch.send(begun).unwrap());
         let ends = thread::spawn(move || stuck(&marks, Duration::MAX));
         drop(watch);
-        assert!(!ends.join().unwrap());
+        assert_eq!(ends.join().unwrap(), None);
         let (watch, marks) = channel();
-        watch.send(true).unwrap();
-        assert!(stuck(&marks, Duration::ZERO));
+        watch.send(doc).unwrap();
+        assert_eq!(stuck(&marks, Duration::ZERO), doc);
     }
 
     #[test]

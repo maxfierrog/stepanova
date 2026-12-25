@@ -554,8 +554,7 @@ fn older_tablets_come_to_agree_whichever_syncs_first() {
                 let (_, latest) = far
                     .latest(line)
                     .expect("a version");
-                let kept = fs::read(object(&far.root, latest.tree)).unwrap();
-                let kept: Profile = open(&kept).unwrap();
+                let kept: Profile = far.read(latest.tree);
                 assert_eq!(kept, profile(one), "how it is set is there");
                 assert_eq!(kept.zone, "Europe/Oslo");
             });

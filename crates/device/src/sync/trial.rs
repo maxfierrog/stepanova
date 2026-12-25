@@ -22,12 +22,7 @@ use std::env;
 use std::fs;
 use std::fs::Permissions;
 use std::io;
-use std::io::BufRead;
-use std::io::BufReader;
-use std::io::Read;
-use std::io::Write;
 use std::iter;
-use std::net::TcpListener;
 use std::net::TcpStream;
 use std::ops::Range;
 use std::os::unix::fs::PermissionsExt;
@@ -42,6 +37,7 @@ use std::sync::mpsc::Sender;
 use std::sync::mpsc::channel;
 use std::thread;
 
+use stepanova_core::codec::Object;
 use stepanova_core::codec::open;
 use stepanova_core::codec::seal;
 use stepanova_core::digest::Print;
@@ -100,6 +96,7 @@ use crate::sync::Mirror;
 use crate::sync::latest;
 use crate::sync::test::Keeper;
 use crate::sync::test::ask;
+use crate::sync::test::clear;
 use crate::sync::test::copied;
 use crate::sync::test::hearing;
 use crate::sync::test::kept;
@@ -108,6 +105,8 @@ use crate::sync::test::made;
 use crate::sync::test::media;
 use crate::sync::test::object;
 use crate::sync::test::redrawn;
+use crate::sync::test::request;
+use crate::sync::test::respond;
 use crate::sync::test::unloaded;
 use crate::sync::test::written;
 
@@ -200,24 +199,15 @@ impl Far {
 
     /// The same, made by `opener`.
     fn with(root: &Path, opener: Opener) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = Address {
-            secure: false,
-            ..Address::from(listener.local_addr().unwrap())
-        };
         let service = opener(root);
         let running = Arc::new(Mutex::new(Some(Arc::new(service))));
         let plan: Plan = Box::new(|| None);
         let plan = Arc::new(Mutex::new(plan));
         let (cuts, served) = (Arc::clone(&plan), Arc::clone(&running));
-        thread::spawn(move || {
-            listener
-                .incoming()
-                .map_while(Result::ok)
-                .for_each(|stream| {
-                    let cut = cuts.lock().unwrap()();
-                    exchange(&stream, &served, cut);
-                });
+        let address = clear(move |stream| {
+            let cut = cuts.lock().unwrap()();
+            exchange(&stream, &served, cut);
+            Some(())
         });
         Self {
             root: root.to_path_buf(),
@@ -298,21 +288,36 @@ impl Far {
     /// After how many minutes `tablet` locks itself, as the server has it.
     fn idle(&self, tablet: &Tablet) -> Option<u16> {
         let line = Line::Config(tablet.mirror.device);
-        let bytes = self
-            .service()
-            .get(self.latest(line)?.1.tree);
-        let profile: Profile = open(&bytes.unwrap()).unwrap();
-        Some(profile.settings.idle)
+        let (_, head) = self.latest(line)?;
+        Some(
+            self.read::<Profile>(head.tree)
+                .settings
+                .idle,
+        )
     }
 
     /// The card of `doc`, if the server has it.
     fn card(&self, doc: DocID) -> Option<Card> {
         let (_, head) = self.latest(Line::Entry(doc))?;
-        let bytes = self
-            .service()
-            .get(head.tree)
+        Some(self.read(head.tree))
+    }
+
+    /// What object `hash` of the server's holds.
+    fn read<T: Object>(&self, hash: Hash) -> T {
+        open(&self.service().get(hash).unwrap()).unwrap()
+    }
+
+    /// The file `doc` holds, as the server has it.
+    fn shows(&self, doc: DocID) -> Option<Hash> {
+        let (_, head) = self
+            .latest(Line::Content(doc))
             .unwrap();
-        Some(open(&bytes).unwrap())
+        media(&self.read::<Tree>(head.tree).body)
+    }
+
+    /// The documents the server has.
+    fn docs(&self) -> BTreeSet<DocID> {
+        standing(self.news())
     }
 }
 
@@ -584,7 +589,7 @@ impl Dice {
 
 /// Reads one request off `stream` and has the server `running` answer it,
 /// unless the link goes down where `cut` says.
-fn exchange(mut stream: &TcpStream, running: &Running, cut: Option<Cut>) {
+fn exchange(stream: &TcpStream, running: &Running, cut: Option<Cut>) {
     let Some((path, put, body)) = request(stream) else {
         return;
     };
@@ -606,14 +611,7 @@ fn exchange(mut stream: &TcpStream, running: &Running, cut: Option<Cut>) {
     };
     drop(service);
     if cut.is_none() {
-        let length = answer.len();
-        let head = format!(
-            "HTTP/1.1 {code} Done\r\nContent-Length: {length}\r\n\
-             Connection: close\r\n\r\n"
-        );
-        let _ = stream
-            .write_all(head.as_bytes())
-            .and_then(|()| stream.write_all(&answer));
+        respond(stream, code, &answer);
     }
 }
 
@@ -635,34 +633,6 @@ fn answered(
             Err(_) => (404, Vec::new()),
         },
     }
-}
-
-/// The request that came over `stream`: its path, whether it is a put, and
-/// its body.
-fn request(stream: &TcpStream) -> Option<(String, bool, Vec<u8>)> {
-    let mut reader = BufReader::new(stream);
-    let head: Vec<String> = iter::from_fn(|| {
-        let mut line = String::new();
-        reader.read_line(&mut line).ok()?;
-        (!line.trim().is_empty()).then_some(line)
-    })
-    .collect();
-    let mut first = head.first()?.split(' ');
-    let (method, path) = (first.next()?, first.next()?.to_owned());
-    let length = head
-        .iter()
-        .filter_map(|line| {
-            line.to_ascii_lowercase()
-                .strip_prefix("content-length:")?
-                .trim()
-                .parse()
-                .ok()
-        })
-        .next()
-        .unwrap_or(0);
-    let mut body = vec![0; length];
-    reader.read_exact(&mut body).ok()?;
-    Some((path, method == "PUT", body))
 }
 
 impl Pair {
@@ -1086,28 +1056,13 @@ impl World {
     fn agrees(&self, n: usize) {
         let tablet = &self.tablets[n];
         same(tablet, &self.far);
-        let theirs: BTreeSet<DocID> = self.docs();
         let ours = tablet.docs().into_keys().collect();
-        assert_eq!(theirs, ours);
-    }
-
-    /// The documents the server has.
-    fn docs(&self) -> BTreeSet<DocID> {
-        self.far
-            .news()
-            .into_iter()
-            .filter(|(_, latest)| !latest.deleted && latest.head.is_some())
-            .map(|(doc, _)| doc)
-            .collect()
+        assert_eq!(self.far.docs(), ours);
     }
 
     /// Keeps a copy of tablet `n` as it is.
     fn keep(&mut self, n: usize) {
-        self.reopen(n, |root| {
-            let kept = root.with_extension("kept");
-            let _ = fs::remove_dir_all(&kept);
-            copied(root, &kept);
-        });
+        self.reopen(n, saved);
         self.note(n, "is backed up".into());
     }
 
@@ -1129,11 +1084,7 @@ impl World {
 
     /// Keeps a copy of the server as it is.
     fn preserve(&mut self) {
-        self.far.stopped(|root| {
-            let kept = root.with_extension("kept");
-            let _ = fs::remove_dir_all(&kept);
-            copied(root, &kept);
-        });
+        self.far.stopped(saved);
         self.done
             .push("the server is backed up".into());
     }
@@ -1142,17 +1093,21 @@ impl World {
     /// document only it had, as one just made of what another tablet wrote,
     /// goes with it, and what that holds need not be kept.
     fn revive(&mut self) {
-        let had = self.docs().into_iter().map(|doc| {
-            let file = self.theirs(doc);
-            (doc, self.line(file))
-        });
+        let had = self
+            .far
+            .docs()
+            .into_iter()
+            .map(|doc| {
+                let file = self.far.shows(doc);
+                (doc, self.line(file))
+            });
         let had: Vec<(DocID, Vec<Hash>)> = had.collect();
         self.far.stopped(returned);
         let left: HashSet<DocID> = self
             .tablets
             .iter()
             .flat_map(|tablet| tablet.docs().into_keys())
-            .chain(self.docs())
+            .chain(self.far.docs())
             .collect();
         let gone = had
             .into_iter()
@@ -1183,27 +1138,14 @@ impl World {
         iter::successors(file, |file| self.over.get(file).copied()).collect()
     }
 
-    /// The file the server has in `doc`.
-    fn theirs(&self, doc: DocID) -> Option<Hash> {
-        let (_, head) = self
-            .far
-            .latest(Line::Content(doc))
-            .unwrap();
-        let bytes = self
-            .far
-            .service()
-            .get(head.tree)
-            .unwrap();
-        media(&open::<Tree>(&bytes).unwrap().body)
-    }
-
     /// Everything written that somebody still holds, or that something they
     /// hold took the place of.
     fn held(&self) -> HashSet<Hash> {
         let there = self
+            .far
             .docs()
             .into_iter()
-            .map(|doc| self.theirs(doc));
+            .map(|doc| self.far.shows(doc));
         let here = self
             .tablets
             .iter()
@@ -1272,6 +1214,27 @@ pub(crate) fn seeds() -> Range<u64> {
     from..from + given("WORLDS").unwrap_or(100)
 }
 
+/// The documents that stand, as `news` says of each what it says last.
+fn standing(news: BTreeMap<DocID, Latest>) -> BTreeSet<DocID> {
+    news.into_iter()
+        .filter(|(_, latest)| !latest.deleted && latest.head.is_some())
+        .map(|(doc, _)| doc)
+        .collect()
+}
+
+/// Where the tablet with its files in `root` has those of `doc`.
+fn folder(root: &Path, doc: DocID) -> PathBuf {
+    root.join("docs")
+        .join(doc.to_string())
+}
+
+/// Keeps a copy of `root` as it is, in place of the last.
+fn saved(root: &Path) {
+    let kept = root.with_extension("kept");
+    let _ = fs::remove_dir_all(&kept);
+    copied(root, &kept);
+}
+
 /// Puts what is kept of `root` in its place, if anything is.
 fn returned(root: &Path) {
     let kept = root.with_extension("kept");
@@ -1326,12 +1289,7 @@ fn a_note_written_on_both_tablets_is_kept_twice() {
 fn a_server_put_back_makes_no_copy_of_what_the_tablet_wrote_over() {
     let pair = Pair::new();
     let one = &pair.tablets[0];
-    let kept = pair
-        .far
-        .root
-        .with_extension("kept");
-    pair.far
-        .stopped(|root| copied(root, &kept));
+    pair.far.stopped(saved);
     [&b"second"[..], b"third"]
         .into_iter()
         .for_each(|bytes| {
@@ -1539,12 +1497,7 @@ fn a_document_deleted_elsewhere_goes_though_its_content_is_not_here() {
 fn a_title_stands_though_the_server_went_back_before_it() {
     let pair = Pair::new();
     let [one, two] = &pair.tablets;
-    let kept = pair
-        .far
-        .root
-        .with_extension("kept");
-    pair.far
-        .stopped(|root| copied(root, &kept));
+    pair.far.stopped(saved);
     one.title(pair.doc, "Changed");
     assert!(one.synced() && two.synced());
     pair.far.stopped(returned);
@@ -1556,12 +1509,7 @@ fn a_title_stands_though_the_server_went_back_before_it() {
 fn what_a_deletion_never_saw_is_kept_though_the_tablet_lost_its_place() {
     let pair = Pair::new();
     let [one, two] = &pair.tablets;
-    let kept = pair
-        .far
-        .root
-        .with_extension("kept");
-    pair.far
-        .stopped(|root| copied(root, &kept));
+    pair.far.stopped(saved);
     one.write(pair.doc, b"since");
     assert!(one.synced());
     pair.far.stopped(returned);
@@ -1605,12 +1553,7 @@ fn a_document_the_server_lists_no_more_is_listed_again_though_unloaded() {
 fn a_note_deleted_after_the_server_went_back_stays_deleted() {
     let pair = Pair::new();
     let one = &pair.tablets[0];
-    let kept = pair
-        .far
-        .root
-        .with_extension("kept");
-    pair.far
-        .stopped(|root| copied(root, &kept));
+    pair.far.stopped(saved);
     one.write(pair.doc, b"since");
     assert!(one.synced());
     pair.far.stopped(returned);
@@ -1649,7 +1592,7 @@ fn a_tablet_put_back_offers_no_version_the_server_has() {
     two.mint(doc, "Theirs");
     assert!(two.synced());
     one.mint(doc, "Ours");
-    let one = one.stopped(|root| copied(root, &root.with_extension("kept")));
+    let one = one.stopped(saved);
     one.sync();
     assert!(one.synced());
     let one = one.stopped(returned);
@@ -1662,12 +1605,7 @@ fn a_tablet_put_back_offers_no_version_the_server_has() {
 fn a_named_version_that_is_nowhere_does_not_stop_those_after_it() {
     let pair = Pair::new();
     let one = &pair.tablets[0];
-    let kept = pair
-        .far
-        .root
-        .with_extension("kept");
-    pair.far
-        .stopped(|root| copied(root, &kept));
+    pair.far.stopped(saved);
     one.write(pair.doc, b"second");
     one.mint(pair.doc, "Lost");
     assert!(one.synced());
@@ -1760,11 +1698,7 @@ fn a_document_whose_entry_is_damaged_gets_it_back_from_the_server() {
     one.mint(doc, "Read");
     assert!(one.synced() && two.synced());
     let one = one.stopped(|root| {
-        let entry = root
-            .join("docs")
-            .join(doc.to_string())
-            .join("meta");
-        fs::write(entry, b"").unwrap();
+        fs::write(folder(root, doc).join("meta"), b"").unwrap();
     });
     assert_eq!(
         one.docs()[&doc].title,
@@ -1786,10 +1720,7 @@ fn a_deletion_taken_as_the_power_goes_leaves_nothing() {
     } = Pair::new();
     let [one, two] = tablets;
     let file = one.shows(doc).unwrap();
-    let dir = one
-        .root
-        .join("docs")
-        .join(doc.to_string());
+    let dir = folder(&one.root, doc);
     two.delete(doc);
     assert!(two.synced());
     let one = one.stopped(|_| fs::remove_file(dir.join("meta")).unwrap());
@@ -1969,17 +1900,7 @@ fn a_pass_that_failed_is_done_whole_whatever_is_asked_next() {
             .any(|told| synced(&told))
     );
     drop((sync, tasks));
-    let head = far
-        .latest(Line::Content(doc))
-        .unwrap()
-        .1;
-    let tree: Tree = open(
-        &far.service()
-            .get(head.tree)
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(media(&tree.body), Some(file));
+    assert_eq!(far.shows(doc), Some(file));
 }
 
 #[test]
@@ -1988,11 +1909,7 @@ fn an_entry_is_taken_before_what_it_says_so_it_is_never_behind() {
         tablets, doc, _dir, ..
     } = Pair::new();
     let [one, two] = tablets;
-    let refs = one
-        .root
-        .join("docs")
-        .join(doc.to_string())
-        .join("refs");
+    let refs = folder(&one.root, doc).join("refs");
     let before = fs::read(&refs).unwrap();
     two.write(doc, b"elsewhere");
     assert!(two.synced() && one.synced());

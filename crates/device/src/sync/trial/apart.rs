@@ -65,11 +65,7 @@ impl Host {
 
     /// The documents it holds.
     fn docs(&self) -> BTreeSet<DocID> {
-        latest(fed(&self.service))
-            .into_iter()
-            .filter(|(_, latest)| !latest.deleted && latest.head.is_some())
-            .map(|(doc, _)| doc)
-            .collect()
+        standing(latest(fed(&self.service)))
     }
 
     /// Has another tablet, with its files in `home`, write `title` and send

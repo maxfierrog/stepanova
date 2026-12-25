@@ -2965,13 +2965,10 @@ pub(crate) mod test {
             .and_then(|latest| latest.head)
     }
 
-    /// A server in the clear answering the request numbered `n`, from 0,
-    /// with what `answers` makes of both, and gone once that is nothing;
-    /// its address.
-    fn faked(
-        mut answers: impl FnMut(usize, Option<Message>) -> Option<Response>
-        + Send
-        + 'static,
+    /// A server in the clear that has `serve` see to each connection, one
+    /// after the other, and is gone once that is done with them; its address.
+    pub(super) fn clear(
+        serve: impl FnMut(TcpStream) -> Option<()> + Send + 'static,
     ) -> Address {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
@@ -2979,19 +2976,30 @@ pub(crate) mod test {
             listener
                 .incoming()
                 .map_while(Result::ok)
-                .zip(0..)
-                .try_for_each(|(stream, n)| {
-                    let request = open::<Message>(&heard(&stream)).ok();
-                    let response =
-                        Message::Response(answers(n, request)?, Some(TOLD));
-                    reply(&stream, &seal(&response));
-                    Some(())
-                });
+                .try_for_each(serve)
         });
         Address {
             secure: false,
             ..Address::from(address)
         }
+    }
+
+    /// One answering the request numbered `n`, from 0, with what `answers`
+    /// makes of both, and gone once that is nothing; its address.
+    fn faked(
+        mut answers: impl FnMut(usize, Option<Message>) -> Option<Response>
+        + Send
+        + 'static,
+    ) -> Address {
+        let mut asked = 0..;
+        clear(move |stream| {
+            let body = request(&stream).map(|(.., body)| body);
+            let request = open::<Message>(&body.unwrap_or_default()).ok();
+            let answer = answers(asked.next()?, request)?;
+            let answer = Message::Response(answer, Some(TOLD));
+            respond(&stream, 200, &seal(&answer));
+            Some(())
+        })
     }
 
     /// The last item of a faked server's news.
@@ -3013,41 +3021,42 @@ pub(crate) mod test {
         faked(move |_, _| answers.next())
     }
 
-    /// The body of the request on `stream`.
-    fn heard(stream: &TcpStream) -> Vec<u8> {
+    /// The request that came over `stream`: its path, whether it is a put,
+    /// and its body.
+    pub(super) fn request(
+        stream: &TcpStream,
+    ) -> Option<(String, bool, Vec<u8>)> {
         let mut reader = BufReader::new(stream);
-        let length = iter::from_fn(|| {
+        let head: Vec<String> = iter::from_fn(|| {
             let mut line = String::new();
             reader.read_line(&mut line).ok()?;
             (!line.trim().is_empty()).then_some(line)
         })
-        .filter_map(|line| {
-            let line = line.to_ascii_lowercase();
-            line.strip_prefix("content-length:")?
+        .collect();
+        let mut first = head.first()?.split(' ');
+        let (method, path) = (first.next()?, first.next()?.to_owned());
+        let length = head.iter().find_map(|line| {
+            line.to_ascii_lowercase()
+                .strip_prefix("content-length:")?
                 .trim()
                 .parse()
                 .ok()
-        })
-        .last()
-        .unwrap_or(0);
-        let mut request = vec![0; length];
-        reader
-            .read_exact(&mut request)
-            .unwrap();
-        request
+        });
+        let mut body = vec![0; length.unwrap_or(0)];
+        reader.read_exact(&mut body).ok()?;
+        Some((path, method == "PUT", body))
     }
 
-    /// Answers on `stream` with `body`, then closes it.
-    fn reply(mut stream: &TcpStream, body: &[u8]) {
+    /// Answers on `stream` with `code` and `body`, after which it closes.
+    pub(super) fn respond(mut stream: &TcpStream, code: u16, body: &[u8]) {
+        let length = body.len();
         let head = format!(
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\
-             Connection: close\r\n\r\n",
-            body.len()
+            "HTTP/1.1 {code} Done\r\nContent-Length: {length}\r\n\
+             Connection: close\r\n\r\n"
         );
-        stream
+        let _ = stream
             .write_all(head.as_bytes())
-            .unwrap();
-        stream.write_all(body).unwrap();
+            .and_then(|()| stream.write_all(body));
     }
 
     #[test]

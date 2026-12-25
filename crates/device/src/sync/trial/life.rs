@@ -469,19 +469,13 @@ impl Life {
 
     /// What the server has.
     fn there(&self) -> HashMap<DocID, Doc> {
-        let service = self.world.far.service();
-        self.world
-            .docs()
+        let far = &self.world.far;
+        far.docs()
             .into_iter()
             .map(|doc| {
                 let line = Line::Content(doc);
-                let (_, head) = self
-                    .world
-                    .far
-                    .latest(line)
-                    .unwrap();
-                let bytes = service.get(head.tree).unwrap();
-                let tree: Tree = open(&bytes).unwrap();
+                let (_, head) = far.latest(line).unwrap();
+                let tree = far.read(head.tree);
                 (doc, Doc::from(tree, head.next).unwrap())
             })
             .collect()

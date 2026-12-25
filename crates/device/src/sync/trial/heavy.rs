@@ -3,6 +3,8 @@
 
 use super::*;
 
+use std::io::Read;
+use std::io::Write;
 use std::iter;
 use std::net::Shutdown;
 use std::sync::atomic::AtomicBool;
@@ -120,33 +122,23 @@ impl Setting {
 
 /// A link to `to` that carries at most `rate` bytes a second.
 fn link(to: &Address, rate: u64) -> (Address, Rest) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let at = listener.local_addr().unwrap();
     let rest = Rest::new(AtomicU64::new(u64::MAX));
     let given = Rest::clone(&rest);
     let secure = to.secure;
     let to = format!("{}:{}", to.host, to.port);
-    thread::spawn(move || {
-        listener
-            .incoming()
-            .map_while(Result::ok)
-            .for_each(|near| {
-                let near = Arc::new(near);
-                let far = Arc::new(TcpStream::connect(&to).unwrap());
-                [(&near, &far), (&far, &near)]
-                    .map(|(from, to)| (Arc::clone(from), Arc::clone(to)))
-                    .into_iter()
-                    .for_each(|ends| {
-                        let rest = Rest::clone(&given);
-                        thread::spawn(move || carry(&ends, &rest, rate));
-                    });
+    let at = clear(move |near| {
+        let near = Arc::new(near);
+        let far = Arc::new(TcpStream::connect(&to).unwrap());
+        [(&near, &far), (&far, &near)]
+            .map(|(from, to)| (Arc::clone(from), Arc::clone(to)))
+            .into_iter()
+            .for_each(|ends| {
+                let rest = Rest::clone(&given);
+                thread::spawn(move || carry(&ends, &rest, rate));
             });
+        Some(())
     });
-    let address = Address {
-        secure,
-        ..Address::from(at)
-    };
-    (address, rest)
+    (Address { secure, ..at }, rest)
 }
 
 /// Carries what comes from the one of `ends` to the other, as [`link`] says.

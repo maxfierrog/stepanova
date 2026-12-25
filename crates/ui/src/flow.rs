@@ -24,14 +24,15 @@ use stepanova_core::richtext::Inline;
 use stepanova_draw::drawing::Drawing;
 use tiny_skia::Path;
 use tiny_skia::Rect;
-use tiny_skia::Transform;
 
 use std::iter;
 use std::mem;
 use std::num::NonZeroU32;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::bubble::laid::Frame;
+use crate::case::Word;
 use crate::scene::Look;
 use crate::scene::Plate;
 use crate::text::Face;
@@ -122,7 +123,7 @@ enum Piece {
     Word {
         leads: Option<DocID>,
         chars: (u32, u32),
-        line: Line,
+        line: Rc<Word>,
         tone: u8,
     },
     /// A figure, its size and depth in pixels.
@@ -490,19 +491,19 @@ fn markers(
     items: &[Vec<Block>],
     first: Option<NonZeroU32>,
     size: f32,
-) -> Vec<Line> {
+) -> Vec<Rc<Word>> {
     (0..items.len() as u64)
         .map(|n| match first {
             Some(first) => format!("{}.", u64::from(first.get()) + n),
             None => "•".to_owned(),
         })
-        .map(|marker| Line::set(Face::Serif, &marker, size, REGULAR))
+        .map(|marker| Word::set(Face::Serif, &marker, size, REGULAR))
         .collect()
 }
 
 /// How wide the widest of `markers` is, and how far items hang from them,
 /// with text `size` pixels to the em.
-fn hang(markers: &[Line], size: f32) -> (f32, f32) {
+fn hang(markers: &[Rc<Word>], size: f32) -> (f32, f32) {
     let widest = markers
         .iter()
         .map(|marker| marker.width)
@@ -532,14 +533,9 @@ fn list(
             let mut placed = Vec::new();
             let tall = stack(item, inner, (ems, at), &mut placed);
             let x = left + widest - marker.width;
-            if let Some(path) = marker.path {
-                let band = (0.0, marker.ascent - marker.descent);
-                placed.extend(word(
-                    path,
-                    ((x, marker.ascent), band),
-                    (0, None, None),
-                ));
-            }
+            let band = (0.0, marker.ascent - marker.descent);
+            let set = ((x, marker.ascent), band);
+            placed.extend(word(&marker, set, (0, None, None)));
             marks.extend(
                 placed
                     .into_iter()
@@ -687,7 +683,7 @@ fn pieces(runs: &[Inline], style: Style, at: u32, room: f32) -> Vec<Piece> {
 /// space's gap is as wide as a space, and a tab's as [`TAB`] spaces.
 fn words(text: &str, style: Style, (at, room): (u32, f32)) -> Vec<Piece> {
     let set =
-        |text: &str| Line::set(style.face, text, style.size, style.weight);
+        |text: &str| Word::set(style.face, text, style.size, style.weight);
     let measure =
         |text: &str| Line::measure(style.face, text, style.size, style.weight);
     let space = set(" ").width;
@@ -763,9 +759,9 @@ fn cut<'a, S, M>(
     word: &'a str,
     room: f32,
     (set, measure): (&S, &M),
-) -> Vec<(&'a str, Line)>
+) -> Vec<(&'a str, Rc<Word>)>
 where
-    S: Fn(&str) -> Line,
+    S: Fn(&str) -> Rc<Word>,
     M: Fn(&str) -> f32,
 {
     let mut rest = word;
@@ -919,11 +915,8 @@ fn place(
                 line,
                 tone,
             } => {
-                if let Some(path) = line.path.clone() {
-                    let set = ((x, baseline), band);
-                    let said = (*tone, Some(*chars), *leads);
-                    marks.extend(word(path, set, said));
-                }
+                let set = ((x, baseline), band);
+                marks.extend(word(line, set, (*tone, Some(*chars), *leads)));
             },
             Piece::Figure {
                 figure,
@@ -983,19 +976,17 @@ fn scale(figure: &Figure, size: f32, room: f32) -> f32 {
     k * (room / wide.max(1.0)).min(1.0)
 }
 
-/// The word whose outline is `path`, from its baseline's left end, set
-/// there at `at` on a line spanning `line`, in `tone`, being `chars` of
-/// the plain text and leading to `leads`: its path moved to start at its
-/// top left.
+/// `set`, its baseline's left end at `at` on a line spanning `line`, in
+/// `tone`, being `chars` of the plain text and leading to `leads`: nothing
+/// if it shows nothing.
 fn word(
-    path: Path,
+    set: &Word,
     (at, line): ((f32, f32), (f32, f32)),
     (tone, chars, leads): (u8, Option<(u32, u32)>, Option<DocID>),
 ) -> Option<Mark> {
-    let bounds = path.bounds();
-    let back = Transform::from_translate(-bounds.left(), -bounds.top());
-    let path = Arc::new(path.transform(back)?);
-    let at = (at.0 + bounds.left(), at.1 + bounds.top());
+    let (path, (left, top)) = set.path.as_ref()?;
+    let path = Arc::clone(path);
+    let at = (at.0 + left, at.1 + top);
     Some(Mark::Text {
         chars,
         leads,

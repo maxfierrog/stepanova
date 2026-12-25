@@ -255,7 +255,8 @@ impl Profile {
         }
     }
 
-    /// The changes that make it say what `then` does, every piece of it.
+    /// The changes that make it say what `then` does, every piece of it, the
+    /// spaces of the library one by one.
     pub fn changes(&self, then: &Profile) -> Vec<Change<Piece>> {
         let mut known = BTreeSet::new();
         let named = self
@@ -268,11 +269,13 @@ impl Profile {
             .copied()
             .chain(named)
             .chain(rest.iter().copied())
-            .map(|part| Change {
-                before: self.piece(part),
-                after: then.piece(part),
+            .flat_map(|part| {
+                let change = Change {
+                    before: self.piece(part),
+                    after: then.piece(part),
+                };
+                change.parts()
             })
-            .filter(|change| change.before != change.after)
             .collect()
     }
 
@@ -308,18 +311,55 @@ impl Profile {
 }
 
 impl Change<Piece> {
-    /// What makes the change, `now` being how things are, or takes it back
-    /// if it is made.
-    pub fn turned(&self, now: &Profile) -> Piece {
-        match now.says(&self.after) {
-            false => self.after.clone(),
-            true => self.before.clone(),
+    /// The change in parts that can each be made alone: none, if it changes
+    /// nothing.
+    fn parts(self) -> Vec<Self> {
+        if let (Piece::Spaces(was), Piece::Spaces(is)) =
+            (&self.before, &self.after)
+        {
+            let change = |(was, is)| Change {
+                before: Piece::Spaces(was),
+                after: Piece::Spaces(is),
+            };
+            return was
+                .parts(is)
+                .into_iter()
+                .map(change)
+                .collect();
+        }
+        let changes = self.before != self.after;
+        changes
+            .then_some(self)
+            .into_iter()
+            .collect()
+    }
+
+    /// Whether it is made, `now` being how things are.
+    pub fn made(&self, now: &Profile) -> bool {
+        match (&self.before, &self.after) {
+            (Piece::Spaces(was), Piece::Spaces(is)) => {
+                Spaces::stands(&[was, is], &now.spaces)[1]
+            },
+            (_, after) => now.says(after),
+        }
+    }
+
+    /// What makes it, or takes it back, `now` being how things are: the rest
+    /// stays as it is.
+    pub fn making(&self, made: bool, now: &Profile) -> Piece {
+        match (&self.before, &self.after, made) {
+            (Piece::Spaces(was), Piece::Spaces(is), _) => {
+                let to = usize::from(made);
+                Piece::Spaces(Spaces::moved(&[was, is], to, &now.spaces))
+            },
+            (_, after, true) => after.clone(),
+            (before, ..) => before.clone(),
         }
     }
 
     /// What changes, as Settings names it.
     pub fn name(&self) -> String {
-        Piece::apart(&[&self.after, &self.before], Clock::Full).0
+        Piece::apart(&[&self.before, &self.after], Clock::Full).0
     }
 
     /// From what it changes and to what, each in a few words, the hours as
@@ -524,6 +564,10 @@ impl Piece {
             .find(|piece| !piece.gone())
             .or(pieces.first());
         let name = named.map_or(String::new(), |piece| piece.name());
+        if let Some(told) = Piece::spaces(pieces).and_then(|ways| housed(&ways))
+        {
+            return told;
+        }
         let own = Piece::own(pieces);
         let of = |own: &str| match named {
             Some(Piece::Pages(_)) if own.contains(" \u{b7} ") => {
@@ -791,6 +835,36 @@ fn seat<T>(
         .get(place)
         .is_some_and(|other| id_of(other) == id);
     all.splice(place..place + usize::from(taken), thing);
+}
+
+/// What `ways` say of the one space that they tell otherwise than one another,
+/// if it is one: what it is called, or where it is, or only whether it is
+/// there.
+fn housed(ways: &[&Spaces]) -> Option<(String, Vec<Says>)> {
+    let id = Spaces::lone(ways)?;
+    let there: Vec<&Spaces> = ways
+        .iter()
+        .copied()
+        .filter(|way| id == HOME || way.get(id).is_some())
+        .collect();
+    let name = there.last()?.name(id);
+    let called = there
+        .iter()
+        .all(|way| way.name(id) == name);
+    let kind = "Space";
+    let says = |way: &&Spaces| {
+        let is = id == HOME || way.get(id).is_some();
+        is.then(|| match (called, there.len() == ways.len()) {
+            (false, _) => format!("\u{201c}{}\u{201d}", way.name(id)),
+            (true, false) => String::new(),
+            (true, true) => way.trail(id),
+        })
+    };
+    let title = match called {
+        true => format!("{kind} \u{201c}{name}\u{201d}"),
+        false => kind.to_owned(),
+    };
+    Some((title, ways.iter().map(says).collect()))
 }
 
 /// What the items of `panels` are called, but for separators.
@@ -1098,6 +1172,57 @@ mod test {
             told(locked(0), locked(1)),
             "Locked upright → Locked sideways"
         );
+    }
+
+    #[test]
+    fn what_becomes_of_a_space_is_told_and_done_alone() {
+        let doc = |n| DocID::new([n; 16]);
+        let mut then = full();
+        let mut spaces = Spaces::default();
+        spaces.seat(6, "Physics", HOME);
+        spaces.seat(7, "Papers", 6);
+        spaces.seat(8, "Cooking", HOME);
+        spaces.seat(9, "Travel", HOME);
+        spaces.file(doc(1), 8);
+        then.put(Piece::Spaces(spaces.clone()));
+        spaces.seat(6, "Science", HOME);
+        spaces.seat(7, "Papers", HOME);
+        spaces.file(doc(1), 6);
+        spaces.file(doc(2), 8);
+        spaces.file(doc(3), 8);
+        spaces.remove(9);
+        spaces.seat(HOME, "Library", HOME);
+        let mut now = then.clone();
+        now.put(Piece::Spaces(spaces));
+        let changes = then.changes(&now);
+        let told: Vec<String> = changes
+            .iter()
+            .map(|change| {
+                let told = change
+                    .told(Clock::Full)
+                    .join(" → ");
+                format!("{}: {told}", change.name())
+            })
+            .collect();
+        assert_eq!(
+            told,
+            [
+                "Space: “Home” → “Library”",
+                "Space: “Physics” → “Science”",
+                "Space “Papers”: Science / Papers → Papers",
+                "Space “Cooking”: 2 documents moved",
+                "Space “Travel”: Removed",
+            ]
+        );
+        assert!(
+            changes
+                .iter()
+                .all(|change| change.made(&now))
+        );
+        now.put(changes[3].making(false, &now));
+        assert!(!changes[3].made(&now) && changes[1].made(&now));
+        assert_eq!(now.spaces.at(&doc(2)), HOME);
+        assert_eq!(now.spaces.name(6), "Science", "the rest stays");
     }
 
     #[test]

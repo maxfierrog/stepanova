@@ -14,6 +14,7 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::iter::successors;
+use std::mem;
 
 use crate::codec::record;
 use crate::hash::DocID;
@@ -74,6 +75,22 @@ pub struct Space {
 }
 
 /* IMPLEMENTATIONS */
+
+impl Key {
+    /// The space it is of, where `ways` do not say the same of it: of a
+    /// document, the last it is filed in.
+    fn of(&self, ways: &[&Spaces]) -> u16 {
+        match self {
+            Key::Pages(id) | Key::Seat(id) => *id,
+            Key::Filed(doc) => ways
+                .iter()
+                .rev()
+                .find_map(|way| way.filed.get(doc).copied())
+                .unwrap_or(HOME),
+            Key::Home => HOME,
+        }
+    }
+}
 
 impl Spaces {
     /// The space `id`, if it is there, and not home.
@@ -326,7 +343,7 @@ impl Spaces {
 
     /// Whether `now` is as each of `ways`, in all that these do not say alike.
     pub fn stands(ways: &[&Spaces], now: &Spaces) -> Vec<bool> {
-        let keys = Spaces::apart(ways);
+        let keys = Spaces::told(ways);
         ways.iter()
             .map(|way| {
                 keys.iter()
@@ -336,13 +353,66 @@ impl Spaces {
     }
 
     /// `now` as way `to` of `ways` is, in all that these do not say alike, and
-    /// as it is in the rest.
+    /// as it is in the rest: a space they only have other traces of stays, if
+    /// it is there again.
     pub fn moved(ways: &[&Spaces], to: usize, now: &Spaces) -> Spaces {
+        let told = Spaces::told(ways);
+        let back = |key: &Key| match key {
+            Key::Seat(id) => now.get(*id).is_some(),
+            _ => false,
+        };
         let mut moved = now.clone();
         Spaces::apart(ways)
             .into_iter()
+            .filter(|key| told.contains(key) || !back(key))
             .for_each(|key| moved.take(key, ways[to]));
         moved.tidy()
+    }
+
+    /// What there is to do for this to say what `then` does, a space at a
+    /// time: all of them as they are before that, and after. A space goes with
+    /// its pages and with what is filed in it, or no longer is.
+    pub fn parts(&self, then: &Spaces) -> Vec<(Spaces, Spaces)> {
+        let ways = [self, then];
+        let mut spaces: BTreeMap<u16, Vec<Key>> = BTreeMap::new();
+        Spaces::told(&ways)
+            .into_iter()
+            .for_each(|key| {
+                let of = spaces.entry(key.of(&ways));
+                of.or_default().push(key);
+            });
+        spaces
+            .into_values()
+            .scan(self.clone(), |was, keys| {
+                let mut is = was.clone();
+                keys.into_iter()
+                    .for_each(|key| is.take(key, then));
+                let is = is.tidy();
+                Some((mem::replace(was, is.clone()), is))
+            })
+            .collect()
+    }
+
+    /// The space that is all `ways` say otherwise than one another, if it is
+    /// one.
+    pub fn lone(ways: &[&Spaces]) -> Option<u16> {
+        let told = Spaces::told(ways);
+        let id = told.first()?.of(ways);
+        told.iter()
+            .all(|key| key.of(ways) == id)
+            .then_some(id)
+    }
+
+    /// All of what `ways` say that they do not say alike, but for traces of
+    /// what is gone.
+    fn told(ways: &[&Spaces]) -> Vec<Key> {
+        let differs = |key: &Key| {
+            ways.windows(2)
+                .any(|two| !two[0].says(*key, two[1]))
+        };
+        let mut keys = Spaces::apart(ways);
+        keys.retain(differs);
+        keys
     }
 
     /// All of what `ways` say that they do not say alike.
@@ -419,10 +489,15 @@ impl Spaces {
             Key::Pages(id) => self.divide(id, way.pages(id).to_vec()),
             Key::Home => self.home.clone_from(&way.home),
             Key::Filed(doc) => {
-                let id = way.filed.get(&doc);
-                self.file(doc, id.copied().unwrap_or(HOME));
+                let id = way.filed.get(&doc).copied();
+                self.trace(id.unwrap_or(HOME), way);
+                self.file(doc, id.unwrap_or(HOME));
             },
             Key::Seat(id) => {
+                let around = way
+                    .row(id)
+                    .map_or(HOME, |space| space.within);
+                self.trace(around, way);
                 let pages = self.pages(id).to_vec();
                 let space = self.made(id);
                 *space = match way.row(id) {
@@ -435,6 +510,26 @@ impl Spaces {
                 space.pages = pages;
             },
         }
+    }
+
+    /// Has there be a trace of the space `id`, and of those around it, as `way`
+    /// has them, for what is in it to be in it again if it comes back.
+    fn trace(&mut self, id: u16, way: &Spaces) {
+        let known = |id: &u16| *id == HOME || self.row(*id).is_some();
+        let around = |id: &u16| Some(way.row(*id)?.within);
+        let gone: Vec<Space> = successors(Some(id), around)
+            .take(way.all.len() + 1)
+            .take_while(|id| !known(id))
+            .filter_map(|id| way.row(id))
+            .map(|space| Space {
+                pages: Vec::new(),
+                gone: true,
+                ..space.clone()
+            })
+            .collect();
+        self.all.extend(gone);
+        self.all
+            .sort_by_key(|space| space.id);
     }
 
     /// What each of `ways` calls the spaces that not all of them have, where
@@ -589,5 +684,40 @@ mod test {
         assert_eq!(Spaces::stands(&ways, &now), [false, false]);
         let own = Spaces::own(&ways);
         assert_eq!(own, [vec!["Physics"], vec!["2026"]]);
+    }
+
+    #[test]
+    fn a_space_comes_back_alone_with_what_was_in_it() {
+        let before = some();
+        let mut after = before.clone();
+        after.remove(3);
+        after.remove(2);
+        after.file(doc(3), 4);
+        after.seat(4, "Baking", HOME);
+        after.seat(6, "Travel", HOME);
+        let parts = after.parts(&before);
+        let of = |(was, is): &(Spaces, Spaces)| Spaces::lone(&[was, is]);
+        let ids: Vec<Option<u16>> = parts.iter().map(of).collect();
+        assert_eq!(ids, [Some(2), Some(3), Some(4), Some(6)]);
+        let made = |now: Spaces, part: usize, to: usize| {
+            let (was, is) = &parts[part];
+            let now = Spaces::moved(&[was, is], to, &now);
+            assert!(Spaces::stands(&[was, is], &now)[to]);
+            now
+        };
+        let papers = made(after.clone(), 1, 1);
+        assert_eq!(
+            papers.path(3),
+            [HOME, 1, 3],
+            "Physics is still gone"
+        );
+        assert_eq!(papers.at(&doc(3)), 3);
+        assert_eq!(papers.name(4), "Baking");
+        let both = made(papers.clone(), 0, 1);
+        assert_eq!(both.path(3), [HOME, 1, 2, 3]);
+        let back = made(both, 1, 0);
+        assert_eq!((back.at(&doc(3)), back.get(3)), (4, None));
+        let all = (0..4).fold(after, |now, part| made(now, part, 1));
+        assert_eq!(all.parts(&before), []);
     }
 }

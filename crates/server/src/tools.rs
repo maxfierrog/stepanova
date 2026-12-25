@@ -44,13 +44,14 @@ use stepanova_core::version::Stamp;
 use stepanova_core::wire::Hit;
 use stepanova_core::wire::Response;
 use stepanova_core::wire::Spent;
+use stepanova_ui::bubble::applet::Things;
 
 use crate::Service;
 use crate::agent::Part;
 use crate::allowance::Allowance;
 use crate::bubble::told;
 use crate::claude::content;
-use crate::eye::measured;
+use crate::eye::wrong;
 use crate::fetch::Fetched;
 use crate::fetch::Web;
 use crate::fetch::all;
@@ -120,6 +121,10 @@ static LISTED: LazyLock<Value> = LazyLock::new(|| {
 /// Why what is asked at set times adds nothing to the library.
 const ALONE: &str = "Nobody is here to say yes to it: name it in your answer, \
                      and add it once the user says so.";
+/// What the agent is to ask itself of a bubble it sees.
+const JUDGED: &str = "Look at it as the user will, who has just read your \
+                      answer: is what they choose between plain at a glance, \
+                      and is nothing here that they know already? If not,";
 /// Why an area cannot be looked at.
 const AREA: &str = "Give the area as [left, top, right, bottom], in points, \
                     as pictures and links tell theirs.";
@@ -601,13 +606,16 @@ impl Tools {
                 .now(value, Some(device))
         };
         let told = told(&applet, &now);
-        let things = self
-            .service
-            .things(&applet, device);
+        let things = Things {
+            alone: self.job.alone(number("replaces")),
+            ..self
+                .service
+                .things(&applet, device)
+        };
         let sheets = self
             .service
             .sheets(&applet, &things)?;
-        let measured = measured(&applet, &sheets);
+        let wrong = wrong(&sheets);
         let n = self
             .job
             .leave(applet, number("replaces"))?;
@@ -615,14 +623,13 @@ impl Tools {
             "Bubble {n} stands under your answer. It has:\n{told}\nIt looks \
              so on the tablet, to the pixel."
         ));
+        let wrong: String = wrong
+            .iter()
+            .map(|wrong| format!("Wrong with it: {wrong}\n"))
+            .collect();
         let last = Part::Text(format!(
-            "{measured}\n\nThis is a draft until you have looked at it. See \
-             it as someone else's work: where does the eye go first, and is \
-             that what matters most? Is each thing plainly apart from the \
-             next, and close to what it belongs to? Does the empty space \
-             look meant? Is there a word, a line or a picture it can do \
-             without? Name what is weakest, and give the whole bubble again \
-             with \"replaces\": {n}, until you would change nothing."
+            "{wrong}{JUDGED} give the whole of it again with \"replaces\": \
+             {n}."
         ));
         let pictures = sheets
             .into_iter()

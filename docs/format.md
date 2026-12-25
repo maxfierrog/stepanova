@@ -534,6 +534,10 @@ bubble has: that all a tap would change shows is for the server to see to.
 Only under the control of a bubble without any `View`, as older servers left
 them, it tells that in a sentence.
 
+Words right after a control, with a `Space` of 0 between, are under its title,
+and one thing with that beside the button or the options: a `Label`, a `View`
+in words, or an `Each` of these.
+
 A `Label` is words in the type of the interface: `str`; their size `uint16`,
 in hundredths of that of the text around them, as all measures here are;
 whether they are heavy `bool`; and whether they are grey `bool`.

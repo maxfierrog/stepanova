@@ -187,6 +187,16 @@ struct Style {
 /* IMPLEMENTATIONS */
 
 impl Flow {
+    /// Has its words no darker than `grey`.
+    pub fn pale(&mut self, grey: u8) {
+        self.marks
+            .iter_mut()
+            .for_each(|mark| match mark {
+                Mark::Text { tone, .. } => *tone = (*tone).max(grey),
+                Mark::Bar { .. } | Mark::Figure { .. } => {},
+            });
+    }
+
     /// How far from the left it begins: where the first of its figures is, or
     /// at the left if it has words.
     pub fn start(&self) -> f32 {

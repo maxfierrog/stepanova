@@ -31,12 +31,10 @@ use crate::bubble::laid::FINE;
 use crate::bubble::laid::Laid;
 use crate::bubble::laid::Lit;
 use crate::bubble::laid::REGULAR;
-use crate::bubble::laid::STRONG;
-use crate::bubble::laid::beside;
-use crate::bubble::laid::span;
 use crate::bubble::object::Kit;
 use crate::bubble::object::Object;
 use crate::bubble::object::object;
+use crate::bubble::object::shelf;
 use crate::flow::INDENT;
 use crate::flow::flow;
 use crate::scene::Align;
@@ -52,7 +50,7 @@ const GAP: f32 = 0.9;
 const CLOSE: f32 = 0.4;
 /// How many documents are shown with what the library says of them.
 const PAIRS: usize = 4;
-/// How large the title of a job is.
+/// How large the title of a job is, and a value that has no picture.
 const LARGE: f32 = 1.5;
 /// How many letters of one word of what a job asks show.
 const LONG: usize = 60;
@@ -60,11 +58,6 @@ const LONG: usize = 60;
 const LINES: usize = 3;
 /// How many lines a sentence takes at most.
 const SAID: usize = 6;
-/// How tall a step of a scale is, how much wider than its words, and the gap
-/// to the next.
-const CHIP: f32 = 1.75;
-const STEP: f32 = 1.4;
-const TIGHT: f32 = 0.35;
 /// How many lines of what a job asks show at most, more words than a line
 /// holds, how many before the first that is new, and up to how many new ones
 /// stand out.
@@ -85,10 +78,12 @@ pub struct Exhibit<'a> {
     pub usual: Option<Params>,
     /// What it keeps to in its room.
     pub place: Place,
+    /// How what it says stands out, where that is so.
+    pub lit: Lit,
     /// How wide its room is.
     pub wide: f32,
     /// How the tablet is set.
-    pub kit: Kit,
+    pub kit: Kit<'a>,
 }
 
 /* IMPLEMENTATIONS */
@@ -117,15 +112,32 @@ impl Exhibit<'_> {
         })
     }
 
-    /// Says how what `told` is of is, or, if `sight` is of another state, how
-    /// it would be, or used to; and both if it is of both.
-    fn words(&self, told: &Told, sight: Sight) -> Laid {
-        let titles: Vec<&str> = told
-            .docs
+    /// How what `told` is of is, as a sentence goes on with it.
+    pub fn now(&self, told: &Told) -> String {
+        let titles = self.known(told);
+        let clause = told.clause(None, &titles, self.kit.clock);
+        let said = clause.now();
+        let mut letters = said.chars();
+        let first = letters
+            .next()
+            .into_iter()
+            .flat_map(char::to_lowercase);
+        first.chain(letters).collect()
+    }
+
+    /// What those documents `told` is of are called that are known.
+    fn known(&self, told: &Told) -> Vec<&str> {
+        told.docs
             .iter()
             .filter_map(|doc| self.titles.get(doc))
             .map(String::as_str)
-            .collect();
+            .collect()
+    }
+
+    /// Says how what `told` is of is, or, if `sight` is of another state, how
+    /// it would be, or used to; and both if it is of both.
+    fn words(&self, told: &Told, sight: Sight) -> Laid {
+        let titles = self.known(told);
         let clause = |n| told.clause(n, &titles, self.kit.clock);
         let two = told.states.len() == 2;
         let other = match sight {
@@ -148,7 +160,8 @@ impl Exhibit<'_> {
         let kind = Type::new(self.kit.em, REGULAR);
         let room = |y| (0.0, y, self.wide);
         let mut laid = Laid::default();
-        let hand = (kind, Lit::is(is).tone(), align);
+        let lit = if is { self.lit } else { Lit::Not };
+        let hand = (kind, lit.tone(), align);
         let foot = laid.say(&said, (hand, SAID), room(0.0));
         let pale = (kind, TEXT_SECONDARY, align);
         laid.height = more
@@ -177,14 +190,15 @@ impl Exhibit<'_> {
         let Some((n, lit)) = self.state(told, sight) else {
             return self.words(told, sight);
         };
-        if scaled(told) {
-            return self.scale(told, (n, lit), sight == Sight::Both);
-        }
         if self.jobs(told) != [None, None] {
             return self.job(told, (n, lit), view);
         }
         let turns = !matches!(sight, Sight::State(_));
         let room = (self.wide, self.kit);
+        let among = || shelf(told, (room.0, room.1.em));
+        if let Some(shelf) = turns.then(among).flatten() {
+            return self.placed(shelf);
+        }
         let is = object(told, n, (lit, room.0, room.1));
         let would = || {
             let other = told
@@ -195,7 +209,27 @@ impl Exhibit<'_> {
         };
         match is.or_else(|| turns.then(would).flatten()) {
             Some(object) => self.placed(object),
-            None => self.words(told, sight),
+            None => match self
+                .value(told, n)
+                .filter(|_| sight != Sight::Both)
+            {
+                Some(value) => {
+                    let size = LARGE * self.kit.em;
+                    self.placed(Object::large(&value, lit, (self.wide, size)))
+                },
+                None => self.words(told, sight),
+            },
+        }
+    }
+
+    /// What state `n` has a setting be that is one of a few things and has no
+    /// picture, in the words Settings has for it.
+    fn value(&self, told: &Told, n: usize) -> Option<String> {
+        match told.states.get(n)? {
+            Value::Config(piece) if !piece.part().choices().is_empty() => {
+                Some(piece.timed(self.kit.clock))
+            },
+            _ => None,
         }
     }
 
@@ -213,62 +247,6 @@ impl Exhibit<'_> {
         };
         laid.add(object.laid, (left, 0.0));
         laid
-    }
-
-    /// The steps there are of what `told` is of, which are in an order, the
-    /// one that state `n` has marked, and, if `both`, that which would be.
-    fn scale(&self, told: &Told, (n, lit): (usize, Lit), both: bool) -> Laid {
-        let em = self.kit.em;
-        let states: Vec<&Piece> = told
-            .states
-            .iter()
-            .filter_map(|value| match value {
-                Value::Config(piece) => Some(piece),
-                _ => None,
-            })
-            .collect();
-        let part = states[0].part();
-        let mut stops = part.choices();
-        let more = states
-            .iter()
-            .filter(|state| !stops.contains(state))
-            .map(|state| (*state).clone())
-            .collect::<Vec<Piece>>();
-        stops.extend(more);
-        stops.sort_by_key(|stop| match stop {
-            Piece::Idle(0) => u16::MAX,
-            Piece::Idle(minutes) => *minutes,
-            _ => 0,
-        });
-        let size = FINE * em;
-        let kind = Type::new(size, STRONG);
-        let words: Vec<String> = stops
-            .iter()
-            .map(Piece::told)
-            .collect();
-        let wides: Vec<f32> = words
-            .iter()
-            .map(|words| span(words, kind) + STEP * size)
-            .collect();
-        let gaps = (CHIP * size, TIGHT * size);
-        let (frames, foot) =
-            beside(wides.into_iter(), gaps, (0.0, 0.0, self.wide));
-        let wide = frames
-            .iter()
-            .map(|frame| frame.0 + frame.2)
-            .fold(0.0, f32::max);
-        let mut object = Object::sized(wide, foot);
-        stops
-            .iter()
-            .zip(&words)
-            .zip(frames)
-            .for_each(|((stop, words), frame)| {
-                let is = states.get(n) == Some(&stop);
-                let would = both && !is && states.contains(&stop);
-                let lit = if would { Lit::Ghost } else { lit };
-                object.disc(words, (is || would, lit), (frame, size));
-            });
-        self.placed(object)
     }
 
     /// The job `told` is of, as state `n` has it: the side of it that `view`
@@ -472,7 +450,7 @@ impl Exhibit<'_> {
             own.clone()
                 .all(|told| told.now == Some(n))
         }));
-        let facts: Vec<&Fact> = own
+        let mut facts: Vec<&Fact> = own
             .filter_map(|told| {
                 let value = n
                     .and_then(|n| told.states.get(n))
@@ -483,6 +461,7 @@ impl Exhibit<'_> {
                 }
             })
             .collect();
+        facts.sort_by_key(|fact| !matches!(fact, Fact::Authors(_)));
         let title = facts
             .iter()
             .find_map(|fact| match fact {
@@ -521,16 +500,6 @@ pub fn side(place: Place) -> Align {
         Place::Start => Align::Start,
         Place::End => Align::End,
     }
-}
-
-/// Whether what `told` is of has its ways in an order.
-fn scaled(told: &Told) -> bool {
-    matches!(
-        told.states.first(),
-        Some(Value::Config(
-            Piece::Idle(_) | Piece::Effort(_) | Piece::Tier(_)
-        ))
-    )
 }
 
 /// Which of the words of the first differ from those of the second.
@@ -595,7 +564,7 @@ fn documents(told: &[&Told]) -> Vec<DocID> {
 
 /// Whether what `told` is of is shown as the library lists documents, and not
 /// only that they are marked, as with a tag, of which there may be hundreds.
-fn listed(told: &Told) -> bool {
+pub fn listed(told: &Told) -> bool {
     match &told.is {
         Value::Entry(_, fact) => !matches!(
             fact,

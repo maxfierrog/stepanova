@@ -308,8 +308,13 @@ impl Turns {
                     Some(bubble) => vec![(Some(*id), bubble.remarked(doc))],
                     None => boxes(doc, (*id, told), (width, size), &px),
                 };
+                let alone = applets(doc, *id).nth(1).is_none();
                 let left = applets(doc, *id).map(|(glyph, applet)| {
-                    let of = (glyph, applet, things);
+                    let own = Things {
+                        alone,
+                        ..things.of(applet)
+                    };
+                    let of = (glyph, applet, own);
                     let bubble = pose(of, (size, before), width, &px);
                     (Some(*id), bubble)
                 });
@@ -1289,16 +1294,15 @@ pub(crate) fn left(doc: &Doc) -> impl Iterator<Item = &Applet> {
         .map(|(_, applet)| applet)
 }
 
-/// The box of interactive bubble `id`, which is `applet`, things being as
-/// `things` say, `width` wide and at the top, sized by `px`, its text of
+/// The box of interactive bubble `id`, which is `applet`, those of it being
+/// as `things` say, `width` wide and at the top, sized by `px`, its text of
 /// `size`: as `before` laid it out, if nothing it follows from changed.
 fn pose(
-    (id, applet, things): (GlyphID, &Applet, &Things),
+    (id, applet, things): (GlyphID, &Applet, Things),
     (size, before): (Size, Option<&Turns>),
     width: Sp,
     px: &impl Fn(i64) -> i64,
 ) -> Bubble {
-    let things = things.of(applet);
     let kept = before
         .filter(|before| before.size == size)
         .and_then(|before| {

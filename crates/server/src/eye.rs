@@ -3,13 +3,11 @@
 //! An interactive bubble as the tablet will show it, for the agent that made
 //! it to look at before it leaves it: a picture of it as it stands and one
 //! after each tap it can have, laid out and painted by the very code the
-//! tablet draws it with, and what can be measured of them. How a bubble is
-//! composed is the agent's to decide and to judge. What is said here is what
-//! an eye may pass over in a picture, such as edges that nearly line up: it
-//! tells where things are, and never moves any.
+//! tablet draws it with. Whether it is any good is the agent's to judge, which
+//! has eyes: all that is said here is what no bubble may be, whatever it is
+//! for, such as wider than its room.
 
 use std::collections::BTreeMap;
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use anyhow::Context;
@@ -17,27 +15,19 @@ use anyhow::Result;
 use anyhow::bail;
 use anyhow::ensure;
 use stepanova_core::applet::Applet;
-use stepanova_core::applet::Facet;
-use stepanova_core::applet::Group;
-use stepanova_core::applet::Part;
-use stepanova_core::applet::Sight;
 use stepanova_core::applet::Value;
-use stepanova_core::applet::View;
 use stepanova_core::config::Piece;
 use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::profile::Size;
-use stepanova_core::richtext::Block;
 use stepanova_draw::drawing::Drawing;
 use stepanova_ui::bubble::applet::MANNERS;
 use stepanova_ui::bubble::applet::Things;
 use stepanova_ui::bubble::applet::lay;
 use stepanova_ui::bubble::applet::tapped;
-use stepanova_ui::bubble::card::INSET;
 use stepanova_ui::bubble::card::ROOM;
 use stepanova_ui::bubble::card::picture;
-use stepanova_ui::bubble::laid::Frame;
 use stepanova_ui::bubble::laid::Laid;
 use stepanova_ui::bubble::laid::Piece as Placed;
 use stepanova_ui::flow::em;
@@ -52,23 +42,6 @@ use crate::Service;
 
 /// How many ways a tap may leave a bubble that are shown.
 const TAPS: usize = 2;
-/// How near two edges are, in ems, to be one, and to seem meant to be.
-const ONE: f32 = 0.1;
-const NEAR: f32 = 1.0;
-/// How narrow and how long a column of words is that is tiring to read.
-const NARROW: f32 = 14.0;
-const LONG: f32 = 9.0;
-/// How much room is left under a part of a row, in ems, to make it look hung
-/// from what is above.
-const HUNG: f32 = 2.0;
-/// How much of the room under something, at least, is over it too, up to a
-/// line, for it not to lean on that.
-const LEAN: f32 = 0.7;
-/// How much of the room goes unused at one side to look out of balance.
-const BARE: f32 = 0.35;
-/// How many characters a label under a picture has at most to be read at a
-/// glance.
-const BRIEF: usize = 24;
 /// How much of an upright screen a bubble may take, in pixels.
 const SCREEN: f32 = 1_300.0;
 /// The most of them it may take, and how tall a picture of it is at most: a
@@ -77,10 +50,8 @@ const LONGEST: f32 = 7_000.0;
 /// How narrow, in ems, what a view shows is too small to see.
 const SLIGHT: f32 = 1.2;
 const SEEN: f32 = 2_500.0;
-/// How many ems a bubble may grow by a tap before that is told.
-const GROWTH: f32 = 3.0;
-/// How many pieces the places of are told.
-const LISTED: usize = 24;
+/// How far, in ems, something may reach out of its room unnoticed.
+const SPARE: f32 = 0.5;
 
 /* STRUCTURES */
 
@@ -125,7 +96,11 @@ impl Service {
             .filter_map(Value::doc)
             .filter_map(titled)
             .collect();
-        Things { titles, values }
+        Things {
+            alone: true,
+            titles,
+            values,
+        }
     }
 
     /// `applet` as it would be shown, things being as `things` say, and as a
@@ -185,7 +160,8 @@ impl Service {
             .pieces
             .iter()
             .find(|((_, _, wide, tall), name)| {
-                name.starts_with("the view of")
+                (name.starts_with("the view of")
+                    || name.starts_with("the sentence on"))
                     && *tall > 0.0
                     && *wide < SLIGHT * em
             });
@@ -224,13 +200,9 @@ impl Service {
 impl Sheet {
     /// Its pieces, each with its room in ems.
     fn pieces(&self) -> Vec<Placed> {
-        self.sized(&self.laid.pieces)
-    }
-
-    /// `pieces`, which are some of its own, in the same way.
-    fn sized(&self, pieces: &[Placed]) -> Vec<Placed> {
         let em = self.em;
-        pieces
+        self.laid
+            .pieces
             .iter()
             .map(|((x, y, wide, tall), name)| {
                 (
@@ -239,27 +211,6 @@ impl Sheet {
                 )
             })
             .collect()
-    }
-
-    /// What an eye may pass over in it.
-    fn notes(&self) -> Vec<String> {
-        let pieces = self.pieces();
-        [
-            beyond(&pieces, ROOM / self.em),
-            narrow(&pieces),
-            edges(&pieces),
-            apart(&pieces),
-            leaning(
-                &pieces,
-                (self.laid.height / self.em, INSET as f32 / self.em),
-            ),
-            self.laid
-                .rows
-                .iter()
-                .flat_map(|row| hung(&self.sized(row)))
-                .collect(),
-        ]
-        .concat()
     }
 }
 
@@ -281,53 +232,20 @@ fn shrunk(sheet: Pixmap) -> Result<Pixmap> {
     Ok(small)
 }
 
-/// What can be measured of `applet`, whose `sheets` those are: what to look
-/// at again, and where all of it is.
-pub(crate) fn measured(applet: &Applet, sheets: &[Sheet]) -> String {
+/// What is wrong with a bubble that looks as `sheets` do, whatever it is for:
+/// each once.
+pub(crate) fn wrong(sheets: &[Sheet]) -> Vec<String> {
     let mut notes = Vec::new();
-    let leaning = sheets
-        .iter()
-        .take(1)
-        .flat_map(|sheet| uneven(&sheet.pieces(), ROOM / sheet.em));
     sheets
         .iter()
-        .flat_map(Sheet::notes)
-        .chain(leaning)
-        .chain(labels(applet))
-        .chain(changes(sheets))
+        .flat_map(|sheet| beyond(&sheet.pieces(), ROOM / sheet.em))
+        .chain(large(sheets))
         .for_each(|note| {
             if !notes.contains(&note) {
                 notes.push(note);
             }
         });
-    let notes = match notes.is_empty() {
-        true => "Nothing to remark on.".into(),
-        false => format!("- {}", notes.join("\n- ")),
-    };
-    let first = sheets.first();
-    let places: Vec<String> = first
-        .into_iter()
-        .flat_map(Sheet::pieces)
-        .take(LISTED)
-        .map(|((x, y, wide, tall), name)| {
-            format!("- {name}: {x:.1}, {y:.1}; {wide:.1} by {tall:.1}")
-        })
-        .collect();
-    let (wide, tall, around) = first.map_or((0.0, 0.0, 0.0), |sheet| {
-        let em = sheet.em;
-        (
-            ROOM / em,
-            sheet.laid.height / em,
-            INSET as f32 / em,
-        )
-    });
-    format!(
-        "Measured, in ems:\n{notes}\nWhere things are as it stands, from the \
-         left and the top, and how wide and tall, in a room {wide:.1} by \
-         {tall:.1}, with {around:.1} free around it to the edge of the \
-         bubble:\n{}",
-        places.join("\n")
-    )
+    notes
 }
 
 /// Those of `pieces` that reach out of a room `room` ems wide.
@@ -335,253 +253,18 @@ fn beyond(pieces: &[Placed], room: f32) -> Vec<String> {
     pieces
         .iter()
         .map(|((x, _, wide, _), name)| (x + wide - room, name))
-        .filter(|(over, _)| *over > NEAR / 2.0)
+        .filter(|(over, _)| *over > SPARE)
         .map(|(over, name)| {
             format!("There is no room for {name}: {over:.1} too wide.")
         })
         .collect()
 }
 
-/// Those of `pieces` that are words in a narrow and long column.
-fn narrow(pieces: &[Placed]) -> Vec<String> {
-    pieces
+/// That a bubble is too tall for a screen, if one of `sheets` is.
+fn large(sheets: &[Sheet]) -> Option<String> {
+    sheets
         .iter()
-        .filter(|((_, _, wide, tall), name)| {
-            name.starts_with('\u{201c}') && *wide < NARROW && *tall > LONG
-        })
-        .map(|((_, _, wide, tall), name)| {
-            format!(
-                "{name} runs down a column only {wide:.1} wide, {tall:.1} \
-                 tall."
-            )
-        })
-        .collect()
-}
-
-/// How all that is under the last line across `pieces` leans on that, if it
-/// does: it has less room over it than under it, down to the edge, which is
-/// `around` below their foot, `tall` ems down.
-fn leaning(pieces: &[Placed], (tall, around): (f32, f32)) -> Vec<String> {
-    let line = pieces
-        .iter()
-        .filter(|((_, _, wide, tall), name)| name == "the line" && wide > tall)
-        .map(|((_, y, _, tall), _)| y + tall)
-        .fold(f32::NEG_INFINITY, f32::max);
-    let under = || {
-        pieces
-            .iter()
-            .filter(|(frame, _)| frame.1 >= line)
-    };
-    let over = under()
-        .map(|(frame, _)| frame.1 - line)
-        .fold(f32::INFINITY, f32::min);
-    let foot = under()
-        .map(|(frame, _)| frame.1 + frame.3)
-        .fold(0.0, f32::max);
-    let below = tall - foot + around;
-    (over.is_finite() && over < LEAN * below)
-        .then(|| {
-            format!(
-                "What is under the line has {over:.1} free above it and \
-                 {below:.1} below it, to the edge of the bubble: it leans on \
-                 the line."
-            )
-        })
-        .into_iter()
-        .collect()
-}
-
-/// Those of the parts of `row` that are much shorter than the tallest, and
-/// stand at its top with all the room left under them.
-fn hung(row: &[Placed]) -> Vec<String> {
-    let top = row
-        .iter()
-        .map(|(frame, _)| frame.1)
-        .fold(f32::INFINITY, f32::min);
-    let foot = row
-        .iter()
-        .map(|(frame, _)| frame.1 + frame.3)
-        .fold(0.0, f32::max);
-    row.iter()
-        .filter(|((_, y, _, tall), _)| y - top < ONE && foot - y - tall > HUNG)
-        .map(|((_, _, _, tall), name)| {
-            format!(
-                "What begins with {name} is {tall:.1} tall in a row of \
-                 {:.1}, and stands at its top: does it look pushed up \
-                 against what is above?",
-                foot - top
-            )
-        })
-        .collect()
-}
-
-/// Edges among `pieces` that nearly line up, neither one line nor plainly
-/// two: at the left, of what does not stand in one middle, and at the top,
-/// of what stands side by side.
-fn edges(pieces: &[Placed]) -> Vec<String> {
-    let near = |one: f32, two: f32| {
-        let apart = (one - two).abs();
-        (ONE < apart && apart < NEAR).then_some(apart)
-    };
-    let same = |one: f32, two: f32| (one - two).abs() <= ONE;
-    let pairs = pieces
-        .iter()
-        .enumerate()
-        .flat_map(|(n, one)| {
-            pieces[n + 1..]
-                .iter()
-                .map(move |two| (one, two))
-        })
-        .filter(|((_, one), (_, two))| one != two);
-    pairs
-        .filter_map(|((one, name), (two, other))| {
-            let middle = |frame: &Frame| frame.0 + frame.2 / 2.0;
-            let half = |frame: &Frame| frame.1 + frame.3 / 2.0;
-            let foot = |frame: &Frame| frame.1 + frame.3;
-            let beside = one.0 + one.2 <= two.0 || two.0 + two.2 <= one.0;
-            let level = one.1 < foot(two) && two.1 < foot(one);
-            let lined = match beside && level {
-                true => {
-                    same(half(one), half(two)) || same(foot(one), foot(two))
-                },
-                false => same(middle(one), middle(two)),
-            };
-            let (apart, edge) = match (beside && level, beside || level) {
-                (true, _) => (near(one.1, two.1)?, "tops"),
-                (_, true) => return None,
-                _ => (near(one.0, two.0)?, "left edges"),
-            };
-            (!lined).then(|| {
-                format!(
-                    "The {edge} of {name} and {other} are {apart:.1} apart: \
-                     neither in line nor plainly set off."
-                )
-            })
-        })
-        .collect()
-}
-
-/// `pieces` in bands from the top, those at one height in one: where each
-/// begins and ends, and whether it is more than words or a line.
-fn bands(pieces: &[Placed]) -> Vec<(f32, f32, bool)> {
-    let mut sorted: Vec<&Placed> = pieces.iter().collect();
-    sorted.sort_by(|((_, one, ..), _), ((_, two, ..), _)| one.total_cmp(two));
-    sorted.into_iter().fold(
-        Vec::new(),
-        |mut bands, ((_, top, _, tall), name)| {
-            let foot = top + tall;
-            let drawn = seen(name);
-            match bands.last_mut() {
-                Some((_, last, also)) if *top < *last => {
-                    *last = foot.max(*last);
-                    *also |= drawn;
-                },
-                _ => bands.push((*top, foot, drawn)),
-            }
-            bands
-        },
-    )
-}
-
-/// Whether the piece called `name` is a picture.
-fn seen(name: &str) -> bool {
-    name.starts_with("the view") || name == "the drawing"
-}
-
-/// How what is first among `pieces`, the title and its button, stands off
-/// from what is under it, if that is hardly more than parts of that stand
-/// from one another, or less than it is tall where a picture follows.
-fn apart(pieces: &[Placed]) -> Vec<String> {
-    let bands = bands(pieces);
-    let gaps: Vec<f32> = bands
-        .windows(2)
-        .map(|pair| pair[1].0 - pair[0].1)
-        .collect();
-    let (Some(first), [head, next, ..]) = (gaps.first(), &bands[..]) else {
-        return Vec::new();
-    };
-    let ruled = pieces
-        .iter()
-        .any(|(frame, name)| name == "the line" && frame.1 <= next.0 + ONE);
-    let others = gaps[1..]
-        .iter()
-        .copied()
-        .fold(0.0, f32::max);
-    let tall = head.1 - head.0;
-    let why = match (next.2, others > 0.0) {
-        _ if ruled => None,
-        (_, true) if *first < others * 1.3 => Some(format!(
-            "and the parts of that up to {others:.1} from one another"
-        )),
-        (true, _) if *first < tall => Some(format!(
-            "which is less than the {tall:.1} they are tall, and a picture \
-             follows"
-        )),
-        _ => None,
-    };
-    why.into_iter()
-        .map(|why| {
-            format!(
-                "The title and button are {first:.1} from what explains them, \
-                 {why}: is it plain at a glance that these are two things?"
-            )
-        })
-        .collect()
-}
-
-/// How `pieces`, but for the first, stand to one side of a room `room` ems
-/// wide, if there are pictures among them.
-fn uneven(pieces: &[Placed], room: f32) -> Vec<String> {
-    let under = || pieces.iter().skip(1);
-    let left = under()
-        .map(|(frame, _)| frame.0)
-        .fold(room, f32::min);
-    let right = under()
-        .map(|(frame, _)| frame.0 + frame.2)
-        .fold(0.0, f32::max);
-    let bare = ((left, "left"), (room - right, "right"));
-    let ((one, _), (two, _)) = bare;
-    let (free, side) = if one > two { bare.0 } else { bare.1 };
-    let leans = (one - two).abs() > BARE * room;
-    let drawn = under().any(|(_, name)| seen(name));
-    (drawn && leans)
-        .then(|| {
-            format!(
-                "All that is under the title leaves the {side} {:.0} % of \
-                 the room empty.",
-                100.0 * free / room
-            )
-        })
-        .into_iter()
-        .collect()
-}
-
-/// What `sheets` say of a tap: that it changes nothing one sees, or moves
-/// much, or leaves the bubble too tall.
-fn changes(sheets: &[Sheet]) -> Vec<String> {
-    let tall = |sheet: &Sheet| sheet.laid.height;
-    let first = sheets.first();
-    let taller = first
-        .into_iter()
-        .flat_map(|first| {
-            sheets[1..]
-                .iter()
-                .filter_map(|sheet| {
-                    let more = (tall(sheet) - tall(first)) / sheet.em;
-                    (more.abs() > GROWTH).then(|| {
-                let way = if more > 0.0 { "taller" } else { "shorter" };
-                let name = &sheet.name;
-                format!(
-                    "{name}, it is {:.1} {way}, and what stands under it \
-                     moves.",
-                    more.abs()
-                )
-            })
-                })
-        });
-    let large = sheets
-        .iter()
-        .map(tall)
+        .map(|sheet| sheet.laid.height)
         .filter(|tall| *tall > SCREEN)
         .max_by(f32::total_cmp)
         .map(|tall| {
@@ -589,101 +272,7 @@ fn changes(sheets: &[Sheet]) -> Vec<String> {
                 "It takes {:.0} % of the height of a screen.",
                 100.0 * tall / (SCREEN / 0.75)
             )
-        });
-    taller.chain(large).collect()
-}
-
-/// What to say of the words by the pictures of `applet` that are of one side
-/// of the change each: that there are none, or that some are long.
-fn labels(applet: &Applet) -> Vec<String> {
-    let whole = Group {
-        parts: applet.parts.clone(),
-        ..Group::default()
-    };
-    let (sided, words) = beside(&Part::Group(whole));
-    let brief = words
-        .iter()
-        .filter(|words| words.chars().count() <= BRIEF)
-        .count();
-    let bare = (sided.len() >= 2 && brief < 2).then(|| {
-        "The pictures of before and after have no label each that tells them \
-         apart: a word or two under each."
-            .to_owned()
-    });
-    let long = labelling(&applet.parts)
-        .into_iter()
-        .filter(|words| words.chars().count() > BRIEF)
-        .map(|words| {
-            format!(
-                "\u{201c}{words}\u{201d} is long for a label by a picture: a \
-                 word or two do."
-            )
-        });
-    bare.into_iter()
-        .chain(long)
-        .collect()
-}
-
-/// The sides of the change that `part` holds pictures of, and all its short
-/// pieces of words.
-fn beside(part: &Part) -> (BTreeSet<u16>, Vec<String>) {
-    let own = match part {
-        Part::Shows(view) => (sided(view).into_iter().collect(), Vec::new()),
-        Part::Label(label) => (BTreeSet::new(), vec![label.words.clone()]),
-        Part::Text(blocks) => (
-            BTreeSet::new(),
-            vec![
-                blocks
-                    .iter()
-                    .map(Block::plain)
-                    .collect(),
-            ],
-        ),
-        _ => (BTreeSet::new(), Vec::new()),
-    };
-    part.parts()
-        .into_iter()
-        .map(beside)
-        .fold(own, |(mut sides, mut words), (more, others)| {
-            words.extend(others);
-            sides.extend(more);
-            (sides, words)
         })
-}
-
-/// The one side of the change that `view` is a picture of, if it is of one,
-/// and does not tell of it in words.
-fn sided(view: &View) -> Option<u16> {
-    let told = matches!(view.facet, Some(Facet::Time | Facet::Words));
-    match view.sight {
-        Sight::State(n) if !view.words && !told => Some(n),
-        _ => None,
-    }
-}
-
-/// The labels among `parts` that stand with a picture of one side of the
-/// change, in the same column.
-fn labelling(parts: &[Part]) -> Vec<String> {
-    let sided = parts
-        .iter()
-        .any(|part| matches!(part, Part::Shows(view) if sided(view).is_some()));
-    let own = parts
-        .iter()
-        .filter_map(|part| match part {
-            Part::Label(label) if sided => Some(label.words.clone()),
-            _ => None,
-        });
-    let within = parts
-        .iter()
-        .flat_map(|part| match part {
-            Part::Each(states) => states
-                .iter()
-                .flat_map(|parts| labelling(parts))
-                .collect(),
-            Part::Group(group) => labelling(&group.parts),
-            _ => Vec::new(),
-        });
-    own.chain(within).collect()
 }
 
 #[cfg(test)]
@@ -692,41 +281,43 @@ mod test {
 
     use serde_json::json;
     use stepanova_core::applet::Label;
+    use stepanova_core::applet::Part;
     use stepanova_core::profile::Profile;
 
     use crate::bubble::test::DEVICE;
     use crate::bubble::test::served;
     use crate::jobs::Job;
 
-    /// What is measured of a bubble that has `parts` under its title, and its
-    /// pictures.
-    fn looked(parts: serde_json::Value) -> (String, Vec<Vec<u8>>) {
+    /// What is wrong with the bubble `args` describe, and its pictures.
+    fn looked(args: &serde_json::Value) -> (Vec<String>, Vec<Vec<u8>>) {
         let (_dir, service, _) = served();
-        let args = json!({
-            "set": [{ "setting": "rotation", "to": "Locked upright" }],
-            "title": "Keep it upright", "button": "Lock",
-            "parts": parts,
-        });
         let asker = (DEVICE, DocID::new([6; 16]));
         let applet = service
-            .composed(&args, asker, &Job::begun(None))
+            .composed(args, asker, &Job::begun(None))
             .unwrap();
         let things = service.things(&applet, DEVICE);
         let sheets = service
             .sheets(&applet, &things)
             .unwrap();
-        let told = measured(&applet, &sheets);
+        let wrong = wrong(&sheets);
         let pictures = sheets
             .into_iter()
             .map(|sheet| sheet.picture);
-        (told, pictures.collect())
+        (wrong, pictures.collect())
     }
 
     #[test]
     fn a_bubble_is_seen_before_the_tap_and_after() {
-        let (told, pictures) = looked(json!([{ "view": "rotation" }]));
+        let zone = json!({ "setting": "time zone", "to": "Europe/Paris" });
+        let of = |parts: serde_json::Value| {
+            looked(
+                &json!({ "title": "On Paris time", "button": "Keep",
+                            "set": [zone], "parts": parts }),
+            )
+        };
+        let (wrong, pictures) = of(json!([{ "view": "time zone" }]));
         let [is, then] = &pictures[..] else {
-            panic!("two pictures: {told}");
+            panic!("two pictures");
         };
         let sizes = [is, then].map(|picture| {
             let sheet = Pixmap::decode_png(picture).unwrap();
@@ -744,10 +335,12 @@ mod test {
             "with the ground around it"
         );
         assert_ne!(is, then, "the tap shows");
-        assert!(
-            told.contains("- the view of Rotation: 0.0, "),
-            "{told}"
-        );
+        assert!(wrong.is_empty(), "{wrong:?}");
+        let words = "Words. ".repeat(900);
+        let (wrong, _) = of(json!([{ "view": "time zone" },
+                                   { "when": { "after": words } }]));
+        assert!(wrong[0].contains("of the height of a screen"));
+        assert_eq!(wrong.len(), 1, "{wrong:?}");
     }
 
     #[test]
@@ -781,64 +374,6 @@ mod test {
                 .contains("too long"),
             "{refused}"
         );
-    }
-
-    #[test]
-    fn what_an_eye_passes_over_is_told_and_nothing_else() {
-        let side = |as_: &str| json!({ "view": "rotation", "as": as_ });
-        let labelled = |label: &str, side: serde_json::Value| {
-            json!({ "align": "middle",
-                    "column": [side, { "label": label }] })
-        };
-        let two = |one: &str, two: &str| {
-            json!({ "gap": 6, "justify": "middle", "align": "end",
-                "widths": ["fit", "fit"],
-                "row": [
-                    labelled(one, side("before")),
-                    labelled(two, side("after")),
-                ] })
-        };
-        let told = |parts| looked(parts).0;
-        let good = told(json!([{ "space": 3.5 }, two("Now", "Locked")]));
-        assert!(good.contains("Nothing to remark on"), "{good}");
-        let close = told(json!([two("Now", "Locked")]));
-        assert!(
-            close.contains("The title and button are 1.3"),
-            "{close}"
-        );
-        let ruled = |space: f32| {
-            let space = json!({ "space": space });
-            told(json!([{ "line": true }, space, two("Now", "Locked")]))
-        };
-        assert!(ruled(4.0).contains("Nothing to remark on"));
-        let leaning = ruled(1.5);
-        assert!(
-            leaning.contains("it leans on the line"),
-            "{leaning}"
-        );
-        assert!(
-            !leaning.contains("The title and button"),
-            "{leaning}"
-        );
-        let plain = json!({ "row": [side("before"), side("after")] });
-        let plain = told(json!([{ "space": 3.5 }, plain]));
-        assert!(plain.contains("have no label each"), "{plain}");
-        let long = "It turns as you turn the tablet";
-        let wordy = told(json!([{ "space": 3.5 }, two(long, "Locked")]));
-        assert!(wordy.contains("is long for a label"), "{wordy}");
-        let aside = json!({ "row": [side("now")] });
-        let aside = told(json!([{ "space": 3.5 }, aside]));
-        assert!(aside.contains("leaves the right"), "{aside}");
-        let tall = json!({ "column": [side("now"), side("now")] });
-        let row = |align: &str| {
-            let row = json!([{ "line": true },
-                { "row": [tall, "Words."], "align": align }]);
-            told(row).contains("stands at its top")
-        };
-        assert!(row("start") && !row("middle"));
-        let uneven = json!({ "gap": 0, "pad": 0.4, "column": ["Words."] });
-        let uneven = told(json!([side("now"), uneven, "More words."]));
-        assert!(uneven.contains("are 0.4 apart"), "{uneven}");
     }
 
     #[test]

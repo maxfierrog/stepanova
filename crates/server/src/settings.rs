@@ -12,7 +12,9 @@ use std::path::PathBuf;
 
 use anyhow::Context;
 use anyhow::Result;
+use anyhow::bail;
 use serde_json::Value;
+use serde_json::json;
 use stepanova_core::config::Part;
 use stepanova_core::config::Piece;
 use stepanova_core::hash::DeviceID;
@@ -67,17 +69,7 @@ pub(crate) fn set(
         return layout::set(profile, args);
     };
     let args = &fits(args, &[("setting", &["to"])])?;
-    let (part, _) = ALL
-        .into_iter()
-        .find(|(part, _)| {
-            part.name()
-                .eq_ignore_ascii_case(name)
-        })
-        .with_context(|| {
-            format!(
-                "There is no setting {name:?}: the settings tool names them."
-            )
-        })?;
+    let part = called(name)?;
     let to = match &args["to"] {
         Value::String(to) => to.trim().to_owned(),
         to => to.to_string(),
@@ -88,6 +80,46 @@ pub(crate) fn set(
     })?;
     profile.put(piece);
     Ok(Some(part))
+}
+
+/// The ways to pick from of the setting `args` name, each by what Settings
+/// calls it and what sets that: the one they say, or all it has.
+pub(crate) fn ways(args: &Value) -> Result<Vec<(String, Value)>> {
+    let name = args["setting"]
+        .as_str()
+        .unwrap_or_default();
+    let part = called(name)?;
+    let all: Vec<String> = match said(args, "to") {
+        Some(to) => vec![to.to_owned()],
+        None => part
+            .choices()
+            .iter()
+            .map(Piece::told)
+            .collect(),
+    };
+    if all.is_empty() {
+        bail!("{name} may be too many things to pick from: say \"to\" which.");
+    }
+    let way = |to: String| {
+        let set = json!([{ "setting": name, "to": to }]);
+        (to, set)
+    };
+    Ok(all.into_iter().map(way).collect())
+}
+
+/// The setting called `name`.
+fn called(name: &str) -> Result<Part> {
+    ALL.into_iter()
+        .map(|(part, _)| part)
+        .find(|part| {
+            part.name()
+                .eq_ignore_ascii_case(name)
+        })
+        .with_context(|| {
+            format!(
+                "There is no setting {name:?}: the settings tool names them."
+            )
+        })
 }
 
 /// How `profile` has tablet `device` set: a setting on each line, with what
@@ -172,7 +204,6 @@ pub(crate) fn zoned(name: &str) -> Option<String> {
 mod test {
     use super::*;
 
-    use serde_json::json;
     use stepanova_core::config::PARTS;
 
     const ASKER: (DeviceID, DocID) =

@@ -26,6 +26,7 @@ mod fetch;
 #[cfg(target_os = "linux")]
 mod filter;
 mod folder;
+mod form;
 mod gate;
 pub mod harness;
 pub mod http;

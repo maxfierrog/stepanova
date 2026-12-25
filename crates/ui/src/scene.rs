@@ -199,6 +199,20 @@ impl Look {
         }
         look
     }
+
+    /// Has it no darker than `grey`, if it is of a grey.
+    pub fn pale(&mut self, grey: u8) {
+        match self {
+            Look::Dashes { color, .. }
+            | Look::Label { color, .. }
+            | Look::Fill { color, .. }
+            | Look::Icon { color, .. }
+            | Look::Path { color, .. }
+            | Look::Ring { color, .. }
+            | Look::Disc { color } => *color = (*color).max(grey),
+            Look::Swatch { .. } | Look::Plate { .. } | Look::Image(_) => {},
+        }
+    }
 }
 
 impl<I: Copy + Eq + Hash> Default for Scene<I> {

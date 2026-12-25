@@ -21,6 +21,7 @@ use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;
 use serde_json::Value as Json;
+use serde_json::json;
 use stepanova_core::applet::Applet;
 use stepanova_core::applet::Control;
 use stepanova_core::applet::DEPTH;
@@ -51,6 +52,12 @@ use stepanova_core::version::Line;
 use stepanova_ui::bubble::applet::unshown;
 
 use crate::Service;
+use crate::form::BEFORE;
+use crate::form::SMALL;
+use crate::form::formed;
+use crate::form::headed;
+use crate::form::ruled;
+use crate::form::small;
 use crate::jobs::Job;
 use crate::locked;
 use crate::settings;
@@ -144,10 +151,9 @@ const ALIKE: [(&str, &str); 6] = [
 const SIZES: (f64, f64) = (0.6, 3.0);
 const GAPS: (f64, f64) = (0.0, 12.0);
 const WIDTHS: (f64, f64) = (0.1, 20.0);
-/// The size of a label that does not say.
-const SMALL: u16 = 90;
-/// What an option says.
-const OPTION: [Kind; 1] = [("label", &["set"])];
+/// What an option says: what it is called and sets, or the setting whose ways
+/// there are to pick from, or which of them.
+const OPTION: [Kind; 2] = [("label", &["set"]), ("setting", &["to"])];
 /// What the states of a button are called, where a bubble has parts for
 /// each.
 const SIDES: [&str; 2] = ["before", "after"];
@@ -206,6 +212,7 @@ impl Service {
             cards: BTreeMap::new(),
             profile,
         };
+        let args = &asked(args);
         let mut composer = Composer {
             sides: Vec::new(),
             own: Vec::new(),
@@ -218,16 +225,22 @@ impl Service {
         };
         let control = composer.control(args)?;
         composer.control = Some(control.clone());
-        let more = match &args["parts"] {
-            Json::Null => Vec::new(),
-            parts => composer.all(parts, 1)?,
+        let under = composer.subtitle(&args["subtitle"])?;
+        let parts = match &args["parts"] {
+            Json::Null => {
+                let whole = Applet {
+                    parts: vec![Part::Control(control.clone())],
+                    own: composer.own.clone(),
+                };
+                formed(control, under, &self.things(&whole, asker.0))
+            },
+            parts => {
+                let more = composer.all(parts, 1)?;
+                ruled(headed(control, under), more)
+            },
         };
-        let applet = Applet {
-            parts: iter::once(Part::Control(control))
-                .chain(more)
-                .collect(),
-            own: composer.own,
-        };
+        let own = composer.own;
+        let applet = Applet { parts, own };
         self.shown(&applet, asker.0)?;
         let held: Applet = whole(&bytes(&applet))
             .context("Its parts nest deeper than a bubble holds.")?;
@@ -270,7 +283,9 @@ impl Service {
             bail!(
                 "A tap would change what the bubble does not show before it, \
                  and the user is to see what they agree to. Have a view of \
-                 each there from the start, or leave the change out: {}.",
+                 each there from the start, or leave the change out: {}. \
+                 Options show it themselves if they are the ways of one \
+                 setting, called what Settings calls them.",
                 missing.join("; ")
             );
         }
@@ -504,9 +519,71 @@ impl Composer<'_> {
         Ok(Part::Text(blocks))
     }
 
-    /// What `given` has for each state of the control, by what that is
-    /// called, of which only that of the one that holds is to show.
+    /// The line right under the title, as `given` has it, if it has one: how
+    /// things are, in a sentence of the tablet's own or in words for each
+    /// state of the control. Words that never change would only explain.
+    fn subtitle(&mut self, given: &Json) -> Result<Option<Part>> {
+        let states = given.get("when").unwrap_or(given);
+        let mut sides = self.sides.iter().map(|name| {
+            states
+                .get(name)
+                .and_then(Json::as_str)
+        });
+        let first = sides.next().flatten();
+        let same = first.is_some() && sides.all(|words| words == first);
+        if same || given.is_string() {
+            bail!(
+                "subtitle tells how things are, so it turns with the \
+                 control: give other words for each side of the change, \
+                 {{\"before\": \"…\", \"after\": \"…\"}}, or for each \
+                 option by its label, or a view, or leave it out."
+            );
+        }
+        match given {
+            Json::Null => Ok(None),
+            given if given.get("view").is_some() => {
+                self.sentence(given).map(Some)
+            },
+            _ => self
+                .sided(states, |composer, own| {
+                    let own = match own.as_str() {
+                        Some(words) => composer.label(words, &Json::Null)?,
+                        None => composer.sentence(own)?,
+                    };
+                    Ok(vec![own])
+                })
+                .context("subtitle is a view, or words for each side")
+                .map(Some),
+        }
+    }
+
+    /// How the thing the view `given` is of is, in a sentence of the tablet's
+    /// own, small and grey.
+    fn sentence(&mut self, given: &Json) -> Result<Part> {
+        let view = self.view(&fits(given, &SAYS)?)?;
+        let words = View {
+            words: true,
+            ..view
+        };
+        Ok(small(Part::Shows(words)))
+    }
+
+    /// What `given` has for each state of the control, of which only that of
+    /// the one that holds is to show.
     fn each(&mut self, given: &Json, deep: u8) -> Result<Part> {
+        self.sided(given, |composer, own| match own {
+            Json::Array(_) => composer.all(own, deep + 1),
+            own => Ok(vec![composer.part(own, deep + 1)?]),
+        })
+    }
+
+    /// For each state of the control what `set` makes of what `given` has for
+    /// that, by what it is called: nothing where it has nothing.
+    fn sided(
+        &mut self,
+        given: &Json,
+        mut set: impl FnMut(&mut Self, &Json) -> Result<Vec<Part>>,
+    ) -> Result<Part> {
         let given = given
             .as_object()
             .filter(|given| !given.is_empty())
@@ -523,8 +600,7 @@ impl Composer<'_> {
         let states = names
             .iter()
             .map(|name| match given.get(name) {
-                Some(parts @ Json::Array(_)) => self.all(parts, deep + 1),
-                Some(part) => Ok(vec![self.part(part, deep + 1)?]),
+                Some(own) => set(self, own),
                 None => Ok(Vec::new()),
             })
             .collect::<Result<Vec<Vec<Part>>>>();
@@ -647,26 +723,24 @@ impl Composer<'_> {
     /// The control `given` describes: a button, or, if it has options, a
     /// choice of those.
     fn control(&mut self, given: &Json) -> Result<Control> {
+        let options = given["options"].as_array();
+        let setting = options
+            .into_iter()
+            .flatten()
+            .find_map(|option| said(option, "setting"));
         let title = said(given, "title")
+            .or(setting)
             .context("Give it a title: what it is for, in a few words.")?;
         let title = labelled(title)?;
-        let offered = given["options"]
-            .as_array()
+        let offered = options
             .map(|options| {
                 options
                     .iter()
-                    .map(|option| {
-                        let option = fits(option, &OPTION)?;
-                        let name = option
-                            .get("label")
-                            .unwrap_or(&option);
-                        let name = plainly(name)
-                            .context("Each option needs a label.")?;
-                        Ok((labelled(&name)?, option["set"].clone()))
-                    })
-                    .collect::<Result<Vec<(String, Json)>>>()
+                    .map(offers)
+                    .collect::<Result<Vec<Vec<(String, Json)>>>>()
             })
-            .transpose()?;
+            .transpose()?
+            .map(|options| options.concat());
         let picks = offered.is_some();
         let words = said(given, "button");
         let (look, states) = match (offered, words) {
@@ -703,12 +777,15 @@ impl Composer<'_> {
                 .with_context(|| format!("\"{title}\""))?,
             false => self.showing(states, &given["start"])?,
         };
+        let new = |value: &Value| {
+            matches!(value, Value::Config(Piece::Routine(_, None)))
+        };
         if picks
             && states
                 .iter()
-                .any(|state| state.says.iter().any(asks))
+                .any(|state| state.says.iter().any(new))
         {
-            bail!("sets a job, which only a button can.");
+            bail!("makes a job or removes one, which only a button can.");
         }
         self.sides = match picks {
             true => states
@@ -821,9 +898,9 @@ impl Composer<'_> {
                         | Piece::Preset(_, Some(_))
                         | Piece::Pages(_),
                     ),
-                ] => "As it was".into(),
+                ] => BEFORE.into(),
                 [value] => value.told(self.now.clock()),
-                _ => "As it was".into(),
+                _ => BEFORE.into(),
             },
             says: as_in(&self.now),
         };
@@ -960,6 +1037,35 @@ impl World {
         let part = settings::set(profile, item, asker, &self.gone)?;
         Ok(part.map(|part| Value::Config(profile.piece(part))))
     }
+}
+
+/// `given`, or, if all it asks is yes or no to one way of a setting that has a
+/// few, the ways there are, for the user to pick one: the setting says what
+/// they are and which holds, so what else is given has nothing to add.
+fn asked(given: &Json) -> Json {
+    let [set] = items(&given["set"]) else {
+        return given.clone();
+    };
+    let way = json!({ "setting": set["setting"] });
+    let alone = given["options"].is_null() && given["parts"].is_null();
+    match alone && set["to"].is_string() && settings::ways(&way).is_ok() {
+        true => json!({ "options": [way] }),
+        false => given.clone(),
+    }
+}
+
+/// The options `option` stands for, each by its label and what it sets: more
+/// than one if it only names a setting, whose ways they are.
+fn offers(option: &Json) -> Result<Vec<(String, Json)>> {
+    let option = fits(option, &OPTION)?;
+    if option["setting"].is_string() {
+        return settings::ways(&option);
+    }
+    let name = option
+        .get("label")
+        .unwrap_or(&option);
+    let name = plainly(name).context("Each option needs a label.")?;
+    Ok(vec![(labelled(&name)?, option["set"].clone())])
 }
 
 /// Whether `value` is of a scheduled job.
@@ -1205,6 +1311,7 @@ pub(crate) mod test {
 
     use serde_json::json;
     use stepanova_core::codec::seal;
+    use stepanova_core::config::PARTS;
     use stepanova_core::config::Piece;
     use stepanova_core::meta::Work;
     use stepanova_core::profile::Clock;
@@ -1214,6 +1321,7 @@ pub(crate) mod test {
     use stepanova_core::version::Stamp;
     use stepanova_core::wire::Request;
     use stepanova_core::wire::Response;
+    use stepanova_ui::bubble::applet::subtitle;
     use tempfile::TempDir;
     use tempfile::tempdir;
 
@@ -1381,6 +1489,9 @@ pub(crate) mod test {
         let applet = made(&service, args).unwrap();
         let [
             Part::Control(control),
+            Part::Space(_),
+            Part::Line,
+            Part::Space(_),
             Part::Shows(clock),
             Part::Text(_),
             Part::Group(row),
@@ -1462,10 +1573,16 @@ pub(crate) mod test {
             ],
         });
         let applet = made(&service, args).unwrap();
-        let [Part::Control(button), Part::Text(_), ..] = &applet.parts[..]
+        let [
+            Part::Control(button),
+            Part::Space(_),
+            Part::Line,
+            ..,
+        ] = &applet.parts[..]
         else {
-            panic!("a button and words: {applet:?}");
+            panic!("a line, and what is under it: {applet:?}");
         };
+        assert!(matches!(applet.parts[4], Part::Text(_)));
         assert_eq!(labels(button), ["Undo", "Large text, tagged"]);
         let says = |n: usize| button.states[n].says.clone();
         let tag = |has| Value::Entry(lakes, Fact::Tag("rivers".into(), has));
@@ -1531,6 +1648,247 @@ pub(crate) mod test {
             why.contains("the same of \"One\" and \"Two\""),
             "{why}"
         );
+    }
+
+    #[test]
+    fn a_setting_is_picked_from_all_it_can_be() {
+        let (_dir, service, _) = served();
+        let picks = |args: Json| {
+            service
+                .composed(&args, (DEVICE, SESSION), &Job::begun(None))
+                .map_err(|error| format!("{error:#}"))
+        };
+        PARTS
+            .iter()
+            .filter(|part| !part.choices().is_empty())
+            .for_each(|part| {
+                let options = json!([{ "setting": part.name() }]);
+                let applet = picks(json!({ "options": options })).unwrap();
+                let control = applet.controls()[0];
+                assert_eq!(control.label, part.name());
+                let ways: Vec<Vec<Value>> = part
+                    .choices()
+                    .into_iter()
+                    .map(|way| vec![Value::Config(way)])
+                    .collect();
+                let says = control
+                    .states
+                    .iter()
+                    .map(|state| state.says.clone());
+                assert_eq!(says.collect::<Vec<_>>(), ways);
+            });
+        let some = json!({
+            "title": "How it turns",
+            "options": [{ "setting": "Rotation", "to": "Automatic" },
+                        { "setting": "Rotation", "to": "Locked upright" }],
+        });
+        let some = picks(some).unwrap();
+        assert_eq!(some.controls()[0].label, "How it turns");
+        assert_eq!(
+            labels(some.controls()[0]),
+            ["Automatic", "Locked upright"]
+        );
+        let why = |setting: &str| {
+            let options = json!([{ "setting": setting }]);
+            picks(json!({ "options": options })).unwrap_err()
+        };
+        assert!(why("Time zone").contains("too many things"));
+        assert!(why("Passcode").contains("no setting"));
+    }
+
+    #[test]
+    fn a_bubble_comes_made_for_what_it_changes() {
+        let (_dir, service, [rivers, _]) = served();
+        let formed = |title: &str, set: Json| {
+            let args = json!({ "title": title, "button": "Do", "set": [set] });
+            let asker = (DEVICE, SESSION);
+            service
+                .composed(&args, asker, &Job::begun(None))
+                .unwrap()
+        };
+        let picked = |applet: &Applet, labels: &[&str]| {
+            let [Part::Control(control)] = &applet.parts[..] else {
+                panic!("only the control: {applet:?}");
+            };
+            assert_eq!(control.look, Look::Choice);
+            assert_eq!(self::labels(control), labels);
+        };
+        let panels = json!([{ "edge": "right", "items": ["Pen", "Eraser"] }]);
+        let pens = json!({ "panels_of": "pdfs", "panels": panels });
+        picked(
+            &formed("Two tools", pens),
+            &[BEFORE, "From now on"],
+        );
+        let right = json!({ "doc": rivers.to_string(), "title": "Rivers" });
+        picked(
+            &formed("As printed", right),
+            &[BEFORE, "From now on"],
+        );
+        let upright = json!({ "setting": "rotation", "to": "locked upright" });
+        let turned = formed("Upright", upright);
+        assert_eq!(
+            turned.controls()[0].states.len(),
+            5,
+            "all there are"
+        );
+        let tagged = json!({ "doc": rivers.to_string(), "tag": "Water" });
+        let line = formed("Water", tagged).parts;
+        assert!(
+            matches!(line[..], [Part::Control(_), Part::Space(0), _]),
+            "a sentence under its name: {line:?}"
+        );
+        let job = json!({ "job": "Rivers", "days": "every day",
+                          "times": ["07:00"], "words": "What is new?" });
+        let under = |applet: &Applet| match &applet.parts[..] {
+            [
+                Part::Control(_),
+                Part::Space(_),
+                Part::Line,
+                Part::Space(_),
+                one,
+            ] => one.clone(),
+            other => panic!("a line, and what is under it: {other:?}"),
+        };
+        let made = formed("Rivers", job.clone());
+        assert!(
+            matches!(under(&made), Part::Group(row) if row.across),
+            "when, and what"
+        );
+        let mut profile = Profile::default();
+        profile.put(pieces(&made)[1].clone());
+        set_so(&service, &profile);
+        let otherwise = |key: &str, to: Json| {
+            formed("Other", json!({ "job": "Rivers", key: to }))
+        };
+        let later = otherwise("times", json!(["08:00"]));
+        picked(&later, &[BEFORE, "From now on"]);
+        let words = under(&otherwise("words", json!("What was?")));
+        assert!(
+            matches!(words, Part::Shows(_)),
+            "what alone: {words:?}"
+        );
+        let all = json!({ "show": "all", "title": "All" });
+        let water = json!({ "tag": "Water", "title": "Water" });
+        let one = formed("All", json!({ "pages": [all] }));
+        profile.put(pieces(&one)[1].clone());
+        set_at(&service, &profile, Stamp(3));
+        let added = formed("Water", json!({ "pages": [all, water] }));
+        assert!(
+            matches!(under(&added), Part::Group(_)),
+            "all in one row"
+        );
+        let off = otherwise("on", json!(false)).parts;
+        assert_eq!(off.len(), 3, "a sentence: {off:?}");
+    }
+
+    #[test]
+    fn what_stands_under_a_line_is_past_a_rule_while_it_is_there() {
+        let (_dir, service, _) = served();
+        let under = |parts: Json| {
+            let args = json!({ "title": "Solution", "button": "Show",
+                               "parts": parts });
+            made(&service, args)
+                .unwrap()
+                .parts
+                .split_off(1)
+        };
+        let words = "They meet.";
+        let shown = under(json!([{ "when": { "before": "One.",
+                                             "after": words } }, "Two."]));
+        let own = under(json!([{ "line": true }, { "space": 1 }, "One."]));
+        let hidden = under(json!([{ "when": { "after": words } }]));
+        let rule = |parts: &[Part]| {
+            matches!(
+                parts,
+                [Part::Space(_), Part::Line, Part::Space(_), _, ..]
+            )
+        };
+        assert!(rule(&shown) && rule(&own));
+        assert_eq!(own.len(), 4, "one line, whoever drew it");
+        let [Part::Each(states)] = &hidden[..] else {
+            panic!("only what turns: {hidden:?}");
+        };
+        assert!(states[0].is_empty() && rule(&states[1]));
+    }
+
+    #[test]
+    fn a_title_has_under_it_what_tells_more() {
+        let (_dir, service, [rivers, _]) = served();
+        let set = json!([{ "setting": "Sleep after", "to": "5 min" }]);
+        let under = |subtitle: Json| {
+            let args = json!({
+                "title": "Sleep sooner", "button": "Change", "set": set,
+                "subtitle": subtitle, "parts": [{ "view": "all" }],
+            });
+            made(&service, args).map(|applet| {
+                assert_eq!(applet.parts[1], Part::Space(0));
+                subtitle_of(&applet)
+            })
+        };
+        let sides = json!({ "before": "It waits", "after": "It hurries" });
+        let whole = under(sides.clone()).unwrap();
+        assert_eq!(whole, under(json!({ "when": sides })).unwrap());
+        let Part::Each(states) = &whole else {
+            panic!("one for each side: {whole:?}");
+        };
+        let Part::Label(first) = &states[0][0] else {
+            panic!("words: {states:?}");
+        };
+        assert_eq!(first.words, "It waits");
+        assert!(first.quiet && first.size == SMALL);
+        let half = under(json!({ "after": { "view": "all" } })).unwrap();
+        assert!(matches!(&half, Part::Each(states) if states[0].is_empty()));
+        [
+            (
+                json!({ "later": "Soon" }),
+                "is of \"before\", \"after\"",
+            ),
+            (
+                json!("How long it waits"),
+                "turns with the control",
+            ),
+            (
+                json!({ "before": "How long", "after": "How long" }),
+                "turns with the control",
+            ),
+            (
+                json!({ "after": "a".repeat(LABEL + 1) }),
+                "81 characters",
+            ),
+            (
+                json!({ "view": "Clock" }),
+                "nothing that is changed",
+            ),
+        ]
+        .into_iter()
+        .for_each(|(subtitle, why)| {
+            let told = under(subtitle).unwrap_err();
+            assert!(told.contains(why), "{told}");
+        });
+        let set = json!([{ "doc": rivers.to_string(), "tag": "Water" }]);
+        let bare = json!({ "button": "Change", "set": set, "title": "Sleep",
+                           "subtitle": { "view": "all" } });
+        let applet = service
+            .composed(&bare, (DEVICE, SESSION), &Job::begun(None))
+            .expect("the sentence shows all of the change");
+        assert_eq!(applet.parts.len(), 3);
+        let told = |parts: Json| {
+            let of = json!({ "button": "Change", "set": set, "title": "Sleep",
+                             "subtitle": { "after": "In a while" },
+                             "parts": parts });
+            service.composed(&of, (DEVICE, SESSION), &Job::begun(None))
+        };
+        let whole = told(Json::Null).expect("what is not said is shown");
+        assert!(whole.parts.contains(&Part::Line));
+        let hidden = format!("{:#}", told(json!(["Soon."])).unwrap_err());
+        assert!(hidden.contains("does not show"), "{hidden}");
+    }
+
+    /// What `applet` has right under its title.
+    fn subtitle_of(applet: &Applet) -> Part {
+        subtitle(&applet.parts)
+            .expect("a subtitle")
+            .clone()
     }
 
     #[test]
@@ -1771,11 +2129,20 @@ pub(crate) mod test {
         };
         assert_eq!(lakes.words, "And <!-- lakes -->?", "all of them");
         assert_eq!(lakes.params, routine.params);
-        let choice = json!({ "options": [
-            { "label": "Short", "set": { "job": "Rivers", "words": "?" } },
-            { "label": "Long", "set": other },
-        ] });
-        let why = made(&service, choice).unwrap_err();
+        let choice = |second: Json| {
+            let first = json!({ "job": "Rivers", "words": "?" });
+            let options = json!([{ "label": "Short", "set": first },
+                                 { "label": "Other", "set": second }]);
+            made(&service, json!({ "options": options }))
+        };
+        assert_eq!(
+            choice(other).unwrap().controls()[0]
+                .states
+                .len(),
+            3
+        );
+        let gone = json!({ "job": "Rivers", "remove": true });
+        let why = choice(gone).unwrap_err();
         assert!(why.contains("only a button"), "{why}");
     }
 

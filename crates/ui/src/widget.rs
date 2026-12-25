@@ -1324,6 +1324,26 @@ pub fn wrap(text: &str, kind: Type, width: i32, most: usize) -> Vec<String> {
     kept
 }
 
+/// The least width `text` in `kind` can be broken in without more lines than
+/// it takes in `width`, so that they are about as long as one another.
+pub fn even(text: &str, kind: Type, width: i32) -> i32 {
+    let count = |width: i32| wrap(text, kind, width, usize::MAX).len();
+    let lines = count(width);
+    let least = text
+        .split_whitespace()
+        .map(|word| measure(word, kind))
+        .fold(0, i32::max);
+    let (_, width) =
+        (0..i32::BITS).fold((least - 1, width), |(low, high), _| {
+            let middle = low + (high - low) / 2;
+            match middle <= low || count(middle) > lines {
+                true => (middle, high),
+                false => (low, middle),
+            }
+        });
+    width
+}
+
 /// The first `most` characters of `text`, and an ellipsis if there are more.
 pub fn cut(text: &str, most: usize) -> String {
     match text.char_indices().nth(most) {
@@ -1532,6 +1552,22 @@ mod test {
     }
 
     use crate::geom::Point;
+
+    #[test]
+    fn lines_can_be_broken_as_long_as_one_another() {
+        let when = "Every day at 08:00 and 19:00";
+        let room = measure("Every day at 08:00 and", BODY) + 4;
+        let own = even(when, BODY, room);
+        let lines = wrap(when, BODY, own, 9);
+        assert_eq!(lines, ["Every day at", "08:00 and 19:00"]);
+        let whole = measure(when, BODY);
+        assert_eq!(even(when, BODY, 2 * whole), whole, "one line");
+        assert_eq!(
+            even("Wednesdays", BODY, 5),
+            5,
+            "no narrower than told"
+        );
+    }
 
     #[test]
     fn a_separator_goes_across_its_panel() {

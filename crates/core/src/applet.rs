@@ -657,6 +657,13 @@ impl Told {
         Piece::pages(&pieces(&self.states)?)
     }
 
+    /// The pages by which each state is told from the others: as
+    /// [`Told::pages`], or all it has if one of them has none of its own.
+    pub fn divided(&self) -> Option<Vec<Vec<Page>>> {
+        self.now?;
+        Piece::divided(&pieces(&self.states)?)
+    }
+
     /// The panels each state has, none where they are not there, if it is of
     /// those.
     pub fn panels(&self) -> Option<Vec<Vec<Docked>>> {

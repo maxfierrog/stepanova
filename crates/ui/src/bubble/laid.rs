@@ -3,13 +3,13 @@
 //! What an interactive bubble shows, laid out: texts and shapes, each where
 //! it is. Everything in a bubble is made of these, sized in ems of its text.
 //! What holds stands out, by its outline, its words and its icons alike; what
-//! does not is grey, and dashed if there is no such thing.
+//! does not is grey, and dashed if there is no such thing. Only what can be
+//! tapped has the round outline of a button.
 
 use stepanova_core::richtext::Block;
 
 use crate::bubble::applet::Choice;
 use crate::flow::Flow;
-use crate::flow::Mark;
 use crate::flow::flow;
 use crate::scene::Align;
 use crate::scene::Look;
@@ -82,8 +82,6 @@ pub enum Item {
 pub struct Laid {
     /// Where a tap chooses which state.
     pub spots: Vec<(Frame, Choice)>,
-    /// Its rows, each as the parts side by side in it.
-    pub rows: Vec<Vec<Piece>>,
     /// Its parts, from the first on, for whoever measures them.
     pub pieces: Vec<Piece>,
     /// What it shows.
@@ -127,6 +125,15 @@ impl Lit {
     /// Its words, `size` pixels, kept to `align`.
     pub fn hand(self, size: f32, align: Align) -> Hand {
         (self.kind(size), self.tone(), align)
+    }
+
+    /// The fine line around what belongs together: with square corners and
+    /// never heavy, so that it is not taken for something to tap.
+    pub fn frame(self) -> Look {
+        match self {
+            Lit::Ghost => self.edge(0.0),
+            Lit::Not | Lit::Is => Look::ring(self.line(), STROKE_DEFAULT, 0.0),
+        }
     }
 
     /// Its outline, with corners of `radius`.
@@ -264,12 +271,7 @@ impl Laid {
     ) -> f32 {
         let mut flow = flow(blocks, wide, em);
         if lit != Lit::Is {
-            flow.marks
-                .iter_mut()
-                .for_each(|mark| match mark {
-                    Mark::Text { tone, .. } => *tone = (*tone).max(lit.tone()),
-                    Mark::Bar { .. } | Mark::Figure { .. } => {},
-                });
+            flow.pale(lit.tone());
         }
         let foot = y + flow.height;
         let plain = blocks
@@ -279,6 +281,16 @@ impl Laid {
         self.items
             .push(Item::Text(flow, plain, (x, y)));
         foot
+    }
+
+    /// Has all of it no darker than `grey`.
+    pub fn pale(&mut self, grey: u8) {
+        self.items
+            .iter_mut()
+            .for_each(|item| match item {
+                Item::Text(flow, ..) => flow.pale(grey),
+                Item::Look(look, _) => look.pale(grey),
+            });
     }
 
     /// Adds all of `laid`, moved `right` and `down`.
@@ -300,16 +312,11 @@ impl Laid {
             .into_iter()
             .map(|(frame, choice)| (moved(frame), choice));
         self.spots.extend(spots);
-        let shift = |pieces: Vec<Piece>| {
-            pieces
-                .into_iter()
-                .map(|(frame, name)| (moved(frame), name))
-                .collect::<Vec<Piece>>()
-        };
-        self.pieces
-            .extend(shift(laid.pieces));
-        self.rows
-            .extend(laid.rows.into_iter().map(shift));
+        let pieces = laid
+            .pieces
+            .into_iter()
+            .map(|(frame, name)| (moved(frame), name));
+        self.pieces.extend(pieces);
     }
 
     /// Adds `laid`, all of which is the part called `name`, in the same way.

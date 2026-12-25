@@ -1,0 +1,560 @@
+//! # Spaces Module
+//!
+//! The spaces of a library: each is a library in and of itself, with pages of
+//! its own, that shows the documents filed in it and in the spaces within it,
+//! to any depth. The library is the outermost of them, home. A space is a way
+//! to look at documents and no wall between them: a document is where it is
+//! filed, or else at home, and nothing it links to knows of that.
+//!
+//! Which spaces there are, and what is filed in them, is configuration: it is
+//! kept, versioned and restored as the rest of that is. A space removed stays
+//! as a trace of where it was, as long as anything is in it, so that what it
+//! held is in the space around it, and is in it again if it comes back.
+
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::iter::successors;
+
+use crate::codec::record;
+use crate::hash::DocID;
+use crate::shelves::Page;
+
+/* CONSTANTS */
+
+/// The library itself, which all spaces are in.
+pub const HOME: u16 = 0;
+/// What that is called until it is given another name.
+const NAME: &str = "Home";
+/// How many letters the name of a space has at most.
+pub const LONG: usize = 40;
+
+/* ENUMERATIONS */
+
+/// Something that spaces say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Key {
+    /// What is filed where, of a document.
+    Filed(DocID),
+    /// The pages of a space.
+    Pages(u16),
+    /// Whether a space is there, what it is called and what it is in.
+    Seat(u16),
+    /// What the library is called.
+    Home,
+}
+
+/* API STRUCTURES */
+
+/// The spaces of a library.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Spaces {
+    /// The space each document is filed in, but for those at home.
+    pub filed: BTreeMap<DocID, u16>,
+    /// All of them but home, there or gone, in the order of their ids.
+    pub all: Vec<Space>,
+    /// What home is called, if not as at first.
+    pub home: String,
+}
+
+/// A space.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Space {
+    /// Its pages, as the person divided them; empty while it has one,
+    /// undivided.
+    pub pages: Vec<Page>,
+    /// Its name.
+    pub name: String,
+    /// The space it is in.
+    pub within: u16,
+    /// What it is known by, which no other ever has.
+    pub id: u16,
+    /// Whether it was removed.
+    pub gone: bool,
+}
+
+/* IMPLEMENTATIONS */
+
+impl Spaces {
+    /// The space `id`, if it is there, and not home.
+    pub fn get(&self, id: u16) -> Option<&Space> {
+        self.row(id)
+            .filter(|space| !space.gone)
+    }
+
+    /// The space `id`, there or gone.
+    fn row(&self, id: u16) -> Option<&Space> {
+        self.all
+            .iter()
+            .find(|space| space.id == id)
+    }
+
+    /// The space `id`, there or gone, made if there is no trace of it.
+    fn made(&mut self, id: u16) -> &mut Space {
+        let at = self
+            .all
+            .partition_point(|space| space.id < id);
+        let known = self
+            .all
+            .get(at)
+            .is_some_and(|space| space.id == id);
+        if !known {
+            let space = Space {
+                gone: true,
+                id,
+                ..Space::default()
+            };
+            self.all.insert(at, space);
+        }
+        &mut self.all[at]
+    }
+
+    /// The space what is in `id` is seen in: that one, or the nearest around
+    /// it that is there.
+    pub fn near(&self, id: u16) -> u16 {
+        successors(Some(id), |id| {
+            self.row(*id)
+                .map(|space| space.within)
+        })
+        .take(self.all.len() + 1)
+        .find(|id| self.get(*id).is_some())
+        .unwrap_or(HOME)
+    }
+
+    /// The space around `id`: home, for home itself. Of spaces each in the
+    /// next around a ring, as two versions mixed can leave them, the oldest
+    /// is at home.
+    pub fn around(&self, id: u16) -> u16 {
+        let up = |id: &u16| {
+            self.get(*id)
+                .map(|space| self.near(space.within))
+                .filter(|up| *up != HOME)
+        };
+        let mut ring = successors(up(&id), up).take(self.all.len());
+        let closed = ring
+            .clone()
+            .any(|other| other == id);
+        let oldest = ring
+            .by_ref()
+            .take_while(|other| *other != id)
+            .all(|other| id < other);
+        match closed && oldest {
+            false => up(&id).unwrap_or(HOME),
+            true => HOME,
+        }
+    }
+
+    /// The way from home to `id`, both named.
+    pub fn path(&self, id: u16) -> Vec<u16> {
+        let up = |id: &u16| (*id != HOME).then(|| self.around(*id));
+        let mut path: Vec<u16> = successors(Some(self.near(id)), up)
+            .take(self.all.len() + 1)
+            .collect();
+        path.reverse();
+        path
+    }
+
+    /// The spaces right within `id`, by name.
+    pub fn within(&self, id: u16) -> Vec<&Space> {
+        let mut within: Vec<&Space> = self
+            .all
+            .iter()
+            .filter(|space| !space.gone && self.around(space.id) == id)
+            .collect();
+        within.sort_by_key(|space| space.name.to_lowercase());
+        within
+    }
+
+    /// `id`, and all the spaces within it, to any depth, each after what it is
+    /// in.
+    pub fn below(&self, id: u16) -> Vec<u16> {
+        let deeper = self
+            .within(id)
+            .into_iter()
+            .flat_map(|space| self.below(space.id));
+        [id].into_iter()
+            .chain(deeper)
+            .collect()
+    }
+
+    /// The space `doc` is seen in, of those that are not around another.
+    pub fn at(&self, doc: &DocID) -> u16 {
+        self.filed
+            .get(doc)
+            .map_or(HOME, |id| self.near(*id))
+    }
+
+    /// What `id` is called.
+    pub fn name(&self, id: u16) -> &str {
+        match self.get(id) {
+            Some(space) => &space.name,
+            None if self.home.is_empty() => NAME,
+            None => &self.home,
+        }
+    }
+
+    /// The way to `id`, in words, from the space in home that it is in or is.
+    pub fn trail(&self, id: u16) -> String {
+        let path = self.path(id);
+        let names: Vec<&str> = path
+            .iter()
+            .skip(usize::from(path.len() > 1))
+            .map(|id| self.name(*id))
+            .collect();
+        names.join(" / ")
+    }
+
+    /// The highest id a space ever had that there is a trace of.
+    pub fn highest(&self) -> u16 {
+        self.all
+            .last()
+            .map_or(HOME, |space| space.id)
+    }
+
+    /// Has there be a space `id`, called `name`, within `within`, or, of
+    /// home, has it be called that.
+    pub fn seat(&mut self, id: u16, name: &str, within: u16) {
+        let name = name.trim();
+        let name: String = name.chars().take(LONG).collect();
+        if id == HOME {
+            self.home = name;
+            self.home
+                .truncate(if self.home == NAME { 0 } else { usize::MAX });
+            return;
+        }
+        let space = self.made(id);
+        space.gone = false;
+        space.within = within;
+        space.name = name;
+    }
+
+    /// Takes the space `id` away: what is in it is in the one around it.
+    pub fn remove(&mut self, id: u16) {
+        if let Some(space) = self
+            .all
+            .iter_mut()
+            .find(|space| space.id == id)
+        {
+            space.gone = true;
+        }
+        *self = self.tidy();
+    }
+
+    /// Divides the space `id` into `pages`.
+    pub fn divide(&mut self, id: u16, pages: Vec<Page>) {
+        self.made(id).pages = pages;
+    }
+
+    /// Files `doc` in the space `id`.
+    pub fn file(&mut self, doc: DocID, id: u16) {
+        match id {
+            HOME => self.filed.remove(&doc),
+            id => self.filed.insert(doc, id),
+        };
+    }
+
+    /// The same, without what says nothing: traces of spaces that nothing is
+    /// in, and what is filed in spaces that there is no trace of.
+    pub fn tidy(&self) -> Self {
+        let mut tidy = self.clone();
+        tidy.all
+            .sort_by_key(|space| space.id);
+        tidy.all
+            .dedup_by_key(|space| space.id);
+        tidy.all
+            .retain(|space| space.id != HOME);
+        let there: BTreeSet<u16> = tidy
+            .all
+            .iter()
+            .map(|space| space.id)
+            .collect();
+        tidy.filed
+            .retain(|_, id| there.contains(id));
+        tidy.all
+            .iter_mut()
+            .filter(|space| !there.contains(&space.within))
+            .for_each(|space| space.within = HOME);
+        loop {
+            let held: BTreeSet<u16> = tidy
+                .all
+                .iter()
+                .map(|space| space.within)
+                .chain(tidy.filed.values().copied())
+                .collect();
+            let before = tidy.all.len();
+            tidy.all.retain(|space| {
+                let says = !space.gone || !space.pages.is_empty();
+                says || held.contains(&space.id)
+            });
+            if tidy.all.len() == before {
+                return tidy;
+            }
+        }
+    }
+
+    /// Whether `now` is as each of `ways`, in all that these do not say alike.
+    pub fn stands(ways: &[&Spaces], now: &Spaces) -> Vec<bool> {
+        let keys = Spaces::apart(ways);
+        ways.iter()
+            .map(|way| {
+                keys.iter()
+                    .all(|key| way.says(*key, now))
+            })
+            .collect()
+    }
+
+    /// `now` as way `to` of `ways` is, in all that these do not say alike, and
+    /// as it is in the rest.
+    pub fn moved(ways: &[&Spaces], to: usize, now: &Spaces) -> Spaces {
+        let mut moved = now.clone();
+        Spaces::apart(ways)
+            .into_iter()
+            .for_each(|key| moved.take(key, ways[to]));
+        moved.tidy()
+    }
+
+    /// All of what `ways` say that they do not say alike.
+    fn apart(ways: &[&Spaces]) -> Vec<Key> {
+        let keys: BTreeSet<Key> = ways
+            .iter()
+            .flat_map(|way| way.keys())
+            .collect();
+        let differs = |key: &Key| {
+            ways.windows(2)
+                .any(|two| !two[0].same(*key, two[1]))
+        };
+        keys.into_iter()
+            .filter(differs)
+            .collect()
+    }
+
+    /// All it says something of.
+    fn keys(&self) -> Vec<Key> {
+        let filed = self
+            .filed
+            .keys()
+            .map(|doc| Key::Filed(*doc));
+        self.all
+            .iter()
+            .flat_map(|space| [Key::Seat(space.id), Key::Pages(space.id)])
+            .chain(filed)
+            .chain([Key::Home])
+            .collect()
+    }
+
+    /// Whether `other` says the same of `key`, to the letter: traces of what
+    /// is gone are.
+    fn same(&self, key: Key, other: &Spaces) -> bool {
+        let trace = |spaces: &Spaces, id| {
+            spaces
+                .row(id)
+                .filter(|space| space.gone)
+                .map(|space| (space.name.clone(), space.within))
+        };
+        let traced = match key {
+            Key::Seat(id) => trace(self, id) == trace(other, id),
+            _ => true,
+        };
+        traced && self.says(key, other)
+    }
+
+    /// Whether `other` says the same of `key`, a space gone being as one that
+    /// never was.
+    fn says(&self, key: Key, other: &Spaces) -> bool {
+        let seat = |spaces: &Spaces, id| {
+            spaces
+                .get(id)
+                .map(|space| (space.name.clone(), space.within))
+        };
+        match key {
+            Key::Filed(doc) => self.filed.get(&doc) == other.filed.get(&doc),
+            Key::Pages(id) => self.pages(id) == other.pages(id),
+            Key::Seat(id) => seat(self, id) == seat(other, id),
+            Key::Home => self.home == other.home,
+        }
+    }
+
+    /// The pages of the space `id`, there or gone.
+    pub fn pages(&self, id: u16) -> &[Page] {
+        self.row(id)
+            .map_or(&[], |space| &space.pages)
+    }
+
+    /// Has it say of `key` what `way` does. A space `way` knows nothing of
+    /// leaves a trace, for what is in it.
+    fn take(&mut self, key: Key, way: &Spaces) {
+        match key {
+            Key::Pages(id) => self.divide(id, way.pages(id).to_vec()),
+            Key::Home => self.home.clone_from(&way.home),
+            Key::Filed(doc) => {
+                let id = way.filed.get(&doc);
+                self.file(doc, id.copied().unwrap_or(HOME));
+            },
+            Key::Seat(id) => {
+                let pages = self.pages(id).to_vec();
+                let space = self.made(id);
+                *space = match way.row(id) {
+                    Some(way) => way.clone(),
+                    None => Space {
+                        gone: true,
+                        ..space.clone()
+                    },
+                };
+                space.pages = pages;
+            },
+        }
+    }
+
+    /// What each of `ways` calls the spaces that not all of them have, where
+    /// they do, and by that name: by the way to them, if all call them the
+    /// same.
+    pub fn own(ways: &[&Spaces]) -> Vec<Vec<String>> {
+        let seats: Vec<u16> = Spaces::apart(ways)
+            .into_iter()
+            .filter_map(|key| match key {
+                Key::Seat(id) => Some(id),
+                Key::Home => Some(HOME),
+                _ => None,
+            })
+            .collect();
+        let there = |way: &&&Spaces, id| id == HOME || way.get(id).is_some();
+        let alike = |id| {
+            let mut names = ways
+                .iter()
+                .filter(|way| there(way, id))
+                .map(|way| way.name(id));
+            let first = names.next();
+            names.all(|name| Some(name) == first)
+                && ways
+                    .iter()
+                    .all(|way| there(&way, id))
+        };
+        ways.iter()
+            .map(|way| {
+                seats
+                    .iter()
+                    .filter(|id| there(&way, **id))
+                    .map(|id| match alike(*id) {
+                        false => way.name(*id).to_owned(),
+                        true => way.trail(*id),
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// How many documents are filed otherwise in `other`.
+    pub fn refiled(&self, other: &Spaces) -> usize {
+        Spaces::apart(&[self, other])
+            .iter()
+            .filter(|key| matches!(key, Key::Filed(_)))
+            .count()
+    }
+}
+
+record!(Spaces { home, filed, all });
+
+record!(Space {
+    id,
+    within,
+    gone,
+    name,
+    pages
+});
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    fn doc(n: u8) -> DocID {
+        DocID::new([n; 16])
+    }
+
+    /// Science, with Physics and, in that, Papers; and Cooking.
+    fn some() -> Spaces {
+        let mut spaces = Spaces::default();
+        spaces.seat(1, "Science", HOME);
+        spaces.seat(2, "Physics", 1);
+        spaces.seat(3, "Papers", 2);
+        spaces.seat(4, "Cooking", HOME);
+        spaces.file(doc(1), 1);
+        spaces.file(doc(3), 3);
+        spaces
+    }
+
+    #[test]
+    fn a_space_holds_what_is_in_it_to_any_depth() {
+        let spaces = some();
+        assert_eq!(spaces.path(3), [HOME, 1, 2, 3]);
+        assert_eq!(spaces.trail(3), "Science / Physics / Papers");
+        assert_eq!(spaces.trail(HOME), "Home");
+        assert_eq!(spaces.below(1), [1, 2, 3]);
+        assert_eq!(spaces.below(HOME), [HOME, 4, 1, 2, 3], "by name");
+        assert_eq!(
+            (spaces.at(&doc(3)), spaces.at(&doc(9))),
+            (3, HOME)
+        );
+        assert_eq!((spaces.around(2), spaces.around(HOME)), (1, HOME));
+        assert_eq!(spaces.path(77), [HOME], "unheard of");
+    }
+
+    #[test]
+    fn what_was_in_a_space_removed_is_around_it_and_back_with_it() {
+        let before = some();
+        let mut spaces = before.clone();
+        spaces.remove(3);
+        spaces.remove(2);
+        assert_eq!(spaces.at(&doc(3)), 1, "past both");
+        spaces.remove(4);
+        assert!(spaces.row(4).is_none(), "nothing was in it");
+        spaces.seat(3, "Papers", 2);
+        assert_eq!(spaces.path(3), [HOME, 1, 3]);
+        spaces.seat(2, "Physics", 1);
+        spaces.seat(4, "Cooking", HOME);
+        assert_eq!(spaces, before);
+    }
+
+    #[test]
+    fn spaces_each_in_the_other_are_still_reached() {
+        let mut spaces = some();
+        spaces.seat(1, "Science", 3);
+        assert_eq!(spaces.path(3), [HOME, 1, 2, 3], "as if at home");
+        assert_eq!(spaces.below(HOME), [HOME, 4, 1, 2, 3]);
+        spaces.seat(4, "Cooking", 2);
+        assert_eq!(spaces.path(4), [HOME, 1, 2, 4]);
+        [1, 2, 3]
+            .into_iter()
+            .for_each(|id| spaces.remove(id));
+        assert_eq!((spaces.near(3), spaces.around(4)), (HOME, HOME));
+    }
+
+    #[test]
+    fn one_way_of_several_is_had_and_left_and_the_rest_let_be() {
+        let was = some();
+        let mut by_year = was.clone();
+        by_year.remove(2);
+        by_year.seat(5, "2026", 1);
+        by_year.file(doc(3), 5);
+        by_year.file(doc(7), 5);
+        by_year.divide(5, vec![Page::default()]);
+        let ways = [&was, &by_year.tidy()];
+        assert_eq!(Spaces::stands(&ways, &was), [true, false]);
+        let mut now = Spaces::moved(&ways, 1, &was);
+        assert_eq!(now, by_year.tidy());
+        now.seat(4, "Baking", HOME);
+        now.file(doc(8), 4);
+        now.file(doc(9), 5);
+        assert_eq!(
+            Spaces::stands(&ways, &now),
+            [false, true],
+            "still"
+        );
+        let back = Spaces::moved(&ways, 0, &now);
+        assert_eq!(Spaces::stands(&ways, &back), [true, false]);
+        assert_eq!((back.name(4), back.at(&doc(8))), ("Baking", 4));
+        assert_eq!(back.at(&doc(9)), 1, "filed since: around it");
+        now.file(doc(3), 4);
+        assert_eq!(Spaces::stands(&ways, &now), [false, false]);
+        let own = Spaces::own(&ways);
+        assert_eq!(own, [vec!["Physics"], vec!["2026"]]);
+    }
+}

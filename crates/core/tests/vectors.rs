@@ -20,6 +20,7 @@ use stepanova_core::applet::Label;
 use stepanova_core::applet::Part;
 use stepanova_core::applet::Place;
 use stepanova_core::applet::Sight;
+use stepanova_core::applet::Value;
 use stepanova_core::applet::View;
 use stepanova_core::codec::Decode;
 use stepanova_core::codec::Encode;
@@ -30,9 +31,11 @@ use stepanova_core::codec::bytes;
 use stepanova_core::codec::knows;
 use stepanova_core::codec::open;
 use stepanova_core::codec::seal;
+use stepanova_core::config::Piece;
 use stepanova_core::edit::Edit;
 use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Tree;
+use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::meta::Card;
 use stepanova_core::meta::Meta;
@@ -41,6 +44,9 @@ use stepanova_core::profile::Profile;
 use stepanova_core::routine::Days;
 use stepanova_core::routine::Hours;
 use stepanova_core::routine::LAST;
+use stepanova_core::shelves::Page;
+use stepanova_core::spaces::HOME;
+use stepanova_core::spaces::Spaces;
 use stepanova_core::version::Head;
 use stepanova_core::version::Refs;
 use stepanova_core::version::Stamp;
@@ -178,6 +184,21 @@ fn composed() -> [Part; 2] {
     ]
 }
 
+/// Water, with Still in it, which holds one document and has two pages; and a
+/// space that is gone.
+fn housed() -> Spaces {
+    let mut spaces = Spaces::default();
+    spaces.seat(1, "Water", HOME);
+    spaces.seat(2, "Still", 1);
+    spaces.seat(3, "Old", 2);
+    spaces.file(DocID::new([5; 16]), 2);
+    spaces.file(DocID::new([6; 16]), 3);
+    spaces.divide(2, vec![Page::default(), Page::default()]);
+    spaces.remove(3);
+    spaces.seat(HOME, "Everything", HOME);
+    spaces
+}
+
 /// The samples made of older ones, by name.
 fn added() -> Vec<(&'static str, Vec<u8>)> {
     vec![
@@ -219,6 +240,24 @@ fn added() -> Vec<(&'static str, Vec<u8>)> {
                         device,
                         ask,
                     };
+                }
+            }),
+        ),
+        (
+            "spaces profile",
+            changed("routine profile", |profile: &mut Profile| {
+                profile.spaces = housed();
+            }),
+        ),
+        (
+            "spaces tree",
+            changed("configuring tree", |tree: &mut Tree| {
+                if let Body::Applet(applet) = &mut tree.body {
+                    let spaces = Piece::Spaces(housed());
+                    let values = vec![Value::Config(spaces)];
+                    applet
+                        .parts
+                        .push(Part::While(values, Vec::new()));
                 }
             }),
         ),

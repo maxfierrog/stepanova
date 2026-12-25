@@ -15,6 +15,7 @@ use crate::profile::Hand;
 use crate::profile::Open;
 use crate::routine::Routine;
 use crate::routine::joined;
+use crate::spaces::HOME;
 
 /* CONSTANTS */
 
@@ -201,7 +202,7 @@ impl Told {
             (Part::Answers, _) => ("Answers".into(), true),
             (Part::Hand, _) => ("The panels".into(), true),
             (Part::Locked, _) => ("The screen".into(), false),
-            (Part::Pages, _) => ("The library".into(), false),
+            (Part::Pages | Part::Spaces, _) => ("The library".into(), false),
             (Part::Idle | Part::Uses, _) => ("The tablet".into(), false),
         }
     }
@@ -260,6 +261,17 @@ fn set(piece: &Piece, clock: Clock) -> Verb {
             _ => same("have their own presets"),
         },
         Piece::Pages(_) => verb("show", "s", &piece.told()),
+        Piece::Spaces(spaces) => {
+            let names: Vec<String> = spaces
+                .within(HOME)
+                .into_iter()
+                .map(|space| format!("\u{201c}{}\u{201d}", space.name))
+                .collect();
+            match names.is_empty() {
+                false => is(&format!("divided into {}", joined(&names))),
+                true => is("undivided"),
+            }
+        },
         Piece::Locked(turns) => match turns {
             None => verb("turn", "s", "with the tablet"),
             Some(0) => verb("stay", "s", "upright"),

@@ -441,8 +441,8 @@ impl Store {
     /// a question it waits on is listed. It counts as last opened when that
     /// checkpoint was made. If the server has no entry of it, as where one
     /// was cut off before that was sent, it is given one to send. If that
-    /// checkpoint does not read, not having come whole or being a newer
-    /// build's, the document is entered as one whose content is on the
+    /// checkpoint does not read, not having come whole, or at all, or being a
+    /// newer build's, the document is entered as one whose content is on the
     /// server alone: so it is seen, and comes once wanted, when that can be
     /// had.
     fn restore(&mut self, doc: DocID, pulled: &Pulled) -> Result<Option<Meta>> {
@@ -478,12 +478,19 @@ impl Store {
             opened: left.map_or(card.created, |left| left.time),
             ..Meta::new(String::new(), card.created)
         };
-        let entry = match &content {
-            Some(content) => described(blank, content, pulled.facts.clone()),
-            None => Meta {
-                home: Home::Server,
-                ..blank
+        let told = content
+            .as_ref()
+            .or(pulled.content.as_ref());
+        let entry = match told {
+            Some(told) => described(blank, told, pulled.facts.clone()),
+            None => blank,
+        };
+        let entry = Meta {
+            home: match content {
+                Some(_) => Home::Device,
+                None => Home::Server,
             },
+            ..entry
         };
         let meta = Meta {
             synced,

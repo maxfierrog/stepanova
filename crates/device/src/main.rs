@@ -160,6 +160,8 @@ use store::docs::Task;
 
 const STORE: &str = "/home/root/.local/share/stepanova";
 const ESCAPE: Duration = Duration::from_secs(15);
+/// What new documents of the server leave free of the disk.
+const ROOM: u64 = 1 << 30;
 
 /* STRUCTURES */
 
@@ -206,7 +208,9 @@ fn main() -> Result<()> {
     let (tasks, queue) = channel();
     listen(size.0, size.1, inputs.clone(), reports.clone())?;
     rotation::listen(reports.clone());
-    let store = store.telling(reports.clone());
+    let store = store
+        .telling(reports.clone())
+        .sparing(ROOM);
     let keeper = thread::spawn(move || store.run(queue));
     let jobs = worker::spawn(reports.clone());
     let farewell = Farewell(inputs.clone());

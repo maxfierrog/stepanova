@@ -533,10 +533,11 @@ impl Ports {
         self.back(Command::Look);
     }
 
-    /// How many documents have something the server has yet to take, if
-    /// the store could tell.
+    /// How much the server has yet to take, if the store could tell: the
+    /// documents it lacks something of, those deleted, and how the tablet is
+    /// set.
     pub(crate) fn waiting(&self) -> Option<usize> {
-        self.ask(tell(|store| Ok(store.pushes().len())))
+        self.ask(tell(|store| Ok(store.owed().len())))
     }
 
     /// The documents that may be unloaded, and the bytes each would free.

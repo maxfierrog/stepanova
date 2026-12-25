@@ -8,8 +8,7 @@
 //! and a line under the code says how that goes. Once paired: the server's
 //! address, whether it is in reach (or why not), its version, when its vault
 //! last had all it holds, if it has one, the fingerprint of the certificate
-//! the device pinned, how many documents wait to be sent, Sync now, Change
-//! address, for a server that moved, which the certificate still tells from
+//! the device pinned, how much waits to be sent, Sync now, Change address, for a server that moved, which the certificate still tells from
 //! any other, and Unpair, which acts at once and offers Undo while the pane
 //! shows.
 
@@ -70,8 +69,6 @@ pub(crate) enum Id {
     Moved,
     Undo,
     Sync,
-    /// How many documents wait to be sent: their list is to come.
-    Waiting,
 }
 
 /// What the pane asks of the app.
@@ -100,8 +97,7 @@ pub(crate) enum Pairing {
 /// down, the address typed for another server and whether the keyboard
 /// types it rather than the code, the code typed, a line saying how
 /// pairing goes, whether the server is in reach, or why not, whether a
-/// sync asked for is under way, how many documents wait to be sent, the
-/// last sync, if there was one, and what it left behind, if anything, and
+/// sync asked for is under way, how much waits to be sent, the last sync, if there was one, and what it left behind, if anything, and
 /// how many documents have their content on the server alone.
 pub(crate) struct Server {
     synced: Option<Last>,
@@ -218,8 +214,7 @@ impl Server {
         self.stuck = Some(why);
     }
 
-    /// Takes how many documents have something the server has yet to
-    /// take, if the store could tell.
+    /// Takes how much the server has yet to take, if the store could tell.
     pub(crate) fn waiting(&mut self, waiting: Option<usize>) {
         self.waiting = waiting;
     }
@@ -271,7 +266,7 @@ impl Server {
                 self.sync();
                 Some(Pairing::Sync)
             },
-            Id::Address(_) | Id::Waiting => None,
+            Id::Address(_) => None,
         }
     }
 
@@ -497,22 +492,16 @@ impl Server {
             (Reach::Up, None, Some(last)) => format!("Synced {}", last.time),
             (reach, ..) => said(reach).to_owned(),
         };
+        let line = match self.waiting {
+            Some(1..) if self.stuck.is_some() => line,
+            Some(n @ 1..) => format!("{line} · {n} waiting"),
+            _ => line,
+        };
         let up = self.reach == Reach::Up;
         let shown = address.shown();
         let state = (up, shown.as_str(), line.as_str());
         let y = status(scene, (y, pane), state);
-        let waiting = self
-            .waiting
-            .filter(|waiting| *waiting > 0)
-            .map(|waiting| format!("{waiting} waiting"));
-        let x = match &waiting {
-            Some(label) => {
-                let id = Id::Waiting;
-                LEFT + widget::button(scene, id, (LEFT, y + 8), label) + 16
-            },
-            None => LEFT,
-        };
-        widget::button(scene, Id::Sync, (x, y + 8), "Sync now");
+        widget::button(scene, Id::Sync, (LEFT, y + 8), "Sync now");
         let top = rule(scene, pane, (y + 103, right));
         let address = address.authority();
         let last = self.synced.as_ref();

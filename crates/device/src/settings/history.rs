@@ -8,6 +8,8 @@
 //! is how the tablet is set, so there is nothing to tap in it. Versions the
 //! tablet does not hold are asked of the server once the person goes there.
 
+use std::slice;
+
 use stepanova_core::config::Piece;
 use stepanova_core::hash::Hash;
 use stepanova_core::profile::Clock;
@@ -171,7 +173,7 @@ impl History {
                     .as_ref()?
                     .changes
                     .get(n)?;
-                return Some(Deed::Set(vec![change.turned(now)]));
+                return Some(Deed::Set(turned(slice::from_ref(change), now)));
             },
             Id::All => {
                 let changes = &self.chosen.as_ref()?.changes;
@@ -267,7 +269,7 @@ impl Chosen {
         let made = self
             .changes
             .iter()
-            .all(|change| now.says(&change.after));
+            .all(|change| change.made(now));
         let label = match made {
             false => "Restore all",
             true => "Undo all",
@@ -318,7 +320,7 @@ fn shown(
     let at = Area::sized(x, y, room, ROW);
     lines(scene, Id::Page, at, words);
     underline(scene, Id::Page, area);
-    let label = match now.says(&change.after) {
+    let label = match change.made(now) {
         false => "Restore",
         true => "Undo",
     };
@@ -371,17 +373,19 @@ fn feet(
 fn turned(changes: &[Change<Piece>], now: &Profile) -> Vec<Piece> {
     let made = changes
         .iter()
-        .all(|change| now.says(&change.after));
-    let changes = changes.iter().cloned();
-    match made {
-        true => changes
-            .rev()
-            .map(|change| change.before)
-            .collect(),
-        false => changes
-            .map(|change| change.after)
-            .collect(),
+        .all(|change| change.made(now));
+    let mut changes: Vec<&Change<Piece>> = changes.iter().collect();
+    if made {
+        changes.reverse();
     }
+    changes
+        .into_iter()
+        .scan(now.clone(), |now, change| {
+            let piece = change.making(!made, now);
+            now.put(piece.clone());
+            Some(piece)
+        })
+        .collect()
 }
 
 /// The row of each of `past`, latest first, as far as the version it followed

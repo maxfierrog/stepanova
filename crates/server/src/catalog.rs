@@ -8,6 +8,7 @@
 
 use std::fs::File;
 use std::io;
+use std::iter;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -35,28 +36,48 @@ use stepanova_core::words::alike;
 use crate::db::Db;
 use crate::folder::OBJECTS;
 use crate::log;
+use crate::offer::Named;
 use crate::routines::local;
 use crate::work::flat;
 use crate::work::matches;
+use crate::work::within;
 
 /* CONSTANTS */
 
 /// How much of an id is told, and at least given, in hexadecimal digits.
 const SHORT: usize = 8;
+/// How long the word is for what a document is, at most.
+const KIND: usize = 4;
 /// What one without a title is called.
 const UNTITLED: &str = "Untitled";
 /// The most characters of a title that others are set in line with.
 const WIDE: usize = 48;
 
+/* TYPE ALIASES */
+
+/// A way that words can mean a document, or a part of how the tablet is set.
+type Way<'a> = (
+    &'a dyn Fn(&&Held) -> bool,
+    &'a dyn Fn(&&Named) -> bool,
+);
+
 /* API STRUCTURES */
 
 /// All that a library holds, as it was when this was read.
 pub(crate) struct Catalog {
+    /// The parts that can leave of how that tablet is set.
+    parts: Vec<Named>,
     /// Its documents, the last changed first.
     held: Vec<Held>,
     objects: Objects,
     /// How the tablet that was set last is.
     profile: Profile,
+}
+
+/// What some words mean.
+pub(crate) struct Found<'a> {
+    pub(crate) parts: Vec<&'a Named>,
+    pub(crate) held: Vec<&'a Held>,
 }
 
 /// A document of the library.
@@ -92,39 +113,59 @@ impl Catalog {
             .map(|(_, profile)| profile)
             .unwrap_or_default();
         Ok(Self {
+            parts: Named::all(&profile),
             profile,
             objects,
             held,
         })
     }
 
-    /// The documents `words` mean, with those kept out of the library if they
+    /// What `words` mean, with the documents kept out of the library if they
     /// are `hidden` ones too: what has an id that starts so, or else that
-    /// title, or else all of the words.
-    pub(crate) fn find(&self, words: &str, hidden: bool) -> Vec<&Held> {
+    /// title, or else all of the words. A part of how the tablet is set has a
+    /// short id, which is told whole.
+    pub(crate) fn find(&self, words: &str, hidden: bool) -> Found<'_> {
         let words = &flat(words);
         let short = words.to_ascii_lowercase();
         let shown = |held: &&Held| hidden || held.card.told();
-        let ways: [&dyn Fn(&&Held) -> bool; 3] = [
-            &|held| {
-                short.len() >= SHORT
-                    && held
-                        .id
-                        .to_string()
-                        .starts_with(&short)
-            },
-            &|held| shown(held) && alike(&held.title(), words),
-            &|held| shown(held) && matches(&held.card, words),
+        let ways: [Way; 3] = [
+            (
+                &|held| {
+                    short.len() >= SHORT
+                        && held
+                            .id
+                            .to_string()
+                            .starts_with(&short)
+                },
+                &|part| part.id == short,
+            ),
+            (
+                &|held| shown(held) && alike(&held.title(), words),
+                &|part| alike(&part.name, words),
+            ),
+            (
+                &|held| shown(held) && matches(&held.card, words),
+                &|part| within(iter::once(&part.name), words),
+            ),
         ];
         ways.into_iter()
-            .map(|way| {
-                self.held
+            .map(|(held, part)| Found {
+                parts: self
+                    .parts
                     .iter()
-                    .filter(way)
-                    .collect()
+                    .filter(part)
+                    .collect(),
+                held: self
+                    .held
+                    .iter()
+                    .filter(held)
+                    .collect(),
             })
-            .find(|found: &Vec<&Held>| !found.is_empty())
-            .unwrap_or_default()
+            .find(|found| found.count() > 0)
+            .unwrap_or(Found {
+                parts: Vec::new(),
+                held: Vec::new(),
+            })
     }
 
     /// The document `held` as it was last synced.
@@ -167,16 +208,29 @@ impl Catalog {
     }
 
     /// `found`, a line each: the start of its id, what it is, its title, the
-    /// day it was made, and its tags.
-    pub(crate) fn lines(&self, found: &[&Held]) -> Vec<String> {
-        let wide = found
+    /// day it was made, and its tags; and then the parts of how the tablet is
+    /// set, each with its id and what it is.
+    pub(crate) fn lines(&self, Found { parts, held }: &Found) -> Vec<String> {
+        let wide = held
             .iter()
             .map(|held| held.title().chars().count())
             .max()
             .unwrap_or_default()
             .min(WIDE);
-        found
+        let most = |long: &dyn Fn(&Named) -> usize, least| {
+            parts
+                .iter()
+                .map(|part| long(part))
+                .fold(least, usize::max)
+        };
+        let ids = most(&|part| part.id.len(), SHORT);
+        let kinds = most(&|part| part.kind.len(), KIND);
+        let parts = parts
             .iter()
+            .map(|Named { name, kind, id, .. }| {
+                format!("{id:<ids$}  {kind:<kinds$}  {}", flat(name))
+            });
+        held.iter()
             .map(|held| {
                 let id = held.id.to_string();
                 let kind = self
@@ -191,8 +245,11 @@ impl Catalog {
                     .map(|tag| format!("  #{}", flat(tag)))
                     .collect();
                 let (title, id) = (held.title(), &id[..SHORT]);
-                format!("{id}  {kind:<4}  {title:<wide$}  {day}{tags}")
+                format!(
+                    "{id:<ids$}  {kind:<kinds$}  {title:<wide$}  {day}{tags}"
+                )
             })
+            .chain(parts)
             .collect()
     }
 
@@ -221,6 +278,13 @@ impl Catalog {
     }
 }
 
+impl Found<'_> {
+    /// How many things they are.
+    pub(crate) fn count(&self) -> usize {
+        self.parts.len() + self.held.len()
+    }
+}
+
 impl Held {
     /// Its title, on one line.
     pub(crate) fn title(&self) -> String {
@@ -236,7 +300,7 @@ impl Held {
 pub fn list(dir: &Path, words: &str, hidden: bool) -> Result<Vec<String>> {
     let catalog = Catalog::of(dir)?;
     let found = catalog.find(words, hidden);
-    if found.is_empty() && !words.is_empty() {
+    if found.count() == 0 && !words.is_empty() {
         bail!("Nothing matches {words:?}.");
     }
     Ok(catalog.lines(&found))

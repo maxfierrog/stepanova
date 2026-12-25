@@ -197,6 +197,15 @@ to, and a bubble that changes the library or the tablet is left out. The
 command says so, for each. Whoever has the file has all that is in it, but not
 what a cut-out picture hides, and nothing of the rest of the library.
 
+A tool preset, the panels of a kind of document, the library's pages and a
+scheduled job can go to someone else as well, each in a `.stepanova` file of its
+own. `list` has them after the documents, as they are on the tablet that was set
+last:
+
+```sh
+stepanova-server export --dir ~/Stepanova --to stepanova field sketching
+```
+
 From a container, it leaves through a pipe, a folder as a tar:
 
 ```sh

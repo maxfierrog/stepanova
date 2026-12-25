@@ -1,9 +1,10 @@
 //! # Offer Module
 //!
-//! Parts of how a tablet is set that came in a file from elsewhere: a preset,
-//! the panels of a kind of document, pages of the library, a scheduled job.
-//! None takes hold by itself, as a job spends money and speaks to the agent:
-//! they are offered as the agent offers things, each in an interactive bubble
+//! Parts of how a tablet is set that leave in a file for another library, and
+//! come in one: a preset, the panels of a kind of document, the pages of the
+//! library, a scheduled job. None that comes takes hold by itself, as a job
+//! spends money and speaks to the agent: they are offered as the agent offers
+//! things, each in an interactive bubble
 //! that a tap puts to use and another takes back, on the tablet that was set
 //! last, and only what the agent could offer is. The bubbles stand in a
 //! session of their own, under all that the jobs among them ask, letter by
@@ -19,12 +20,14 @@ use stepanova_core::applet::Part;
 use stepanova_core::applet::State;
 use stepanova_core::applet::UNDO;
 use stepanova_core::applet::Value;
+use stepanova_core::config;
 use stepanova_core::config::Piece;
 use stepanova_core::glyph::Doc;
 use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::objects::Objects;
+use stepanova_core::profile::Preset;
 use stepanova_core::profile::Profile;
 use stepanova_core::richtext::Block;
 use stepanova_core::richtext::Inline;
@@ -52,6 +55,18 @@ pub(crate) const TITLE: &str = "From a file";
 const MOST: usize = 12;
 
 /* API STRUCTURES */
+
+/// A part of how a tablet is set that can leave in a file.
+pub(crate) struct Named {
+    /// How it is.
+    pub(crate) piece: Piece,
+    /// What it is called.
+    pub(crate) name: String,
+    /// What kind of part it is, in a word.
+    pub(crate) kind: &'static str,
+    /// What the command line knows it by.
+    pub(crate) id: String,
+}
 
 /// What came, offered.
 pub(crate) struct Offer {
@@ -110,6 +125,70 @@ impl Offer {
             names: pieces.iter().map(named).collect(),
             doc,
         })
+    }
+}
+
+impl Named {
+    /// All that `profile` has of its own.
+    pub(crate) fn all(profile: &Profile) -> Vec<Self> {
+        let presets = profile
+            .presets
+            .iter()
+            .map(|preset| config::Part::Preset(preset.id));
+        let panels = profile
+            .layouts
+            .iter()
+            .map(|layout| config::Part::Layout(layout.root));
+        let pages = (!profile.pages.is_empty()).then_some(config::Part::Pages);
+        let jobs = profile
+            .routines
+            .iter()
+            .map(|routine| config::Part::Routine(routine.id));
+        presets
+            .chain(panels)
+            .chain(pages)
+            .chain(jobs)
+            .filter_map(|part| Self::of(profile.piece(part)))
+            .collect()
+    }
+
+    fn of(piece: Piece) -> Option<Self> {
+        let (kind, id) = match &piece {
+            Piece::Layout(root, _) => (
+                "Panels",
+                format!("panels-{}", root.name().to_lowercase()),
+            ),
+            Piece::Preset(id, _) => ("Preset", format!("preset-{id}")),
+            Piece::Routine(id, _) => ("Job", format!("job-{id}")),
+            Piece::Pages(_) => ("Pages", "pages".into()),
+            _ => return None,
+        };
+        Some(Self {
+            name: named(&piece),
+            piece,
+            kind,
+            id,
+        })
+    }
+
+    /// It with nothing of the library and the tablet it is from: the id it
+    /// has there, and, if it is a job, the session it answers in.
+    pub(crate) fn loose(&self) -> Piece {
+        match self.piece.clone() {
+            Piece::Routine(_, Some(routine)) => {
+                let routine = Routine {
+                    session: DocID::new([0; 16]),
+                    on: None,
+                    id: 0,
+                    ..routine
+                };
+                Piece::Routine(0, Some(routine))
+            },
+            Piece::Preset(_, Some(preset)) => {
+                Piece::Preset(0, Some(Preset { id: 0, ..preset }))
+            },
+            piece => piece,
+        }
     }
 }
 
@@ -236,7 +315,6 @@ mod test {
     use stepanova_core::meta::Root;
     use stepanova_core::panels::standard;
     use stepanova_core::profile::Layout;
-    use stepanova_core::profile::Preset;
     use stepanova_core::routine::DAILY;
     use stepanova_core::routine::Days;
     use stepanova_core::routine::Hours;
@@ -252,6 +330,9 @@ mod test {
     use crate::bubble::test::DEVICE;
     use crate::bubble::test::served;
     use crate::bubble::test::set_so;
+    use crate::catalog::list;
+    use crate::export::Target;
+    use crate::export::Wanted;
     use crate::folder::OBJECTS;
     use crate::import::Filed;
     use crate::import::import;
@@ -390,6 +471,61 @@ mod test {
         set_so(&service, &now);
         let again = taken_in(dir.path(), vec![pieces().remove(3)]);
         assert!(again.is_err(), "it has these pages");
+    }
+
+    #[test]
+    fn each_part_has_a_file_that_another_library_can_take() {
+        let (from, service, _) = served();
+        set_so(&service, &set());
+        let lines = list(from.path(), "", false).unwrap();
+        let told = [
+            (
+                "preset-3    Preset  Field sketching",
+                "field sketching",
+            ),
+            ("panels-pdf  Panels  PDF panels", "panels-pdf"),
+            (
+                "pages       Pages   Library pages",
+                "library pages",
+            ),
+            ("job-5       Job     The news", "job-5"),
+        ];
+        let last = &lines[lines.len() - told.len()..];
+        assert_eq!(last, told.map(|(line, _)| line));
+        let out = from.path().join("out.stepanova");
+        let wanted = |words: &str, target| Wanted {
+            out: Some(out.clone()),
+            words: words.into(),
+            hidden: false,
+            linked: false,
+            all: false,
+            target,
+        };
+        let refused = wanted("field sketching", Target::Pdf)
+            .export(from.path(), &mut Vec::new())
+            .unwrap_err();
+        assert!(
+            refused
+                .to_string()
+                .contains("--to stepanova")
+        );
+        told.map(|(_, words)| words)
+            .into_iter()
+            .for_each(|words| {
+                wanted(words, Target::Stepanova)
+                    .export(from.path(), &mut Vec::new())
+                    .unwrap();
+                let bytes = fs::read(&out).unwrap();
+                let holds = |id: &[u8]| {
+                    bytes
+                        .windows(id.len())
+                        .any(|held| held == id)
+                };
+                assert!(!holds(SESSION.bytes()) && !holds(AFAR.bytes()));
+                let (to, ..) = served();
+                let came = import(to.path(), &out).unwrap();
+                assert_eq!((came.len(), came[0].offers.len()), (1, 1));
+            });
     }
 
     #[test]

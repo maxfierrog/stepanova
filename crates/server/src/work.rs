@@ -193,10 +193,20 @@ pub(crate) fn credit(work: &Work) -> String {
 /// Whether each word of `text` is in the title, the authors or the subjects
 /// of `card`, whatever its case and accents.
 pub(crate) fn matches(card: &Card, text: &str) -> bool {
-    let named: Vec<String> = [&card.title]
+    let named = [&card.title]
         .into_iter()
         .chain(&card.work.authors)
-        .chain(&card.work.tags)
+        .chain(&card.work.tags);
+    within(named, text)
+}
+
+/// Whether each word of `text` is in one of `parts`, whatever its case and
+/// accents.
+pub(crate) fn within<'a>(
+    parts: impl Iterator<Item = &'a String>,
+    text: &str,
+) -> bool {
+    let named: Vec<String> = parts
         .map(|part| folded(part))
         .collect();
     folded(text)

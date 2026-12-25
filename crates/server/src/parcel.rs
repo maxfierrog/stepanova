@@ -26,6 +26,7 @@ use stepanova_core::bundle::Front;
 use stepanova_core::bundle::Packed;
 use stepanova_core::bundle::numbered;
 use stepanova_core::codec::seal;
+use stepanova_core::config::Piece;
 use stepanova_core::geom::Place;
 use stepanova_core::geom::Point;
 use stepanova_core::geom::Shape;
@@ -44,6 +45,7 @@ use tiny_skia::PremultipliedColorU8;
 use crate::catalog::Catalog;
 use crate::catalog::Held;
 use crate::ink::clip;
+use crate::offer::Named;
 use crate::reply::shown;
 use crate::work::several;
 
@@ -132,7 +134,7 @@ impl Parcel {
             .iter()
             .map(cut)
             .collect::<Result<_>>()?;
-        let (from, len) = shears.parts(docs)?;
+        let (from, len) = shears.parts(docs, Vec::new())?;
         Ok(Self {
             left: left
                 .into_iter()
@@ -141,6 +143,22 @@ impl Parcel {
                 .iter()
                 .map(|held| held.title())
                 .collect(),
+            from,
+            len,
+        })
+    }
+
+    /// The file that `part` of how the tablet of `catalog` is set leaves in.
+    pub(crate) fn part(catalog: &Catalog, part: &Named) -> Result<Self> {
+        let shears = Shears {
+            named: RefCell::default(),
+            made: RefCell::default(),
+            catalog,
+        };
+        let (from, len) = shears.parts(Vec::new(), vec![part.loose()])?;
+        Ok(Self {
+            titles: vec![part.name.clone()],
+            left: Left::default(),
             from,
             len,
         })
@@ -244,8 +262,13 @@ impl Shears<'_> {
         }
     }
 
-    /// The file of `docs`, all those packed, and how long it is.
-    fn parts(self, docs: Vec<Packed>) -> Result<(Parts, u64)> {
+    /// The file of `docs`, all those packed, and of `pieces`, and how long it
+    /// is.
+    fn parts(
+        self,
+        docs: Vec<Packed>,
+        pieces: Vec<Piece>,
+    ) -> Result<(Parts, u64)> {
         let mut seen = HashSet::new();
         let mut names = self.named.take();
         names.retain(|name| seen.insert(*name));
@@ -258,7 +281,7 @@ impl Shears<'_> {
                 .iter()
                 .map(|(name, (_, len))| (*name, *len))
                 .collect(),
-            pieces: Vec::new(),
+            pieces,
             docs,
         });
         let front = Front::of(&bundle).written();
@@ -489,7 +512,9 @@ pub(crate) mod test {
     /// with all it links to.
     pub(crate) fn packed(dir: &Path) -> Vec<u8> {
         let catalog = Catalog::of(dir).unwrap();
-        let notes = catalog.find("field notes", false)[0];
+        let notes = catalog
+            .find("field notes", false)
+            .held[0];
         let mut parcel = Parcel::of(&catalog, notes, true).unwrap();
         let mut bytes = Vec::new();
         parcel
@@ -516,7 +541,9 @@ pub(crate) mod test {
         let dir = tempdir().unwrap();
         let (docs, png, head) = library(dir.path(), false);
         let catalog = Catalog::of(dir.path()).unwrap();
-        let notes = catalog.find("field notes", false)[0];
+        let notes = catalog
+            .find("field notes", false)
+            .held[0];
         [false, true]
             .into_iter()
             .for_each(|linked| {

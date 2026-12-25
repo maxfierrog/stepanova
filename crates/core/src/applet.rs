@@ -43,14 +43,12 @@ use crate::config::Says;
 use crate::entry::Fact;
 use crate::glyph::Named;
 use crate::glyph::Opaque;
-use crate::graft::Graft;
 use crate::hash::DocID;
 use crate::hash::Hash;
 use crate::meta::Card;
 use crate::profile::Clock;
 use crate::profile::Docked;
 use crate::richtext::Block;
-use crate::shelves::PAGES;
 use crate::shelves::Page;
 use crate::spaces::Spaces;
 
@@ -598,91 +596,52 @@ impl Control {
     /// Whether each of its states says that the thing at `at` is so, that
     /// being as `is` now.
     fn alike(&self, at: usize, is: &Value) -> Vec<bool> {
-        match (self.graft(at), is) {
-            (Some(graft), Value::Config(Piece::Pages(now))) => {
-                graft.stands(now)
-            },
-            (_, Value::Config(Piece::Spaces(now))) => self
-                .ways(at, now, |ways| Spaces::stands(ways, now))
-                .unwrap_or_else(|| vec![false; self.states.len()]),
-            _ => self
-                .states
-                .iter()
-                .map(|state| state.says.get(at))
-                .map(|says| says.is_some_and(|says| says.same(is)))
-                .collect(),
-        }
+        let alike = |says: Option<&Value>| says.is_some_and(|it| it.same(is));
+        self.among(at, is, Piece::stands)
+            .unwrap_or_else(|| {
+                self.states
+                    .iter()
+                    .map(|state| alike(state.says.get(at)))
+                    .collect()
+            })
     }
 
     /// The thing at `at`, which is as `is` now, made as state `to` says.
     fn made(&self, at: usize, to: usize, is: &Value) -> Option<Value> {
         let says = self.states.get(to)?.says.get(at)?;
-        Some(match (self.graft(at), is) {
-            (Some(graft), Value::Config(Piece::Pages(now))) => {
-                Value::Config(Piece::Pages(graft.moved(to, now)))
-            },
-            (_, Value::Config(Piece::Spaces(now))) => {
-                let moved = |ways: &[&Spaces]| Spaces::moved(ways, to, now);
-                let moved = self.ways(at, now, moved)?;
-                Value::Config(Piece::Spaces(moved))
-            },
-            _ => says.clone(),
-        })
+        let moved = self.among(at, is, |now, ways| now.moved(ways, to));
+        Some(moved.map_or_else(|| says.clone(), Value::Config))
     }
 
     /// Whether the thing at `at`, which is as `is` now, can be had as each
-    /// state says: the library has room for its pages, and the spaces that
-    /// things go into.
+    /// state says.
     fn fits(&self, at: usize, is: &Value) -> bool {
-        match (self.graft(at), is) {
-            (Some(graft), Value::Config(Piece::Pages(now))) => {
-                let mut states = 0..self.states.len();
-                states.all(|to| graft.moved(to, now).len() <= PAGES)
-            },
-            (_, Value::Config(Piece::Spaces(now))) => self
-                .ways(at, now, |ways| Spaces::open(ways, now))
-                .unwrap_or(true),
-            _ => true,
-        }
+        self.among(at, is, Piece::fits)
+            .unwrap_or(true)
     }
 
-    /// The library's pages as its states have them, if those are what is at
-    /// `at`, and they differ by some of them only.
-    fn graft(&self, at: usize) -> Option<Graft<'_, Page>> {
-        let lists = self
-            .states
-            .iter()
-            .map(|state| match state.says.get(at) {
-                Some(Value::Config(Piece::Pages(pages))) => Some(&pages[..]),
-                _ => None,
-            })
-            .collect::<Option<Vec<&[Page]>>>()?;
-        Graft::new(lists, Page::kin)
-    }
-
-    /// What `tell` says of the library's spaces as its states have them, if
-    /// those are what is at `at`; `now` being how they are, which may have a
-    /// space that a state makes.
-    fn ways<T>(
+    /// What `tell` says of the thing at `at`, which is as `is` now, among
+    /// what its states say of it, if that is a part of the configuration.
+    fn among<T>(
         &self,
         at: usize,
-        now: &Spaces,
-        tell: impl Fn(&[&Spaces]) -> T,
+        is: &Value,
+        tell: impl Fn(&Piece, &[&Piece]) -> T,
     ) -> Option<T> {
+        let Value::Config(now) = is else {
+            return None;
+        };
         let ways = self
             .states
             .iter()
-            .map(|state| match state.says.get(at) {
-                Some(Value::Config(Piece::Spaces(spaces))) => Some(spaces),
+            .map(|state| match state.says.get(at)? {
+                Value::Config(piece) => Some(piece),
                 _ => None,
             })
-            .collect::<Option<Vec<&Spaces>>>()?;
-        Some(match Spaces::met(&ways, now) {
-            Some(met) => tell(
-                &met.iter()
-                    .collect::<Vec<&Spaces>>(),
-            ),
-            None => tell(&ways),
+            .collect::<Option<Vec<&Piece>>>()?;
+        Some(match now.met(&ways) {
+            Some(met) => tell(now, &met.iter().collect::<Vec<&Piece>>()),
+            None => tell(now, &ways),
         })
     }
 

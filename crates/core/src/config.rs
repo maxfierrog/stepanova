@@ -30,6 +30,7 @@ use crate::profile::Size;
 use crate::routine::Routine;
 use crate::session::Effort;
 use crate::session::Tier;
+use crate::shelves::PAGES;
 use crate::shelves::Page;
 use crate::spaces::HOME;
 use crate::spaces::Spaces;
@@ -400,25 +401,15 @@ impl Change<Piece> {
 
     /// Whether it is made, `now` being how things are.
     pub fn made(&self, now: &Profile) -> bool {
-        match (&self.before, &self.after) {
-            (Piece::Spaces(was), Piece::Spaces(is)) => {
-                Spaces::stands(&[was, is], &now.spaces)[1]
-            },
-            (_, after) => now.says(after),
-        }
+        let is = now.piece(self.after.part());
+        is.stands(&[&self.before, &self.after])[1]
     }
 
     /// What makes it, or takes it back, `now` being how things are: the rest
     /// stays as it is.
     pub fn making(&self, made: bool, now: &Profile) -> Piece {
-        match (&self.before, &self.after, made) {
-            (Piece::Spaces(was), Piece::Spaces(is), _) => {
-                let to = usize::from(made);
-                Piece::Spaces(Spaces::moved(&[was, is], to, &now.spaces))
-            },
-            (_, after, true) => after.clone(),
-            (before, ..) => before.clone(),
-        }
+        let is = now.piece(self.after.part());
+        is.moved(&[&self.before, &self.after], usize::from(made))
     }
 
     /// What changes, as Settings names it.
@@ -686,44 +677,89 @@ impl Piece {
         }
     }
 
+    /// Whether it is as each of `ways`, all of its part, in what these do not
+    /// say alike.
+    pub fn stands(&self, ways: &[&Piece]) -> Vec<bool> {
+        let parts = match self {
+            Piece::Spaces(now) => {
+                Piece::spaces(ways).map(|ways| Spaces::stands(&ways, now))
+            },
+            Piece::Pages(now) => grafted(ways).map(|graft| graft.stands(now)),
+            _ => None,
+        };
+        parts.unwrap_or_else(|| {
+            ways.iter()
+                .map(|way| way.same(self))
+                .collect()
+        })
+    }
+
+    /// It as way `to` of `ways` is, in what these do not say alike, and as it
+    /// is in the rest.
+    pub fn moved(&self, ways: &[&Piece], to: usize) -> Piece {
+        let parts = match self {
+            Piece::Spaces(now) => Piece::spaces(ways)
+                .map(|ways| Piece::Spaces(Spaces::moved(&ways, to, now))),
+            Piece::Pages(now) => {
+                grafted(ways).map(|graft| Piece::Pages(graft.moved(to, now)))
+            },
+            _ => None,
+        };
+        parts.unwrap_or_else(|| ways[to].clone())
+    }
+
+    /// Whether it can be had as each of `ways` would have it: the library has
+    /// room for its pages, and the spaces that things go into.
+    pub fn fits(&self, ways: &[&Piece]) -> bool {
+        let fits = match self {
+            Piece::Spaces(now) => {
+                Piece::spaces(ways).map(|ways| Spaces::open(&ways, now))
+            },
+            Piece::Pages(now) => grafted(ways).map(|graft| {
+                let mut ways = 0..ways.len();
+                ways.all(|to| graft.moved(to, now).len() <= PAGES)
+            }),
+            _ => None,
+        };
+        fits.unwrap_or(true)
+    }
+
+    /// `ways`, for one of which a space is to be made that is there by now
+    /// under another number, with that one in its place, if any is.
+    pub fn met(&self, ways: &[&Piece]) -> Option<Vec<Piece>> {
+        let Piece::Spaces(now) = self else {
+            return None;
+        };
+        let met = Spaces::met(&Piece::spaces(ways)?, now)?;
+        Some(
+            met.into_iter()
+                .map(Piece::Spaces)
+                .collect(),
+        )
+    }
+
     /// The pages each of `pieces` has that not all of them do, or all it has
     /// if they differ only as wholes; nothing if they are of something else.
     pub fn pages(pieces: &[&Piece]) -> Option<Vec<Vec<Page>>> {
-        let pages = paged(pieces)?;
-        let whole = pages
-            .iter()
-            .map(|pages| pages.to_vec())
-            .collect();
-        let count = pages.len();
-        let own = Graft::new(pages, Page::kin).map(|graft| {
-            (0..count)
-                .map(|n| {
-                    graft
-                        .own(n)
-                        .into_iter()
-                        .cloned()
-                        .collect()
-                })
+        let own = |graft: Graft<Page>| {
+            let own = (0..pieces.len()).map(|n| graft.own(n));
+            own.map(|own| own.into_iter().cloned().collect())
                 .collect()
-        });
-        Some(own.unwrap_or(whole))
+        };
+        grafted(pieces)
+            .map(own)
+            .or_else(|| whole(pieces))
     }
 
     /// The pages by which each of `pieces` is told from the others: those of
     /// its own, or all it has if one of them has none of its own.
     pub fn divided(pieces: &[&Piece]) -> Option<Vec<Vec<Page>>> {
-        let own = Piece::pages(pieces)?;
-        if own
-            .iter()
-            .all(|pages| !pages.is_empty())
-        {
-            return Some(own);
-        }
-        let whole = paged(pieces)?
-            .iter()
-            .map(|pages| pages.to_vec())
-            .collect();
-        Some(whole)
+        Piece::pages(pieces)
+            .filter(|own| {
+                own.iter()
+                    .all(|pages| !pages.is_empty())
+            })
+            .or_else(|| whole(pieces))
     }
 
     /// The panels each of `pieces` has, none where they are not there; nothing
@@ -742,10 +778,9 @@ impl Piece {
     /// the items of two arrangements of panels; nothing if there is no such
     /// difference, or there are many.
     fn own(pieces: &[&Piece]) -> Option<Vec<String>> {
-        if let Some(pages) = paged(pieces) {
-            let count = pages.len();
-            let graft = Graft::new(pages, Page::kin)?;
-            let own = (0..count).map(|n| titled(graft.own(n)));
+        if paged(pieces).is_some() {
+            let graft = grafted(pieces)?;
+            let own = (0..pieces.len()).map(|n| titled(graft.own(n)));
             return Some(own.collect());
         }
         if let Some(ways) = Piece::spaces(pieces) {
@@ -998,6 +1033,21 @@ fn paged<'a>(pieces: &[&'a Piece]) -> Option<Vec<&'a [Page]>> {
             _ => None,
         })
         .collect()
+}
+
+/// The same, if they differ by some of them only.
+fn grafted<'a>(pieces: &[&'a Piece]) -> Option<Graft<'a, Page>> {
+    Graft::new(paged(pieces)?, Page::kin)
+}
+
+/// All the pages each of `pieces` has, if they are of those.
+fn whole(pieces: &[&Piece]) -> Option<Vec<Vec<Page>>> {
+    let pages = paged(pieces)?.into_iter();
+    Some(
+        pages
+            .map(<[Page]>::to_vec)
+            .collect(),
+    )
 }
 
 /// `pages` by the titles of their sections, a middle dot between pages.
@@ -1356,6 +1406,32 @@ mod test {
         assert!(!changes[3].made(&now) && changes[1].made(&now));
         assert_eq!(now.spaces.at(&doc(2)), HOME);
         assert_eq!(now.spaces.name(6), "Science", "the rest stays");
+    }
+
+    #[test]
+    fn pages_divided_since_stay_when_others_are_put_back() {
+        let page = |name: &str| {
+            Page::Upright(Shelves::Section(Section {
+                title: name.into(),
+                ..Section::default()
+            }))
+        };
+        let of = |names: &[&str]| Profile {
+            pages: names
+                .iter()
+                .map(|name| page(name))
+                .collect(),
+            ..Profile::default()
+        };
+        let (then, mut now) = (of(&["Notes", "Papers"]), of(&["Notes"]));
+        let change = now.changes(&then).remove(0);
+        now.pages.push(page("Rivers"));
+        assert!(!change.made(&now));
+        now.put(change.making(true, &now));
+        assert_eq!(now, of(&["Notes", "Papers", "Rivers"]));
+        assert!(change.made(&now));
+        now.put(change.making(false, &now));
+        assert_eq!(now, of(&["Notes", "Rivers"]));
     }
 
     #[test]

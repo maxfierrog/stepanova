@@ -2,10 +2,14 @@
 //!
 //! The tablet's link to the outside: whether its radios are off, as in
 //! airplane mode, and if not, whether Wi-Fi is connected; and airplane
-//! mode itself, through the kernel's switch for each radio, which the
-//! system's own network service follows.
+//! mode itself, through the kernel's switch for each kind of radio, which
+//! the system's own network service follows, and which holds for a radio
+//! taken out and brought back too, as the tablet does with Wi-Fi each time
+//! it sleeps.
 
-use std::fs;
+use std::fs::OpenOptions;
+use std::io;
+use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -17,11 +21,14 @@ use crate::os::sysfs::read;
 
 /// Where the kernel lists network interfaces.
 const NETS: &str = "/sys/class/net";
-/// Where it lists the switches of radios.
+/// Where it lists the switches of radios, and where it is told to switch.
 const RADIOS: &str = "/sys/class/rfkill";
-/// The kinds of radio airplane mode turns off; the one that reads a pen in
-/// its holder is none.
-const FLIES: [&str; 2] = ["wlan", "bluetooth"];
+const SWITCH: &str = "/dev/rfkill";
+/// The kinds of radio airplane mode turns off, Wi-Fi and Bluetooth, as the
+/// kernel numbers them; the one that reads a pen in its holder is none.
+const FLIES: [u8; 2] = [1, 2];
+/// What the kernel calls switching all radios of a kind, now and from now on.
+const ALL: u8 = 3;
 
 /* ENUMERATIONS */
 
@@ -46,7 +53,9 @@ pub(crate) fn link() -> Link {
 
 /// Turns the radios off for airplane mode, or on again.
 pub(crate) fn fly(flies: bool) {
-    switch(Path::new(RADIOS), flies);
+    if let Err(e) = switch(Path::new(SWITCH), flies) {
+        say!("radio: {e}");
+    }
 }
 
 /* Utilities for link */
@@ -71,25 +80,43 @@ fn linked(nets: &Path, radios: &Path) -> Link {
     }
 }
 
-fn switch(radios: &Path, flies: bool) {
-    let value = if flies { "1" } else { "0" };
-    listed(radios)
+/// Tells the kernel at `switch` to turn off each kind of radio that `flies`
+/// has off, or on again, in one write each.
+fn switch(switch: &Path, flies: bool) -> io::Result<()> {
+    let mut switch = OpenOptions::new()
+        .write(true)
+        .open(switch)?;
+    FLIES
         .into_iter()
-        .filter(|dir| {
-            read(dir, "type").is_some_and(|kind| FLIES.contains(&kind.as_str()))
+        .try_for_each(|kind| {
+            switch.write_all(&[0, 0, 0, 0, kind, ALL, u8::from(flies), 0])
         })
-        .filter_map(|dir| fs::write(dir.join("soft"), value).err())
-        .for_each(|e| say!("radio: {e}"));
 }
 
 #[cfg(test)]
 mod test {
     use super::*;
 
+    use std::fs;
+
     use tempfile::tempdir;
 
     #[test]
-    fn airplane_mode_turns_off_the_radios_and_no_other_switch() {
+    fn airplane_mode_turns_off_wifi_and_bluetooth_from_then_on() {
+        let root = tempdir().unwrap();
+        let told = root.path().join("rfkill");
+        fs::write(&told, "").unwrap();
+        switch(&told, true).unwrap();
+        let off = [[0, 0, 0, 0, 1, 3, 1, 0], [0, 0, 0, 0, 2, 3, 1, 0]];
+        assert_eq!(fs::read(&told).unwrap(), off.concat());
+        switch(&told, false).unwrap();
+        let on = [[0, 0, 0, 0, 1, 3, 0, 0], [0, 0, 0, 0, 2, 3, 0, 0]];
+        assert_eq!(fs::read(&told).unwrap(), on.concat());
+        assert!(switch(&root.path().join("none"), true).is_err());
+    }
+
+    #[test]
+    fn the_link_is_told_by_the_radios_and_no_other_switch() {
         let root = tempdir().unwrap();
         let (nets, radios) = (
             root.path().join("net"),
@@ -111,19 +138,19 @@ mod test {
                 file(&dir, "soft", "0\n");
             });
         assert_eq!(linked(&nets, &radios), Link::Online);
-        switch(&radios, true);
+        file(&radios.join("rfkill0"), "soft", "1\n");
+        assert_eq!(
+            linked(&nets, &radios),
+            Link::Online,
+            "the pen's holder is no radio"
+        );
+        file(&radios.join("rfkill1"), "soft", "1\n");
         assert_eq!(
             linked(&nets, &radios),
             Link::Airplane,
             "though up yet"
         );
-        let nfc = read(&radios.join("rfkill0"), "soft");
-        assert_eq!(
-            nfc.as_deref(),
-            Some("0"),
-            "the pen's holder still reads"
-        );
-        switch(&radios, false);
+        file(&radios.join("rfkill1"), "soft", "0\n");
         file(&wlan, "operstate", "down\n");
         assert_eq!(linked(&nets, &radios), Link::Offline);
         let none = root.path().join("none");

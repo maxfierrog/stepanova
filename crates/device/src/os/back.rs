@@ -48,7 +48,8 @@ const WAITS: &str = "/run/stepanova.wait";
 const LOG: &str = "/home/root/stepanova.log";
 /// Where the kernel counts what may wake the tablet.
 const SOURCES: &str = "/sys/class/wakeup";
-/// Where the kernel tells of the last sleep, and what it calls a slumber.
+/// Where the kernel tells of the last sleep, and what it calls a slumber, the
+/// last of its word if it was broken off on the way in.
 const MONITOR: &str = "/sys/devices/platform/sleep-monitor";
 const SLUMBER: &str = "AUTOSLEEP";
 /// What a person wakes it by: the button, the cover, the pen taken off.
@@ -102,8 +103,7 @@ pub(crate) fn wait(panel: (i32, i32)) -> Result<()> {
             Err(RecvTimeoutError::Timeout) => {},
         }
         let held = since.is_some_and(|at| at.elapsed() >= HOLD);
-        let last = read(Path::new(MONITOR), "last_sleep_state");
-        let slept = (slept(), last.is_some_and(|last| last == SLUMBER));
+        let slept = (slept(), slumbered(Path::new(MONITOR)));
         if held || watch.woken(slept, people(Path::new(SOURCES))) {
             break;
         }
@@ -178,6 +178,11 @@ fn people(root: &Path) -> u64 {
         .sum()
 }
 
+/// Whether the last sleep `root` tells of was a slumber.
+fn slumbered(root: &Path) -> bool {
+    read(root, "last_sleep_state").is_some_and(|last| last.ends_with(SLUMBER))
+}
+
 /// How long the tablet has slept since it started.
 fn slept() -> Duration {
     now(BOOT).saturating_sub(now(CLOCK_MONOTONIC))
@@ -243,6 +248,28 @@ mod test {
             watch.woken(at(9030), 7),
             "a person did, amid a slumber"
         );
+    }
+
+    #[test]
+    fn a_slumber_broken_off_is_one() {
+        let root = tempdir().unwrap();
+        [
+            ("AUTOSLEEP\n", true),
+            ("FAILED_AUTOSLEEP\n", true),
+            ("SUSPEND\n", false),
+            ("FAILED_SUSPEND\n", false),
+        ]
+        .into_iter()
+        .for_each(|(last, slumber)| {
+            fs::write(
+                root.path()
+                    .join("last_sleep_state"),
+                last,
+            )
+            .unwrap();
+            assert_eq!(slumbered(root.path()), slumber, "{last}");
+        });
+        assert!(!slumbered(&root.path().join("nowhere")));
     }
 
     #[test]

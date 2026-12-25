@@ -397,7 +397,9 @@ impl Serve {
         };
         let service = Arc::new(service);
         let listener = http::bind(self.address).await?;
-        service.attend();
+        if vault.is_none() {
+            service.attend();
+        }
         let print = service.key().fingerprint();
         println!(
             "stepanova-server {VERSION} on {}, key {print}",

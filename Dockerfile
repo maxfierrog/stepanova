@@ -10,7 +10,7 @@ FROM debian:trixie-slim
 COPY docker/package.json docker/package-lock.json /usr/local/lib/stepanova/
 RUN apt-get update \
     && apt-get install -y --no-install-recommends bubblewrap ca-certificates \
-        libssl3t64 nodejs npm procps python3 rclone restic socat \
+        libssl3t64 nodejs npm procps python3 rclone restic socat tzdata \
     && npm ci --prefix /usr/local/lib/stepanova \
     && ln -s /usr/local/lib/stepanova/node_modules/.bin/claude /usr/local/bin/ \
     && apt-get purge -y npm && apt-get autoremove -y \

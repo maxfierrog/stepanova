@@ -21,6 +21,8 @@ const ACCENTS: RangeInclusive<char> = '\u{300}'..='\u{36f}';
 const HYPHENS: [char; 3] = ['-', '\u{ad}', '\u{2010}'];
 /// The letters with a stroke through them, each with the one it is without.
 const STRUCK: [(char, char); 3] = [('ø', 'o'), ('ł', 'l'), ('đ', 'd')];
+/// Where print may part a word, unseen where it does not.
+const SOFT: char = '\u{ad}';
 
 /* API FUNCTIONS */
 
@@ -95,17 +97,21 @@ pub fn told(text: &[char]) -> String {
 
 /* Utilities */
 
-/// `c` in small letters, those it joins apart, without its accents: nothing
-/// if it is one.
+/// `c` in small letters, those it joins apart, without its accents, and its
+/// quotes and dashes as keys have them: nothing if it is an accent, or where
+/// a word may be parted.
 fn plain(c: char) -> impl Iterator<Item = char> {
     DecomposingNormalizerBorrowed::new_nfkd()
         .normalize_iter(c.to_lowercase())
-        .filter(|c| !ACCENTS.contains(c))
-        .map(|c| {
-            let struck = STRUCK
+        .filter(|c| !ACCENTS.contains(c) && *c != SOFT)
+        .map(|c| match c {
+            '\u{2018}'..='\u{201b}' => '\'',
+            '\u{201c}'..='\u{201f}' => '"',
+            '\u{2010}'..='\u{2015}' => '-',
+            c => STRUCK
                 .iter()
-                .find(|(struck, _)| *struck == c);
-            struck.map_or(c, |(_, plain)| *plain)
+                .find(|(struck, _)| *struck == c)
+                .map_or(c, |(_, plain)| *plain),
         })
 }
 
@@ -208,6 +214,23 @@ mod test {
         assert_eq!(found(&text, "THÉORIE DE LA"), [whole]);
         assert_eq!(found(&text, "mesure"), []);
         assert_eq!(found(&text, "  "), []);
+    }
+
+    #[test]
+    fn what_keys_type_is_found_as_print_sets_it() {
+        let text = "Green\u{2019}s theorem, by Cauchy\u{2013}Schwarz: \
+                    \u{201c}no more\u{201d} of in\u{ad}ter\u{ad}est";
+        let text: Vec<char> = text.chars().collect();
+        let typed = [
+            "Green's theorem",
+            "Green\u{2019}s",
+            "cauchy-schwarz",
+            "\"no more\"",
+            "interest",
+        ];
+        typed.iter().for_each(|typed| {
+            assert_eq!(found(&text, typed).len(), 1, "{typed}");
+        });
     }
 
     #[test]

@@ -152,11 +152,13 @@ pub struct Keeping {
 
 /* STRUCTURES */
 
-/// What a server knows the vault by: where it is, and whose turn it is
-/// there, the server's own.
+/// What a server knows the vault by: where it is, whose turn it is there,
+/// the server's own, and when it last had all of the library, by the clock of
+/// the day, or 0.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Held {
     place: String,
+    whole: i64,
     turn: Turn,
 }
 
@@ -226,6 +228,10 @@ impl Vault {
                 None => made()?,
             },
             held: Held {
+                whole: held
+                    .as_ref()
+                    .filter(|held| held.at(place))
+                    .map_or(0, |held| held.whole),
                 turn: held.map_or_else(Turn::first, |held| Ok(held.turn))?,
                 place: place.to_owned(),
             },
@@ -274,9 +280,11 @@ impl Vault {
     }
 
     /// Copies what the server keeping the library changes, soon after it
-    /// does, until that ends, or another took the library over.
+    /// does, until that ends, or another took the library over. Until the
+    /// first copy, `service` tells of the last that was made.
     pub fn attend(mut self, service: &Arc<Service>) -> Keeping {
         let service = Arc::clone(service);
+        service.vaulted(self.held.whole);
         let (stop, stopped) = channel();
         let (told, taken) = oneshot::channel();
         let thread = thread::spawn(move || {
@@ -388,6 +396,7 @@ impl Vault {
             held: Held {
                 turn: Turn::first()?,
                 place: place.to_owned(),
+                whole: 0,
             },
             watch: None,
             known: None,
@@ -453,7 +462,9 @@ impl Vault {
             self.known = self.last()?;
             self.seen = Some(state);
         }
-        service.vaulted(now());
+        self.held.whole = now();
+        service.vaulted(self.held.whole);
+        self.kept()?;
         if due {
             self.spare()?;
         }
@@ -603,8 +614,11 @@ impl Vault {
     }
 
     /// Removes what no copy worth keeping needs, and looks whether some of
-    /// the rest still reads.
+    /// the rest still reads. Both need the vault to themselves, so a lock
+    /// left by a copy that was cut short is lifted first.
     fn tidy(&self) -> Result<()> {
+        self.run(&["unlock"], SOON)?
+            .well()?;
         let thin = [
             "forget",
             "--prune",
@@ -681,11 +695,11 @@ impl Vault {
         Ok(())
     }
 
-    /// How restic went, given `line`, in the library's folder, ended if it
-    /// takes longer than `limit`. What it needs to reach the place it finds
-    /// in the server's own environment.
-    fn run(&self, line: &[&str], limit: Duration) -> Result<Ran> {
-        let mut child = Command::new(PROGRAM)
+    /// Restic, given `line`, in the library's folder. What it needs to reach
+    /// the place it finds in the server's own environment.
+    fn command(&self, line: &[&str]) -> Command {
+        let mut command = Command::new(PROGRAM);
+        command
             .args(line)
             .args(self.lent.then_some("--no-lock"))
             .env(
@@ -704,7 +718,15 @@ impl Vault {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .process_group(0)
+            .process_group(0);
+        command
+    }
+
+    /// How restic went, given `line`, in the library's folder, ended if it
+    /// takes longer than `limit`.
+    fn run(&self, line: &[&str], limit: Duration) -> Result<Ran> {
+        let mut child = self
+            .command(line)
             .spawn()
             .map_err(|e| match e.kind() {
                 ErrorKind::NotFound => {
@@ -760,6 +782,9 @@ impl Held {
         let held: Value = serde_json::from_slice(&raw).ok()?;
         Some(Self {
             place: held["place"].as_str()?.to_owned(),
+            whole: held["whole"]
+                .as_i64()
+                .unwrap_or_default(),
             turn: Turn {
                 keeper: held["keeper"].as_str()?.to_owned(),
                 number: held["turn"].as_u64()?,
@@ -773,6 +798,7 @@ impl Held {
             "keeper": self.turn.keeper,
             "turn": self.turn.number,
             "place": self.place,
+            "whole": self.whole,
         })
         .to_string()
     }
@@ -1086,6 +1112,44 @@ mod test {
     }
 
     #[test]
+    fn a_vault_is_tidied_after_a_copy_that_was_cut_short() {
+        if !ready() {
+            return;
+        }
+        let trial = Trial::new();
+        let (service, mut vault) = trial.server("server", None);
+        vault.look(&service).unwrap();
+        let stream: Vec<u8> = (0..60_000_000_u32)
+            .map(|n| (n.wrapping_mul(2_654_435_761) >> 13) as u8)
+            .collect();
+        fs::write(trial.at("server/objects/large"), stream).unwrap();
+        let mut cut = vault
+            .command(&["backup", "--json", "objects"])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let locks = || {
+            fs::read_dir(trial.at("place/locks"))
+                .unwrap()
+                .map(|lock| lock.unwrap().file_name())
+                .filter(|name| {
+                    !name
+                        .to_string_lossy()
+                        .contains("tmp")
+                })
+                .count()
+        };
+        while locks() == 0 {
+            thread::sleep(Duration::from_millis(1));
+        }
+        cut.kill().unwrap();
+        cut.wait().unwrap();
+        assert_eq!(locks(), 1, "left behind");
+        vault.tidy().unwrap();
+        assert_eq!(locks(), 0);
+    }
+
+    #[test]
     fn a_vault_of_an_earlier_server_is_read_and_one_unread_is_told() {
         if !ready() {
             return;
@@ -1301,6 +1365,23 @@ mod test {
             other.is_err(),
             "or one would take the other's place"
         );
+    }
+
+    #[test]
+    fn a_vault_out_of_reach_is_told_of_by_its_last_copy() {
+        if !ready() {
+            return;
+        }
+        let trial = Trial::new();
+        let (service, mut vault) = trial.server("server", None);
+        assert!(vault.look(&service).unwrap());
+        let whole = service.hello().vaulted;
+        assert!(whole.is_some());
+        drop((service, vault));
+        fs::rename(trial.at("place"), trial.at("away")).unwrap();
+        let (service, vault) = trial.server("server", None);
+        vault.attend(&service).end();
+        assert_eq!(service.hello().vaulted, whole);
     }
 
     #[test]

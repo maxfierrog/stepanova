@@ -64,8 +64,9 @@ password manager, with the bucket's own key. Without them, nobody can read
 the vault, you included. If they get out, begin a new vault at another place,
 and empty the old one: its key cannot be changed for what was copied.
 
-What you delete leaves the vault little by little, the last of it after two
-years.
+The vault has what the server's folder has, and that lets go of nothing: what
+you delete leaves the library, and what it held, and every version it had,
+stays in the folder and in the vault.
 
 ## On a machine on the internet
 

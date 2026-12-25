@@ -375,7 +375,8 @@ impl Change<Piece> {
     }
 
     /// From what it changes and to what, each in a few words, the hours as
-    /// `clock` tells them: only what it is of something new.
+    /// `clock` tells them: only what it is of something new. The documents
+    /// that go to or from a space with another change to it are counted.
     pub fn told(&self, clock: Clock) -> Vec<String> {
         let (_, says) = Piece::apart(&[&self.before, &self.after], clock);
         let words = |says: &str, bare: &str| match says {
@@ -388,10 +389,24 @@ impl Change<Piece> {
             },
             [Some(_), None] => words("", LOST),
             [None, Some(is)] => words(is, "Added"),
+            [Some(was), Some(is)] => {
+                vec![was.clone(), format!("{is}{}", self.along())]
+            },
             _ => says
                 .into_iter()
                 .flatten()
                 .collect(),
+        }
+    }
+
+    /// How many documents go to or from the spaces it changes, if any do.
+    fn along(&self) -> String {
+        match (&self.before, &self.after) {
+            (Piece::Spaces(was), Piece::Spaces(is)) if was.refiled(is) > 0 => {
+                let moved = some(was.refiled(is), "document");
+                format!(" \u{b7} {moved} moved")
+            },
+            _ => String::new(),
         }
     }
 }
@@ -855,8 +870,8 @@ pub fn own(id: u16) -> u16 {
 }
 
 /// What `ways` say of the one space that they tell otherwise than one another,
-/// if it is one: what it is called, or where it is, or only whether it is
-/// there.
+/// if it is one: what it is called, or where it is, or both, or only whether
+/// it is there.
 fn housed(ways: &[&Spaces]) -> Option<(String, Vec<Says>)> {
     let id = Spaces::lone(ways)?;
     let there: Vec<&Spaces> = ways
@@ -868,13 +883,18 @@ fn housed(ways: &[&Spaces]) -> Option<(String, Vec<Says>)> {
     let called = there
         .iter()
         .all(|way| way.name(id) == name);
+    let moved = there
+        .windows(2)
+        .any(|two| two[0].around(id) != two[1].around(id));
     let kind = "Space";
     let says = |way: &&Spaces| {
         let is = id == HOME || way.get(id).is_some();
         is.then(|| match (called, there.len() == ways.len()) {
-            (false, _) => format!("\u{201c}{}\u{201d}", way.name(id)),
+            (false, _) if !moved => {
+                format!("\u{201c}{}\u{201d}", way.name(id))
+            },
             (true, false) => String::new(),
-            (true, true) => way.trail(id),
+            _ => way.trail(id),
         })
     };
     let title = match called {
@@ -1207,10 +1227,12 @@ mod test {
         spaces.seat(7, "Papers", 6);
         spaces.seat(8, "Cooking", HOME);
         spaces.seat(9, "Travel", HOME);
+        spaces.seat(10, "Notes", 6);
         spaces.file(doc(1), 8);
         then.put(Piece::Spaces(spaces.clone()));
         spaces.seat(6, "Science", HOME);
         spaces.seat(7, "Papers", HOME);
+        spaces.seat(10, "Jottings", 8);
         spaces.file(doc(1), 6);
         spaces.file(doc(2), 8);
         spaces.file(doc(3), 8);
@@ -1232,10 +1254,11 @@ mod test {
             told,
             [
                 "Space: “Home” → “Library”",
-                "Space: “Physics” → “Science”",
+                "Space: “Physics” → “Science” · 1 document moved",
                 "Space “Papers”: Science / Papers → Papers",
                 "Space “Cooking”: 2 documents moved",
                 "Space “Travel”: Removed",
+                "Space: Science / Notes → Cooking / Jottings",
             ]
         );
         assert!(

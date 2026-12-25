@@ -1463,11 +1463,14 @@ pub(crate) mod test {
         );
     }
 
-    /// Whether what the agent is told of tool `name` has every one of
-    /// `words` that stands for something, in one table of them.
-    pub(crate) fn tells<T>(name: &str, words: &[(&str, T)]) -> bool {
+    /// What the agent is told of tool `name`.
+    fn told(name: &str) -> String {
         let tool = listed().find(|tool| tool["name"] == name);
-        let told = tool.unwrap().to_string();
+        tool.unwrap().to_string()
+    }
+
+    /// Whether every one of `words` is in `told`.
+    fn has<T>(told: &str, words: &[(&str, T)]) -> bool {
         let told: Vec<&str> = told
             .split(|c: char| !c.is_alphanumeric() && c != '_')
             .collect();
@@ -1476,10 +1479,20 @@ pub(crate) mod test {
             .all(|(word, _)| told.contains(word))
     }
 
-    /// As [`tells`], with a word among `words` for every `T` there is.
+    /// Whether what the agent is told of tool `name` has every one of
+    /// `words` that stands for something, in one table of them.
+    pub(crate) fn tells<T>(name: &str, words: &[(&str, T)]) -> bool {
+        has(&told(name), words)
+    }
+
+    /// As [`tells`], with a word among `words` for every `T` there is, and
+    /// one sentence with all of them: elsewhere each may mean another thing.
     pub(crate) fn names<T: Decode>(name: &str, words: &[(&str, T)]) -> bool {
         let known = (0..64).filter(|tag| knows::<T>(*tag));
-        known.count() == words.len() && tells(name, words)
+        known.count() == words.len()
+            && told(name)
+                .split('.')
+                .any(|told| has(told, words))
     }
 
     /// The words of a bubble that may be said in more than one shape.

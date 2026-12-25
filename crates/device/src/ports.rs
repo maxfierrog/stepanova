@@ -45,6 +45,9 @@ use stepanova_ui::paint::Strip;
 use stepanova_ui::scene::Picture;
 use stepanova_ui::viewport::Viewport;
 
+use stepanova_ui::book::edition::Edition;
+use stepanova_ui::book::edition::Spec;
+use stepanova_ui::book::tome::Tome;
 use tiny_skia::Pixmap;
 
 use std::cell::Cell;
@@ -81,9 +84,6 @@ use crate::overlay::editor::Rearrangement;
 use crate::pair::Ask;
 use crate::pair::Door;
 use crate::pair::Paired;
-use crate::reader::edition::Edition;
-use crate::reader::edition::Spec;
-use crate::reader::tome::Tome;
 use crate::reader::volume::Said;
 use crate::reader::volume::Source;
 use crate::reader::worker::Done;

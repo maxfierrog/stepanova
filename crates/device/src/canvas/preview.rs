@@ -18,6 +18,7 @@ use stepanova_core::hash::Hash;
 use stepanova_core::portal::Form;
 use stepanova_draw::sheet::Printed;
 use stepanova_pdf::book::Book;
+use stepanova_ui::book::tome::Tome;
 use stepanova_ui::geom::Area;
 use stepanova_ui::geom::Point;
 use stepanova_ui::ink::Shape;
@@ -50,7 +51,6 @@ use crate::canvas::note::Layer;
 use crate::canvas::note::Note;
 use crate::canvas::session::Turns;
 use crate::ports::Ports;
-use crate::reader::tome::Tome;
 
 /* CONSTANTS */
 

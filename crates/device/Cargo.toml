@@ -21,7 +21,6 @@ stepanova-ui.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
 derive_more.workspace = true
-hypher = { version = "0.1.8", default-features = false, features = ["alloc", "english"] }
 libc = "0.2.191"
 memmap2 = "0.9.12"
 strsim = "0.11.1"
@@ -33,6 +32,7 @@ rustls.workspace = true
 [dev-dependencies]
 stepanova-epub = { workspace = true, features = ["pack"] }
 stepanova-pdf = { workspace = true, features = ["pack"] }
+stepanova-ui = { workspace = true, features = ["pack"] }
 stepanova-server = { path = "../server" }
 tempfile = "3"
 tokio.workspace = true

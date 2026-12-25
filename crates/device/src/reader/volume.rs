@@ -25,6 +25,9 @@ use stepanova_pdf::book::Book;
 use stepanova_pdf::book::Bytes;
 use stepanova_pdf::book::Press as Sheets;
 use stepanova_pdf::text::Layer;
+use stepanova_ui::book::edition::Edition;
+use stepanova_ui::book::edition::Galley;
+use stepanova_ui::book::edition::bitmap;
 use stepanova_ui::token::TEXT_SECONDARY;
 use tiny_skia::Color;
 use tiny_skia::Paint;
@@ -32,10 +35,6 @@ use tiny_skia::PathBuilder;
 use tiny_skia::Pixmap;
 use tiny_skia::Stroke;
 use tiny_skia::Transform;
-
-use crate::reader::edition::Edition;
-use crate::reader::edition::Galley;
-use crate::reader::edition::bitmap;
 
 /* CONSTANTS */
 
@@ -378,8 +377,7 @@ mod test {
     use super::*;
 
     use stepanova_pdf::pack::patterned;
-
-    use crate::reader::edition::test::set;
+    use stepanova_ui::book::pack::set;
 
     #[test]
     fn a_page_that_cannot_be_drawn_is_crossed_out() {

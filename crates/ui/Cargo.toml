@@ -11,12 +11,20 @@ publish.workspace = true
 [dependencies]
 stepanova-core.workspace = true
 stepanova-draw.workspace = true
+stepanova-epub.workspace = true
+stepanova-pdf.workspace = true
 harfrust = "0.16.2"
+hypher = { version = "0.1.8", default-features = false, features = ["alloc", "english"] }
 skrifa.workspace = true
 tiny-skia.workspace = true
 
 [dev-dependencies]
+stepanova-epub = { workspace = true, features = ["pack"] }
 proptest = "1"
+
+[features]
+# Sets books, for the tests of what shows them.
+pack = ["stepanova-epub/pack"]
 
 [lints]
 workspace = true

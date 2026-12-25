@@ -18,18 +18,18 @@ use stepanova_epub::plate;
 use stepanova_epub::text::Kind;
 use stepanova_epub::text::Text;
 use stepanova_pdf::book::Bytes;
-use stepanova_ui::scene::Picture;
 use tiny_skia::Pixmap;
 
-use crate::reader::compose::Read;
-use crate::reader::compose::compose;
-use crate::reader::edition::Edition;
-use crate::reader::edition::Spec;
+use crate::book::compose::Read;
+use crate::book::compose::compose;
+use crate::book::edition::Edition;
+use crate::book::edition::Spec;
+use crate::scene::Picture;
 
 /* API STRUCTURES */
 
 /// An EPUB file.
-pub(crate) struct Tome {
+pub struct Tome {
     jacket: OnceLock<Option<Picture>>,
     wanted: Mutex<Option<Spec>>,
     read: OnceLock<Read>,
@@ -41,7 +41,7 @@ pub(crate) struct Tome {
 
 impl Tome {
     /// The EPUB in `bytes`, stored as `media`, unless it cannot be read.
-    pub(crate) fn open(bytes: Arc<Bytes>, media: Hash) -> Option<Arc<Self>> {
+    pub fn open(bytes: Arc<Bytes>, media: Hash) -> Option<Arc<Self>> {
         Epub::open(&bytes).ok()?;
         Some(Arc::new(Self {
             jacket: OnceLock::new(),
@@ -53,24 +53,24 @@ impl Tome {
     }
 
     /// The hash the store keeps the file under.
-    pub(crate) fn media(&self) -> Hash {
+    pub fn media(&self) -> Hash {
         self.media
     }
 
     /// Its text, read now if it is not yet.
-    pub(crate) fn text(&self) -> &Text {
+    pub fn text(&self) -> &Text {
         &self.read().text
     }
 
     /// The file `path` in it.
-    pub(crate) fn file(&self, path: &str) -> Option<Vec<u8>> {
+    pub fn file(&self, path: &str) -> Option<Vec<u8>> {
         Epub::open(&self.bytes)
             .ok()?
             .file(path)
     }
 
     /// The image on its cover, if it has one that can be shown.
-    pub(crate) fn cover(&self) -> Option<Pixmap> {
+    pub fn cover(&self) -> Option<Pixmap> {
         plate::decode(
             &Epub::open(&self.bytes)
                 .ok()?
@@ -79,7 +79,7 @@ impl Tome {
     }
 
     /// Its preview, as `draw` draws it the first time it is asked for.
-    pub(crate) fn jacket(
+    pub fn jacket(
         &self,
         draw: impl FnOnce(&Self) -> Option<Picture>,
     ) -> Option<Picture> {
@@ -89,7 +89,7 @@ impl Tome {
     }
 
     /// Its title and its author, each empty if it does not say.
-    pub(crate) fn named(&self) -> (String, String) {
+    pub fn named(&self) -> (String, String) {
         Epub::open(&self.bytes)
             .map(|epub| {
                 let said =
@@ -100,7 +100,7 @@ impl Tome {
     }
 
     /// Takes that it is wanted set for `spec`, and for nothing else.
-    pub(crate) fn want(&self, spec: Spec) {
+    pub fn want(&self, spec: Spec) {
         *self
             .wanted
             .lock()
@@ -108,7 +108,7 @@ impl Tome {
     }
 
     /// It set for `spec`, unless it is not wanted so, or ceases to be.
-    pub(crate) fn set(self: &Arc<Self>, spec: Spec) -> Option<Edition> {
+    pub fn set(self: &Arc<Self>, spec: Spec) -> Option<Edition> {
         let wanted = || {
             let wanted = self
                 .wanted

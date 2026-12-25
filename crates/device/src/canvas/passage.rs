@@ -24,6 +24,7 @@ use stepanova_core::meta::Root;
 use stepanova_core::path::Path;
 use stepanova_core::path::Selector;
 use stepanova_core::path::Span;
+use stepanova_ui::book::edition::Edition;
 use stepanova_ui::geom::Area;
 use stepanova_ui::paint::Class;
 use stepanova_ui::widget;
@@ -37,7 +38,6 @@ use crate::canvas::sheet::Region;
 use crate::canvas::sheet::Sheet;
 use crate::overlay::typography;
 use crate::ports::Ports;
-use crate::reader::edition::Edition;
 
 /* CONSTANTS */
 
@@ -391,6 +391,11 @@ mod test {
     use stepanova_core::hash::Hash;
     use stepanova_epub::pack;
     use stepanova_pdf::book::Bytes;
+    use stepanova_ui::book::edition::Spec;
+    use stepanova_ui::book::pack::counted;
+    use stepanova_ui::book::pack::sought;
+    use stepanova_ui::book::setting::Dial;
+    use stepanova_ui::book::tome::Tome;
     use stepanova_ui::geom::Point;
     use stepanova_ui::ink::Ink;
     use stepanova_ui::ink::Mark;
@@ -404,11 +409,6 @@ mod test {
     use crate::canvas::sheet::Viewing;
     use crate::overlay::outline;
     use crate::ports::Outcome;
-    use crate::reader::edition::Spec;
-    use crate::reader::edition::test::counted;
-    use crate::reader::edition::test::sought;
-    use crate::reader::setting::Dial;
-    use crate::reader::tome::Tome;
 
     const SIZE: (i32, i32) = (1620, 2160);
 

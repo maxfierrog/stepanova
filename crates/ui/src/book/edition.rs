@@ -48,6 +48,7 @@ use tiny_skia::Transform;
 
 use crate::book::tome::Tome;
 use crate::text::Face;
+use crate::text::Line;
 use crate::text::Sort;
 use crate::token::TEXT_SECONDARY;
 
@@ -64,7 +65,7 @@ const LEAN: f32 = 0.2;
 const ABOVE: f32 = 0.8;
 const BELOW: f32 = 0.24;
 /// How thick the line under words that lead elsewhere is, in pixels.
-const UNDER: f32 = 2.0;
+pub(crate) const UNDER: f32 = 2.0;
 
 /* ENUMERATIONS */
 
@@ -274,6 +275,13 @@ impl Edition {
         &self.leaves
     }
 
+    /// The lines of page `n`.
+    pub(crate) fn rows(&self, n: usize) -> &[Row] {
+        self.leaves
+            .get(n)
+            .map_or(&[], |leaf| &leaf.rows)
+    }
+
     /// Each page's width and height, in page space.
     pub fn sizes(&self) -> Vec<(Sp, Sp)> {
         let (w, h) = (self.size.0 as f32, self.size.1 as f32);
@@ -416,6 +424,16 @@ impl Edition {
             .collect()
     }
 
+    /// The page character `at` is on, and where on it its line starts, or, if
+    /// it is on none, the page.
+    pub fn spot(&self, at: u32) -> (usize, Point) {
+        let line = self.lines(&(at..at + 1));
+        line.first()
+            .map_or((self.leaf(at), Point::default()), |(n, line)| {
+                (*n, Point::new(Sp(0), line.min.y))
+            })
+    }
+
     /// The words of page `n` that lead elsewhere in the book.
     pub fn leads(&self, n: usize) -> &[(Rect, u32)] {
         let find = || self.led(&self.range(n), n);
@@ -475,6 +493,32 @@ impl Edition {
 }
 
 impl Galley<'_> {
+    /// The edition the pages are of.
+    pub(crate) fn edition(&self) -> &Edition {
+        self.edition
+    }
+
+    /// `word`, which says `chars`, set in its look, with `then` after it: that
+    /// look, how far it leans, and the line it makes.
+    pub(crate) fn line(
+        &self,
+        word: &Word,
+        chars: &[char],
+        then: Option<char>,
+    ) -> Option<(&Look, f32, Line)> {
+        let n = usize::from(word.look);
+        let look = self.edition.looks.get(n)?;
+        let sort = self.sorts.get(n)?;
+        let mut said = look.spell(chars);
+        said.extend(word.hyphen.then_some('-'));
+        said.extend(then);
+        let line = sort
+            .get_or_init(|| look.sort())
+            .line(&said);
+        let lean = if look.slant { -LEAN } else { 0.0 };
+        Some((look, lean, line))
+    }
+
     /// The window `(x, y, w, h)` of page `n` at `scale` pixels per point,
     /// as [`stepanova_pdf::book::Press::render`] has it.
     pub fn render(
@@ -769,18 +813,9 @@ impl Galley<'_> {
         base: f32,
         at: Transform,
     ) {
-        let n = usize::from(word.look);
-        let (Some(look), Some(sort)) =
-            (self.edition.looks.get(n), self.sorts.get(n))
-        else {
+        let Some((look, lean, line)) = self.line(word, chars, None) else {
             return;
         };
-        let mut said = look.spell(chars);
-        said.extend(word.hyphen.then_some('-'));
-        let line = sort
-            .get_or_init(|| look.sort())
-            .line(&said);
-        let lean = if look.slant { -LEAN } else { 0.0 };
         let place = at
             .pre_translate(word.x, base - look.rise)
             .pre_concat(Transform::from_row(1.0, 0.0, lean, 1.0, 0.0, 0.0));

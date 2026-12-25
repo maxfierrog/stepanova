@@ -183,8 +183,8 @@ stepanova-server export --dir ~/Stepanova on rivers
 
 Without `--to`, it leaves as a PDF, whose words can be searched and copied. A
 link in it leads to its place in the same file, and a book keeps its table of
-contents. A PDF nobody wrote on leaves as it came, and so does an EPUB, without
-its highlights, which does not leave as pictures.
+contents. A PDF nobody wrote on leaves as it came. An EPUB has the pages it has
+on the tablet, held upright, at the size of text chosen there.
 
 In words, a document is what is highlighted and quoted in it, by page or by
 chapter, and a session its answers. What is written by hand has no words, so

@@ -34,6 +34,7 @@ pub mod book {
     #[cfg(any(test, feature = "pack"))]
     pub mod pack;
     pub mod setting;
+    pub mod sheets;
     pub mod tome;
 }
 pub mod bubble {

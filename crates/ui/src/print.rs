@@ -66,7 +66,10 @@ pub enum Mark {
     Words(Vec<Run>, Ink),
     /// Pixels drawn beforehand, a unit each.
     Pixels(Picture),
-    /// This page, from 0, of the file the document is of.
+    /// The picture this part of the file the document is of is, over all it
+    /// covers.
+    Part(String),
+    /// This page, from 0, of that file.
     Page(usize),
     /// Nothing to see: a way to what is there.
     Lead(Target),

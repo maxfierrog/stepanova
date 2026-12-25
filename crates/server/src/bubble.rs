@@ -49,7 +49,7 @@ use stepanova_core::meta::Card;
 use stepanova_core::profile::Clock;
 use stepanova_core::profile::Profile;
 use stepanova_core::version::Line;
-use stepanova_ui::bubble::applet::unshown;
+use stepanova_ui::bubble::shown::unshown;
 
 use crate::Service;
 use crate::form::BEFORE;
@@ -1386,7 +1386,7 @@ pub(crate) mod test {
     use stepanova_core::wire::Hello;
     use stepanova_core::wire::Request;
     use stepanova_core::wire::Response;
-    use stepanova_ui::bubble::applet::subtitle;
+    use stepanova_ui::bubble::shown::subtitle;
     use tempfile::TempDir;
     use tempfile::tempdir;
 

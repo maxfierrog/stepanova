@@ -19,7 +19,7 @@ use stepanova_core::meta::Root;
 use stepanova_core::profile::Size;
 use stepanova_core::session::Turn;
 use stepanova_draw::sheet::Printed;
-use stepanova_ui::bubble::applet::Things;
+use stepanova_ui::bubble::things::Things;
 use stepanova_ui::geom::Area;
 use stepanova_ui::geom::Point;
 use stepanova_ui::paint::Strip;

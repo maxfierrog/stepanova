@@ -34,8 +34,8 @@ use stepanova_core::routine::Routine;
 use stepanova_core::session::Answer;
 use stepanova_core::session::Reply;
 use stepanova_core::session::deliver;
-use stepanova_ui::bubble::applet::Things;
-use stepanova_ui::bubble::applet::unshown;
+use stepanova_ui::bubble::shown::unshown;
+use stepanova_ui::bubble::things::Things;
 use stepanova_ui::column::blank;
 
 use crate::agenda;

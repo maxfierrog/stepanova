@@ -31,8 +31,8 @@ use stepanova_draw::sheet::SCREEN;
 use tiny_skia::Rect;
 use tiny_skia::Transform;
 
-use crate::bubble::applet::Things;
 use crate::bubble::card::INSET;
+use crate::bubble::things::Things;
 use crate::column;
 use crate::column::Bubble;
 use crate::column::Column;

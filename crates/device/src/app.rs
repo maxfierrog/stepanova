@@ -31,7 +31,7 @@ use stepanova_core::spaces::HOME;
 use stepanova_core::version::Stamp;
 use stepanova_core::wire::JobState;
 use stepanova_core::wire::Response;
-use stepanova_ui::bubble::applet::Things;
+use stepanova_ui::bubble::things::Things;
 use stepanova_ui::geom::Area;
 use stepanova_ui::geom::Facing;
 use stepanova_ui::geom::Point;

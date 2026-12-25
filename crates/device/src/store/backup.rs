@@ -54,7 +54,7 @@ pub(super) const UNTITLED: &str = "Untitled";
 const DELETING: &str = "deleting";
 const CURSOR: &str = "cursor";
 /// The file naming the server backed up to, and the token it gave.
-const BOND: &str = "bond";
+pub(super) const BOND: &str = "bond";
 
 /* ENUMERATIONS */
 
@@ -171,7 +171,7 @@ impl fmt::Display for Deletion {
 
 impl Bond {
     /// The bond `text` holds, a line for each part, if it names a server.
-    fn read(text: &str) -> Option<Self> {
+    pub(super) fn read(text: &str) -> Option<Self> {
         let mut lines = text.lines().map(str::trim);
         let address = Address::parse(lines.next()?)?;
         let token = lines

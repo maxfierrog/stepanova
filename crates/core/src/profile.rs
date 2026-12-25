@@ -222,6 +222,39 @@ impl Size {
     pub const ALL: [Size; 3] = [Size::Small, Size::Medium, Size::Large];
 }
 
+impl Profile {
+    /// The same profile, on a tablet that is set as `tablet` is: what is a
+    /// library's own stays, and what is the tablet's, whichever library it
+    /// shows, is as there.
+    pub fn on(self, tablet: &Profile) -> Self {
+        let Settings {
+            thumbs: _,
+            open: _,
+            asks: _,
+            answers: _,
+            clock,
+            hand,
+            roams,
+            locked,
+            lamp,
+            idle,
+        } = tablet.settings;
+        Self {
+            settings: Settings {
+                clock,
+                hand,
+                roams,
+                locked,
+                lamp,
+                idle,
+                ..self.settings
+            },
+            zone: tablet.zone.clone(),
+            ..self
+        }
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {

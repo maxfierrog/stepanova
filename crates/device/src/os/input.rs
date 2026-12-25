@@ -66,6 +66,7 @@ const EV_ABS: u16 = 3;
 
 const EVIOCGNAME: u64 = (2 << 30) | ((NAME as u64) << 16) | (0x45 << 8) | 0x06;
 const EVIOCGKEY: u64 = (2 << 30) | ((KEYS as u64) << 16) | (0x45 << 8) | 0x18;
+const EVIOCGSW: u64 = (2 << 30) | (8 << 16) | (0x45 << 8) | 0x1b;
 const EVIOCSCLOCKID: u64 = (1 << 30) | (4 << 16) | (0x45 << 8) | 0xa0;
 const PEN_MAX_X: i64 = 11180;
 const PEN_MAX_Y: i64 = 15340;
@@ -272,6 +273,17 @@ pub(crate) fn listen(
     let file = open(Source::Power)?;
     thread::spawn(move || read_power(file, keys));
     Ok(())
+}
+
+/// Whether the cover is closed, as far as its sensor tells.
+pub(crate) fn shut() -> bool {
+    let Ok(file) = open(Source::Cover) else {
+        return false;
+    };
+    let mut switches = [0u8; 8];
+    let fd = file.as_raw_fd();
+    let status = unsafe { ioctl(fd, EVIOCGSW as _, switches.as_mut_ptr()) };
+    status >= 0 && switches[0] & (1 << SW_LID) != 0
 }
 
 /// Starts reading the touchscreen of a `size` panel alone, its events going

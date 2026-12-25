@@ -16,6 +16,7 @@ use stepanova_core::applet::Value;
 use stepanova_core::config::Piece;
 use stepanova_core::entry::Fact;
 use stepanova_core::geom;
+use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::meta::Change;
@@ -123,6 +124,7 @@ use crate::ports::Reach;
 use crate::ports::Report;
 use crate::settings::history;
 use crate::settings::history::Deed;
+use crate::settings::libraries;
 use crate::settings::panes;
 use crate::settings::panes::Settings;
 use crate::settings::server;
@@ -194,6 +196,7 @@ pub(crate) enum Id {
     #[from(destinations::Id, typography::Id, editor::Id, Act)]
     Canvas(desk::Id),
     #[from(panes::Id, server::Id, sidebar::Id, wifi::Id, history::Id)]
+    #[from(libraries::Id)]
     Pane(panes::Id),
     #[from]
     Awaited(awaited::Id),
@@ -204,6 +207,8 @@ pub(crate) enum Id {
 /// What happens once the app has stopped and given the screen back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum After {
+    /// Go on in another library.
+    Step(DeviceID),
     /// Return to the stock interface.
     Return,
     Shutdown,
@@ -347,11 +352,17 @@ impl App {
         self
     }
 
-    /// The same app, asking for `code`, if there is one, before it shows
-    /// anything.
-    pub(crate) fn guarded(mut self, code: Option<Passcode>) -> Self {
+    /// The same app, asking for `code`, if there is one, when the tablet
+    /// wakes, and before it shows anything unless it is `open` already.
+    pub(crate) fn guarded(
+        mut self,
+        code: Option<Passcode>,
+        open: bool,
+    ) -> Self {
         self.guard.code = code;
-        self.shut();
+        if !open {
+            self.shut();
+        }
         self
     }
 
@@ -366,6 +377,7 @@ impl App {
         self.frame(vec![(self.area(), Class::Page)]);
         self.fill();
         self.frame(Vec::new());
+        self.ports.arrive();
         while !self.ports.broken()
             && let Some(first) = self.wait(&reports)
         {
@@ -389,8 +401,10 @@ impl App {
             self.step(taken);
             self.due();
             if stop.is_some() {
-                self.after
-                    .get_or_insert(After::Return);
+                self.after = self
+                    .after
+                    .filter(|after| !matches!(after, After::Step(_)))
+                    .or(Some(After::Return));
             }
             if self.after.is_some() && (ended || !self.stays()) {
                 break;
@@ -411,6 +425,9 @@ impl App {
         self.ports.flush();
         self.ports.show(Cmd::Quit);
         let after = self.after.unwrap_or(After::Return);
+        if let After::Step(_) = after {
+            self.ports.part();
+        }
         (after, strokes)
     }
 }
@@ -500,6 +517,13 @@ impl App {
             self.ports.wifi(Errand::Look);
         }
         self.desk.idle(&self.ports);
+        if let Some(library) = self.settings.rack.ready()
+            && self.after.is_none()
+            && !self.covered()
+        {
+            self.warned.clear();
+            self.after = Some(After::Step(library));
+        }
         let alone = self
             .settings
             .idles()
@@ -516,6 +540,7 @@ impl App {
         self.clear();
         self.quick = false;
         self.loosen();
+        self.settings.rack.stay();
         self.desk
             .sheet
             .checkpoint(&self.ports);
@@ -826,6 +851,10 @@ impl App {
                     time: clock::now().time(clock),
                     version: theirs.version,
                 });
+                if self.settings.rack.waits() && self.ports.waiting() == Some(0)
+                {
+                    self.settings.rack.sent();
+                }
                 if self.view == View::Settings {
                     self.measure();
                     self.count();
@@ -834,6 +863,7 @@ impl App {
             },
             News::Rested => {
                 self.settings.server.rested();
+                self.settings.rack.rested();
                 None
             },
             News::Stuck(doc, why) => {
@@ -845,6 +875,7 @@ impl App {
                 self.settings
                     .server
                     .stuck(format!("{what}: {why}"));
+                self.settings.rack.sent();
                 if self.view == View::Settings {
                     self.count();
                 }
@@ -1573,6 +1604,7 @@ impl App {
             panes::Id::History(id) => return self.recall(id),
             panes::Id::Server(id) => return self.serve(id),
             panes::Id::Wifi(id) => return self.tune(id),
+            panes::Id::Rack(id) => self.visit(id),
             panes::Id::Light(part) => {
                 self.light(part);
             },
@@ -1652,6 +1684,23 @@ impl App {
             panes::Id::Sidebar(sidebar::Id::Title) | panes::Id::Pane => {},
         }
         None
+    }
+
+    /// Applies a tap on widget `id` of the libraries, which may begin to step
+    /// into one: what was written here is kept first, and sent if the server
+    /// is in reach.
+    fn visit(&mut self, id: libraries::Id) {
+        let Some(library) = self.settings.rack.tap(id) else {
+            return;
+        };
+        self.forget();
+        self.desk
+            .sheet
+            .checkpoint(&self.ports);
+        self.ports.snapshot();
+        self.settings
+            .rack
+            .begin(library, self.online);
     }
 
     /// Applies a tap on the History pane's widget `id`. How the tablet is set
@@ -1787,6 +1836,9 @@ impl App {
         self.desk.link(up);
         self.settings.server.link(reach);
         self.shelf.link(up);
+        if !up {
+            self.settings.rack.sent();
+        }
     }
 
     /// Reads the tablet's facts afresh.
@@ -2107,6 +2159,12 @@ impl App {
             self.ports.snapshot();
             let past = self.ports.past();
             self.settings.history.open(past);
+        }
+        if self.settings.group == Group::Library {
+            let inside = self.ports.device();
+            self.settings
+                .rack
+                .fill(self.ports.libraries(), inside);
         }
         if self.settings.group == Group::Storage {
             let (spare, now) = (self.ports.spare(), stamp());
@@ -2708,7 +2766,6 @@ mod test {
     use stepanova_core::glyph::Pdf;
     use stepanova_core::glyph::Stroke;
     use stepanova_core::glyph::Tree;
-    use stepanova_core::hash::DeviceID;
     use stepanova_core::meta::Root;
     use stepanova_core::panels::LONGEST;
     use stepanova_core::path::Path;
@@ -2776,6 +2833,7 @@ mod test {
     use crate::store::docs::test::Stocked;
     use crate::store::elsewhere::Fate;
     use crate::store::libraries::Libraries;
+    use crate::store::libraries::test::two;
     use crate::sync::Command;
 
     const THUMB: Point = Point { x: 200, y: 300 };
@@ -5141,6 +5199,51 @@ mod test {
             "flush",
         ];
         assert_eq!(keeper.join().unwrap(), kept);
+    }
+
+    #[test]
+    fn a_library_is_stepped_into_once_what_waits_is_sent_or_not_waited_for() {
+        let home = tempdir().unwrap();
+        let (libraries, other) = two(home.path());
+        let first = libraries
+            .store(None)
+            .unwrap()
+            .device();
+        let (_dir, app) = stored();
+        let mut app = App {
+            ports: app
+                .ports
+                .reporting(channel().0, first)
+                .within(Arc::new(libraries)),
+            ..app
+        };
+        act(&mut app, swiped(Side::Left));
+        let bond = home
+            .path()
+            .join(format!("libraries/{other}/bond"));
+        fs::write(bond, "https://other.example:7830\n\n\n").unwrap();
+        tap(&mut app, sidebar::Id::Group(Group::Library));
+        app.online = true;
+        tap(&mut app, libraries::Id::Library(1));
+        app.due();
+        assert_eq!(app.after, None, "it sends");
+        act(&mut app, Event::Power.into());
+        app.settings.rack.sent();
+        assert_eq!(
+            app.settings.rack.ready(),
+            None,
+            "sleep calls it off"
+        );
+        act(&mut app, Event::Power.into());
+        tap(&mut app, libraries::Id::Library(1));
+        tap(&mut app, sidebar::Id::Group(Group::Server));
+        app.due();
+        assert_eq!(app.after, None, "so does leaving the page");
+        tap(&mut app, sidebar::Id::Group(Group::Library));
+        tap(&mut app, libraries::Id::Library(1));
+        act(&mut app, Report::News(News::Link(Reach::Down)));
+        app.due();
+        assert_eq!(app.after, Some(After::Step(other)));
     }
 
     #[test]

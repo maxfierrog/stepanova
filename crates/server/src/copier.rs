@@ -61,7 +61,6 @@ use crate::apart::answer;
 use crate::apart::given;
 use crate::catalog::Catalog;
 use crate::catalog::Held;
-use crate::eye::things;
 use crate::press::Paper;
 use crate::press::Print;
 use crate::press::Source;
@@ -228,7 +227,11 @@ impl Order {
             .collect();
         let now = |value: &Value| catalog.now(value);
         let title = |doc| Some(catalog.holds(doc)?.title());
-        let things = things(&applets(&doc), (&now, &title));
+        let asked: Vec<&Value> = applets(&doc)
+            .into_iter()
+            .flat_map(Applet::values)
+            .collect();
+        let things = Things::known(&asked, (&now, &title));
         Self {
             size: catalog.profile().settings.answers,
             card: held.card.clone(),

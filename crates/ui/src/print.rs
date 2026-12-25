@@ -150,6 +150,16 @@ impl From<Rect> for Bounds {
     }
 }
 
+impl From<Bounds> for geom::Rect {
+    fn from(area: Bounds) -> Self {
+        let sp = |v: f32| Sp((f64::from(v) * BP as f64).round() as i64);
+        Self {
+            max: geom::Point::new(sp(area.right), sp(area.foot)),
+            min: geom::Point::new(sp(area.left), sp(area.top)),
+        }
+    }
+}
+
 impl Bounds {
     /// From the corner of a document, as wide and tall as `size`.
     pub fn sized((right, foot): (f32, f32)) -> Self {

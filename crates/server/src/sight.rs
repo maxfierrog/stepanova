@@ -129,10 +129,7 @@ impl Scene {
     /// What `marks` show, in a frame each.
     pub(crate) fn apart(marks: Vec<Mark>) -> Self {
         Scene {
-            frames: marks
-                .iter()
-                .filter_map(bounds)
-                .collect(),
+            frames: marks.iter().map(bounds).collect(),
             marks,
         }
     }
@@ -453,7 +450,7 @@ fn line(out: &mut Pixmap, path: &Path, width: f32) {
 pub(crate) fn paper(printed: &Arc<Printed>, marks: &[Mark]) -> Option<Mark> {
     let ink = marks
         .iter()
-        .filter_map(bounds)
+        .map(bounds)
         .reduce(Rect::join);
     let area = printed.area(ink)?;
     let printed = Arc::clone(printed);

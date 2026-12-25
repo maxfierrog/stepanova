@@ -238,20 +238,26 @@ impl Volume {
     /// images of a section, a question, or all a note holds, on its paper.
     pub(crate) fn scene(&self, n: usize, look: &Lookups) -> Scene {
         let part = self.part(n);
-        let mut under = self
+        let under = self
             .book
             .as_ref()
             .map(|book| book.marks(n))
             .unwrap_or_default();
-        match self.root() {
+        let over = match self.root() {
             Root::Epub => return Scene::apart(under),
-            Root::Session => under.extend(asked(&self.doc, part, look.image)),
+            Root::Session => asked(&self.doc, part, look.image),
             Root::Canvas | Root::Pdf => {
-                under.extend(marks(&self.doc, part, (&[], None), look.image));
+                marks(&self.doc, self.doc.kids(part), look.image)
             },
-        }
-        under.extend(paper(&self.printed, &under));
-        Scene::of(under)
+        };
+        let paper = paper(&self.printed, &over);
+        Scene::of(
+            under
+                .into_iter()
+                .chain(paper)
+                .chain(over)
+                .collect(),
+        )
     }
 
     /// What is printed on its paper, last of all, if it is a note.

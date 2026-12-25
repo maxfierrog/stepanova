@@ -4926,6 +4926,58 @@ mod test {
     }
 
     #[test]
+    fn an_epub_that_is_gone_is_read_as_its_link_kept_it() {
+        let (_dir, mut app) = stored();
+        let (reports, heard) = channel();
+        let device = DeviceID::new([1; 16]);
+        app.ports = app
+            .ports
+            .reporting(reports, device);
+        let page = format!("<h1>One</h1><p>{}</p>", counted(3_000));
+        let bytes = pack::book(("A Book", "Ann"), &[&page], &[]);
+        let media = app.ports.put(bytes).unwrap();
+        let book = DocID::new([7; 16]);
+        let meta = Meta {
+            root: Root::Epub,
+            ..Meta::new("A Book".into(), Stamp(0))
+        };
+        app.ports
+            .fork(book, meta.clone(), &Doc::new(Body::epub(media)))
+            .unwrap();
+        let set = |app: &mut App| {
+            app.frame(Vec::new());
+            let within = Duration::from_secs(20);
+            let set = iter::from_fn(|| heard.recv_timeout(within).ok())
+                .find(|report| matches!(report, Report::News(News::Set(_))));
+            act(app, set.expect("the book set"));
+        };
+        app.follow(Outcome::Open(book.into(), Some(Box::new(meta))));
+        set(&mut app);
+        let pages = app.desk.sheet.paging();
+        mint(&mut app);
+        let mint = app.desk.mints()[0].clone();
+        app.follow(Outcome::Back(Box::new(Origin {
+            version: Stamped {
+                number: mint.number,
+                head: mint.head,
+            },
+            path: Path {
+                sel: Selector::Whole,
+                chain: Vec::new(),
+                doc: DocID::new([9; 16]),
+            },
+            cite: "A Book".into(),
+            when: Stamp(0),
+        })));
+        set(&mut app);
+        assert_eq!(app.desk.sheet.paging(), pages);
+        app.scene = app.view();
+        tap(&mut app, panels::Id::Type);
+        app.scene = app.view();
+        assert!(!shows(&app, typography::Id::Turn(Dial::Size, 7)));
+    }
+
+    #[test]
     fn the_eraser_takes_what_it_was_seen_on_as_the_page_moves() {
         let (_dir, mut app) = written();
         act(&mut app, Report::Pen(Pen::Stroke(2, line(900))));

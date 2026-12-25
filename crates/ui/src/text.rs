@@ -38,7 +38,7 @@ const POINT: f32 = 72.0 / 229.0;
 /* ENUMERATIONS */
 
 /// A typeface text is set in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Face {
     /// Literata Italic, for emphasis in reading.
     Italic,

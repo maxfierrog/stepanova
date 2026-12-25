@@ -57,17 +57,23 @@ impl Sheet {
     }
 
     /// How the EPUB on view is set, if one is: as its working copy says,
-    /// whichever version is on view, as its text is the same in all of them.
+    /// whichever version is on view, as its text is the same in all of them;
+    /// as that version says if it has none.
     pub(super) fn setting(&self) -> Option<Setting> {
-        match self.note.doc().body(GlyphID::ROOT) {
+        let note = match self.viewing.gone() {
+            true => self.shown(),
+            false => &self.note,
+        };
+        match note.doc().body(GlyphID::ROOT) {
             Some(Body::Epub(epub)) => Some(epub.setting),
             _ => None,
         }
     }
 
-    /// Whether the EPUB on view may be set otherwise: unless it is locked.
+    /// Whether the EPUB on view may be set otherwise: unless it is locked, or
+    /// has no working copy.
     pub(super) fn dials(&self) -> bool {
-        !self.entry.meta.locked
+        !self.entry.meta.locked && !self.viewing.gone()
     }
 
     /// Has the EPUB on view, if one is, set as its root says for the screen

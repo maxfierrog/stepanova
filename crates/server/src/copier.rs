@@ -91,8 +91,9 @@ pub(crate) struct Order {
     pub(crate) files: BTreeMap<Hash, Vec<u8>>,
     /// How what those bubbles are of is.
     pub(crate) values: Vec<Value>,
-    /// Whether it is wanted in words, as Markdown, not as it looks.
-    pub(crate) words: bool,
+    /// Where documents leaving with it are, if it is wanted in words, as
+    /// Markdown, not as it looks.
+    pub(crate) beside: Option<BTreeMap<DocID, String>>,
     /// How large its answers' text is.
     pub(crate) size: Size,
     pub(crate) card: Card,
@@ -205,7 +206,7 @@ impl Encode for Order {
         w.put(&self.titles);
         w.put(&self.files);
         w.put(&self.values);
-        w.bool(self.words);
+        w.put(&self.beside);
         w.put(&self.size);
         w.put(&self.card);
         w.put(&self.doc.tree());
@@ -220,7 +221,7 @@ impl Decode for Order {
             titles: r.get()?,
             files: r.get()?,
             values: r.get()?,
-            words: r.bool()?,
+            beside: r.get()?,
             size: r.get()?,
             card: r.get()?,
             doc: {
@@ -235,11 +236,11 @@ impl Decode for Order {
 
 impl Order {
     /// To draw `doc`, what `held` of `catalog` is, as it stands now, or to put
-    /// it in `words`.
+    /// it in words, for where the documents `beside` it are.
     pub(crate) fn of(
         catalog: &Catalog,
         held: &Held,
-        (doc, words): (Doc, bool),
+        (doc, beside): (Doc, Option<BTreeMap<DocID, String>>),
     ) -> Self {
         let files = doc
             .tree()
@@ -256,8 +257,8 @@ impl Order {
             titles: things.titles,
             values: things.values,
             id: held.id,
+            beside,
             files,
-            words,
             doc,
         }
     }
@@ -278,7 +279,7 @@ impl Order {
             .transpose()?;
         let own = book
             .as_ref()
-            .filter(|_| bare && !self.words);
+            .filter(|_| bare && self.beside.is_none());
         if let Some(book) = own {
             return Ok(Made::pdf(book.clone(), read(book)?.count()));
         }
@@ -296,8 +297,9 @@ impl Order {
             file: &file,
         };
         let leaves = Leaves::of(&self.doc, &known);
-        if self.words {
-            return self.told(leaves.unwrap_or_default(), &known, book);
+        if let Some(beside) = &self.beside {
+            let leaves = leaves.unwrap_or_default();
+            return self.told((leaves, beside), &known, book);
         }
         let leaves = leaves.context("There is nothing in it to draw.")?;
         let source = Source {
@@ -314,7 +316,7 @@ impl Order {
     /// is one: what of it they name a picture of is a page.
     fn told(
         &self,
-        leaves: Leaves,
+        (leaves, beside): (Leaves, &BTreeMap<DocID, String>),
         known: &Known,
         book: Option<Paper>,
     ) -> Result<Made> {
@@ -335,6 +337,7 @@ impl Order {
             leaves: &leaves,
             card: &self.card,
             heads: &heads,
+            beside,
             doc: &self.doc,
         };
         let prose = words.told();
@@ -575,9 +578,9 @@ mod test {
         Tree::leaf(GlyphID(id), Body::Stroke(stroke))
     }
 
-    /// `doc`, which names `files`, drawn or put in `words`, and that file.
+    /// `doc`, which names `files`, drawn or put in words, and that file.
     fn made(
-        (doc, words): (Doc, bool),
+        (doc, beside): (Doc, Option<BTreeMap<DocID, String>>),
         files: BTreeMap<Hash, Vec<u8>>,
     ) -> (Drawn, Vec<u8>) {
         let order = Order {
@@ -586,8 +589,8 @@ mod test {
             titles: BTreeMap::new(),
             values: Vec::new(),
             size: Size::Medium,
+            beside,
             files,
-            words,
             doc,
         };
         let mut drawn = Drawn::of(&order).unwrap();
@@ -601,7 +604,7 @@ mod test {
 
     /// `doc`, which names `files`, drawn and read back.
     fn drawn(doc: Doc, files: BTreeMap<Hash, Vec<u8>>) -> Book {
-        let (Drawn { pages, .. }, pdf) = made((doc, false), files);
+        let (Drawn { pages, .. }, pdf) = made((doc, None), files);
         let book = Book::open(Bytes::new(pdf), Hash::of(b"made")).unwrap();
         assert_eq!(book.count(), pages);
         book
@@ -751,7 +754,9 @@ mod test {
         doc: Doc,
         files: BTreeMap<Hash, Vec<u8>>,
     ) -> (String, Vec<(String, Vec<u8>)>) {
-        let (mut drawn, text) = made((doc, true), files);
+        let lakes = (DocID::new([4; 16]), "../On (Lakes)/On.md".into());
+        let beside = Some([lakes].into());
+        let (mut drawn, text) = made((doc, beside), files);
         let named = mem::take(&mut drawn.names)
             .into_iter()
             .enumerate()
@@ -850,7 +855,7 @@ mod test {
         let whole = "# On Rivers\n\n\
                      ## Page 1\n\n\
                      > \\[Still\\] water\n>\n\
-                     > \u{2014} *On \\*Lakes\\**, page 3\n\n\
+                     > \u{2014} [*On \\*Lakes\\**](../On%20%28Lakes%29/On.md), page 3\n\n\
                      ![Page 1](Page%201.png)\n\n\
                      ## Page 3\n\n\
                      > 1\\. Rivers of \\<b\\>\n\n\
@@ -951,7 +956,7 @@ mod test {
             text: "low = 0\n".into(),
             lang: "python".into(),
         };
-        let source = "# Two\n\n```svg\n<svg/>\n```\n\nIts $a_1$ *ends*.\n\n\
+        let source = "# Two\n\n```svg\n<svg/>\n```\n\nIts $a_1$ *ends*. [It](stepanova:04040404040404040404040404040404)\n\n\
                       ```python\nlow = 0\n```\n\n## Why";
         let doc = answered(Reply {
             blocks: vec![Block::Image(figure), code],
@@ -964,7 +969,7 @@ mod test {
                      ## Answer 1\n\n\
                      ### Two\n\n\
                      ![Drawing 1](Drawing%201.svg)\n\n\
-                     Its $a_1$ *ends*.\n\n\
+                     Its $a_1$ *ends*. [It](../On%20%28Lakes%29/On.md)\n\n\
                      ```python\nlow = 0\n```\n\n\
                      #### Why\n\n\
                      *balanced \u{b7} medium*\n";

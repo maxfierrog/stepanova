@@ -188,7 +188,8 @@ its highlights, which does not leave as pictures.
 
 In words, a document is what is highlighted and quoted in it, by page or by
 chapter, and a session its answers. What is written by hand has no words, so
-the page or the question it is on goes along as a picture, as bubbles do.
+the page or the question it is on goes along as a picture, as bubbles do. With
+`--all`, links lead from one document to another.
 
 A document in a `.stepanova` file is cut loose from the library: a link to
 another document is a copy there, unless `--linked` takes along what it links

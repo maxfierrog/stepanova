@@ -2177,6 +2177,16 @@ pub(crate) mod test {
             (Some(DEVICE), SESSION)
         );
         assert_eq!(routine.params.tier, Tier::Fast);
+        let named = json!({ "job": "Rivers", "model": "Strongest" });
+        let named = setting(&service, json!([job, named])).unwrap();
+        let Piece::Routine(_, Some(best)) = &pieces(&named)[1] else {
+            panic!("the job: {named:?}");
+        };
+        assert_eq!(
+            best.params.tier,
+            Tier::Strongest,
+            "as settings names it"
+        );
         assert_eq!(routine.words, "What is new in rivers?");
         let mut profile = Profile::default();
         profile.put(Piece::Routine(1, Some(routine.clone())));
@@ -2339,8 +2349,8 @@ pub(crate) mod test {
             (json!({ "words": "Hm?", "times": [] }), "1 to 24"),
             (json!({ "days": ["Noneday"] }), "every day"),
             (json!({ "days": [] }), "every day"),
-            (json!({ "model": "best" }), "no model"),
-            (json!({ "effort": "most" }), "no effort"),
+            (json!({ "model": "best" }), "\"Strongest\""),
+            (json!({ "effort": "most" }), "\"High\""),
             (json!({ "remove": true }), "no job"),
         ]
         .into_iter()

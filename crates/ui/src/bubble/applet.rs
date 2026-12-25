@@ -48,7 +48,6 @@ use stepanova_core::profile::Hand;
 use stepanova_core::profile::Size;
 use stepanova_core::richtext::Block;
 use stepanova_core::richtext::Inline;
-use stepanova_core::routine::Routine;
 use stepanova_core::session::Effort;
 use stepanova_core::session::Params;
 use stepanova_core::session::Tier;
@@ -623,8 +622,13 @@ impl Setter<'_> {
                 .applet
                 .controls()
                 .into_iter()
-                .flat_map(jobs)
-                .any(|(_, job)| said == Some(&*job.words))
+                .filter_map(|control| match &control.states[..] {
+                    [_, is] => Some(&is.says),
+                    _ => None,
+                })
+                .flatten()
+                .filter_map(Value::job)
+                .any(|job| said == Some(&*job.words))
     }
 
     /// Sets `parts`, of an older bubble, side by side: controls as wide as
@@ -1865,19 +1869,14 @@ fn unsaid(told: &Told, to: usize, facet: Option<Facet>) -> bool {
     let asked: Vec<&str> = told
         .states
         .iter()
-        .filter_map(|state| match state {
-            Value::Config(Piece::Routine(_, Some(job))) => Some(&*job.words),
-            _ => None,
-        })
+        .filter_map(Value::job)
+        .map(|job| &*job.words)
         .collect();
     let new = asked.len() < told.states.len() && !asked.is_empty();
     let differ = asked
         .windows(2)
         .any(|pair| pair[0] != pair[1]);
-    let job = matches!(
-        told.states[to],
-        Value::Config(Piece::Routine(_, Some(_)))
-    );
+    let job = told.states[to].job().is_some();
     facet == Some(Facet::Words) && job && (new || differ)
 }
 
@@ -1885,26 +1884,18 @@ fn unsaid(told: &Told, to: usize, facet: Option<Facet>) -> bool {
 /// runs, if it does, and what it asks, each if it differs, and all of it if it
 /// is called something else; of all else nothing by itself.
 fn facets(told: &Told) -> Vec<Option<Facet>> {
-    let [
-        Value::Config(Piece::Routine(_, was)),
-        Value::Config(Piece::Routine(_, is)),
-    ] = &told.states[..]
-    else {
+    let [was, is] = &told.states[..] else {
         return vec![None];
     };
-    let (Some(was), Some(is)) = (was, is) else {
-        return vec![Some(Facet::Time), Some(Facet::Words)];
+    let (was, is) = match (was.job(), is.job()) {
+        (Some(was), Some(is)) => (was, is),
+        (None, None) => return vec![None],
+        _ => return vec![Some(Facet::Time), Some(Facet::Words)],
     };
-    let time = |job: &Routine| {
-        let Routine {
-            hours, days, zone, ..
-        } = job.clone();
-        (hours, days, zone, job.on)
-    };
-    let asks = |job: &Routine| (job.words.clone(), job.params);
+    let asks = was.words != is.words || was.params != is.params;
     let sides = [
-        (time(was) != time(is), Facet::Time),
-        (asks(was) != asks(is), Facet::Words),
+        (was.moved(is) != *was, Facet::Time),
+        (asks, Facet::Words),
     ];
     let mut changed: Vec<Option<Facet>> = sides
         .into_iter()
@@ -1937,24 +1928,6 @@ fn narrowed(told: Vec<Told>, view: &View) -> Vec<Told> {
                 .filter(|(_, at)| has(at))
                 .unzip();
             (!docs.is_empty()).then_some(Told { docs, at, ..told })
-        })
-        .collect()
-}
-
-/// The jobs `control` makes or changes, each with what it was.
-fn jobs(control: &Control) -> Vec<(Option<&Routine>, &Routine)> {
-    let [was, is] = &control.states[..] else {
-        return Vec::new();
-    };
-    was.says
-        .iter()
-        .zip(&is.says)
-        .filter_map(|pair| match pair {
-            (
-                Value::Config(Piece::Routine(_, was)),
-                Value::Config(Piece::Routine(_, Some(is))),
-            ) => Some((was.as_ref(), is)),
-            _ => None,
         })
         .collect()
 }
@@ -1999,6 +1972,7 @@ mod test {
     use stepanova_core::routine::Days;
     use stepanova_core::routine::Hours;
     use stepanova_core::routine::LAST;
+    use stepanova_core::routine::Routine;
     use stepanova_core::routine::WORK;
     use stepanova_core::shelves::PAGES;
     use stepanova_core::shelves::Page;

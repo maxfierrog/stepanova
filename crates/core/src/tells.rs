@@ -140,10 +140,7 @@ impl Told {
         let jobs: Vec<&Routine> = self
             .states
             .iter()
-            .filter_map(|state| match state {
-                Value::Config(Piece::Routine(_, job)) => job.as_ref(),
-                _ => None,
-            })
+            .filter_map(Value::job)
             .collect();
         let tiers = jobs
             .iter()

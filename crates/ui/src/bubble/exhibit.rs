@@ -18,7 +18,6 @@ use stepanova_core::applet::Sight;
 use stepanova_core::applet::Told;
 use stepanova_core::applet::Value;
 use stepanova_core::applet::View;
-use stepanova_core::config::Piece;
 use stepanova_core::entry::Fact;
 use stepanova_core::hash::DocID;
 use stepanova_core::richtext::Block;
@@ -104,9 +103,10 @@ impl Exhibit<'_> {
 
     /// The job each of two states of `told` has, if it is of one.
     fn jobs<'t>(&self, told: &'t Told) -> [Option<&'t Routine>; 2] {
-        [0, 1].map(|n| match told.states.get(n) {
-            Some(Value::Config(Piece::Routine(_, routine))) => routine.as_ref(),
-            _ => None,
+        [0, 1].map(|n| {
+            told.states
+                .get(n)
+                .and_then(Value::job)
         })
     }
 

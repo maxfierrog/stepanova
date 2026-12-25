@@ -189,7 +189,7 @@ fn seen(control: &Control, things: &Things) -> Option<Control> {
         .says
         .iter()
         .zip(&is.says)
-        .all(|(was, is)| match (job(was), job(is)) {
+        .all(|(was, is)| match (was.job(), is.job()) {
             (Some(was), Some(is)) => moved(was, is),
             (None, None) => true,
             _ => false,
@@ -220,22 +220,7 @@ fn comes(was: &Value, is: &Value) -> bool {
 
 /// Whether job `is` differs from `was` only by when it runs, which both do.
 fn moved(was: &Routine, is: &Routine) -> bool {
-    let then = Routine {
-        hours: is.hours.clone(),
-        days: is.days,
-        zone: is.zone.clone(),
-        on: is.on,
-        ..was.clone()
-    };
-    was.on.is_some() && is.on.is_some() && then == *is
-}
-
-/// The job `value` is, if it is one that is there.
-fn job(value: &Value) -> Option<&Routine> {
-    match value {
-        Value::Config(Piece::Routine(_, routine)) => routine.as_ref(),
-        _ => None,
-    }
+    was.on.is_some() && is.on.is_some() && was.moved(is) == *is
 }
 
 /* Utilities for Told */
@@ -264,7 +249,7 @@ fn shaped((told, missing): &Missing, alone: bool) -> Shape {
     };
     let words = Some(Facet::Words);
     match (was, is) {
-        (Value::Config(Piece::Routine(..)), _) => match (job(was), job(is)) {
+        (Value::Config(Piece::Routine(..)), _) => match (was.job(), is.job()) {
             (Some(was), Some(is)) if was.words == is.words => {
                 Shape::Told(sentence(told, Sight::Now))
             },

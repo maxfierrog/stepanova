@@ -243,6 +243,17 @@ impl Hours {
 }
 
 impl Routine {
+    /// It, moved to when `other` runs.
+    pub fn moved(&self, other: &Routine) -> Routine {
+        Routine {
+            hours: other.hours.clone(),
+            zone: other.zone.clone(),
+            days: other.days,
+            on: other.on,
+            ..self.clone()
+        }
+    }
+
     /// Whether it is due at a minute of a day, that counted since 1970, by
     /// the clock it goes by.
     pub fn due(&self, (day, minute): (i64, u16)) -> bool {

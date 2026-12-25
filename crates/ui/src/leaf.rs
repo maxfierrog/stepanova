@@ -95,6 +95,8 @@ pub struct Leaves {
     pub marks: Vec<(GlyphID, Printed)>,
     /// The part of the document each leaf is.
     pub leaves: Vec<Bounds>,
+    /// The boxes of a session, laid out as they show.
+    pub bubbles: Vec<Bubble>,
 }
 
 /// What a document shows that it does not hold.
@@ -216,6 +218,7 @@ impl Walk<'_> {
             });
         Leaves {
             marks: papers.chain(self.marks).collect(),
+            bubbles: Vec::new(),
             leaves,
         }
     }
@@ -253,6 +256,7 @@ impl Walk<'_> {
         let ends = self.cuts((all.top, all.foot), tall);
         Some(Leaves {
             leaves: parted(all, &ends, tall),
+            bubbles: column.bubbles,
             marks: self.marks,
         })
     }
@@ -290,6 +294,7 @@ impl Walk<'_> {
                 .into_iter()
                 .map(leaf)
                 .collect(),
+            bubbles: Vec::new(),
             marks: self.marks,
         })
     }

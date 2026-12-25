@@ -694,8 +694,14 @@ mod test {
         let said = "word12 word13 word14";
         let yellow = Mark::highlight(Width::Medium, Color::Yellow);
         let drawn = stroke(&sheet, yellow, spots(&sheet, said));
-        sheet.ink(drawn, false);
-        assert_eq!(quotes(&sheet), [said]);
+        let foot = (Point::new(300, 2140), Point::new(700, 2140));
+        let missed = stroke(&sheet, yellow, foot);
+        sheet.ink((drawn, Some(missed)), false);
+        assert_eq!(
+            quotes(&sheet),
+            [said],
+            "though held off the words"
+        );
         let read = sheet.paper.book().unwrap();
         let place = read
             .read(&sheet.note.view())
@@ -731,12 +737,12 @@ mod test {
         let across = spots(&sheet, "word12 word13");
         let pen = Mark::ink(Width::Medium, Color::Black);
         let drawn = stroke(&sheet, pen, across);
-        sheet.ink(drawn.clone(), true);
-        sheet.snap(drawn.clone(), &drawn, true);
+        sheet.ink((drawn.clone(), None), true);
+        sheet.ink((drawn.clone(), Some(drawn)), true);
         let foot = (Point::new(300, 2140), Point::new(700, 2140));
         let yellow = Mark::highlight(Width::Medium, Color::Yellow);
         let below = stroke(&sheet, yellow, foot);
-        sheet.ink(below, true);
+        sheet.ink((below, None), true);
         let doc = sheet.note.doc();
         assert!(doc.kids(GlyphID::ROOT).is_empty());
     }

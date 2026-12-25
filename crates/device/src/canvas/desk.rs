@@ -745,63 +745,34 @@ impl Desk {
     }
 
     /// Takes a finished stroke from the `size` screen, which stops painting it
-    /// wet. Returns the area to repaint: where a highlight settles, or where a
-    /// refused stroke must be wiped.
+    /// wet: as it was drawn, and the exact shape it was meant as, if the pen
+    /// was held to one. Returns the area to repaint: where a highlight or a
+    /// shape settles, or where a refused stroke must be wiped.
     pub(crate) fn retire(
         &mut self,
         seq: u32,
-        stroke: Stroke,
+        (wet, shape): (Stroke, Option<Stroke>),
         ports: &Ports,
         size: (i32, i32),
     ) -> (Area, Class) {
-        let retired = |ports: &Ports| ports.show(Cmd::Retire(seq));
-        match self.kit.held {
+        let damage = match self.kit.held {
             Tool::Highlighter | Tool::Eraser | Tool::Pen => {
-                let (damage, class) = self
-                    .sheet
-                    .ink(stroke, !self.kit.marker.free);
-                retired(ports);
+                let marks = !self.kit.marker.free;
+                let (damage, class) = self.sheet.ink((wet, shape), marks);
                 (
                     damage.join(self.trail.clear(self.above(size))),
                     class,
                 )
             },
-            Tool::Lasso | Tool::Rect => {
-                retired(ports);
-                self.select(&stroke)
-            },
-            Tool::Cutoff => {
-                let damage = self.cut(&stroke, ports, size);
-                retired(ports);
-                damage
-            },
+            Tool::Lasso | Tool::Rect => self.select(&wet),
+            Tool::Cutoff => self.cut(&wet, ports, size),
             Tool::Paste => {
-                retired(ports);
-                let wet = Shape::of(&stroke, &self.sheet.note.view()).bounds;
-                (wet, Class::Mark)
+                let shown = Shape::of(&wet, &self.sheet.note.view()).bounds;
+                (shown, Class::Mark)
             },
-        }
-    }
-
-    /// Takes `wet`, a stroke finished by resting the pen, as
-    /// [`Desk::retire`] does, and `shape`, the exact shape it was meant as,
-    /// in its place, if it stays on the page.
-    pub(crate) fn snap(
-        &mut self,
-        seq: u32,
-        (wet, shape): (Stroke, Stroke),
-        ports: &Ports,
-        size: (i32, i32),
-    ) -> (Area, Class) {
-        match self.kit.held {
-            Tool::Highlighter | Tool::Pen => {
-                let marks = !self.kit.marker.free;
-                let damage = self.sheet.snap(wet, &shape, marks);
-                ports.show(Cmd::Retire(seq));
-                damage
-            },
-            _ => self.retire(seq, wet, ports, size),
-        }
+        };
+        ports.show(Cmd::Retire(seq));
+        damage
     }
 
     /// Takes `stroke` as the cutoff of the session turn it is drawn
@@ -2007,7 +1978,7 @@ pub(crate) mod test {
     fn written(desk: &mut Desk, ports: &Ports) {
         desk.retire(
             1,
-            drawn(desk, (300, 400), (900, 420)),
+            (drawn(desk, (300, 400), (900, 420)), None),
             ports,
             SIZE,
         );
@@ -2040,10 +2011,15 @@ pub(crate) mod test {
                 });
             ink.glyph().unwrap()
         };
-        desk.sheet
-            .ink(line(Mark::ink(Width::Thick, Color::Blue)), true);
         desk.sheet.ink(
-            line(Mark::highlight(Width::Medium, Color::Yellow)),
+            (line(Mark::ink(Width::Thick, Color::Blue)), None),
+            true,
+        );
+        desk.sheet.ink(
+            (
+                line(Mark::highlight(Width::Medium, Color::Yellow)),
+                None,
+            ),
             true,
         );
         let mut strip = Strip::new(Area::sized(600, 400, 1, 1), Class::Page);
@@ -2112,7 +2088,7 @@ pub(crate) mod test {
     /// Highlights what lies along row `y` of the page on `desk`.
     fn marked(desk: &mut Desk, y: i32, ports: &Ports) {
         let stroke = highlighter(desk, Point::new(206, y), Point::new(384, y));
-        desk.retire(1, stroke, ports, SIZE);
+        desk.retire(1, (stroke, None), ports, SIZE);
     }
 
     #[test]
@@ -2222,7 +2198,7 @@ pub(crate) mod test {
         let mut desk = blank();
         desk.retire(
             1,
-            drawn(&desk, (300, 400), (900, 420)),
+            (drawn(&desk, (300, 400), (900, 420)), None),
             &ports,
             SIZE,
         );
@@ -2342,7 +2318,12 @@ pub(crate) mod test {
         let row = row(&desk, 92.0);
         let (from, to) = (Point::new(206, row), Point::new(325, row));
         let laid = |desk: &mut Desk| {
-            desk.retire(1, highlighter(desk, from, to), &ports, SIZE);
+            desk.retire(
+                1,
+                (highlighter(desk, from, to), None),
+                &ports,
+                SIZE,
+            );
             inserted(desk.sheet.note.drain())
         };
         let text = laid(&mut desk);
@@ -2411,7 +2392,7 @@ pub(crate) mod test {
     ) -> Option<(Kind, usize)> {
         desk.kit.held = Tool::Lasso;
         let near = (at.0 + 3, at.1 + 2);
-        desk.retire(9, drawn(desk, at, near), ports, SIZE);
+        desk.retire(9, (drawn(desk, at, near), None), ports, SIZE);
         let chosen = desk.sheet.chosen.as_ref()?;
         Some((chosen.whole?.kind, chosen.glyphs.len()))
     }
@@ -2460,7 +2441,7 @@ pub(crate) mod test {
             .into_iter()
             .for_each(|(from, to)| {
                 let line = drawn(&desk, (300, from), (900, to));
-                desk.retire(1, line, &ports, SIZE);
+                desk.retire(1, (line, None), &ports, SIZE);
             });
         let on = (600, 410);
         let climbed: Vec<_> = (0..4)
@@ -2584,7 +2565,7 @@ pub(crate) mod test {
         let (_dir, ports) = stocked();
         let mut desk = blank();
         let line = drawn(&desk, (300, 400), (900, 420));
-        desk.retire(1, line, &ports, SIZE);
+        desk.retire(1, (line, None), &ports, SIZE);
         assert!(tapped(&mut desk, (600, 410), &ports).is_some());
         let first = linked(&mut desk, (300, 600), &ports);
         let last = (1..4).fold(first, |on, n| {
@@ -2661,7 +2642,7 @@ pub(crate) mod test {
         let (left, line) = (x + 200, y + 110);
         desk.kit.held = Tool::Rect;
         let (from, to) = ((left, y + 10), (left + 700, y + 160));
-        desk.retire(1, drawn(&desk, from, to), &ports, SIZE);
+        desk.retire(1, (drawn(&desk, from, to), None), &ports, SIZE);
         let chosen = desk
             .sheet
             .chosen
@@ -2689,7 +2670,7 @@ pub(crate) mod test {
         let across =
             [(left, line), (left + 300, line)].map(|(x, y)| Point::new(x, y));
         let stroke = highlighter(&desk, across[0], across[1]);
-        desk.retire(2, stroke, &ports, SIZE);
+        desk.retire(2, (stroke, None), &ports, SIZE);
         desk.arrange();
         let on = (left + 100, line);
         let climbed: Vec<_> = (0..3)
@@ -2723,7 +2704,7 @@ pub(crate) mod test {
         let (_dir, ports) = stocked();
         let mut desk = blank();
         let line = drawn(&desk, (300, 400), (900, 420));
-        desk.retire(1, line, &ports, SIZE);
+        desk.retire(1, (line, None), &ports, SIZE);
         tapped(&mut desk, (600, 410), &ports);
         let link = linked(&mut desk, (300, 600), &ports);
         tapped(&mut desk, (360, 614), &ports);
@@ -2748,7 +2729,7 @@ pub(crate) mod test {
         let (_dir, ports) = stocked();
         let mut desk = blank();
         let line = drawn(&desk, (300, 400), (900, 420));
-        desk.retire(1, line, &ports, SIZE);
+        desk.retire(1, (line, None), &ports, SIZE);
         tapped(&mut desk, (600, 410), &ports);
         let link = linked(&mut desk, (1500, 2140), &ports);
         let note = &desk.sheet.note;
@@ -2838,7 +2819,7 @@ pub(crate) mod test {
         let (_dir, ports) = stocked();
         let mut desk = blank();
         let ink = drawn(&desk, (300, 400), (900, 420));
-        desk.retire(1, ink, &ports, SIZE);
+        desk.retire(1, (ink, None), &ports, SIZE);
         tapped(&mut desk, (600, 410), &ports);
         desk.act(Act::Link, &ports);
         let origin = desk.buffer.entries()[0]
@@ -2962,7 +2943,7 @@ pub(crate) mod test {
             Point::new(300, bottom),
             Point::new(300, next),
         );
-        desk.retire(1, stroke, &ports, SIZE);
+        desk.retire(1, (stroke, None), &ports, SIZE);
         let pages: Vec<u32> = inserted(desk.sheet.note.drain())
             .into_iter()
             .filter_map(|body| match body {
@@ -2988,7 +2969,12 @@ pub(crate) mod test {
                 let mut desk = opened(page(content));
                 let row = row(&desk, points);
                 let (from, to) = (Point::new(206, row), Point::new(325, row));
-                desk.retire(1, highlighter(&desk, from, to), &ports, SIZE);
+                desk.retire(
+                    1,
+                    (highlighter(&desk, from, to), None),
+                    &ports,
+                    SIZE,
+                );
                 let bodies = inserted(desk.sheet.note.drain());
                 let [Body::Highlight(mark)] = &bodies[..] else {
                     panic!("at {points}: {bodies:?}");
@@ -3088,7 +3074,7 @@ pub(crate) mod test {
             Point::new(384, LINE),
         );
         let wet = Shape::of(&across, &desk.sheet.note.view()).bounds;
-        let (repaint, _) = desk.retire(1, across, &ports, SIZE);
+        let (repaint, _) = desk.retire(1, (across, None), &ports, SIZE);
         assert_eq!(
             repaint.join(wet),
             repaint,
@@ -3096,7 +3082,7 @@ pub(crate) mod test {
         );
         let blank =
             highlighter(&desk, Point::new(300, 900), Point::new(450, 900));
-        desk.retire(2, blank, &ports, SIZE);
+        desk.retire(2, (blank, None), &ports, SIZE);
         let bodies = inserted(desk.sheet.note.drain());
         let [Body::Highlight(mark), Body::Stroke(_)] = bodies.as_slice() else {
             panic!("expected a highlight then a stroke, got {bodies:?}");
@@ -3323,7 +3309,7 @@ pub(crate) mod test {
         let mut desk = blank();
         desk.sheet.save(&ports);
         assert!(tasks.try_recv().is_err());
-        desk.retire(1, stroke(&desk), &ports, SIZE);
+        desk.retire(1, (stroke(&desk), None), &ports, SIZE);
         desk.sheet.save(&ports);
         assert!(matches!(
             tasks.try_recv(),
@@ -3354,7 +3340,7 @@ pub(crate) mod test {
         assert_eq!(desk.arrange(), None, "nothing written yet");
         desk.retire(
             1,
-            drawn(&desk, (500, 1900), (700, 1920)),
+            (drawn(&desk, (500, 1900), (700, 1920)), None),
             &ports,
             SIZE,
         );
@@ -3454,7 +3440,7 @@ pub(crate) mod test {
         let exact = snap::exact(&wet, least).expect("a shape");
         let shape = exact.stroke(None).unwrap();
         let (ports, _cmds, _tasks) = ports();
-        desk.snap(1, (wet, shape), &ports, SIZE)
+        desk.retire(1, (wet, Some(shape)), &ports, SIZE)
             .0
     }
 
@@ -3486,6 +3472,29 @@ pub(crate) mod test {
         assert_eq!(area.join(drawn), area);
         desk.sheet.note.undo();
         assert_eq!(bounds(&desk), None);
+    }
+
+    #[test]
+    fn writing_ends_the_way_back_be_it_held_to_a_shape_or_not() {
+        let line = along(&[(300, 700), (900, 703)]);
+        let pen = Mark::ink(Width::Medium, Color::Black);
+        let (ports, _cmds, _tasks) = ports();
+        [true, false]
+            .into_iter()
+            .for_each(|shape| {
+                let mut desk = opened(letter(1));
+                desk.mark(desk.trace(SIZE.0).unwrap());
+                match shape {
+                    true => held(&mut desk, pen, &line),
+                    false => {
+                        let ink = stroke(&desk);
+                        desk.retire(1, (ink, None), &ports, SIZE)
+                            .0
+                    },
+                };
+                assert_eq!(desk.len(), 1);
+                assert!(!desk.returns(), "held to a shape: {shape}");
+            });
     }
 
     #[test]
@@ -3571,7 +3580,7 @@ pub(crate) mod test {
             .for_each(|(y, x)| {
                 ink.push(Point::new(x, row(&desk, y)), 100);
             });
-        desk.retire(1, ink.glyph().unwrap(), &ports, SIZE);
+        desk.retire(1, (ink.glyph().unwrap(), None), &ports, SIZE);
         let quoted = quoted(&mut desk);
         assert_eq!(quoted.len(), 1, "{quoted:?}");
         assert!(
@@ -3598,7 +3607,7 @@ pub(crate) mod test {
             ink.glyph().unwrap()
         };
         let (wet, shape) = (mark(206), mark(419));
-        desk.snap(1, (wet, shape), &ports, SIZE);
+        desk.retire(1, (wet, Some(shape)), &ports, SIZE);
         let quoted = quoted(&mut desk);
         assert_eq!(
             quoted,
@@ -3631,7 +3640,7 @@ pub(crate) mod test {
         let before = desk.sheet.note.doc().clone();
         desk.retire(
             1,
-            drawn(&desk, (150, 700), (1400, 700)),
+            (drawn(&desk, (150, 700), (1400, 700)), None),
             &ports,
             SIZE,
         );
@@ -3720,7 +3729,7 @@ pub(crate) mod test {
         assert_eq!(desk.kit.held, Tool::Pen, "on a note, once shown");
         desk.retire(
             1,
-            drawn(&desk, (300, 500), (900, 520)),
+            (drawn(&desk, (300, 500), (900, 520)), None),
             &ports,
             SIZE,
         );
@@ -3735,7 +3744,7 @@ pub(crate) mod test {
             .tap(panels::Id::Tool(Tool::Cutoff));
         desk.retire(
             1,
-            drawn(&desk, (300, 600), (301, 600)),
+            (drawn(&desk, (300, 600), (301, 600)), None),
             &ports,
             SIZE,
         );
@@ -3743,7 +3752,7 @@ pub(crate) mod test {
         assert_eq!(doc.turn(GlyphID(1)), Some(&Turn::open()), "a dot");
         desk.retire(
             2,
-            drawn(&desk, (150, 600), (1400, 610)),
+            (drawn(&desk, (150, 600), (1400, 610)), None),
             &ports,
             SIZE,
         );
@@ -3777,13 +3786,13 @@ pub(crate) mod test {
         let mut desk = session(&ports);
         desk.retire(
             1,
-            drawn(&desk, (300, 400), (900, 420)),
+            (drawn(&desk, (300, 400), (900, 420)), None),
             &ports,
             SIZE,
         );
         desk.retire(
             2,
-            drawn(&desk, (300, 700), (900, 720)),
+            (drawn(&desk, (300, 700), (900, 720)), None),
             &ports,
             SIZE,
         );
@@ -3906,7 +3915,7 @@ pub(crate) mod test {
             let before = kids(desk);
             desk.retire(
                 seq,
-                drawn(desk, (300, y), (900, y + 20)),
+                (drawn(desk, (300, y), (900, y + 20)), None),
                 &ports,
                 SIZE,
             );
@@ -3916,7 +3925,7 @@ pub(crate) mod test {
         let mut desk = session(&ports);
         desk.retire(
             1,
-            drawn(&desk, (300, 400), (900, 420)),
+            (drawn(&desk, (300, 400), (900, 420)), None),
             &ports,
             SIZE,
         );
@@ -3966,7 +3975,7 @@ pub(crate) mod test {
                 let _trees = stamping(tasks);
                 let mut desk = session(&ports);
                 let line = drawn(&desk, (300, y), (900, y + 20));
-                desk.retire(1, line, &ports, SIZE);
+                desk.retire(1, (line, None), &ports, SIZE);
                 let view = desk
                     .sheet
                     .note
@@ -4097,7 +4106,7 @@ pub(crate) mod test {
         let mut desk = session(&ports);
         desk.retire(
             1,
-            drawn(&desk, (300, 400), (900, 420)),
+            (drawn(&desk, (300, 400), (900, 420)), None),
             &ports,
             SIZE,
         );
@@ -4126,7 +4135,7 @@ pub(crate) mod test {
         assert!(bottom < 2160, "on the screen: {bottom}");
         desk.retire(
             2,
-            drawn(&desk, (300, 600), (900, 620)),
+            (drawn(&desk, (300, 600), (900, 620)), None),
             &ports,
             SIZE,
         );
@@ -4234,13 +4243,13 @@ pub(crate) mod test {
         let trees = stamping(tasks);
         let mut desk = session(&ports);
         let line = |desk: &Desk, y| drawn(desk, (300, y), (1300, y + 10));
-        desk.retire(1, line(&desk, 900), &ports, SIZE);
-        desk.retire(2, line(&desk, 1500), &ports, SIZE);
+        desk.retire(1, (line(&desk, 900), None), &ports, SIZE);
+        desk.retire(2, (line(&desk, 1500), None), &ports, SIZE);
         desk.kit
             .tap(panels::Id::Tool(Tool::Cutoff));
         desk.kit
             .tap(panels::Id::Tier(Tier::Strongest));
-        desk.retire(3, line(&desk, 1200), &ports, SIZE);
+        desk.retire(3, (line(&desk, 1200), None), &ports, SIZE);
         desk.arrange();
         assert_eq!(
             trees.recv().unwrap().kids[0]
@@ -4284,7 +4293,7 @@ pub(crate) mod test {
                     desk.kit
                         .tap(panels::Id::Tool(tool));
                     let line = drawn(&desk, (150, 700), (1400, 710));
-                    desk.retire(2, line, &ports, SIZE);
+                    desk.retire(2, (line, None), &ports, SIZE);
                     desk.arrange();
                 },
                 None => prompt(&mut desk, &ports),
@@ -4306,7 +4315,7 @@ pub(crate) mod test {
     fn leaving_journals_pending_edits_before_the_checkpoint() {
         let (ports, _cmds, tasks) = ports();
         let mut desk = blank();
-        desk.retire(1, stroke(&desk), &ports, SIZE);
+        desk.retire(1, (stroke(&desk), None), &ports, SIZE);
         desk.leave(&ports, SIZE, (Some(Open::First), false));
         let sent: Vec<Task> = tasks.try_iter().collect();
         assert!(matches!(sent[0], Task::Create { .. }));
@@ -4327,7 +4336,7 @@ pub(crate) mod test {
         let mut desk = blank();
         desk.sheet.entry.meta.locked = true;
         assert_eq!(desk.nib(), Nib::Rest);
-        let (area, _) = desk.retire(7, stroke(&desk), &ports, SIZE);
+        let (area, _) = desk.retire(7, (stroke(&desk), None), &ports, SIZE);
         assert!(!area.empty());
         assert_eq!(desk.len(), 0);
         assert!(matches!(commands(&cmds)[..], [Cmd::Retire(7)]));

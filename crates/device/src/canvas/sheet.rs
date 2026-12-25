@@ -66,6 +66,7 @@ use stepanova_ui::paint::Strip;
 use stepanova_ui::viewport::Viewport;
 use stepanova_ui::viewport::middle;
 
+use std::iter;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -1514,19 +1515,44 @@ impl Sheet {
             .then(|| (pages.area(&view, page), class))
     }
 
-    /// Takes `stroke` as ink, or, if it `marks` text and is drawn across
-    /// some, as a highlight of that, unless the note, or the part of it
-    /// under the stroke, cannot change: then only its wet look is cleared.
-    pub(super) fn ink(&mut self, stroke: Stroke, marks: bool) -> (Area, Class) {
-        let wet = Shape::of(&stroke, &self.note.view()).bounds;
-        let added = match self.access().writable() {
-            true => self.add(stroke, marks),
-            false => None,
-        };
-        match added {
-            Some(area) => (area.join(self.bared(wet)), Class::Ui),
-            None => (wet, Class::Mark),
+    /// Takes a finished stroke, `wet` as it was drawn, and `shape` what it
+    /// was meant as, if the pen was held to one: as highlights of text, where
+    /// it `marks` that, or else as ink, unless on an EPUB, whose pages take
+    /// none. Its shape then takes its place, so that undoing it gives the
+    /// stroke back. Where the note cannot change, only its wet look is
+    /// cleared.
+    pub(super) fn ink(
+        &mut self,
+        (wet, shape): (Stroke, Option<Stroke>),
+        marks: bool,
+    ) -> (Area, Class) {
+        let view = self.note.view();
+        let shown = iter::once(&wet)
+            .chain(&shape)
+            .map(|stroke| Shape::of(stroke, &view).bounds)
+            .fold(Area::default(), Area::join);
+        if !self.access().writable() {
+            return (shown, Class::Mark);
         }
+        let marks = self.marks((&wet, shape.as_ref()), marks);
+        if !marks.is_empty() {
+            return (self.note.mark(marks).join(shown), Class::Ui);
+        }
+        let id = GlyphID(self.note.doc().next());
+        let added = (!self.flows())
+            .then(|| self.note.add(wet))
+            .flatten();
+        let Some(area) = added else {
+            return (shown, Class::Mark);
+        };
+        let settles = match shape {
+            None => self.bared(shown),
+            Some(shape) => {
+                self.note.reshape(id, &shape);
+                shown
+            },
+        };
+        (area.join(settles), Class::Ui)
     }
 
     /// What of `wet`, where a stroke was written, lies on the controls of
@@ -1542,43 +1568,35 @@ impl Sheet {
             .fold(Area::default(), Area::join)
     }
 
-    /// Takes `shape`, which `wet` was meant as. A line that `marks` text,
-    /// and is drawn across some, becomes a highlight of that. Otherwise
-    /// `wet` is taken as ink, and `shape` then takes its place, so that
-    /// undoing it gives the stroke back.
-    pub(super) fn snap(
+    /// The highlights a stroke makes that [`Sheet::ink`] takes: if it `marks`
+    /// text, of what its shape, or else the stroke, is drawn across, but a
+    /// shape round text marks none. On an EPUB it always does, and where the
+    /// shape misses the text, the stroke as it was drawn marks it.
+    fn marks(
         &mut self,
-        wet: Stroke,
-        shape: &Stroke,
+        (wet, shape): (&Stroke, Option<&Stroke>),
         marks: bool,
-    ) -> (Area, Class) {
-        let id = GlyphID(self.note.doc().next());
-        let view = self.note.view();
-        let [drawn, exact] =
-            [&wet, shape].map(|stroke| Shape::of(stroke, &view).bounds);
-        let marks = match (marks || self.flows()) && !rings(shape) {
-            true => self.marks(shape),
-            false => Vec::new(),
+    ) -> Vec<(GlyphID, Highlight)> {
+        let line = shape.unwrap_or(wet);
+        let lines = match (self.flows(), marks && !shape.is_some_and(rings)) {
+            (false, false) => Vec::new(),
+            (false, true) => vec![line],
+            (true, _) => vec![line, wet],
         };
-        if !marks.is_empty() {
-            let area = self.note.mark(marks).join(drawn);
-            return (area.join(exact), Class::Ui);
-        }
-        let (area, class) = self.ink(wet, false);
-        match self.note.reshape(id, shape) {
-            Some(_) => (area.join(drawn).join(exact), Class::Ui),
-            None => (area.join(exact), class),
-        }
+        lines
+            .into_iter()
+            .map(|line| self.across(line))
+            .find(|marks| !marks.is_empty())
+            .unwrap_or_default()
     }
 
     /// The highlights `stroke` makes, if it is a highlighter's, of the text
-    /// it is drawn across, if that may be marked: none if most of it is on
-    /// something pasted, which hides the text.
-    fn marks(&mut self, stroke: &Stroke) -> Vec<(GlyphID, Highlight)> {
+    /// it is drawn across: none if most of it is on something pasted, which
+    /// hides the text.
+    fn across(&mut self, stroke: &Stroke) -> Vec<(GlyphID, Highlight)> {
         let view = self.note.view();
         let on = |spot: Spot| self.note.pasted(view.px(spot.at));
         let marks = stroke.paint.under()
-            && self.access().writable()
             && 2 * stroke
                 .spots()
                 .filter(|spot| on(*spot))
@@ -1590,25 +1608,6 @@ impl Sheet {
                 .highlight(stroke, self.note.doc()),
             false => Vec::new(),
         }
-    }
-
-    /// Adds a finished stroke. One that `marks` text, across a PDF's,
-    /// becomes a highlight of that text, repainted over where the wet
-    /// stroke was; elsewhere it stays a stroke, but not on an EPUB, whose
-    /// pages take none.
-    fn add(&mut self, stroke: Stroke, marks: bool) -> Option<Area> {
-        let marks = match marks || self.flows() {
-            true => self.marks(&stroke),
-            false => Vec::new(),
-        };
-        if marks.is_empty() {
-            return match self.flows() {
-                false => self.note.add(stroke),
-                true => None,
-            };
-        }
-        let wet = Shape::of(&stroke, &self.note.view()).bounds;
-        Some(self.note.mark(marks).join(wet))
     }
 
     /// Erases the strokes and highlights the eraser `rubber` goes over from

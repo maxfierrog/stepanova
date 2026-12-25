@@ -1,9 +1,10 @@
 //! # Print Module
 //!
-//! What the interface draws, and what is written on a document, as marks for
-//! a file: outlines, lines, words and pictures, each where it lies on the
-//! document, in points. The panel is painted with pixels; what is read
-//! anywhere else, as large as anyone likes, is made of these.
+//! What the interface draws, and what is written on a document, as marks:
+//! outlines, lines, words and pictures, each where it lies. Those of a
+//! document are in points, for a file or a picture of it, as large as anyone
+//! likes. Those of a look are what it is painted with on the panel, too; the
+//! ink there alone is painted without them, pixel by pixel.
 
 use std::iter;
 use std::sync::Arc;
@@ -29,9 +30,6 @@ use tiny_skia::Transform;
 use crate::bubble::laid::Frame;
 use crate::icon::Icon;
 use crate::icon::Part;
-use crate::paint::DASH;
-use crate::paint::fit;
-use crate::paint::rounded;
 use crate::scene::Align;
 use crate::scene::Look;
 use crate::scene::Picture;
@@ -46,6 +44,10 @@ use crate::widget::wrap;
 
 /// A pixel of the panel, in points.
 pub const PIXEL: f32 = 72.0 / 229.0;
+/// How long the dashes of a dashed ring are, and the gaps between.
+const DASH: [f32; 2] = [10.0, 10.0];
+const KAPPA: f32 = 0.447_715;
+const ELLIPSIS: char = '…';
 /// A line this long has no length to see, and is drawn all the same.
 const HAIR: f32 = 0.01;
 /// How words nobody sees are set, how far their lines are apart, in sizes of
@@ -53,6 +55,11 @@ const HAIR: f32 = 0.01;
 const SAID: Type = Type::new(22.0, 400.0);
 const LED: f32 = 1.3;
 const SITS: f32 = 0.8;
+
+/* TYPE ALIASES */
+
+/// How a line of a look's words is told as a mark, in an ink, in a space.
+type Says = fn(Line, Ink, Transform) -> Option<Printed>;
 
 /* ENUMERATIONS */
 
@@ -299,6 +306,21 @@ impl Printed {
     }
 }
 
+impl Line {
+    /// Where its pen starts, set in the middle of the height of `at` and to
+    /// the side of it that `align` says.
+    fn within(&self, align: Align, at: Rect) -> (f32, f32) {
+        let height = self.ascent - self.descent;
+        let x = match align {
+            Align::Center => at.left() + (at.width() - self.width) / 2.0,
+            Align::Start => at.left(),
+            Align::End => at.right() - self.width,
+        };
+        let y = at.top() + (at.height() - height) / 2.0 + self.ascent;
+        (x, y)
+    }
+}
+
 /// The marks of a pen's `stroke`, written in `space`: a line for each part of
 /// it that is as wide all along, as the panel shows it at its full size.
 pub fn stroke(stroke: &Stroke, space: &Space) -> Vec<Printed> {
@@ -363,7 +385,28 @@ pub fn bands(highlight: &Highlight, space: &Space) -> Vec<Printed> {
 /// The marks of `look`, drawn over `frame` of a space that `at` takes to the
 /// document.
 pub fn look(look: &Look, frame: Frame, at: Transform) -> Vec<Printed> {
-    let (x, y, wide, tall) = frame;
+    parts(look, (frame, at), |line, ink, at| {
+        words(&line.runs, ink, (line.path?.bounds(), at))
+    })
+}
+
+/// The marks of `look` over `frame` of the panel, its words as what their
+/// outline encloses.
+pub(crate) fn outlined(look: &Look, frame: Frame) -> Vec<Printed> {
+    parts(
+        look,
+        (frame, Transform::identity()),
+        |line, ink, at| Printed::fill(line.path?, ink, at),
+    )
+}
+
+/// The marks of `look`, its words as `says` tells a line of them, the pen
+/// starting at the start of the space it is given.
+fn parts(
+    look: &Look,
+    ((x, y, wide, tall), at): (Frame, Transform),
+    says: Says,
+) -> Vec<Printed> {
     let Some(area) = Rect::from_xywh(x, y, wide, tall) else {
         return Vec::new();
     };
@@ -374,12 +417,11 @@ pub fn look(look: &Look, frame: Frame, at: Transform) -> Vec<Printed> {
             align,
             kind,
             color,
-        } => label(
-            text,
-            (*kind, *align),
-            Ink::grey(*color),
-            (area, at),
-        ),
+        } => {
+            let line = fit(text, *kind, area.width());
+            let (x, y) = line.within(*align, area);
+            says(line, Ink::grey(*color), at.pre_translate(x, y))
+        },
         Look::Ring {
             radius,
             width,
@@ -534,19 +576,6 @@ fn through(points: &[(f32, f32)]) -> Option<Path> {
     path.finish()
 }
 
-/// `text` as one line in `area`, cut short as on the panel.
-fn label(
-    text: &str,
-    (kind, align): (Type, Align),
-    ink: Ink,
-    (area, at): (Rect, Transform),
-) -> Option<Printed> {
-    let line = fit(text, kind, area.width());
-    let (x, y) = line.within(align, area);
-    let bounds = line.path.as_ref()?.bounds();
-    words(&line.runs, ink, (bounds, at.pre_translate(x, y)))
-}
-
 /// The line along the inside of the rounded `area`.
 fn ring(
     (radius, width, dash): (f32, f32, Option<[f32; 2]>),
@@ -595,6 +624,49 @@ fn drawn(icon: Icon, color: u8, wide: f32, at: Transform) -> Vec<Printed> {
         })
         .flatten()
         .collect()
+}
+
+/// `text` as one line, cut short with an ellipsis to fit `width`: the
+/// longest cut that fits is found by bisection, so a long title is shaped
+/// a handful of times, not once per character.
+fn fit(text: &str, kind: Type, width: f32) -> Line {
+    let whole = Line::set(kind.face, text, kind.size, kind.weight);
+    if whole.width <= width {
+        return whole;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let cut = |n: usize| {
+        let kept: String = chars[..n].iter().collect();
+        let cut = format!("{}{ELLIPSIS}", kept.trim_end());
+        Line::set(kind.face, &cut, kind.size, kind.weight)
+    };
+    let lengths: Vec<usize> = (0..chars.len()).collect();
+    let fits = lengths.partition_point(|n| cut(*n).width <= width);
+    cut(fits.saturating_sub(1))
+}
+
+/// The outline of `at` with its corners rounded, as far as it has room.
+fn rounded(at: Rect, radius: f32) -> Option<Path> {
+    let r = radius
+        .min(at.width() / 2.0)
+        .min(at.height() / 2.0);
+    if r <= 0.0 {
+        return Some(PathBuilder::from_rect(at));
+    }
+    let (l, t, rr, b) = (at.left(), at.top(), at.right(), at.bottom());
+    let k = r * KAPPA;
+    let mut p = PathBuilder::new();
+    p.move_to(l + r, t);
+    p.line_to(rr - r, t);
+    p.cubic_to(rr - k, t, rr, t + k, rr, t + r);
+    p.line_to(rr, b - r);
+    p.cubic_to(rr, b - k, rr - k, b, rr - r, b);
+    p.line_to(l + r, b);
+    p.cubic_to(l + k, b, l, b - k, l, b - r);
+    p.line_to(l, t + r);
+    p.cubic_to(l, t + k, l + k, t, l + r, t);
+    p.close();
+    p.finish()
 }
 
 #[cfg(test)]
@@ -698,6 +770,18 @@ mod test {
         let due = [10.0, 120.0, 90.0, 132.0];
         let near = |(a, b): (&f32, &f32)| (a - b).abs() < 0.5;
         assert!(sides.iter().zip(&due).all(near), "{area:?}");
+    }
+
+    #[test]
+    fn long_text_is_cut_to_the_longest_prefix_that_fits() {
+        let text = "Lebesgue measure and integration, a long title";
+        let width =
+            Line::new("Lebesgue measure…", BODY.size, BODY.weight).width;
+        assert!((fit(text, BODY, width).width - width).abs() < 0.01);
+        assert!(
+            fit(text, BODY, 1.0).width
+                <= Line::new("…", BODY.size, BODY.weight).width
+        );
     }
 
     #[test]

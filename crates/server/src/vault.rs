@@ -603,8 +603,11 @@ impl Vault {
     }
 
     /// Removes what no copy worth keeping needs, and looks whether some of
-    /// the rest still reads.
+    /// the rest still reads. Both need the vault to themselves, so a lock
+    /// left by a copy that was cut short is lifted first.
     fn tidy(&self) -> Result<()> {
+        self.run(&["unlock"], SOON)?
+            .well()?;
         let thin = [
             "forget",
             "--prune",
@@ -681,11 +684,11 @@ impl Vault {
         Ok(())
     }
 
-    /// How restic went, given `line`, in the library's folder, ended if it
-    /// takes longer than `limit`. What it needs to reach the place it finds
-    /// in the server's own environment.
-    fn run(&self, line: &[&str], limit: Duration) -> Result<Ran> {
-        let mut child = Command::new(PROGRAM)
+    /// Restic, given `line`, in the library's folder. What it needs to reach
+    /// the place it finds in the server's own environment.
+    fn command(&self, line: &[&str]) -> Command {
+        let mut command = Command::new(PROGRAM);
+        command
             .args(line)
             .args(self.lent.then_some("--no-lock"))
             .env(
@@ -704,7 +707,15 @@ impl Vault {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .process_group(0)
+            .process_group(0);
+        command
+    }
+
+    /// How restic went, given `line`, in the library's folder, ended if it
+    /// takes longer than `limit`.
+    fn run(&self, line: &[&str], limit: Duration) -> Result<Ran> {
+        let mut child = self
+            .command(line)
             .spawn()
             .map_err(|e| match e.kind() {
                 ErrorKind::NotFound => {
@@ -1083,6 +1094,44 @@ mod test {
         assert_eq!(count(&vault), 2, "as another program changed it");
         vault.tidy().unwrap();
         assert!(count(&vault) > 0);
+    }
+
+    #[test]
+    fn a_vault_is_tidied_after_a_copy_that_was_cut_short() {
+        if !ready() {
+            return;
+        }
+        let trial = Trial::new();
+        let (service, mut vault) = trial.server("server", None);
+        vault.look(&service).unwrap();
+        let stream: Vec<u8> = (0..60_000_000_u32)
+            .map(|n| (n.wrapping_mul(2_654_435_761) >> 13) as u8)
+            .collect();
+        fs::write(trial.at("server/objects/large"), stream).unwrap();
+        let mut cut = vault
+            .command(&["backup", "--json", "objects"])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let locks = || {
+            fs::read_dir(trial.at("place/locks"))
+                .unwrap()
+                .map(|lock| lock.unwrap().file_name())
+                .filter(|name| {
+                    !name
+                        .to_string_lossy()
+                        .contains("tmp")
+                })
+                .count()
+        };
+        while locks() == 0 {
+            thread::sleep(Duration::from_millis(1));
+        }
+        cut.kill().unwrap();
+        cut.wait().unwrap();
+        assert_eq!(locks(), 1, "left behind");
+        vault.tidy().unwrap();
+        assert_eq!(locks(), 0);
     }
 
     #[test]

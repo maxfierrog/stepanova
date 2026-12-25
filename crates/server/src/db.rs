@@ -450,6 +450,13 @@ impl Db {
             .transpose()
     }
 
+    /// Has no device paired, nor about to be.
+    pub fn part(&self) -> Result<()> {
+        self.sql
+            .execute_batch("DELETE FROM devices; DELETE FROM codes;")?;
+        Ok(())
+    }
+
     /// Whether no document has a head.
     pub fn bare(&self) -> Result<bool> {
         Ok(self.sql.query_row(

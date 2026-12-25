@@ -171,7 +171,22 @@ into the library until each tablet has synced once.
 
 A vault has one server at a time. One that finds another has started from its
 vault since writes nothing more, and ends. To go back to that machine, give
-its server a new, empty folder.
+its server a new, empty folder. A server told of no vault does not start on a
+folder that has had one: remove `vault/held` there to go on without.
+
+## A copy to try things on
+
+With the vault's two lines, on any machine:
+
+```sh
+(set -a; . ./stepanova.env; stepanova-server copy --dir COPY)
+stepanova-server serve --dir COPY --address HOST:7831
+```
+
+This makes a library of its own of what the vault last held: another server to
+the tablet, with nothing paired. The vault is only read, and the server that
+keeps it goes on. The parentheses keep the vault's lines from the second
+command, as the copy has no vault.
 
 ## On a Mac at home
 

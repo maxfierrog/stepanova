@@ -564,6 +564,8 @@ fn part(file: &[u8], question: &Json) -> Json {
 mod test {
     use super::*;
 
+    use std::time::Instant;
+
     use stepanova_core::digest::Print;
     use stepanova_core::edit::Edit;
     use stepanova_core::epub::BOOK;
@@ -1185,6 +1187,36 @@ mod test {
         let (text, named) = worded(doc, BTreeMap::new());
         assert_eq!(text, "# On Rivers\n\n![Page 1](Page%201.png)\n");
         assert_eq!(named.len(), 1);
+    }
+
+    #[test]
+    fn a_long_notebook_is_soon_put_in_words() {
+        let kids = (0..40)
+            .flat_map(|page| (0..300).map(move |n| (page, n)))
+            .map(|(page, n)| {
+                let x = 30 + n % 30 * 15;
+                let y = page * 673 + 40 + n / 30 * 60;
+                let id = (page * 300 + n + 1) as u64;
+                line(id, [point(x, y), point(x + 9, y + 12)])
+            })
+            .collect();
+        let doc = Tree {
+            kids,
+            ..Tree::leaf(GlyphID::ROOT, Body::Canvas)
+        };
+        let order = Order {
+            card: Meta::new("On Rivers".into(), Stamp::default()).card(),
+            doc: Doc::from(doc, 1 << 40).unwrap(),
+            beside: Some(BTreeMap::new()),
+            id: DocID::new([7; 16]),
+            titles: BTreeMap::new(),
+            files: BTreeMap::new(),
+            values: Vec::new(),
+            size: Size::Medium,
+        };
+        let since = Instant::now();
+        assert_eq!(order.made().unwrap().count, 40);
+        assert!(since.elapsed() < Duration::from_secs(10));
     }
 
     /// A session with a question, and `reply` to it.

@@ -27,12 +27,12 @@ use std::io;
 use std::io::ErrorKind;
 use std::io::Read;
 use std::iter;
+use std::mem;
 use std::panic;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
-use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::Receiver;
 use std::sync::mpsc::RecvTimeoutError;
@@ -191,13 +191,13 @@ enum Shift {
 
 /// Backing up: the one owner of the sync thread, while one runs, so that
 /// one runs only while the device is paired, and one at a time, each
-/// resuming where the store says the last left off; and `busy` while a pass
-/// is on.
+/// resuming where the store says the last left off; `busy` while a pass is
+/// on, and what tells the thread once it is `over`.
 pub(crate) struct Backup {
     commands: Option<Sender<Command>>,
-    current: Arc<AtomicU64>,
     reports: Sender<Report>,
     busy: Arc<AtomicBool>,
+    over: Arc<AtomicBool>,
     store: Sender<Task>,
     bond: Option<Bond>,
     device: DeviceID,
@@ -217,7 +217,8 @@ struct Left {
 
 /// The sync thread's lines: to the server, to the store, and to the app, and
 /// who the device is; what was asked for during a pass, for the next, and
-/// `busy` while one is on; what the news being read has yet to say, by
+/// `busy` while one is on, and `over` once nothing it does is to reach the
+/// store or the app; what the news being read has yet to say, by
 /// document; when each question is next asked; the documents the link was
 /// last lost in the middle of, `heavy` for it, and the `part` that came of
 /// the last file that was on its way then; and whether something else is seen
@@ -231,14 +232,13 @@ pub(crate) struct Mirror {
     late: Cell<Command>,
     pace: RefCell<Pace>,
     pin: Cell<Option<Hash>>,
-    current: Arc<AtomicU64>,
     reports: Sender<Report>,
     busy: Arc<AtomicBool>,
+    over: Arc<AtomicBool>,
     store: Sender<Task>,
     device: DeviceID,
     remote: Remote,
     amid: Cell<bool>,
-    epoch: u64,
 }
 
 /// A file as it comes from the server, what a person waits for seen to in
@@ -295,7 +295,6 @@ impl Mirror {
         device: DeviceID,
     ) -> Self {
         Self {
-            current: Arc::new(AtomicU64::new(0)),
             linked: RefCell::new(None),
             late: Cell::new(Command::Sync),
             heavy: RefCell::default(),
@@ -304,9 +303,9 @@ impl Mirror {
             news: RefCell::default(),
             pace: RefCell::default(),
             busy: Arc::default(),
+            over: Arc::default(),
             inbox: None,
             pin: Cell::new(None),
-            epoch: 0,
             reports,
             store,
             device,
@@ -335,8 +334,8 @@ impl Backup {
         device: DeviceID,
     ) -> Self {
         Self {
-            current: Arc::new(AtomicU64::new(0)),
             busy: Arc::default(),
+            over: Arc::default(),
             key: Key::default(),
             commands: None,
             bond: None,
@@ -360,9 +359,8 @@ impl Backup {
         self.bond = Some(bond.clone());
         let (store, reports) = (self.store.clone(), self.reports.clone());
         let mirror = Mirror {
-            current: Arc::clone(&self.current),
             busy: Arc::clone(&self.busy),
-            epoch: self.current.load(Ordering::SeqCst),
+            over: Arc::clone(&self.over),
             pin: Cell::new(bond.pin),
             ..Mirror::new(remote, store, reports, self.device)
         };
@@ -373,11 +371,7 @@ impl Backup {
     /// and from now on nothing it does reaches the store or the app.
     pub(crate) fn stop(&mut self) {
         (self.commands, self.bond) = (None, None);
-        let epoch = self
-            .current
-            .fetch_add(1, Ordering::SeqCst)
-            + 1;
-        let _ = self.store.send(Task::Epoch(epoch));
+        mem::take(&mut self.over).store(true, Ordering::SeqCst);
     }
 
     /// The server backed up to, sending the device's token, while the
@@ -409,10 +403,10 @@ impl Backup {
         store: Sender<Task>,
     ) -> Self {
         Self {
-            current: Arc::new(AtomicU64::new(0)),
             commands: Some(commands),
             reports: channel().0,
             busy: Arc::default(),
+            over: Arc::default(),
             key: Key::default(),
             bond: None,
             device: DeviceID::new([0; 16]),
@@ -2039,7 +2033,7 @@ impl Mirror {
     /// Asks the store for what `act` makes of it, and waits however long that
     /// takes: the sync thread keeps nothing alive meanwhile, and a late
     /// answer read as none would drop a push or fail a question. Nothing if
-    /// it failed, or if a sync thread has started since this one.
+    /// it failed, or if this thread is over.
     fn ask<T: Send + 'static>(
         &self,
         act: impl Fn(&mut Store) -> Result<T> + Send + 'static,
@@ -2053,9 +2047,23 @@ impl Mirror {
         act: impl FnOnce(&mut Store) -> Result<T> + Send + 'static,
     ) -> Result<Option<T>> {
         docs::wait(&self.store, |reply| {
-            let act = move |store: &mut Store| reply.send(act(store));
-            Task::Sync(self.epoch, Box::new(act))
+            self.task(move |store| reply.send(act(store)))
         })
+    }
+
+    /// The task to have the store do `act`, dropped, unanswered, if this
+    /// thread is over by then.
+    fn task(
+        &self,
+        act: impl FnOnce(&mut Store) -> Result<()> + Send + 'static,
+    ) -> Task {
+        let over = Arc::clone(&self.over);
+        Task::Sync(Box::new(move |store| {
+            match over.load(Ordering::SeqCst) {
+                false => act(store),
+                true => Ok(()),
+            }
+        }))
     }
 
     /// Has the store keep by `act` the last of what was fetched, once it
@@ -2101,27 +2109,25 @@ impl Mirror {
         })
     }
 
-    /// Has the store do `act`, unless a sync thread has started since this
-    /// one, without waiting for it.
+    /// Has the store do `act`, unless this thread is over by then, without
+    /// waiting for it.
     fn keep(&self, act: impl Fn(&mut Store) -> Result<()> + Send + 'static) {
-        let act = |store: &mut Store| store.roomy(act);
         let _ = self
             .store
-            .send(Task::Sync(self.epoch, Box::new(act)));
+            .send(self.task(|store| store.roomy(act)));
     }
 
-    /// Tells the app `report`, unless a sync thread has started since this
-    /// one, or backing up stopped.
+    /// Tells the app `report`, unless this thread is over.
     fn tell(&self, news: News) {
         if !self.stale() {
             let _ = self.reports.send(news.into());
         }
     }
 
-    /// Whether a sync thread has started since this one, or backing up
+    /// Whether this thread is over: another runs in its place, or backing up
     /// stopped.
     fn stale(&self) -> bool {
-        self.current.load(Ordering::SeqCst) != self.epoch
+        self.over.load(Ordering::SeqCst)
     }
 }
 
@@ -2511,6 +2517,7 @@ pub(crate) mod test {
     use std::sync::Arc;
     use std::sync::OnceLock;
     use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::AtomicU64;
     use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering;
     use std::thread;
@@ -2626,7 +2633,7 @@ pub(crate) mod test {
         act: impl FnOnce(&mut Store) -> Result<T> + Send + 'static,
     ) -> Option<T> {
         ask(store, |reply| {
-            Task::Sync(0, Box::new(move |store| reply.send(act(store))))
+            Task::Sync(Box::new(move |store| reply.send(act(store))))
         })
         .unwrap()
     }
@@ -4332,6 +4339,10 @@ pub(crate) mod test {
                 .is_none()
                 .then_some(())
         });
+        assert!(
+            Arc::strong_count(&backup.over) > 1,
+            "the thread hears once it is over"
+        );
     }
 
     #[test]
@@ -4371,49 +4382,68 @@ pub(crate) mod test {
     #[test]
     fn what_a_sync_thread_replaced_does_reaches_neither_store_nor_app() {
         let dir = tempdir().unwrap();
-        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
-        let (doc, png) = written(&tasks, "Epoch", letter(1));
+        let root = dir.path().join("device");
+        let (_keeper, tasks, device) = kept(&root);
+        let (doc, png) = written(&tasks, "Replaced", letter(1));
         minted(&tasks, (doc, png), 1);
         entered(&tasks, doc);
-        tasks.send(Task::Epoch(1)).unwrap();
-        let acked = |epoch| {
-            let acked = Acked {
-                mints: 1,
-                ..Acked::default()
-            };
-            Task::Sync(
-                epoch,
-                Box::new(move |store| store.pushed(doc, acked)),
-            )
+        let (reports, heard) = channel();
+        let mut backup = Backup::new(tasks.clone(), channel().0, device);
+        let [replaced, current] = [(); 2].map(|()| {
+            backup.stop();
+            let remote = Remote::new(&Address::parse("127.0.0.1:9").unwrap());
+            Mirror {
+                over: Arc::clone(&backup.over),
+                ..Mirror::new(remote, tasks.clone(), reports.clone(), device)
+            }
+        });
+        let acked = Acked {
+            mints: 1,
+            ..Acked::default()
         };
-        tasks.send(acked(0)).unwrap();
-        let sent = |tasks: &Sender<Task>| {
-            let outbox = ask(tasks, |reply| {
-                Task::Sync(1, Box::new(move |s| reply.send(s.outbox(doc))))
-            });
+        let sent = |mirror: &Mirror| {
+            let outbox = mirror.ask(move |store| store.outbox(doc));
             outbox
                 .unwrap()
                 .flatten()
                 .map(|outbox| outbox.sent)
         };
+        replaced.keep(move |store| store.pushed(doc, acked));
         assert_eq!(
-            sent(&tasks),
+            sent(&current),
             Some(0),
             "the replaced thread's dropped"
         );
-        assert_eq!(outbox(&tasks, doc), None, "nor answered");
-        tasks.send(acked(1)).unwrap();
+        assert_eq!(sent(&replaced), None, "nor answered");
+        current.keep(move |store| store.pushed(doc, acked));
         assert_eq!(
-            sent(&tasks),
+            sent(&current),
             Some(1),
             "the current thread's taken"
         );
-        let (reports, heard) = channel();
-        let remote = Remote::new(&Address::parse("127.0.0.1:9").unwrap());
-        let replaced = Mirror {
-            current: Arc::new(AtomicU64::new(1)),
-            ..Mirror::new(remote, tasks.clone(), reports, device)
+        let book = Hash::of(b"a book");
+        let staged = current
+            .haul()
+            .unwrap()
+            .objects
+            .stage(book, &mut &b"a book"[..])
+            .unwrap();
+        let path = staged.path().to_owned();
+        let pulled = Pulled {
+            objects: vec![(book, Kept::Staged(staged))],
+            ..Pulled::default()
         };
+        assert!(
+            replaced
+                .merge(fresh(), pulled)
+                .is_err()
+        );
+        current.names(doc).unwrap();
+        assert!(!path.exists(), "what it fetched goes with it");
+        assert!(
+            !object(&root, book).exists(),
+            "and is not adopted"
+        );
         replaced.tell(News::Link(Reach::Up));
         assert!(heard.try_recv().is_err(), "the app told nothing");
     }

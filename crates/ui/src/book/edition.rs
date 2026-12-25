@@ -380,9 +380,8 @@ impl Edition {
     /// quotes, or else the nearest that do, as when another reader counted
     /// them, or read less of the book; if none do, those it counts.
     pub fn find(&self, span: &Span) -> Range<u32> {
-        let quote = span.quote.exact.as_str();
-        let long = quote.chars().count() as u32;
-        match find(&self.tome.text().plain, span.from, quote) {
+        let long = span.quote.exact.chars().count() as u32;
+        match find(&self.tome.text().plain, span.from, &span.quote) {
             Some(at) if at != span.from => at..at + long,
             Some(_) | None => span.from..span.to,
         }

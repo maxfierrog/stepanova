@@ -219,7 +219,7 @@ impl Layer {
     /// says it, nearest to where `span` has it, if it does.
     pub fn first(&self, span: &Span) -> Option<Rect> {
         let said = &span.quote.exact;
-        let from = find(&self.text, span.from, said)? as usize;
+        let from = find(&self.text, span.from, &span.quote)? as usize;
         self.lines(from, from + said.chars().count())
             .first()
             .copied()

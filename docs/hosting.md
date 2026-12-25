@@ -170,13 +170,18 @@ title, by words of its title, its authors or its tags, or by the start of its
 id, as `list` has it. It leaves as it was when it last synced:
 
 ```sh
-stepanova-server export --dir ~/Stepanova --to original on rivers
+stepanova-server export --dir ~/Stepanova on rivers
 ```
 
 | `--to`      | What it is                                                  |
 | ----------- | ----------------------------------------------------------- |
+| `pdf`       | Any document as it looks, with its writing, in pages        |
 | `stepanova` | Any document, with its writing, for another Stepanova       |
 | `original`  | The PDF or EPUB as it came, with nothing written on it      |
+
+Without `--to`, it leaves as a PDF, whose words can be searched and copied and
+whose links lead within it. A PDF nobody wrote on leaves as it came, and so
+does an EPUB, without its highlights.
 
 A document in a `.stepanova` file is cut loose from the library: a link to
 another document is a copy there, unless `--linked` takes along what it links

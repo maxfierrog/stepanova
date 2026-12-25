@@ -32,6 +32,7 @@ skrifa = "0.50.0"
 tar = { version = "0.4.47", default-features = false }
 tz-rs = "0.7.3"
 mermaid-rs-renderer = { version = "0.3.1", default-features = false }
+krilla = { version = "0.8.2", default-features = false, features = ["pdf", "raster-images"] }
 usvg = { version = "0.51", default-features = false, features = ["text"] }
 svgtypes = "0.16.2"
 base64 = "0.22"

@@ -709,6 +709,12 @@ fn clock(name: &str) -> Result<TimeZone> {
 /// The day it is in time zone `zone` at `now`, counted since 1970, `now` in
 /// seconds since then.
 pub(crate) fn today(zone: &str, now: i64) -> i64 {
+    local(zone, now).0
+}
+
+/// The day it is in time zone `zone` at `now`, and the minute of that day,
+/// both counted as [`today`] does.
+pub(crate) fn local(zone: &str, now: i64) -> (i64, i64) {
     let ahead = clock(zone)
         .ok()
         .and_then(|zone| {
@@ -718,7 +724,11 @@ pub(crate) fn today(zone: &str, now: i64) -> i64 {
             Some(kind.ut_offset())
         })
         .unwrap_or_default();
-    (now + i64::from(ahead)).div_euclid(SECONDS)
+    let there = now + i64::from(ahead);
+    (
+        there.div_euclid(SECONDS),
+        there.rem_euclid(SECONDS) / 60,
+    )
 }
 
 /// Now, in seconds since 1970.

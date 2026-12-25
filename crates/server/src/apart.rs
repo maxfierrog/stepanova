@@ -41,6 +41,7 @@ use serde_json::Value;
 use serde_json::json;
 
 use crate::confine::sealed;
+use crate::copier;
 use crate::family::Family;
 use crate::folder;
 use crate::log;
@@ -63,6 +64,7 @@ const APART: &str = "STEPANOVA_APART";
 const TEST: &str = "apart::test::does_what_it_is_given";
 const GIVEN: &str = "GIVEN";
 const BOOK: &str = "book";
+const COPIES: &str = "copy";
 /// The copy of this program, once [`settle`] has made it.
 static COPY: OnceLock<PathBuf> = OnceLock::new();
 
@@ -80,6 +82,8 @@ pub enum Task {
     Draw(Script),
     /// Reads a PDF or an EPUB.
     Book,
+    /// Draws a document as a file.
+    Copy,
 }
 
 /* API STRUCTURES */
@@ -111,6 +115,7 @@ impl Task {
     fn name(self) -> &'static str {
         match self {
             Task::Draw(script) => script.name(),
+            Task::Copy => COPIES,
             Task::Book => BOOK,
         }
     }
@@ -119,6 +124,7 @@ impl Task {
     pub fn attend(name: &str) -> Result<()> {
         match Script::named(name) {
             Some(script) => sketch::attend(script),
+            None if name == COPIES => copier::attend(),
             None if name == BOOK => opener::attend(),
             None => bail!("There is no such task: {name}."),
         }

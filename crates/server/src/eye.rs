@@ -53,6 +53,14 @@ const SEEN: f32 = 2_500.0;
 /// How far, in ems, something may reach out of its room unnoticed.
 const SPARE: f32 = 0.5;
 
+/* TYPE ALIASES */
+
+/// How the thing a value is of is, and what a document is called.
+pub(crate) type Sayings<'a> = (
+    &'a dyn Fn(&Value) -> Option<Value>,
+    &'a dyn Fn(DocID) -> Option<String>,
+);
+
 /* STRUCTURES */
 
 /// A bubble as it would be shown.
@@ -72,35 +80,19 @@ impl Service {
     /// How the things are that `applet` is of and is told by, on tablet
     /// `device` and in the library.
     pub(crate) fn things(&self, applet: &Applet, device: DeviceID) -> Things {
-        let sized = Value::Config(Piece::Answers(Size::Medium));
-        let mut values: Vec<Value> = Vec::new();
-        applet
-            .values()
-            .into_iter()
-            .chain(&MANNERS)
-            .chain([&sized])
-            .for_each(|value| {
-                if !values
-                    .iter()
-                    .any(|known| known.of(value))
-                {
-                    values.extend(self.now(value, Some(device)));
-                }
-            });
-        let titled = |doc: DocID| {
-            let (card, _) = self.tables().card(doc).ok()??;
-            Some((doc, card.title))
+        let now = |value: &Value| self.now(value, Some(device));
+        let title = |doc| {
+            Some(
+                self.tables()
+                    .card(doc)
+                    .ok()??
+                    .0
+                    .title,
+            )
         };
-        let titles: BTreeMap<DocID, String> = values
-            .iter()
-            .chain(applet.values())
-            .flat_map(Value::docs)
-            .filter_map(titled)
-            .collect();
         Things {
             alone: true,
-            titles,
-            values,
+            ..things(&[applet], (&now, &title))
         }
     }
 
@@ -274,6 +266,43 @@ fn large(sheets: &[Sheet]) -> Option<String> {
                 100.0 * tall / (SCREEN / 0.75)
             )
         })
+}
+
+/* Utilities for Things */
+
+/// How the things are that `applets` are of and are told by, by how `now` says
+/// each is, and what `title` says a document is called.
+pub(crate) fn things(applets: &[&Applet], (now, title): Sayings<'_>) -> Things {
+    let sized = Value::Config(Piece::Answers(Size::Medium));
+    let asked: Vec<&Value> = applets
+        .iter()
+        .flat_map(|applet| applet.values())
+        .collect();
+    let mut values: Vec<Value> = Vec::new();
+    asked
+        .iter()
+        .copied()
+        .chain(&MANNERS)
+        .chain([&sized])
+        .for_each(|value| {
+            if !values
+                .iter()
+                .any(|known| known.of(value))
+            {
+                values.extend(now(value));
+            }
+        });
+    let titles: BTreeMap<DocID, String> = values
+        .iter()
+        .chain(asked)
+        .flat_map(Value::docs)
+        .filter_map(|doc| Some((doc, title(doc)?)))
+        .collect();
+    Things {
+        alone: false,
+        titles,
+        values,
+    }
 }
 
 #[cfg(test)]

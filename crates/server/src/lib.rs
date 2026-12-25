@@ -21,6 +21,7 @@ mod bubble;
 pub mod catalog;
 pub mod claude;
 pub mod confine;
+mod copier;
 mod db;
 pub mod export;
 mod eye;
@@ -42,6 +43,7 @@ mod opener;
 pub mod pair;
 mod parcel;
 mod plain;
+mod press;
 pub mod prices;
 #[cfg(test)]
 mod real;

@@ -208,6 +208,15 @@ pub(crate) fn matches(card: &Card, text: &str) -> bool {
         })
 }
 
+/// How many of something there are, as "1 link." and "2 links.", if any.
+pub(crate) fn several(n: usize, one: &str, more: &str) -> Option<String> {
+    match n {
+        0 => None,
+        1 => Some(format!("1 {one}.")),
+        n => Some(format!("{n} {more}.")),
+    }
+}
+
 /// Whether `c` is a character nobody sees, though a model reads it: one
 /// that only steers how text is set, or a letter written as a tag.
 pub(crate) fn unseen(c: char) -> bool {

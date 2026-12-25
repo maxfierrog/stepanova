@@ -45,6 +45,7 @@ use crate::catalog::Catalog;
 use crate::catalog::Held;
 use crate::ink::clip;
 use crate::reply::shown;
+use crate::work::several;
 
 /* CONSTANTS */
 
@@ -147,23 +148,18 @@ impl Parcel {
 
     /// What stays behind, in words, if anything does.
     pub(crate) fn less(&self) -> Option<String> {
-        let some = |n: usize, one: &str, more: &str| match n {
-            0 => None,
-            1 => Some(format!("1 {one}.")),
-            n => Some(format!("{n} {more}.")),
-        };
         let said: Vec<String> = [
-            some(
+            several(
                 self.left.links.len(),
                 "link left as a copy",
                 "links left as copies",
             ),
-            some(
+            several(
                 self.left.bubbles,
                 "interactive bubble left out",
                 "interactive bubbles left out",
             ),
-            some(
+            several(
                 self.left.strange,
                 "part left out that this server does not know",
                 "parts left out that this server does not know",

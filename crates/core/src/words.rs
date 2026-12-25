@@ -11,6 +11,7 @@
 use std::ops::Range;
 use std::ops::RangeInclusive;
 
+use icu_normalizer::ComposingNormalizerBorrowed;
 use icu_normalizer::DecomposingNormalizerBorrowed;
 
 /* CONSTANTS */
@@ -93,6 +94,19 @@ pub fn told(text: &[char]) -> String {
         .filter(|(at, _)| !split(text, *at) && !spare(text, *at))
         .map(|(_, c)| if c.is_whitespace() { ' ' } else { *c })
         .collect()
+}
+
+/// `text`, which was on several lines and is on one, as it reads: the letters
+/// that print joins apart, and the words that the ends of lines part whole.
+pub fn read(text: &str) -> String {
+    let nfkc = ComposingNormalizerBorrowed::new_nfkc();
+    let lines: Vec<char> = nfkc
+        .normalize_iter(text.chars())
+        .map(|c| if c.is_whitespace() { '\n' } else { c })
+        .collect();
+    let mut read = told(&lines);
+    read.retain(|c| c != SOFT);
+    read
 }
 
 /* Utilities */
@@ -214,6 +228,15 @@ mod test {
         assert_eq!(found(&text, "THÉORIE DE LA"), [whole]);
         assert_eq!(found(&text, "mesure"), []);
         assert_eq!(found(&text, "  "), []);
+    }
+
+    #[test]
+    fn a_text_on_one_line_reads_as_what_was_printed_on_several() {
+        assert_eq!(
+            read("A \u{fb01}nite mea\u{ad}sure is a con- dition."),
+            "A finite measure is a condition."
+        );
+        assert_eq!(read("Well-known, 2 - 1"), "Well-known, 2 - 1");
     }
 
     #[test]

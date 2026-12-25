@@ -19,6 +19,7 @@ use stepanova_core::hash::Hash;
 use stepanova_core::path::Path;
 use stepanova_core::path::Selector;
 use stepanova_core::version;
+use stepanova_core::wire::HITS;
 use stepanova_core::wire::Hit;
 use stepanova_core::wire::Response;
 
@@ -27,12 +28,10 @@ use crate::log;
 
 /* CONSTANTS */
 
-/// The most hits a search gives.
-const HITS: usize = 50;
 /// The indexer's version: its own, bumped whenever what it takes from a
 /// version changes, and that of what it reads. With either, every document
 /// is indexed again, as are those that an older build could not read.
-const SCHEME: i64 = 1 << 32 | REVISION as i64;
+const SCHEME: i64 = 2 << 32 | REVISION as i64;
 /// What starts a matched word in a snippet the tables give.
 pub(crate) const OPEN: char = '\u{2}';
 /// What ends it.
@@ -213,6 +212,36 @@ mod test {
             .unwrap();
         assert_eq!(found, Response::Hits(Vec::new()));
         assert_eq!(service.tables().stale().unwrap(), []);
+    }
+
+    #[test]
+    fn a_text_is_found_as_it_reads_and_as_it_is_printed() {
+        let dir = tempdir().unwrap();
+        let service = Service::open(dir.path()).unwrap();
+        let (doc, head) = (DocID::new([1; 16]), Hash::of(b"head"));
+        let text = "A \u{fb01}nite con- dition of well- known use";
+        let said = [(vec![GlyphID(1)], text.to_owned())];
+        service.reindex().unwrap();
+        let mut tables = service.tables();
+        tables.set(doc, head).unwrap();
+        tables
+            .index(doc, head, &said)
+            .unwrap();
+        drop(tables);
+        let found = |words: &str| match service
+            .search(words, None)
+            .unwrap()
+        {
+            Response::Hits(hits) => hits
+                .first()
+                .map(|hit| (hit.snippet.clone(), hit.marks.clone())),
+            other => panic!("{other:?}"),
+        };
+        let reads = "A finite condition of wellknown use".to_owned();
+        assert_eq!(found("condition"), Some((reads, vec![(9, 18)])));
+        assert!(found("finite con").is_some());
+        let known = found("known").unwrap();
+        assert_eq!(known.0, text, "as it is printed");
     }
 
     #[test]

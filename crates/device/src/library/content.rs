@@ -14,6 +14,7 @@ use std::ops::Range;
 
 use stepanova_core::hash::DocID;
 use stepanova_core::meta::Meta;
+use stepanova_core::wire::HITS;
 use stepanova_core::wire::Hit;
 use stepanova_ui::geom::Area;
 use stepanova_ui::list;
@@ -110,7 +111,8 @@ impl Content {
             .iter()
             .map(|(_, found)| found.len())
             .sum();
-        say(scene, &counted(matches, groups.len()));
+        let more = hits.len() >= HITS;
+        say(scene, &counted((matches, more), groups.len()));
         let title = |doc: &DocID| {
             catalog
                 .iter()
@@ -247,13 +249,16 @@ fn last(groups: &[(DocID, Vec<usize>)], list: Area) -> usize {
     list::last(&heights, bottom - top - 61)
 }
 
-/// "N matches in M documents".
-fn counted(matches: usize, docs: usize) -> String {
+/// "N matches in M documents", or "N+" if there may be `more`.
+fn counted((matches, more): (usize, bool), docs: usize) -> String {
     let plural = |n: usize, one: &str, many: &str| match n {
         1 => format!("1 {one}"),
         n => format!("{n} {many}"),
     };
-    let matches = plural(matches, "match", "matches");
+    let matches = match more {
+        true => format!("{matches}+ matches"),
+        false => plural(matches, "match", "matches"),
+    };
     let docs = plural(docs, "document", "documents");
     format!("{matches} in {docs}")
 }
@@ -370,7 +375,11 @@ mod test {
             .collect();
         assert_eq!(docs, [DocID::new([2; 16]), DocID::new([1; 16])]);
         assert_eq!(groups[0].1, [0, 2]);
-        assert_eq!(counted(3, 2), "3 matches in 2 documents");
-        assert_eq!(counted(1, 1), "1 match in 1 document");
+        assert_eq!(counted((3, false), 2), "3 matches in 2 documents");
+        assert_eq!(
+            counted((50, true), 2),
+            "50+ matches in 2 documents"
+        );
+        assert_eq!(counted((1, false), 1), "1 match in 1 document");
     }
 }

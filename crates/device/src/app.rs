@@ -3630,6 +3630,7 @@ mod test {
         let libraries = Arc::new(Libraries::open(dir.path()).unwrap());
         app.ports = app
             .ports
+            .reporting(channel().0, DeviceID::new([1; 16]))
             .within(Arc::clone(&libraries));
         act(&mut app, Report::Pen(Pen::Stroke(1, stroke())));
         app.ask(Aim::Change);

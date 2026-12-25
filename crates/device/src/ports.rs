@@ -8,6 +8,7 @@
 //! cannot reach the store, the app counts as broken and stops, rather than
 //! writing into the void.
 
+use anyhow::Context;
 use anyhow::Error;
 use derive_more::From;
 use memmap2::Mmap;
@@ -400,18 +401,12 @@ pub(crate) struct Ports {
 /* IMPLEMENTATIONS */
 
 impl Query {
-    /// The answer of the server at `remote` to the query, put by `device`,
-    /// or why there is none.
-    fn put(
-        &self,
-        remote: &Remote,
-        device: DeviceID,
-    ) -> Result<Response, String> {
-        let request = match self {
-            Query::Search(sought) => return sync::find(remote, device, sought),
-            Query::Agent => Request::Agent,
-        };
-        sync::query(remote, device, request)
+    /// The answer to the query of the server at `remote`.
+    fn put(&self, remote: &Remote) -> Result<Response, Error> {
+        match self {
+            Query::Search(sought) => sync::find(remote, sought),
+            Query::Agent => remote.ask(Request::Agent),
+        }
     }
 }
 
@@ -470,13 +465,10 @@ impl Ports {
     /// the book by then. Its preview is drawn there too, to be there when
     /// the book is left.
     pub(crate) fn set(&self, tome: &Arc<Tome>, spec: Spec) {
-        let Some((reports, _)) = self.reports.clone() else {
-            return;
-        };
         let tome = Arc::clone(tome);
-        thread::spawn(move || {
+        self.aside(move |tell, _| {
             if let Some(edition) = tome.set(spec) {
-                let _ = reports.send(Arc::new(edition).into());
+                tell(Arc::new(edition).into());
             }
             jacket(&tome);
         });
@@ -615,21 +607,11 @@ impl Ports {
     /// version `from` on, off the app's thread, which hears them, or why
     /// there are none ([`News::Older`]).
     pub(crate) fn older(&self, from: Hash) {
-        let Some((reports, device)) = self.reports.clone() else {
-            return;
-        };
-        let remote = self
-            .backup
-            .as_ref()
-            .and_then(Backup::remote);
-        thread::spawn(move || {
-            let asked = AssertUnwindSafe(|| match &remote {
-                Some(remote) => sync::older(remote, device, from),
-                None => Err(NOT_PAIRED.to_owned()),
-            });
-            let told = panic::catch_unwind(asked)
-                .unwrap_or_else(|_| Err(FAILED.to_owned()));
-            let _ = reports.send(Report::News(News::Older(from, told)));
+        let remote = self.remote();
+        self.aside(move |tell, device| {
+            let ask = |remote: &Remote| sync::older(remote, device, from);
+            let told = tried(|| sync::aside(&remote?, device, ask));
+            tell(News::Older(from, told));
         });
     }
 
@@ -684,64 +666,41 @@ impl Ports {
     /// thread, apart from backing up. The app hears the answer, or why there
     /// is none ([`News::Queried`]).
     pub(crate) fn query(&self, query: Query) {
-        let Some((reports, device)) = self.reports.clone() else {
-            return;
-        };
-        let remote = self
-            .backup
-            .as_ref()
-            .and_then(Backup::remote);
-        thread::spawn(move || {
-            let asked = AssertUnwindSafe(|| match &remote {
-                Some(remote) => query.put(remote, device),
-                None => Err(NOT_PAIRED.to_owned()),
-            });
-            let answer = panic::catch_unwind(asked)
-                .unwrap_or_else(|_| Err(FAILED.to_owned()));
-            let _ = reports.send(News::Queried(query, answer).into());
+        let remote = self.remote();
+        self.aside(move |tell, device| {
+            let ask = |remote: &Remote| query.put(remote);
+            let answer = tried(|| sync::aside(&remote?, device, ask));
+            tell(News::Queried(query, answer));
         });
     }
 
     /// Pairs as `ask` says, off the app's thread, which hears what came of
     /// it ([`News::Paired`]).
     pub(crate) fn join(&self, ask: Ask) {
-        let Some(((reports, inside), libraries)) = self
-            .reports
-            .clone()
-            .zip(self.libraries.clone())
-        else {
+        let Some(libraries) = self.libraries.clone() else {
             return;
         };
-        thread::spawn(move || {
-            let paired = AssertUnwindSafe(|| ask.put(&libraries, inside));
-            let paired = panic::catch_unwind(paired)
-                .unwrap_or_else(|_| Err(FAILED.to_owned()));
-            let _ = reports.send(News::Paired(ask.door, paired).into());
+        self.aside(move |tell, inside| {
+            let paired = tried(|| ask.put(&libraries, inside));
+            tell(News::Paired(ask.door, paired));
         });
     }
 
     /// Looks for `words` in the book of `doc`, opened from `source`, off the
     /// app's thread, which hears where they are said ([`News::Found`]).
     pub(crate) fn find(&self, doc: DocID, source: Source, words: String) {
-        let Some((reports, _)) = self.reports.clone() else {
-            return;
-        };
-        let look = move || {
-            let look = || {
-                source
+        self.aside(move |tell, _| {
+            let book = || {
+                Ok(source
                     .open()
-                    .map(|book| book.says(&words))
+                    .map(|book| book.says(&words)))
             };
-            let places = panic::catch_unwind(AssertUnwindSafe(look));
-            let places = places
+            let places = tried(book)
                 .ok()
                 .flatten()
                 .unwrap_or_default();
-            let _ = reports.send(News::Found(doc, words, places).into());
-        };
-        if let Err(e) = deep(look) {
-            say!("cannot search a book: {e}");
-        }
+            tell(News::Found(doc, words, places));
+        });
     }
 
     /// Puts the tablet to sleep for as long as `asleep` holds, once what is
@@ -762,10 +721,7 @@ impl Ports {
     /// which network the tablet is on, and seconds later what is in reach
     /// ([`News::Wifi`]).
     pub(crate) fn wifi(&self, errand: Errand) {
-        let Some((reports, _)) = self.reports.clone() else {
-            return;
-        };
-        thread::spawn(move || {
+        self.aside(move |tell, _| {
             let told = |e: &Error| say!("wifi: {e:#}");
             let joined = match errand {
                 Errand::Join(bid) => Some((bid.number, wifi::join(&bid))),
@@ -778,9 +734,9 @@ impl Ports {
             let glance = wifi::glance()
                 .inspect_err(told)
                 .ok();
-            let _ = reports.send(Report::News(News::Wifi(glance, joined)));
+            tell(News::Wifi(glance, joined));
             let air = wifi::look().inspect_err(told).ok();
-            let _ = reports.send(Report::News(News::Wifi(air, None)));
+            tell(News::Wifi(air, None));
         });
     }
 
@@ -793,14 +749,11 @@ impl Ports {
     /// Finds out which time zone the tablet is in, off the app's thread,
     /// which hears it ([`News::Zoned`]).
     pub(crate) fn locate(&self) {
-        let Some((reports, _)) = self.reports.clone() else {
-            return;
-        };
-        thread::spawn(move || {
+        self.aside(|tell, _| {
             let zone = zone::locate()
                 .inspect_err(|e| say!("zone: {e:#}"))
                 .ok();
-            let _ = reports.send(Report::News(News::Zoned(zone)));
+            tell(News::Zoned(zone));
         });
     }
 
@@ -823,12 +776,7 @@ impl Ports {
 
     /// Removes `library`, which Stepanova is not inside, from the tablet.
     pub(crate) fn remove(&self, library: DeviceID) {
-        let Some(libraries) = &self.libraries else {
-            return;
-        };
-        if let Err(e) = libraries.remove(library) {
-            say!("libraries: {e:#}");
-        }
+        self.manage(|libraries, _| libraries.remove(library));
         self.sweep();
     }
 
@@ -847,45 +795,24 @@ impl Ports {
 
     /// Records that the library they are of is the one Stepanova is inside.
     pub(crate) fn arrive(&self) {
-        let Some((libraries, id)) = self
-            .libraries
-            .as_ref()
-            .zip(self.device())
-        else {
-            return;
-        };
-        if let Err(e) = libraries.arrive(id) {
-            say!("libraries: {e:#}");
-        }
+        self.manage(Libraries::arrive);
     }
 
     /// Records how much the server of the library they are of has yet to
     /// take, as Stepanova leaves it.
     pub(crate) fn part(&self) {
         let waits = self.waiting().unwrap_or_default();
-        let Some((libraries, id)) = self
-            .libraries
-            .as_ref()
-            .zip(self.device())
-        else {
-            return;
-        };
-        if let Err(e) = libraries.part(id, waits) {
-            say!("libraries: {e:#}");
-        }
+        self.manage(|libraries, inside| libraries.part(inside, waits));
     }
 
     /// Has the tablet ask for `code` from now on, or for none: whether that
     /// could be kept.
     pub(crate) fn guard(&self, code: Option<Passcode>) -> bool {
-        let Some(libraries) = &self.libraries else {
-            return false;
-        };
-        let kept = libraries.guard(code);
-        if let Err(e) = &kept {
-            say!("lock: the passcode is not kept: {e:#}");
-        }
-        kept.is_ok()
+        self.manage(|libraries, _| {
+            libraries
+                .guard(code)
+                .context("The passcode is not kept")
+        })
     }
 
     /// Backs up to the server `bond` names from now on, as
@@ -1087,9 +1014,51 @@ impl Ports {
         self.broken.get()
     }
 }
+
 /* Utilities for Ports */
 
 impl Ports {
+    /// Does `work` off the app's thread, which hears each news it tells, as
+    /// the device given. It may read books.
+    fn aside(
+        &self,
+        work: impl FnOnce(&dyn Fn(News), DeviceID) + Send + 'static,
+    ) {
+        let Some((reports, device)) = self.reports.clone() else {
+            return;
+        };
+        let tell = move |news: News| drop(reports.send(news.into()));
+        if let Err(e) = deep(move || work(&tell, device)) {
+            say!("nothing is asked aside: {e}");
+        }
+    }
+
+    /// The server the device is paired with, or why there is none.
+    fn remote(&self) -> Result<Remote, String> {
+        self.backup
+            .as_ref()
+            .and_then(Backup::remote)
+            .ok_or_else(|| NOT_PAIRED.to_owned())
+    }
+
+    /// Has `work` done with the libraries, given the one Stepanova is
+    /// inside: whether it was.
+    fn manage(
+        &self,
+        work: impl FnOnce(&Libraries, DeviceID) -> Result<(), Error>,
+    ) -> bool {
+        let Some((libraries, inside)) = self
+            .libraries
+            .as_ref()
+            .zip(self.device())
+        else {
+            return false;
+        };
+        work(libraries, inside)
+            .inspect_err(|e| say!("libraries: {e:#}"))
+            .is_ok()
+    }
+
     /// Asks the sync thread, if there is one, for `command`, once the store
     /// has done what it was asked before.
     fn back(&self, command: Command) {
@@ -1113,6 +1082,12 @@ impl Ports {
             say!("the store stopped; quitting");
         }
     }
+}
+
+/// What `asked` comes to, or that the device failed to ask, should it panic.
+fn tried<T>(asked: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    panic::catch_unwind(AssertUnwindSafe(asked))
+        .unwrap_or_else(|_| Err(FAILED.to_owned()))
 }
 
 /// Whether something that `marks` says was begun was not ended in `time`;
@@ -1140,5 +1115,11 @@ mod test {
         let (watch, marks) = channel();
         watch.send(true).unwrap();
         assert!(stuck(&marks, Duration::ZERO));
+    }
+
+    #[test]
+    fn whoever_asked_is_told_though_the_asking_fails() {
+        let told = tried(|| -> Result<(), String> { panic!("as it asked") });
+        assert_eq!(told, Err(FAILED.to_owned()));
     }
 }

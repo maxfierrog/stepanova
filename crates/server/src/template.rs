@@ -169,6 +169,9 @@ fn note(backdrop: Backdrop) -> Doc {
 mod test {
     use super::*;
 
+    use stepanova_core::spaces::HOME;
+    use stepanova_core::spaces::Spaces;
+
     use tempfile::tempdir;
 
     const LINED: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" \
@@ -192,7 +195,9 @@ mod test {
         assert_eq!(card.title, "Lined");
         let (source, again) = service.source(doc).unwrap();
         assert_eq!((&source[..], again), (LINED, Again::Below));
-        let listed = service.listed("lined", 1).unwrap();
+        let listed = service
+            .listed(("lined", 1), (&Spaces::default(), HOME))
+            .unwrap();
         assert!(listed.contains("[Lined](stepanova:"), "{listed}");
         assert!(listed.contains("tagged template"), "{listed}");
     }

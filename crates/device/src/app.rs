@@ -1472,7 +1472,7 @@ impl App {
         let manners = asked
             .first()
             .map_or(&[][..], |_| &MANNERS);
-        let values = asked
+        let values: Vec<Value> = asked
             .iter()
             .copied()
             .chain(manners)
@@ -1484,7 +1484,9 @@ impl App {
             .collect();
         let titles = asked
             .iter()
-            .filter_map(|value| value.doc())
+            .copied()
+            .chain(&values)
+            .flat_map(Value::docs)
             .filter_map(|doc| Some((doc, self.entry(doc)?.title)))
             .collect();
         Things {

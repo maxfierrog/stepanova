@@ -6,9 +6,10 @@
 //! space that is moved. For documents a new one can be typed, too, which is in
 //! the one chosen.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::hash::Hash;
 
+use stepanova_core::config::own;
 use stepanova_core::spaces::HOME;
 use stepanova_core::spaces::Spaces;
 use stepanova_ui::geom::Area;
@@ -83,7 +84,7 @@ pub(crate) struct Tree {
     /// The spaces, with those typed here.
     pub(crate) spaces: Spaces,
     /// How many documents are in each, or deeper.
-    counts: HashMap<u16, usize>,
+    counts: BTreeMap<u16, usize>,
     /// The one chosen, if one is.
     chosen: Option<u16>,
     typed: Option<String>,
@@ -101,7 +102,7 @@ impl Tree {
     /// The card of `spaces`, `chosen` chosen, `counts` documents in each, on
     /// a `size` screen, where new ones can be typed with ids from `vacant`.
     pub(crate) fn new(
-        (spaces, counts): (Spaces, HashMap<u16, usize>),
+        (spaces, counts): (Spaces, BTreeMap<u16, usize>),
         (chosen, vacant): (Option<u16>, Option<u16>),
         size: (i32, i32),
     ) -> Self {
@@ -240,7 +241,7 @@ impl Tree {
             .spaces
             .called(id, &typed, within);
         self.spaces.seat(id, &name, within);
-        self.vacant = id.checked_add(1);
+        self.vacant = id.checked_add(1).map(own);
         self.chosen = Some(id);
         self.seek(size);
         Upshot::Chosen(id)
@@ -316,7 +317,7 @@ mod test {
         let mut spaces = Spaces::default();
         spaces.seat(1, "Physics", HOME);
         spaces.seat(2, "Papers", 1);
-        let all = (spaces, HashMap::from([(1, 12)]));
+        let all = (spaces, BTreeMap::from([(1, 12)]));
         Tree::new(all, (Some(chosen), Some(7)), SIZE)
     }
 
@@ -325,12 +326,16 @@ mod test {
         let mut tree = tree(1);
         assert_eq!(typed(&mut tree, "Rivers"), Upshot::Chosen(7));
         assert_eq!(tree.spaces.trail(7), "Physics / Rivers");
-        assert_eq!(typed(&mut tree, "Lakes"), Upshot::Chosen(8));
-        assert_eq!(tree.spaces.trail(8), "Physics / Rivers / Lakes");
+        assert_eq!(
+            typed(&mut tree, "Lakes"),
+            Upshot::Chosen(9),
+            "odd"
+        );
+        assert_eq!(tree.spaces.trail(9), "Physics / Rivers / Lakes");
         assert_eq!(typed(&mut tree, " "), Upshot::Drawn);
         tree.tap(Id::Space(1), SIZE);
         typed(&mut tree, "papers");
-        assert_eq!(tree.spaces.trail(9), "Physics / papers 2");
+        assert_eq!(tree.spaces.trail(11), "Physics / papers 2");
     }
 
     #[test]
@@ -343,7 +348,7 @@ mod test {
     fn many_spaces_go_on_leaves_that_stay_on_the_screen() {
         let mut spaces = Spaces::default();
         (1..40).for_each(|n| spaces.seat(n, &format!("Space {n}"), n / 3));
-        let all = (spaces, HashMap::new());
+        let all = (spaces, BTreeMap::new());
         let mut tree = Tree::new(all, (Some(39), Some(40)), SIZE);
         assert!(tree.leaf > 0, "the one chosen is on view");
         [false, true]

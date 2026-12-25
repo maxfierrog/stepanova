@@ -15,5 +15,8 @@ harfrust = "0.16.2"
 skrifa.workspace = true
 tiny-skia.workspace = true
 
+[dev-dependencies]
+proptest = "1"
+
 [lints]
 workspace = true

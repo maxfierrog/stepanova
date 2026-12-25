@@ -124,11 +124,12 @@ fn called(name: &str) -> Result<Part> {
 
 /// How `profile` has tablet `device` set: a setting on each line, with what
 /// else it may be, then its scheduled jobs, the sessions of some being
-/// `gone`, and then how the library and panels are arranged.
+/// `gone`, and then how the library is divided, as `library` tells it, and
+/// panels are arranged.
 pub(crate) fn told(
     profile: &Profile,
-    device: DeviceID,
-    gone: &[DocID],
+    (device, gone): (DeviceID, &[DocID]),
+    library: &str,
 ) -> String {
     let settings: Vec<String> = ALL
         .iter()
@@ -142,7 +143,7 @@ pub(crate) fn told(
     let settings = settings.join("\n");
     let jobs = agenda::told(profile, device, gone);
     format!(
-        "{settings}\n\n{jobs}\n\n{}",
+        "{settings}\n\n{jobs}\n\n{library}\n\n{}",
         layout::told(profile)
     )
 }
@@ -242,7 +243,7 @@ mod test {
                 );
                 assert_eq!(profile.piece(part).told(), to);
             });
-        let told = told(&Profile::default(), ASKER.0, &[]);
+        let told = told(&Profile::default(), (ASKER.0, &[]), "");
         assert!(told.contains("- Clock, how"), "{told}");
     }
 

@@ -269,7 +269,8 @@ pub struct State {
 /// several, if they say the same of them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Told {
-    /// What each state says: of several documents, of the first.
+    /// What each state says: of several documents, of the first. If it is as
+    /// one of them says, each is what a tap would make of how it is.
     pub states: Vec<Value>,
     /// The same in words, as [`Value::says`] has them; if it was changed
     /// since, and is as none of them say, only how it is, or nothing where
@@ -424,15 +425,12 @@ impl Part {
 
     fn values(&self) -> Vec<&Value> {
         let own = match self {
-            Part::While(values, _) => &values[..],
-            Part::Control(control) => control
-                .states
-                .first()
-                .map_or(&[][..], |state| &state.says),
-            _ => &[],
+            Part::While(values, _) => values.iter().collect(),
+            Part::Control(control) => control.values(),
+            _ => Vec::new(),
         };
         let within = self.parts().into_iter();
-        own.iter()
+        own.into_iter()
             .chain(within.flat_map(Part::values))
             .collect()
     }
@@ -534,17 +532,21 @@ impl Control {
     }
 
     /// What its states say of the thing at `at`, which is as `is` now, the
-    /// hours as `clock` tells them.
+    /// hours as `clock` tells them: each as it would make that, if one holds.
     fn tell(&self, at: usize, is: &Value, clock: Clock) -> Option<Told> {
-        let states: Vec<Value> = self
-            .states
-            .iter()
-            .filter_map(|state| state.says.get(at).cloned())
-            .collect();
         let now = self
             .alike(at, is)
             .into_iter()
             .position(|alike| alike);
+        let states: Vec<Value> = (0..self.states.len())
+            .filter_map(|to| match now {
+                Some(_) => self.made(at, to, is),
+                None => self.states[to]
+                    .says
+                    .get(at)
+                    .cloned(),
+            })
+            .collect();
         let (name, told) = match pieces(&states) {
             Some(pieces) => Piece::apart(&pieces, clock),
             None => {
@@ -559,7 +561,10 @@ impl Control {
             (
                 None,
                 Value::Config(
-                    Piece::Pages(_) | Piece::Layout(..) | Piece::Preset(..),
+                    Piece::Layout(..)
+                    | Piece::Preset(..)
+                    | Piece::Spaces(_)
+                    | Piece::Pages(_),
                 ),
             ) => Vec::new(),
             (None, is) => vec![is.says(clock)],
@@ -573,6 +578,21 @@ impl Control {
             says,
             now,
         })
+    }
+
+    /// What it is of: each thing as its first state says it, and the spaces
+    /// of the library as every state does, for the documents they hold.
+    fn values(&self) -> Vec<&Value> {
+        let spaces =
+            |value: &&Value| matches!(value, Value::Config(Piece::Spaces(_)));
+        let mut states = self
+            .states
+            .iter()
+            .map(|state| &state.says);
+        let first = states.next().into_iter().flatten();
+        first
+            .chain(states.flatten().filter(spaces))
+            .collect()
     }
 
     /// Whether each of its states says that the thing at `at` is so, that
@@ -687,6 +707,24 @@ impl Told {
         Piece::divided(&pieces(&self.states)?)
     }
 
+    /// Whether it is as state `n` says, which others may, too.
+    pub fn holds(&self, n: usize) -> bool {
+        self.now
+            .is_some_and(|now| self.states.get(now) == self.states.get(n))
+    }
+
+    /// Whether it is two ways the library's spaces can be that differ only by
+    /// what one of them is called, or in, or that it is gone.
+    pub fn slight(&self) -> bool {
+        let ways = self.spaces().unwrap_or_default();
+        matches!(ways[..], [was, is] if was.slight(is))
+    }
+
+    /// The library's spaces as each state has them, if it is of those.
+    pub fn spaces(&self) -> Option<Vec<&Spaces>> {
+        Piece::spaces(&pieces(&self.states)?)
+    }
+
     /// The panels each state has, none where they are not there, if it is of
     /// those.
     pub fn panels(&self) -> Option<Vec<Vec<Docked>>> {
@@ -750,6 +788,18 @@ impl Value {
         match self {
             Value::Config(_) | Value::Own(..) => None,
             Value::Entry(doc, _) => Some(*doc),
+        }
+    }
+
+    /// The documents it says something of.
+    pub fn docs(&self) -> Vec<DocID> {
+        match self {
+            Value::Config(Piece::Spaces(spaces)) => spaces
+                .filed
+                .keys()
+                .copied()
+                .collect(),
+            _ => self.doc().into_iter().collect(),
         }
     }
 
@@ -955,7 +1005,6 @@ fn pieces(values: &[Value]) -> Option<Vec<&Piece>> {
 #[cfg(test)]
 pub(crate) mod test {
     use super::*;
-
     use crate::codec::Ext;
     use crate::geom::Sp;
     use crate::glyph::Body;
@@ -976,6 +1025,7 @@ pub(crate) mod test {
     use crate::shelves::Filter;
     use crate::shelves::Section;
     use crate::shelves::Shelves;
+    use crate::spaces::HOME;
     use crate::version::Stamp;
 
     fn doc(n: u8) -> DocID {
@@ -1247,6 +1297,32 @@ pub(crate) mod test {
         let mut world = World::of(3, button());
         world.cards.remove(1);
         still(&world);
+    }
+
+    #[test]
+    fn what_a_bubble_offers_is_told_from_how_things_are_now() {
+        let mut spaces = Spaces::default();
+        spaces.seat(1, "Physics", HOME);
+        spaces.file(doc(1), 1);
+        let spaced = |spaces: &Spaces| {
+            vec![Value::Config(Piece::Spaces(spaces.clone()))]
+        };
+        let mut out = spaces.clone();
+        out.file(doc(1), HOME);
+        let states = vec![spaced(&spaces), spaced(&out)];
+        let button = control(Look::Button, states);
+        spaces.seat(2, "Math", HOME);
+        spaces.file(doc(2), 1);
+        let is = spaced(&spaces).remove(0);
+        let told = button.told(&|_| Some(is.clone()));
+        let ways = told[0].spaces().unwrap();
+        assert_eq!(told[0].now, Some(0));
+        assert_eq!(ways[0], &spaces, "as it is, with what came since");
+        assert_eq!(
+            (ways[1].at(&doc(1)), ways[1].at(&doc(2))),
+            (HOME, 1)
+        );
+        assert_eq!(ways[1].name(2), "Math");
     }
 
     #[test]

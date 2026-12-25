@@ -223,24 +223,24 @@ impl Things {
 
     /// Those of what `applet` is of, and of what any is told by.
     pub fn of(&self, applet: &Applet) -> Things {
-        let values: Vec<&Value> = applet
+        let asked: Vec<&Value> = applet
             .values()
             .into_iter()
             .chain(&MANNERS)
             .collect();
+        let values: Vec<Value> = asked
+            .iter()
+            .filter_map(|value| self.now(value))
+            .collect();
         Things {
-            titles: values
-                .iter()
-                .filter_map(|value| {
-                    let doc = value.doc()?;
-                    Some((doc, self.titles.get(&doc)?.clone()))
-                })
-                .collect(),
-            values: values
-                .iter()
-                .filter_map(|value| self.now(value))
+            titles: asked
+                .into_iter()
+                .chain(&values)
+                .flat_map(Value::docs)
+                .filter_map(|doc| Some((doc, self.titles.get(&doc)?.clone())))
                 .collect(),
             alone: self.alone,
+            values,
         }
     }
 }
@@ -463,6 +463,7 @@ impl Setter<'_> {
                 Some(Value::Config(Piece::Hand(hand))) => hand,
                 _ => Hand::default(),
             },
+            titles: &self.things.titles,
             notes: self.things.notes(),
             em: self.em,
         }
@@ -484,7 +485,6 @@ impl Setter<'_> {
     /// What shows a change in a room `wide` pixels wide.
     fn exhibit(&self, wide: f32) -> Exhibit<'_> {
         Exhibit {
-            titles: &self.things.titles,
             usual: self.usual(),
             place: self.place.unwrap_or(Place::Start),
             kit: self.kit(),
@@ -1132,8 +1132,9 @@ impl Setter<'_> {
     }
 
     /// What the options of `control` are of, if each can be drawn as what it
-    /// makes: one thing, or what the library says of some documents, whatever
-    /// tags go along with that, and of which there is no picture beside them.
+    /// makes: one thing, or the library's spaces and its pages, or what it says
+    /// of some documents, whatever tags go along with that, and of which there
+    /// is no picture beside them.
     fn pictured(&self, control: &Control) -> Option<Vec<Told>> {
         let count = control.states.len();
         let few = (2..=TILES).contains(&count);
@@ -1167,6 +1168,9 @@ impl Setter<'_> {
         let drawn = || match &told[..] {
             [] => false,
             [told] if !listed(told) => one(told),
+            [told, pages] if told.spaces().is_some() => {
+                pages.divided().is_some() && one(told) && one(pages)
+            },
             all => all.iter().all(listed),
         };
         (held && !beside && drawn()).then_some(told)
@@ -1218,10 +1222,22 @@ impl Setter<'_> {
     /// `told` as state `n` has it, drawn where each state has of `rooms` its
     /// own, so many pixels wide.
     fn drawing(&self, told: &[Told], n: usize, rooms: &[f32]) -> Object {
-        let lit = |told: &Told| Lit::is(told.now == Some(n));
+        let lit = Lit::is(
+            told.iter()
+                .all(|told| told.holds(n)),
+        );
         let wide = rooms[n];
+        let one = |told: &Told, n| option(told, n, (lit, rooms, self.kit()));
         let own = match told {
-            [told] => option(told, n, (lit(told), rooms, self.kit())),
+            [told] => one(told, n),
+            [told, other] if told.spaces().is_some() => {
+                let tall = (0..rooms.len())
+                    .filter_map(|n| Some(one(told, n)?.laid.height))
+                    .fold(0.0, f32::max);
+                one(told, n)
+                    .zip(one(other, n))
+                    .map(|(all, own)| all.over(own, (tall, APART * self.em)))
+            },
             _ => None,
         };
         own.unwrap_or_else(|| {
@@ -1513,7 +1529,7 @@ impl Setter<'_> {
         let count = control.states.len();
         let is = |n| {
             told.iter()
-                .all(|told| told.now == Some(n))
+                .all(|told| told.holds(n))
         };
         let rooms = self.shares(told, count, (x, wide));
         let own: Vec<f32> = rooms
@@ -1804,6 +1820,9 @@ fn views(part: &Part, state: Option<usize>) -> Vec<&View> {
 /// Whether a sentence on `told` in state `to` leaves out what `facet` is: it
 /// says when a job runs, or by which model it asks, and not what.
 fn unsaid(told: &Told, to: usize, facet: Option<Facet>) -> bool {
+    if told.spaces().is_some() {
+        return !told.slight();
+    }
     let asked: Vec<&str> = told
         .states
         .iter()

@@ -108,13 +108,8 @@ pub(crate) fn set(profile: &mut Profile, args: &Value) -> Result<Option<Part>> {
     Ok(Some(part))
 }
 
-/// How `profile` has the library divided and panels arranged, and what a
-/// panel may have.
+/// How `profile` has panels arranged, and what a panel may have.
 pub(crate) fn told(profile: &Profile) -> String {
-    let Piece::Pages(pages) = profile.piece(Part::Pages) else {
-        return String::new();
-    };
-    let pages: Vec<Value> = pages.iter().map(paged).collect();
     let panels: String = KINDS
         .into_iter()
         .map(
@@ -146,18 +141,26 @@ pub(crate) fn told(profile: &Profile) -> String {
     };
     let items: Vec<String> = ITEMS.iter().map(suited).collect();
     format!(
-        "The pages of the library: {}\n\nThe panels of each kind of \
-         document:\n{panels}\nPresets, arrangements the user can choose for \
-         a document: {presets}\nWhat a panel may have: {}.",
-        json!(pages),
+        "The panels of each kind of document:\n{panels}\nPresets, \
+         arrangements the user can choose for a document: {presets}\nWhat a \
+         panel may have: {}.",
         items.join(", ")
     )
 }
 
 /* Utilities for pages */
 
+/// The pages of the library as `profile` has them.
+pub(crate) fn pages(profile: &Profile) -> String {
+    let Piece::Pages(pages) = profile.piece(Part::Pages) else {
+        return String::new();
+    };
+    let pages: Vec<Value> = pages.iter().map(paged).collect();
+    format!("The pages of the library: {}", json!(pages))
+}
+
 /// The pages `given` lists.
-fn divided(given: &Value) -> Result<Vec<Page>> {
+pub(crate) fn divided(given: &Value) -> Result<Vec<Page>> {
     let pages = given
         .as_array()
         .filter(|pages| (1..=PAGES).contains(&pages.len()))
@@ -282,7 +285,7 @@ fn section(given: &Value) -> Result<Section> {
 }
 
 /// `page`, as the agent writes one.
-fn paged(page: &Page) -> Value {
+pub(crate) fn paged(page: &Page) -> Value {
     match page {
         Page::Each(upright, sideways) => {
             json!({ "upright": told_of(upright), "sideways": told_of(sideways) })
@@ -338,7 +341,7 @@ fn preset(profile: &Profile, name: &str, given: &Value) -> Result<Piece> {
         .context("A preset has panels of its own, or \"none\" to remove it.")?;
     let id = known
         .map(|preset| preset.id)
-        .or_else(|| profile.vacant())
+        .or_else(|| profile.offered())
         .context("There are as many presets as there may be.")?;
     let name = known.map_or(clipped(name, NAME), |preset| preset.name.clone());
     Ok(Piece::Preset(
@@ -494,7 +497,8 @@ mod test {
             .map(paged)
             .collect();
         assert_eq!(json!(written), pages);
-        assert!(told(&profile).contains(&pages.to_string()));
+        let listed = super::pages(&profile);
+        assert!(listed.contains(&pages.to_string()));
         let short = json!({ "pages": [{ "tag": "Rivers" }] });
         let profile = so(&profile, &short).unwrap();
         let [Page::Upright(Shelves::Section(section))] = &profile.pages[..]
@@ -613,7 +617,7 @@ mod test {
         assert_eq!(after.presets, []);
         let again = so(&after, &given(&["Pen"])).unwrap();
         assert_eq!(
-            again.presets[0].id, 2,
+            again.presets[0].id, 4,
             "the first may still be meant"
         );
     }

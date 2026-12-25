@@ -205,11 +205,16 @@ fn seen(control: &Control, things: &Things) -> Option<Control> {
 }
 
 /// Whether a tap that takes `was` to `is` adds pages to the library or takes
-/// some away, and changes none.
+/// some away, and changes none; or has it have more spaces, or others hold
+/// documents; or only does something slight to one. Either is seen from how it
+/// is, or told in a few words.
 fn comes(was: &Value, is: &Value) -> bool {
     let (Value::Config(was), Value::Config(is)) = (was, is) else {
         return false;
     };
+    if let (Piece::Spaces(was), Piece::Spaces(is)) = (was, is) {
+        return was.grows(is) || was.slight(is);
+    }
     Piece::pages(&[was, is]).is_some_and(|own| own.iter().any(Vec::is_empty))
 }
 
@@ -239,9 +244,6 @@ fn job(value: &Value) -> Option<&Routine> {
 /// goes as it is, dashed while it is not there, and what becomes otherwise as
 /// it will be. It is `alone` if a tap changes nothing else.
 fn shaped((told, missing): &Missing, alone: bool) -> Shape {
-    let [was, is] = &told.states[..] else {
-        return Shape::Told(sentence(told, Sight::Now));
-    };
     let view = |sight, facet, lines| {
         Part::Shows(View {
             which: told.at.clone(),
@@ -250,6 +252,15 @@ fn shaped((told, missing): &Missing, alone: bool) -> Shape {
             facet,
             lines,
         })
+    };
+    if told
+        .spaces()
+        .is_some_and(|_| !told.slight())
+    {
+        return Shape::Drawn(view(Sight::Now, None, 0));
+    }
+    let [was, is] = &told.states[..] else {
+        return Shape::Told(sentence(told, Sight::Now));
     };
     let words = Some(Facet::Words);
     match (was, is) {
@@ -272,7 +283,9 @@ fn shaped((told, missing): &Missing, alone: bool) -> Shape {
                 Shape::Wide(beside(vec![time, asked], alone && brief))
             },
         },
-        (Value::Entry(..), _) => Shape::Told(sentence(told, Sight::Now)),
+        (Value::Entry(..) | Value::Config(Piece::Spaces(_)), _) => {
+            Shape::Told(sentence(told, Sight::Now))
+        },
         _ => {
             let gone = |pages: usize| pages == 0;
             let pages = told.pages().map(|all| {

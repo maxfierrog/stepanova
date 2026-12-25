@@ -93,7 +93,8 @@ impl Service {
         };
         let titles: BTreeMap<DocID, String> = values
             .iter()
-            .filter_map(Value::doc)
+            .chain(applet.values())
+            .flat_map(Value::docs)
             .filter_map(titled)
             .collect();
         Things {

@@ -17,6 +17,8 @@ use stepanova_core::codec::open;
 use stepanova_core::config::Part as Of;
 use stepanova_core::meta::Card;
 use stepanova_core::panels::standard;
+use stepanova_core::spaces::HOME;
+use stepanova_core::spaces::Spaces;
 use stepanova_ui::geom::PANEL;
 
 use crate::reader::worker::Done;
@@ -491,8 +493,9 @@ impl Person {
         let named = format!("Name {}", n % 5);
         let panels = standard(roots[n % 4])[n % 2..].to_vec();
         let part = CHOICES[n % CHOICES.len()];
-        match self.dice.roll(8) {
+        match self.dice.roll(9) {
             0 => Value::Own(0, 1 + n as u16),
+            7 => Value::Config(Piece::Spaces(self.housed(doc, named))),
             1 => Value::Entry(doc, Fact::Title(named)),
             2 => Value::Entry(doc, Fact::Hidden(n.is_multiple_of(2))),
             3 => Value::Entry(doc, Fact::Tag(named, n.is_multiple_of(2))),
@@ -511,6 +514,25 @@ impl Person {
                 None => Value::Own(0, 1),
             },
         }
+    }
+
+    /// The spaces of the library, as they might be: one more, called `name`,
+    /// one gone, or `doc` in another.
+    fn housed(&mut self, doc: DocID, name: String) -> Spaces {
+        let profile = &self.app.settings.profile;
+        let (mut spaces, new) = (profile.spaces.clone(), profile.offered());
+        let all = spaces.below(HOME);
+        let [at, to] = [0, 1].map(|_| self.dice.pick(&all).unwrap());
+        match (self.dice.roll(3), new) {
+            (0, _) => spaces.remove(at),
+            (1, Some(new)) => {
+                let name = spaces.called(new, &name, at);
+                spaces.seat(new, &name, at);
+                spaces.file(doc, new);
+            },
+            _ => spaces.file(doc, to),
+        }
+        spaces.tidy()
     }
 
     /// Uses a control of a bubble that shows, then may put it back: all is

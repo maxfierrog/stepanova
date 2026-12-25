@@ -16,6 +16,7 @@ use crate::profile::Open;
 use crate::routine::Routine;
 use crate::routine::joined;
 use crate::spaces::HOME;
+use crate::spaces::Spaces;
 
 /* CONSTANTS */
 
@@ -88,8 +89,11 @@ impl Told {
             .unwrap_or(&self.is);
         match value {
             Value::Config(piece) => {
-                let (who, many) = self.subject(piece);
-                let (is, be) = self.set(piece, clock);
+                let ((who, many), (is, be)) = self
+                    .housed(piece)
+                    .unwrap_or_else(|| {
+                        (self.subject(piece), self.set(piece, clock))
+                    });
                 let there = !piece.gone();
                 Clause {
                     there,
@@ -171,6 +175,40 @@ impl Told {
             (false, true) => (asks, ask),
             (true, _) => whole,
         }
+    }
+
+    /// The one space of the library that the states differ by, if by something
+    /// slight, as a sentence begins with it, and what of that `piece` says.
+    fn housed(&self, piece: &Piece) -> Option<((String, bool), Verb)> {
+        let ways = self.spaces()?;
+        let ([was, is], Piece::Spaces(own)) = (&ways[..], piece) else {
+            return None;
+        };
+        let id = Spaces::lone(&ways).filter(|_| self.slight())?;
+        let quoted = |name: &str| format!("\u{201c}{name}\u{201d}");
+        let be = |rest: &str| (format!("is {rest}"), format!("be {rest}"));
+        let name = quoted(was.name(id));
+        if id != HOME && is.get(id).is_none() {
+            let there = own.get(id).is_some();
+            let rest = if there { "a space of the library" } else { "gone" };
+            return Some(((name, false), be(rest)));
+        }
+        let called = format!("called {}", quoted(own.name(id)));
+        let around = own.around(id);
+        let within = match around {
+            HOME => format!("in {}", own.name(HOME)),
+            around => format!("in {}", quoted(&own.trail(around))),
+        };
+        let who = if id == HOME { "The library" } else { "The space" };
+        let moves = was.around(id) != is.around(id);
+        Some(match (was.name(id) == is.name(id), moves) {
+            (true, _) => ((name, false), be(&within)),
+            (false, false) => ((who.into(), false), be(&called)),
+            (false, true) => {
+                let both = format!("{called}, {within}");
+                ((who.into(), false), be(&both))
+            },
+        })
     }
 
     /// What `piece` is of, as a sentence begins with it, by the name it has
@@ -488,6 +526,46 @@ mod test {
                 assert_eq!(now(Some(title)), is);
             });
         assert!(now(None).starts_with("\u{201c}Rivers\u{201d} is not"));
+    }
+
+    #[test]
+    fn a_space_renamed_moved_or_gone_is_told_as_that() {
+        let mut was = Spaces::default();
+        was.seat(1, "Water", HOME);
+        was.seat(3, "Arts", HOME);
+        let told = |changes: fn(&mut Spaces)| {
+            let mut is = was.clone();
+            changes(&mut is);
+            let ways = [was.clone(), is];
+            both(
+                ways.map(|way| Value::Config(Piece::Spaces(way))),
+                &[],
+            )
+        };
+        assert_eq!(
+            told(|is| is.seat(1, "Hydrology", HOME)),
+            [
+                "The space is called \u{201c}Water\u{201d}. It would be called \
+                 \u{201c}Hydrology\u{201d}.",
+                "The space is called \u{201c}Hydrology\u{201d}. It used to be \
+                 called \u{201c}Water\u{201d}.",
+            ]
+        );
+        assert_eq!(
+            told(|is| is.seat(1, "Water", 3))[0],
+            "\u{201c}Water\u{201d} is in Home. It would be in \
+             \u{201c}Arts\u{201d}."
+        );
+        assert_eq!(
+            told(|is| is.remove(1))[1],
+            "\u{201c}Water\u{201d} is gone. It used to be a space of the \
+             library."
+        );
+        assert_eq!(
+            told(|is| is.seat(HOME, "Everything", HOME))[0],
+            "The library is called \u{201c}Home\u{201d}. It would be called \
+             \u{201c}Everything\u{201d}."
+        );
     }
 
     #[test]

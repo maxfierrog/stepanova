@@ -48,6 +48,7 @@ mod settings;
 mod shelf;
 mod sight;
 pub mod sketch;
+mod spaces;
 mod spending;
 mod template;
 pub mod tls;
@@ -190,6 +191,8 @@ pub struct Service {
     running: Mutex<HashMap<Hash, Arc<Job>>>,
     /// When each device was last here, in seconds since 1970.
     seen: Mutex<HashMap<DeviceID, i64>>,
+    /// The newest protocol each device that was here speaks.
+    speaks: Mutex<HashMap<DeviceID, u16>>,
     failing: Mutex<HashSet<Tier>>,
     /// Whether it is ending, and so starts no more jobs.
     ending: AtomicBool,
@@ -261,6 +264,7 @@ impl Service {
             objects: Objects::open(&dir.join(OBJECTS))?,
             running: Mutex::default(),
             seen: Mutex::default(),
+            speaks: Mutex::default(),
             composing: Mutex::default(),
             ending: AtomicBool::default(),
             vaulted: AtomicI64::default(),
@@ -333,6 +337,7 @@ impl Service {
     ) -> Response {
         if let (Request::Hello(theirs), true) = (&request, known) {
             locked(&self.seen).insert(theirs.device, now());
+            locked(&self.speaks).insert(theirs.device, theirs.protocol.1);
         }
         match (&request, known) {
             (Request::Pair { .. }, _) | (_, true) => self.handle(request),

@@ -34,6 +34,8 @@ use stepanova_core::path::Selector;
 use stepanova_core::path::Span;
 use stepanova_core::portal::Portal;
 use stepanova_core::session::Turn;
+use stepanova_core::spaces::HOME;
+use stepanova_core::spaces::Spaces;
 use stepanova_core::version;
 use stepanova_core::words::found;
 use stepanova_draw::sheet::Printed;
@@ -790,23 +792,42 @@ impl Service {
             })
     }
 
+    /// What the library says of each document, latest changed first.
+    fn cards(&self) -> Result<Vec<(DocID, Card)>> {
+        let db = self.tables();
+        let docs = db.docs()?.into_iter();
+        Ok(docs
+            .filter_map(|(doc, _)| Some((doc, db.card(doc).ok()??.0)))
+            .collect())
+    }
+
+    /// The documents of the library that are not hidden.
+    pub(crate) fn held(&self) -> Result<Vec<DocID>> {
+        let cards = self.cards()?.into_iter();
+        Ok(cards
+            .filter(|(_, card)| card.told())
+            .map(|(doc, _)| doc)
+            .collect())
+    }
+
     /// The documents of the library whose titles, authors and subjects have the
     /// words of `text`, latest changed first, from the one numbered `from`,
     /// counted from 1, each with who wrote it, and for a book what is not
-    /// known.
-    pub(crate) fn listed(&self, text: &str, from: usize) -> Result<String> {
-        let cards = {
-            let db = self.tables();
-            db.docs()?
-                .into_iter()
-                .filter_map(|(doc, _)| Some((doc, db.card(doc).ok()??.0)))
-                .collect::<Vec<_>>()
-        };
+    /// known; only those in the space `within` of `spaces`, or deeper, each
+    /// with the one it is in.
+    pub(crate) fn listed(
+        &self,
+        (text, from): (&str, usize),
+        (spaces, within): (&Spaces, u16),
+    ) -> Result<String> {
+        let cards = self.cards()?;
+        let below = spaces.below(within);
         let tags = tagged(cards.iter().map(|(_, card)| card));
         let found: Vec<(DocID, String)> = cards
             .into_iter()
             .filter(|(_, card)| card.told())
             .filter(|(_, card)| matches(card, text))
+            .filter(|(doc, _)| below.contains(&spaces.at(doc)))
             .map(|(doc, card)| (doc, card.title))
             .collect();
         let (total, skip) = (found.len(), from.max(1) - 1);
@@ -819,7 +840,11 @@ impl Service {
                     Err(_) => "cannot be read here".into(),
                     Ok(volume) => volume.known(),
                 };
-                format!("- {}, {told}", linked(&title, doc))
+                let space = match spaces.at(&doc) {
+                    HOME => String::new(),
+                    id => format!(", in {:?}", spaces.trail(id)),
+                };
+                format!("- {}, {told}{space}", linked(&title, doc))
             })
             .collect();
         let shown = skip + lines.len();
@@ -1192,7 +1217,7 @@ pub(crate) mod test {
             .file(&bytes, ("La th\u{e9}orie", Work::default()))
             .unwrap();
         let listed = service
-            .listed("theorie", 1)
+            .listed(("theorie", 1), (&Spaces::default(), HOME))
             .unwrap();
         assert!(listed.contains("La th\u{e9}orie"), "{listed}");
         let volume = service
@@ -1526,7 +1551,12 @@ pub(crate) mod test {
         let book =
             service.file(&printed(&["One."]), ("A Diary", Work::default()));
         let book = book.unwrap();
-        let listed = |text| service.listed(text, 1).unwrap();
+        let spaces = Spaces::default();
+        let listed = |text| {
+            service
+                .listed((text, 1), (&spaces, HOME))
+                .unwrap()
+        };
         assert!(listed("diary").starts_with("1 document(s)"));
         let (card, _) = service
             .tables()

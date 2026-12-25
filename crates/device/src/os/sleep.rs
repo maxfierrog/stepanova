@@ -6,7 +6,8 @@
 //! it. The button that wakes it is one of those things, but the press
 //! itself is swallowed by those scripts: that the tablet was asleep is told
 //! by the time of day having gone further than the clock that stands still
-//! meanwhile. While it is plugged in the tablet stays up behind its sleep
+//! meanwhile. Closing the cover over a tablet that sleeps wakes it too, which
+//! nobody wants: it is put back to sleep. While it is plugged in the tablet stays up behind its sleep
 //! screen, still backing up, and is suspended once it no longer is. What is
 //! being backed up as it goes to sleep is waited for, but not for ever. Nor can
 //! it be suspended while the display still holds its voltage, as it does
@@ -24,6 +25,7 @@ use std::time::Instant;
 use std::time::SystemTime;
 
 use crate::os::battery;
+use crate::os::input;
 use crate::os::input::Event;
 use crate::os::log::say;
 use crate::os::power::systemctl;
@@ -60,7 +62,7 @@ const LATE: Duration = Duration::from_millis(2_500);
 
 /// Suspends the tablet once the sleep screen shows, backing up, `busy` while
 /// it is, pauses, and the display rests, for as long as `asleep` holds, and
-/// tells `keys` once it wakes.
+/// tells `keys` once someone wakes it.
 pub(crate) fn begin(
     asleep: Arc<AtomicBool>,
     busy: Arc<AtomicBool>,
@@ -68,21 +70,38 @@ pub(crate) fn begin(
 ) {
     thread::spawn(move || {
         thread::sleep(SETTLE);
-        while asleep.load(Ordering::SeqCst) {
+        let sleeps = || {
             let backs = || busy.load(Ordering::SeqCst);
             let still = pauses(&asleep, backs, PATIENCE)
                 && pauses(&asleep, || holds(Path::new(CHIPS)), LONGEST)
                 && pauses(&asleep, || true, LATE);
-            if still && !battery::plugged() && suspend() {
-                let _ = keys.send(Event::Wake.into());
-                return;
-            }
-            thread::sleep(AGAIN);
+            still && !battery::plugged() && suspend()
+        };
+        if rests(&asleep, (sleeps, input::shut), AGAIN) {
+            let _ = keys.send(Event::Wake.into());
         }
     });
 }
 
 /* Utilities for begin */
+
+/// Has the tablet sleep, as `sleeps` does, telling whether it did, `again`
+/// after each time until it wakes with its cover not `shut`: whether it did
+/// so while `asleep` held.
+fn rests(
+    asleep: &AtomicBool,
+    (sleeps, shut): (impl Fn() -> bool, impl Fn() -> bool),
+    again: Duration,
+) -> bool {
+    let still = || asleep.load(Ordering::SeqCst);
+    while still() {
+        if sleeps() && !shut() {
+            return still();
+        }
+        thread::sleep(again);
+    }
+    false
+}
 
 /// Waits while `busy`, but no longer than `limit`: whether `asleep` still
 /// holds then.
@@ -129,6 +148,7 @@ fn suspend() -> bool {
 mod test {
     use super::*;
 
+    use std::cell::Cell;
     use std::fs;
 
     use tempfile::tempdir;
@@ -155,6 +175,28 @@ mod test {
         assert!(
             !pauses(&asleep, backs, PATIENCE),
             "woken meanwhile"
+        );
+    }
+
+    #[test]
+    fn only_a_tablet_woken_with_its_cover_open_wakes() {
+        let asleep = AtomicBool::new(true);
+        let slept = Cell::new(0);
+        let sleeps = || {
+            slept.set(slept.get() + 1);
+            slept.get() != 2
+        };
+        let shut = || slept.get() < 4;
+        assert!(rests(&asleep, (sleeps, shut), Duration::ZERO));
+        assert_eq!(slept.get(), 4, "back to sleep under its cover");
+        let opened = || {
+            asleep.store(false, Ordering::SeqCst);
+            true
+        };
+        let open = || false;
+        assert!(
+            !rests(&asleep, (opened, open), Duration::ZERO),
+            "woken by its cover meanwhile, and told so"
         );
     }
 

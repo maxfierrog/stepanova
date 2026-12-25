@@ -143,7 +143,7 @@ docker compose up -d --no-build
 
 ### Pair the tablet
 
-On the tablet, open *Settings*, *Server*, choose *Another address*, and type
+On the tablet, open *Settings*, *Library*, choose *Another address*, and type
 the machine's address with `:443` after it. Then, on the machine:
 
 ```sh
@@ -248,7 +248,7 @@ machine, another company's.
    machine starts it by itself, have it do so no more: remove what tells it to.
 2. Start one on the new machine with the same two lines, and an empty library
    folder. It fills that from the vault, and goes on as the same server.
-3. On the tablet, open *Settings*, *Server*, *Change address*, and type the
+3. On the tablet, open *Settings*, *Library*, *Change address*, and type the
    new one. Nothing is paired again, as the certificate is the same.
 
 If the old machine is lost, begin at the second step: what is lost is what

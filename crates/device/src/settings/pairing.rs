@@ -4,8 +4,8 @@
 //! choose it, from the addresses they begin with, or by one typed; run
 //! the pair command shown on its computer; and type the code that prints, in
 //! two halves. The last letter typed asks to pair, and a line under the code
-//! says how that goes. The Server pane shows them for the library the tablet
-//! is inside, and the Library pane for a new one.
+//! says how that goes. The Library pane shows them for the library the tablet
+//! is inside, while that is on no server, and for a new one.
 
 use std::hash::Hash;
 
@@ -179,14 +179,13 @@ impl Steps {
         self.offers = true;
     }
 
-    /// Adds the three steps from `y` down to `right`, and the keyboard, on a
-    /// `size` screen.
+    /// Adds the three steps from `y` down to `right`. Returns where what
+    /// follows starts.
     pub(crate) fn view(
         &self,
         scene: &mut Scene<Id>,
         (y, right): (i32, i32),
-        size: (i32, i32),
-    ) {
+    ) -> i32 {
         let id = Id::Steps;
         let y = step(scene, y, 1, "Choose a server");
         let y = self.servers(scene, (y, right));
@@ -208,8 +207,9 @@ impl Steps {
         if self.offers {
             let at = (LEFT + INDENT, y + 193);
             widget::button(scene, Id::Move, at, "Move this library there");
+            return y + 193 + widget::BUTTON + 24;
         }
-        self.keys(scene, size);
+        y + 193
     }
 
     /// Adds the field the address is typed in, from `y` down and `x` to
@@ -474,7 +474,8 @@ pub(crate) mod test {
     fn an_empty_server_is_offered_the_library_by_the_same_code() {
         let offers = |steps: &Steps| {
             let mut scene = Scene::new();
-            steps.view(&mut scene, (153, 1540), (1620, 2160));
+            steps.view(&mut scene, (153, 1540));
+            steps.keys(&mut scene, (1620, 2160));
             scene.find(Id::Move).is_some()
         };
         let mut steps = steps();

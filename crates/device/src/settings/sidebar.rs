@@ -20,11 +20,10 @@ use std::hash::Hash;
 /// The width of the column, up to the divider.
 pub(crate) const WIDTH: i32 = 440;
 
-const GROUPS: [Group; 11] = [
+const GROUPS: [Group; 10] = [
     Group::Display,
     Group::Input,
     Group::Library,
-    Group::Server,
     Group::Agent,
     Group::Network,
     Group::Power,
@@ -50,7 +49,6 @@ pub(crate) enum Group {
     Network,
     History,
     Storage,
-    Server,
     Input,
     Agent,
     Power,
@@ -79,7 +77,6 @@ impl Group {
             Group::Network => "Network",
             Group::History => "History",
             Group::Storage => "Storage",
-            Group::Server => "Server",
             Group::Input => "Input",
             Group::Agent => "Agent",
             Group::Power => "Power",
@@ -95,7 +92,6 @@ impl Group {
             Group::Network => Icon::Network,
             Group::History => Icon::Recent,
             Group::Storage => Icon::Storage,
-            Group::Server => Icon::Server,
             Group::Input => Icon::Input,
             Group::Agent => Icon::Agent,
             Group::Power => Icon::Power,
@@ -105,7 +101,7 @@ impl Group {
 
     /// Whether a band gap comes before the group.
     fn opens(self) -> bool {
-        matches!(self, Group::Server | Group::Power | Group::About)
+        matches!(self, Group::Agent | Group::Power | Group::About)
     }
 }
 
@@ -153,8 +149,8 @@ mod test {
         let hit = |x, y| scene.hit(Point::new(x, y));
         assert_eq!(hit(200, 238), Some(Id::Group(Group::Display)));
         assert_eq!(hit(200, 390), Some(Id::Group(Group::Library)));
-        assert_eq!(hit(200, 496), Some(Id::Group(Group::Server)));
-        assert_eq!(hit(200, 1088), Some(Id::Group(Group::About)));
+        assert_eq!(hit(200, 496), Some(Id::Group(Group::Agent)));
+        assert_eq!(hit(200, 1012), Some(Id::Group(Group::About)));
         assert_eq!(hit(200, 2048), Some(Id::Exit));
     }
 }

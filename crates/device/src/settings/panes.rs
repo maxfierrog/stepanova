@@ -22,6 +22,7 @@ use stepanova_core::profile::Lamp;
 use stepanova_core::profile::Preset;
 use stepanova_core::profile::Profile;
 use stepanova_core::profile::STEPS;
+use stepanova_core::spaces::HOME;
 use stepanova_core::wire::AgentState;
 use stepanova_ui::geom::Area;
 use stepanova_ui::geom::Facing;
@@ -258,8 +259,10 @@ impl Settings {
         self.spot.going = None;
         match self.group {
             Group::Network => return self.wifi.leave(),
-            Group::Library => self.rack.stay(),
-            Group::Server => self.server.leave(),
+            Group::Library => {
+                self.server.leave();
+                self.rack.stay();
+            },
             _ => {},
         }
         None
@@ -482,20 +485,7 @@ impl Settings {
             Group::Display => {
                 display(scene, (y, right), facts, &self.profile);
             },
-            Group::Library => {
-                let mut next = None;
-                scene.nest(|scene| {
-                    let told = (size, facts.server);
-                    next = self
-                        .rack
-                        .view(scene, (y, right), told);
-                });
-                let Some(y) = next else {
-                    return;
-                };
-                let y = setting(scene, (y, right), &self.profile, Part::Thumbs);
-                setting(scene, (y, right), &self.profile, Part::Open);
-            },
+            Group::Library => self.library(scene, (y, right), size),
             Group::Power => {
                 let of = (&self.system, &self.profile);
                 power(scene, (y, right), facts, of);
@@ -532,11 +522,37 @@ impl Settings {
             Group::About => {
                 about(scene, (y, right), &self.system, facts.link);
             },
-            Group::Server => scene.nest(|scene| {
-                self.server
-                    .view(scene, (y, right), size);
-            }),
         }
+    }
+}
+
+/* Utilities for Settings */
+
+impl Settings {
+    /// Library, from `y` down to `right` on a `size` screen: the one
+    /// Stepanova is inside, with its server, and under that the others; or
+    /// the steps to a new one, if that is asked for.
+    fn library(
+        &self,
+        scene: &mut Scene<Id>,
+        (y, right): (i32, i32),
+        size: (i32, i32),
+    ) {
+        let mut fresh = false;
+        scene.nest(|scene| fresh = self.rack.fresh(scene, (y, right)));
+        if !fresh {
+            let name = self.profile.spaces.name(HOME);
+            let mut end = y;
+            scene.nest(|scene| {
+                end = self
+                    .server
+                    .view(scene, (y, right), name);
+            });
+            let y = rule(scene, Id::Pane, (end, right)) + GAP;
+            scene.nest(|scene| self.rack.view(scene, (y, right)));
+        }
+        scene.nest(|scene| self.server.keys(scene, size));
+        scene.nest(|scene| self.rack.keys(scene, size));
     }
 }
 
@@ -561,7 +577,7 @@ impl System {
 
 /* Utilities for view */
 
-/// Display: the light row, then the clock.
+/// Display: the light row, the clock, and what documents show.
 fn display(
     scene: &mut Scene<Id>,
     (y, right): (i32, i32),
@@ -588,6 +604,9 @@ fn display(
         (Id::Roams(false), "Fixed", !roams),
     ];
     widget::choices(scene, (right, y + 16), &options);
+    let y = rule(scene, pane, (y + CHOICES + GAP, right)) + GAP;
+    let y = setting(scene, (y, right), profile, Part::Thumbs);
+    setting(scene, (y, right), profile, Part::Open);
 }
 
 /// Security: whether the tablet asks for a passcode on waking, and the way
@@ -1049,7 +1068,7 @@ mod test {
     #[test]
     fn keyboard_gaps_do_not_exit() {
         let mut settings = Settings::new(Profile::default());
-        settings.choose(Group::Server);
+        settings.choose(Group::Library);
         settings
             .server
             .tap(pairing::Id::Address(1).into());

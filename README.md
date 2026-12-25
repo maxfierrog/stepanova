@@ -64,7 +64,7 @@ Cross-compilation, the emulator, and deploying to a device are covered in
    ssh root@10.11.99.1 /home/root/stepanova
    ```
 
-4. On the tablet, swipe in from the left edge for Settings, open *Server*,
+4. On the tablet, swipe in from the left edge for Settings, open *Library*,
    choose `10.11.99.2`, make a code on your computer, and type it:
 
    ```sh

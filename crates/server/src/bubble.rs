@@ -21,6 +21,7 @@ use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;
 use serde_json::Value as Json;
+use serde_json::json;
 use stepanova_core::applet::Applet;
 use stepanova_core::applet::Control;
 use stepanova_core::applet::DEPTH;
@@ -51,6 +52,12 @@ use stepanova_core::version::Line;
 use stepanova_ui::bubble::applet::unshown;
 
 use crate::Service;
+use crate::form::BEFORE;
+use crate::form::SMALL;
+use crate::form::formed;
+use crate::form::headed;
+use crate::form::ruled;
+use crate::form::small;
 use crate::jobs::Job;
 use crate::locked;
 use crate::settings;
@@ -144,13 +151,9 @@ const ALIKE: [(&str, &str); 6] = [
 const SIZES: (f64, f64) = (0.6, 3.0);
 const GAPS: (f64, f64) = (0.0, 12.0);
 const WIDTHS: (f64, f64) = (0.1, 20.0);
-/// The size of a label that does not say.
-const SMALL: u16 = 90;
 /// What an option says: what it is called and sets, or the setting whose ways
 /// there are to pick from, or which of them.
 const OPTION: [Kind; 2] = [("label", &["set"]), ("setting", &["to"])];
-/// How far what stands before a title is from it.
-const BEFORE: u16 = 200;
 /// What the states of a button are called, where a bubble has parts for
 /// each.
 const SIDES: [&str; 2] = ["before", "after"];
@@ -209,6 +212,7 @@ impl Service {
             cards: BTreeMap::new(),
             profile,
         };
+        let args = &asked(args);
         let mut composer = Composer {
             sides: Vec::new(),
             own: Vec::new(),
@@ -222,18 +226,21 @@ impl Service {
         let control = composer.control(args)?;
         composer.control = Some(control.clone());
         let under = composer.subtitle(&args["subtitle"])?;
-        let under = under.map(|under| [Part::Space(0), under]);
-        let more = match &args["parts"] {
-            Json::Null => Vec::new(),
-            parts => composer.all(parts, 1)?,
+        let parts = match &args["parts"] {
+            Json::Null => {
+                let whole = Applet {
+                    parts: vec![Part::Control(control.clone())],
+                    own: composer.own.clone(),
+                };
+                formed(control, under, &self.things(&whole, asker.0))
+            },
+            parts => {
+                let more = composer.all(parts, 1)?;
+                ruled(headed(control, under), more)
+            },
         };
-        let head: Vec<Part> = iter::once(Part::Control(control))
-            .chain(under.into_iter().flatten())
-            .collect();
-        let applet = Applet {
-            parts: composer.arranged(args, head, more)?,
-            own: composer.own,
-        };
+        let own = composer.own;
+        let applet = Applet { parts, own };
         self.shown(&applet, asker.0)?;
         let held: Applet = whole(&bytes(&applet))
             .context("Its parts nest deeper than a bubble holds.")?;
@@ -512,54 +519,6 @@ impl Composer<'_> {
         Ok(Part::Text(blocks))
     }
 
-    /// `head`, the control and what stands right under its title, and `more`
-    /// under that, as `given` arranges them: in a line from edge to edge, with
-    /// a part before the title if it has one, or all on one centre.
-    fn arranged(
-        &mut self,
-        given: &Json,
-        head: Vec<Part>,
-        more: Vec<Part>,
-    ) -> Result<Vec<Part>> {
-        let place = aligned(given, "align")?.unwrap_or(Place::Start);
-        let first = match &given["beside"] {
-            Json::Null => None,
-            part => Some(self.part(part, 2)?),
-        };
-        match (place, first) {
-            (Place::End, _) => bail!(
-                "align is \"start\" or \"middle\" for a bubble as a whole."
-            ),
-            (Place::Middle, Some(_)) => bail!(
-                "beside stands in a row with the title and the control: \
-                 with \"align\": \"middle\" have it among the parts."
-            ),
-            (Place::Middle, None) => Ok(vec![Part::Group(Group {
-                parts: [head, more].concat(),
-                place: Some(place),
-                ..Group::default()
-            })]),
-            (Place::Start, Some(first)) => {
-                let head = Part::Group(Group {
-                    parts: head,
-                    ..Group::default()
-                });
-                let line = Part::Group(Group {
-                    place: Some(Place::Middle),
-                    parts: vec![first, head],
-                    widths: vec![0, 1],
-                    gap: BEFORE,
-                    across: true,
-                    ..Group::default()
-                });
-                Ok(iter::once(line)
-                    .chain(more)
-                    .collect())
-            },
-            (Place::Start, None) => Ok([head, more].concat()),
-        }
-    }
-
     /// The line right under the title, as `given` has it, if it has one: how
     /// things are, in a sentence of the tablet's own or in words for each
     /// state of the control. Words that never change would only explain.
@@ -606,11 +565,7 @@ impl Composer<'_> {
             words: true,
             ..view
         };
-        Ok(Part::Group(Group {
-            parts: vec![Part::Shows(words)],
-            size: SMALL,
-            ..Group::default()
-        }))
+        Ok(small(Part::Shows(words)))
     }
 
     /// What `given` has for each state of the control, of which only that of
@@ -822,12 +777,15 @@ impl Composer<'_> {
                 .with_context(|| format!("\"{title}\""))?,
             false => self.showing(states, &given["start"])?,
         };
+        let new = |value: &Value| {
+            matches!(value, Value::Config(Piece::Routine(_, None)))
+        };
         if picks
             && states
                 .iter()
-                .any(|state| state.says.iter().any(asks))
+                .any(|state| state.says.iter().any(new))
         {
-            bail!("sets a job, which only a button can.");
+            bail!("makes a job or removes one, which only a button can.");
         }
         self.sides = match picks {
             true => states
@@ -940,9 +898,9 @@ impl Composer<'_> {
                         | Piece::Preset(_, Some(_))
                         | Piece::Pages(_),
                     ),
-                ] => "As it was".into(),
+                ] => BEFORE.into(),
                 [value] => value.told(self.now.clock()),
-                _ => "As it was".into(),
+                _ => BEFORE.into(),
             },
             says: as_in(&self.now),
         };
@@ -1078,6 +1036,21 @@ impl World {
         };
         let part = settings::set(profile, item, asker, &self.gone)?;
         Ok(part.map(|part| Value::Config(profile.piece(part))))
+    }
+}
+
+/// `given`, or, if all it asks is yes or no to one way of a setting that has a
+/// few, the ways there are, for the user to pick one: the setting says what
+/// they are and which holds, so what else is given has nothing to add.
+fn asked(given: &Json) -> Json {
+    let [set] = items(&given["set"]) else {
+        return given.clone();
+    };
+    let way = json!({ "setting": set["setting"] });
+    let alone = given["options"].is_null() && given["parts"].is_null();
+    match alone && set["to"].is_string() && settings::ways(&way).is_ok() {
+        true => json!({ "options": [way] }),
+        false => given.clone(),
     }
 }
 
@@ -1516,6 +1489,9 @@ pub(crate) mod test {
         let applet = made(&service, args).unwrap();
         let [
             Part::Control(control),
+            Part::Space(_),
+            Part::Line,
+            Part::Space(_),
             Part::Shows(clock),
             Part::Text(_),
             Part::Group(row),
@@ -1597,10 +1573,16 @@ pub(crate) mod test {
             ],
         });
         let applet = made(&service, args).unwrap();
-        let [Part::Control(button), Part::Text(_), ..] = &applet.parts[..]
+        let [
+            Part::Control(button),
+            Part::Space(_),
+            Part::Line,
+            ..,
+        ] = &applet.parts[..]
         else {
-            panic!("a button and words: {applet:?}");
+            panic!("a line, and what is under it: {applet:?}");
         };
+        assert!(matches!(applet.parts[4], Part::Text(_)));
         assert_eq!(labels(button), ["Undo", "Large text, tagged"]);
         let says = |n: usize| button.states[n].says.clone();
         let tag = |has| Value::Entry(lakes, Fact::Tag("rivers".into(), has));
@@ -1715,59 +1697,123 @@ pub(crate) mod test {
     }
 
     #[test]
-    fn a_bubble_is_a_line_or_all_on_one_centre() {
-        let (_dir, service, _) = served();
-        let whole = |more: Json| {
-            let mut args = json!({
-                "title": "On Paris time", "button": "Keep",
-                "set": [{ "setting": "time zone", "to": "Europe/Paris" }],
-            });
-            let given = more.as_object().cloned();
-            args.as_object_mut()
+    fn a_bubble_comes_made_for_what_it_changes() {
+        let (_dir, service, [rivers, _]) = served();
+        let formed = |title: &str, set: Json| {
+            let args = json!({ "title": title, "button": "Do", "set": [set] });
+            let asker = (DEVICE, SESSION);
+            service
+                .composed(&args, asker, &Job::begun(None))
                 .unwrap()
-                .extend(given.unwrap());
-            made(&service, args).map(|applet| applet.parts)
         };
-        let view = json!({ "view": "all" });
-        let parts = json!([{ "space": 2 }, view]);
-        let line = whole(json!({ "parts": parts, "align": "start" })).unwrap();
-        assert!(matches!(line[0], Part::Control(_)));
-        assert_eq!(line, whole(json!({ "parts": parts })).unwrap());
-        let plate = whole(json!({ "parts": parts, "align": "middle" }));
-        let [Part::Group(plate)] = &plate.unwrap()[..] else {
-            panic!("one group");
+        let picked = |applet: &Applet, labels: &[&str]| {
+            let [Part::Control(control)] = &applet.parts[..] else {
+                panic!("only the control: {applet:?}");
+            };
+            assert_eq!(control.look, Look::Choice);
+            assert_eq!(self::labels(control), labels);
         };
-        assert_eq!(plate.place, Some(Place::Middle));
-        assert_eq!(plate.parts, line, "the same parts in it");
-        let beside = whole(json!({ "beside": view, "parts": ["More."] }));
-        let [Part::Group(row), Part::Text(_)] = &beside.unwrap()[..] else {
-            panic!("a line, and what is under it");
+        let panels = json!([{ "edge": "right", "items": ["Pen", "Eraser"] }]);
+        let pens = json!({ "panels_of": "pdfs", "panels": panels });
+        picked(
+            &formed("Two tools", pens),
+            &[BEFORE, "From now on"],
+        );
+        let right = json!({ "doc": rivers.to_string(), "title": "Rivers" });
+        picked(
+            &formed("As printed", right),
+            &[BEFORE, "From now on"],
+        );
+        let upright = json!({ "setting": "rotation", "to": "locked upright" });
+        let turned = formed("Upright", upright);
+        assert_eq!(
+            turned.controls()[0].states.len(),
+            5,
+            "all there are"
+        );
+        let tagged = json!({ "doc": rivers.to_string(), "tag": "Water" });
+        let line = formed("Water", tagged).parts;
+        assert!(
+            matches!(line[..], [Part::Control(_), Part::Space(0), _]),
+            "a sentence under its name: {line:?}"
+        );
+        let job = json!({ "job": "Rivers", "days": "every day",
+                          "times": ["07:00"], "words": "What is new?" });
+        let under = |applet: &Applet| match &applet.parts[..] {
+            [
+                Part::Control(_),
+                Part::Space(_),
+                Part::Line,
+                Part::Space(_),
+                one,
+            ] => one.clone(),
+            other => panic!("a line, and what is under it: {other:?}"),
         };
-        assert!(row.across && matches!(row.parts[0], Part::Shows(_)));
-        [
-            (
-                json!({ "align": "end", "parts": parts }),
-                "\"middle\"",
-            ),
-            (
-                json!({ "align": "middle", "beside": view }),
-                "among the parts",
-            ),
-            (
-                json!({ "align": "left out", "parts": parts }),
-                "start",
-            ),
-        ]
-        .into_iter()
-        .for_each(|(more, why)| {
-            let told = whole(more).unwrap_err();
-            assert!(told.contains(why), "{told}");
-        });
+        let made = formed("Rivers", job.clone());
+        assert!(
+            matches!(under(&made), Part::Group(row) if row.across),
+            "when, and what"
+        );
+        let mut profile = Profile::default();
+        profile.put(pieces(&made)[1].clone());
+        set_so(&service, &profile);
+        let otherwise = |key: &str, to: Json| {
+            formed("Other", json!({ "job": "Rivers", key: to }))
+        };
+        let later = otherwise("times", json!(["08:00"]));
+        picked(&later, &[BEFORE, "From now on"]);
+        let words = under(&otherwise("words", json!("What was?")));
+        assert!(
+            matches!(words, Part::Shows(_)),
+            "what alone: {words:?}"
+        );
+        let all = json!({ "show": "all", "title": "All" });
+        let water = json!({ "tag": "Water", "title": "Water" });
+        let one = formed("All", json!({ "pages": [all] }));
+        profile.put(pieces(&one)[1].clone());
+        set_at(&service, &profile, Stamp(3));
+        let added = formed("Water", json!({ "pages": [all, water] }));
+        assert!(
+            matches!(under(&added), Part::Group(_)),
+            "all in one row"
+        );
+        let off = otherwise("on", json!(false)).parts;
+        assert_eq!(off.len(), 3, "a sentence: {off:?}");
+    }
+
+    #[test]
+    fn what_stands_under_a_line_is_past_a_rule_while_it_is_there() {
+        let (_dir, service, _) = served();
+        let under = |parts: Json| {
+            let args = json!({ "title": "Solution", "button": "Show",
+                               "parts": parts });
+            made(&service, args)
+                .unwrap()
+                .parts
+                .split_off(1)
+        };
+        let words = "They meet.";
+        let shown = under(json!([{ "when": { "before": "One.",
+                                             "after": words } }, "Two."]));
+        let own = under(json!([{ "line": true }, { "space": 1 }, "One."]));
+        let hidden = under(json!([{ "when": { "after": words } }]));
+        let rule = |parts: &[Part]| {
+            matches!(
+                parts,
+                [Part::Space(_), Part::Line, Part::Space(_), _, ..]
+            )
+        };
+        assert!(rule(&shown) && rule(&own));
+        assert_eq!(own.len(), 4, "one line, whoever drew it");
+        let [Part::Each(states)] = &hidden[..] else {
+            panic!("only what turns: {hidden:?}");
+        };
+        assert!(states[0].is_empty() && rule(&states[1]));
     }
 
     #[test]
     fn a_title_has_under_it_what_tells_more() {
-        let (_dir, service, _) = served();
+        let (_dir, service, [rivers, _]) = served();
         let set = json!([{ "setting": "Sleep after", "to": "5 min" }]);
         let under = |subtitle: Json| {
             let args = json!({
@@ -1819,23 +1865,23 @@ pub(crate) mod test {
             let told = under(subtitle).unwrap_err();
             assert!(told.contains(why), "{told}");
         });
+        let set = json!([{ "doc": rivers.to_string(), "tag": "Water" }]);
         let bare = json!({ "button": "Change", "set": set, "title": "Sleep",
                            "subtitle": { "view": "all" } });
         let applet = service
             .composed(&bare, (DEVICE, SESSION), &Job::begun(None))
             .expect("the sentence shows all of the change");
         assert_eq!(applet.parts.len(), 3);
-        let told = json!({ "button": "Change", "set": set, "title": "Sleep",
-                           "subtitle": { "after": "In a while" } });
-        let hidden = service
-            .composed(&told, (DEVICE, SESSION), &Job::begun(None))
-            .unwrap_err();
-        assert!(
-            hidden
-                .to_string()
-                .contains("does not show"),
-            "{hidden}"
-        );
+        let told = |parts: Json| {
+            let of = json!({ "button": "Change", "set": set, "title": "Sleep",
+                             "subtitle": { "after": "In a while" },
+                             "parts": parts });
+            service.composed(&of, (DEVICE, SESSION), &Job::begun(None))
+        };
+        let whole = told(Json::Null).expect("what is not said is shown");
+        assert!(whole.parts.contains(&Part::Line));
+        let hidden = format!("{:#}", told(json!(["Soon."])).unwrap_err());
+        assert!(hidden.contains("does not show"), "{hidden}");
     }
 
     /// What `applet` has right under its title.
@@ -2083,11 +2129,20 @@ pub(crate) mod test {
         };
         assert_eq!(lakes.words, "And <!-- lakes -->?", "all of them");
         assert_eq!(lakes.params, routine.params);
-        let choice = json!({ "options": [
-            { "label": "Short", "set": { "job": "Rivers", "words": "?" } },
-            { "label": "Long", "set": other },
-        ] });
-        let why = made(&service, choice).unwrap_err();
+        let choice = |second: Json| {
+            let first = json!({ "job": "Rivers", "words": "?" });
+            let options = json!([{ "label": "Short", "set": first },
+                                 { "label": "Other", "set": second }]);
+            made(&service, json!({ "options": options }))
+        };
+        assert_eq!(
+            choice(other).unwrap().controls()[0]
+                .states
+                .len(),
+            3
+        );
+        let gone = json!({ "job": "Rivers", "remove": true });
+        let why = choice(gone).unwrap_err();
         assert!(why.contains("only a button"), "{why}");
     }
 

@@ -144,14 +144,19 @@ impl Days {
             Days::Week(set) => match set & DAILY {
                 DAILY => "every day".into(),
                 WORK => "on weekdays".into(),
-                set => {
-                    let named: Vec<String> = DAYS
-                        .iter()
-                        .enumerate()
-                        .filter(|(n, _)| set >> n & 1 == 1)
-                        .map(|(_, day)| format!("{day}s"))
-                        .collect();
-                    format!("on {}", joined(&named))
+                set => match spell(set) {
+                    Some((first, last)) => {
+                        format!("on {}s to {}s", DAYS[first], DAYS[last])
+                    },
+                    None => {
+                        let named: Vec<String> = DAYS
+                            .iter()
+                            .enumerate()
+                            .filter(|(n, _)| set >> n & 1 == 1)
+                            .map(|(_, day)| format!("{day}s"))
+                            .collect();
+                        format!("on {}", joined(&named))
+                    },
                 },
             },
             Days::Every(step, from) => match step {
@@ -468,6 +473,18 @@ pub fn length(minutes: u16) -> String {
         (hours, 0) => format!("{hours} hours"),
         _ => format!("{minutes} minutes"),
     }
+}
+
+/// The first and the last of the days of the week in `set`, if they are three
+/// or more in a row.
+fn spell(set: u16) -> Option<(usize, usize)> {
+    let count = set.count_ones() as usize;
+    let holds = |n: usize| set >> (n % DAYS.len()) & 1 == 1;
+    (0..DAYS.len())
+        .filter(|_| (3..DAYS.len()).contains(&count))
+        .map(|first| (first, first + count - 1))
+        .find(|(first, last)| (*first..=*last).all(holds))
+        .map(|(first, last)| (first, last % DAYS.len()))
 }
 
 /// The clock of time zone `zone`, by its place: "New York time".

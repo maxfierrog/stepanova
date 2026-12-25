@@ -34,6 +34,7 @@ use crate::bubble::laid::REGULAR;
 use crate::bubble::object::Kit;
 use crate::bubble::object::Object;
 use crate::bubble::object::object;
+use crate::bubble::object::shelf;
 use crate::flow::INDENT;
 use crate::flow::flow;
 use crate::scene::Align;
@@ -194,6 +195,10 @@ impl Exhibit<'_> {
         }
         let turns = !matches!(sight, Sight::State(_));
         let room = (self.wide, self.kit);
+        let among = || shelf(told, (room.0, room.1.em));
+        if let Some(shelf) = turns.then(among).flatten() {
+            return self.placed(shelf);
+        }
         let is = object(told, n, (lit, room.0, room.1));
         let would = || {
             let other = told
@@ -445,7 +450,7 @@ impl Exhibit<'_> {
             own.clone()
                 .all(|told| told.now == Some(n))
         }));
-        let facts: Vec<&Fact> = own
+        let mut facts: Vec<&Fact> = own
             .filter_map(|told| {
                 let value = n
                     .and_then(|n| told.states.get(n))
@@ -456,6 +461,7 @@ impl Exhibit<'_> {
                 }
             })
             .collect();
+        facts.sort_by_key(|fact| !matches!(fact, Fact::Authors(_)));
         let title = facts
             .iter()
             .find_map(|fact| match fact {
@@ -558,7 +564,7 @@ fn documents(told: &[&Told]) -> Vec<DocID> {
 
 /// Whether what `told` is of is shown as the library lists documents, and not
 /// only that they are marked, as with a tag, of which there may be hundreds.
-fn listed(told: &Told) -> bool {
+pub fn listed(told: &Told) -> bool {
     match &told.is {
         Value::Entry(_, fact) => !matches!(
             fact,

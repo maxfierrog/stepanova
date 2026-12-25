@@ -1436,7 +1436,11 @@ impl App {
             .filter_map(|value| value.doc())
             .filter_map(|doc| Some((doc, self.entry(doc)?.title)))
             .collect();
-        Things { titles, values }
+        Things {
+            alone: false,
+            titles,
+            values,
+        }
     }
 
     /// Lets the person arrange the panels of the note on view.

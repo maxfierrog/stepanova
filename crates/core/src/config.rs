@@ -561,6 +561,23 @@ impl Piece {
         Some(own.unwrap_or(whole))
     }
 
+    /// The pages by which each of `pieces` is told from the others: those of
+    /// its own, or all it has if one of them has none of its own.
+    pub fn divided(pieces: &[&Piece]) -> Option<Vec<Vec<Page>>> {
+        let own = Piece::pages(pieces)?;
+        if own
+            .iter()
+            .all(|pages| !pages.is_empty())
+        {
+            return Some(own);
+        }
+        let whole = paged(pieces)?
+            .iter()
+            .map(|pages| pages.to_vec())
+            .collect();
+        Some(whole)
+    }
+
     /// The panels each of `pieces` has, none where they are not there; nothing
     /// if they are of something else.
     pub fn docked(pieces: &[&Piece]) -> Option<Vec<Vec<Docked>>> {

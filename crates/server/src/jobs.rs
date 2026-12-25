@@ -189,6 +189,15 @@ impl Job {
         Ok(of.unwrap_or(left.len()))
     }
 
+    /// Whether its answer has no bubble but that of the number `of`, if that
+    /// says one.
+    pub(crate) fn alone(&self, of: Option<usize>) -> bool {
+        !locked(&self.left)
+            .iter()
+            .enumerate()
+            .any(|(n, left)| left.is_some() && of != Some(n + 1))
+    }
+
     /// Takes away the bubble of the number `of`. Fails if there is none.
     pub fn takes_back(&self, of: usize) -> Result<()> {
         *slot(&mut locked(&self.left), of)? = None;

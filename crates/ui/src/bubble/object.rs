@@ -60,9 +60,15 @@ use crate::token::Type;
 /// the gap to the next.
 const LEAF: f32 = 9.0;
 const LEAST: f32 = 0.6;
+/// How wide the smallest page drawn is, with the gap to the next.
+pub const SLIM: f32 = LEAST * (LEAF + APART);
 /// How much wider than what it is made for a room is at most, in pixels.
 const SPARE: f32 = 2.0;
 const APART: f32 = 1.0;
+/// How wide a page is where all of them stand in one row, if there is room,
+/// and the gap from it to the next.
+const WHOLE: f32 = 11.0;
+const AMONG: f32 = 1.6;
 /// The gap between the outline of a page, or a part of one, and what it
 /// shows, and the size of its words.
 const EDGE: f32 = 0.5;
@@ -137,6 +143,10 @@ type Name = (usize, bool, String);
 /// A line of drawings of pages: how wide it is, how tall, and each of them,
 /// how far along it and how large.
 type Line<'a> = (f32, f32, Vec<(f32, &'a Shelves, (f32, f32))>);
+
+/// What something is of, and the pages each of its states shows, if it is of
+/// those.
+type Shown<'a> = (&'a Told, &'a Option<Vec<Vec<Page>>>);
 
 /* API STRUCTURES */
 
@@ -221,14 +231,20 @@ impl Object {
                 line.into_iter()
                     .for_each(|(x, shelves, (w, h))| {
                         let frame = (left + x, top + (tall - h) / 2.0, w, h);
-                        let laid = &mut object.laid;
-                        laid.put(lit.edge(CORNER * em), frame);
-                        shelve(laid, shelves, frame, (lit, em));
+                        object.leaf(shelves, frame, (lit, em));
                     });
                 top + tall + gap
             });
         object.laid.height = (foot - gap).max(0.0);
         object
+    }
+
+    /// Draws a page of the library divided as `shelves` in `frame`.
+    fn leaf(&mut self, shelves: &Shelves, frame: Frame, how: (Lit, f32)) {
+        let (lit, em) = how;
+        self.laid
+            .put(lit.edge(CORNER * em), frame);
+        shelve(&mut self.laid, shelves, frame, how);
     }
 
     /// A screen with `panels` where they are docked.
@@ -625,40 +641,108 @@ pub fn object(
     n: usize,
     (lit, room, kit): (Lit, f32, Kit),
 ) -> Option<Object> {
-    let own = whole(told, n, (lit, room, kit))?;
-    let least = told.pages().map_or(0.0, |_| LEAST);
-    let scale = match (0.0..=SPARE).contains(&(room - own)) {
-        true => 1.0,
-        false => (0..told.states.len())
-            .filter_map(|n| whole(told, n, (lit, room, kit)))
-            .map(|wide| (room / wide).clamp(least, 1.0))
-            .fold(1.0, f32::min),
-    };
-    let em = kit.em * scale;
-    drawn(told, n, (lit, room, Kit { em, ..kit }))
+    let pages = told.pages();
+    let own = whole((told, &pages), n, (lit, room, kit))?;
+    let rooms = vec![room; told.states.len()];
+    match (0.0..=SPARE).contains(&(room - own)) {
+        true => drawn((told, &pages), n, (lit, room, kit)),
+        false => fitted((told, &pages), n, (lit, &rooms, kit)),
+    }
 }
 
-/// How wide state `n` of what `told` is of is, as large as `kit` has it, in a
+/// State `n` of what `told` is of as one of the options there are, each of
+/// which has of `rooms` its own: drawn as [`object`] does, but so that every
+/// one has something to show.
+pub fn option(
+    told: &Told,
+    n: usize,
+    (lit, rooms, kit): (Lit, &[f32], Kit),
+) -> Option<Object> {
+    fitted((told, &told.divided()), n, (lit, rooms, kit))
+}
+
+/// Something drawn as large as it can be so that each state has room, all at
+/// one scale.
+fn fitted(
+    (told, pages): Shown,
+    n: usize,
+    (lit, rooms, kit): (Lit, &[f32], Kit),
+) -> Option<Object> {
+    let least = pages
+        .as_ref()
+        .map_or(0.0, |_| LEAST);
+    let scale = rooms
+        .iter()
+        .enumerate()
+        .filter_map(|(n, room)| {
+            let wide = whole((told, pages), n, (lit, *room, kit))?;
+            Some((room / wide).clamp(least, 1.0))
+        })
+        .fold(1.0, f32::min);
+    let em = kit.em * scale;
+    let room = *rooms.get(n)?;
+    drawn((told, pages), n, (lit, room, Kit { em, ..kit }))
+}
+
+/// All pages of the library in one row in a room `room` wide, if `told` is of
+/// some that a tap adds or takes away: those among the others where they
+/// belong, dashed while they are not there. The others are pale, and are so
+/// either way.
+pub fn shelf(told: &Told, (room, em): (f32, f32)) -> Option<Object> {
+    let own = told.pages()?;
+    let [was, is] = &own[..] else {
+        return None;
+    };
+    let (full, new) = match (was.is_empty(), is.is_empty()) {
+        (true, false) => (1, is),
+        (false, true) => (0, was),
+        _ => return None,
+    };
+    let Value::Config(Piece::Pages(all)) = &told.states[full] else {
+        return None;
+    };
+    let lit = match told.now == Some(full) {
+        true => Lit::Is,
+        false => Lit::Ghost,
+    };
+    let count = all.len() as f32;
+    let own = (room / em - (count - 1.0) * AMONG) / count;
+    let scale = own.min(WHOLE) / LEAF;
+    let (wide, tall) = size(false);
+    let (wide, tall) = (wide * em * scale, tall * em * scale);
+    let step = wide + AMONG * em;
+    let mut object = Object::sized(count * step - AMONG * em, tall);
+    (0..)
+        .zip(all)
+        .for_each(|(n, page)| {
+            let lit = if new.contains(page) { lit } else { Lit::Not };
+            let frame = (n as f32 * step, 0.0, wide, tall);
+            object.leaf(page.base(false), frame, (lit, em * scale));
+        });
+    Some(object)
+}
+
+/// How wide state `n` of what is shown is, as large as `kit` has it, in a
 /// room `room` wide: pages all in one line.
 fn whole(
-    told: &Told,
+    (told, pages): Shown,
     n: usize,
     (lit, room, kit): (Lit, f32, Kit),
 ) -> Option<f32> {
-    let free = told
-        .pages()
+    let free = pages
+        .as_ref()
         .map_or(room, |_| f32::INFINITY);
-    Some(drawn(told, n, (lit, free, kit))?.wide)
+    Some(drawn((told, pages), n, (lit, free, kit))?.wide)
 }
 
 /// As [`object`], as large as `kit` has it.
 fn drawn(
-    told: &Told,
+    (told, pages): Shown,
     n: usize,
     (lit, room, kit): (Lit, f32, Kit),
 ) -> Option<Object> {
     let em = kit.em;
-    if let Some(pages) = told.pages() {
+    if let Some(pages) = pages {
         let own = pages.get(n)?;
         return (!own.is_empty()).then(|| Object::pages(own, lit, (room, em)));
     }

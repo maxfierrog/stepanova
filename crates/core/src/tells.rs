@@ -13,6 +13,7 @@ use crate::entry::Fact;
 use crate::profile::Clock;
 use crate::profile::Hand;
 use crate::profile::Open;
+use crate::routine::Routine;
 use crate::routine::joined;
 
 /* CONSTANTS */
@@ -87,7 +88,7 @@ impl Told {
         match value {
             Value::Config(piece) => {
                 let (who, many) = self.subject(piece);
-                let (is, be) = set(piece, clock);
+                let (is, be) = self.set(piece, clock);
                 let there = !piece.gone();
                 Clause {
                     there,
@@ -119,6 +120,55 @@ impl Told {
                 is: format!("is {is}"),
                 be: format!("be {is}"),
             },
+        }
+    }
+
+    /// How the tablet is set, of what `piece` is of; of a job of which the
+    /// states differ by the model it asks, or with what effort, that too, and
+    /// alone if they differ by nothing else.
+    fn set(&self, piece: &Piece, clock: Clock) -> Verb {
+        let whole = set(piece, clock);
+        let Piece::Routine(_, Some(own)) = piece else {
+            return whole;
+        };
+        let jobs: Vec<&Routine> = self
+            .states
+            .iter()
+            .filter_map(|state| match state {
+                Value::Config(Piece::Routine(_, job)) => job.as_ref(),
+                _ => None,
+            })
+            .collect();
+        let tiers = jobs
+            .iter()
+            .any(|job| job.params.tier != own.params.tier)
+            .then(|| format!("the {} model", own.params.tier.name()));
+        let efforts = jobs
+            .iter()
+            .any(|job| job.params.effort != own.params.effort)
+            .then(|| format!("with {} effort", own.params.effort.name()));
+        let told: Vec<String> = tiers
+            .into_iter()
+            .chain(efforts)
+            .collect();
+        let only = jobs.iter().all(|job| {
+            let same = Routine {
+                params: own.params,
+                ..(*job).clone()
+            };
+            same == *own
+        });
+        let (asks, ask) = verb("ask", "s", &told.join(" "));
+        match (told.is_empty(), only) {
+            (false, false) => {
+                let (is, be) = whole;
+                (
+                    format!("{is} and {asks}"),
+                    format!("{be} and {ask}"),
+                )
+            },
+            (false, true) => (asks, ask),
+            (true, _) => whole,
         }
     }
 
@@ -312,14 +362,16 @@ mod test {
     use crate::applet::Control;
     use crate::applet::Look;
     use crate::applet::State;
+    use crate::hash::DeviceID;
     use crate::hash::DocID;
     use crate::meta::Root;
     use crate::profile::Profile;
     use crate::profile::Size;
     use crate::routine::Days;
     use crate::routine::Hours;
-    use crate::routine::Routine;
+    use crate::session::Effort;
     use crate::session::Params;
+    use crate::session::Tier;
 
     /// What a control of `states` is of, it being as the first of them.
     fn told(states: [Value; 2]) -> Told {
@@ -424,6 +476,50 @@ mod test {
                 assert_eq!(now(Some(title)), is);
             });
         assert!(now(None).starts_with("\u{201c}Rivers\u{201d} is not"));
+    }
+
+    #[test]
+    fn a_job_that_asks_another_model_says_so() {
+        let job = |tier: Tier, minute: u16| Routine {
+            hours: Hours::At(vec![minute]),
+            session: DocID::new([1; 16]),
+            on: Some(DeviceID::new([4; 16])),
+            params: Params {
+                effort: Effort::Medium,
+                tier,
+            },
+            days: Days::Week(0b1111),
+            title: "Rivers".into(),
+            words: "Any news?".into(),
+            zone: String::new(),
+            id: 1,
+        };
+        let then = |is: Routine| {
+            let states = [job(Tier::Fast, 420), is]
+                .map(|job| Value::Config(Piece::Routine(1, Some(job))));
+            told(states)
+                .clause(Some(1), &[], Clock::Full)
+                .now()
+        };
+        [
+            (
+                job(Tier::Strongest, 420),
+                "asks the strongest model.",
+            ),
+            (
+                job(Tier::Fast, 480),
+                "runs on Mondays to Thursdays at 08:00.",
+            ),
+            (
+                job(Tier::Strongest, 480),
+                "runs on Mondays to Thursdays at 08:00 and asks the \
+                 strongest model.",
+            ),
+        ]
+        .into_iter()
+        .for_each(|(is, says)| {
+            assert_eq!(then(is), format!("\u{201c}Rivers\u{201d} {says}"));
+        });
     }
 
     #[test]

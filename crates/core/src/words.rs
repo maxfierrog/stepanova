@@ -11,6 +11,7 @@
 use std::ops::Range;
 use std::ops::RangeInclusive;
 
+use icu_normalizer::ComposingNormalizerBorrowed;
 use icu_normalizer::DecomposingNormalizerBorrowed;
 
 /* CONSTANTS */
@@ -21,6 +22,8 @@ const ACCENTS: RangeInclusive<char> = '\u{300}'..='\u{36f}';
 const HYPHENS: [char; 3] = ['-', '\u{ad}', '\u{2010}'];
 /// The letters with a stroke through them, each with the one it is without.
 const STRUCK: [(char, char); 3] = [('ø', 'o'), ('ł', 'l'), ('đ', 'd')];
+/// Where print may part a word, unseen where it does not.
+const SOFT: char = '\u{ad}';
 
 /* API FUNCTIONS */
 
@@ -93,19 +96,36 @@ pub fn told(text: &[char]) -> String {
         .collect()
 }
 
+/// `text`, which was on several lines and is on one, as it reads: the letters
+/// that print joins apart, and the words that the ends of lines part whole.
+pub fn read(text: &str) -> String {
+    let nfkc = ComposingNormalizerBorrowed::new_nfkc();
+    let lines: Vec<char> = nfkc
+        .normalize_iter(text.chars())
+        .map(|c| if c.is_whitespace() { '\n' } else { c })
+        .collect();
+    let mut read = told(&lines);
+    read.retain(|c| c != SOFT);
+    read
+}
+
 /* Utilities */
 
-/// `c` in small letters, those it joins apart, without its accents: nothing
-/// if it is one.
+/// `c` in small letters, those it joins apart, without its accents, and its
+/// quotes and dashes as keys have them: nothing if it is an accent, or where
+/// a word may be parted.
 fn plain(c: char) -> impl Iterator<Item = char> {
     DecomposingNormalizerBorrowed::new_nfkd()
         .normalize_iter(c.to_lowercase())
-        .filter(|c| !ACCENTS.contains(c))
-        .map(|c| {
-            let struck = STRUCK
+        .filter(|c| !ACCENTS.contains(c) && *c != SOFT)
+        .map(|c| match c {
+            '\u{2018}'..='\u{201b}' => '\'',
+            '\u{201c}'..='\u{201f}' => '"',
+            '\u{2010}'..='\u{2015}' => '-',
+            c => STRUCK
                 .iter()
-                .find(|(struck, _)| *struck == c);
-            struck.map_or(c, |(_, plain)| *plain)
+                .find(|(struck, _)| *struck == c)
+                .map_or(c, |(_, plain)| *plain),
         })
 }
 
@@ -208,6 +228,32 @@ mod test {
         assert_eq!(found(&text, "THÉORIE DE LA"), [whole]);
         assert_eq!(found(&text, "mesure"), []);
         assert_eq!(found(&text, "  "), []);
+    }
+
+    #[test]
+    fn a_text_on_one_line_reads_as_what_was_printed_on_several() {
+        assert_eq!(
+            read("A \u{fb01}nite mea\u{ad}sure is a con- dition."),
+            "A finite measure is a condition."
+        );
+        assert_eq!(read("Well-known, 2 - 1"), "Well-known, 2 - 1");
+    }
+
+    #[test]
+    fn what_keys_type_is_found_as_print_sets_it() {
+        let text = "Green\u{2019}s theorem, by Cauchy\u{2013}Schwarz: \
+                    \u{201c}no more\u{201d} of in\u{ad}ter\u{ad}est";
+        let text: Vec<char> = text.chars().collect();
+        let typed = [
+            "Green's theorem",
+            "Green\u{2019}s",
+            "cauchy-schwarz",
+            "\"no more\"",
+            "interest",
+        ];
+        typed.iter().for_each(|typed| {
+            assert_eq!(found(&text, typed).len(), 1, "{typed}");
+        });
     }
 
     #[test]

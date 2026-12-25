@@ -38,6 +38,7 @@ use stepanova_core::version::Mint;
 use stepanova_core::wire::Item;
 use stepanova_core::wire::JobState;
 use stepanova_core::wire::Spent;
+use stepanova_core::words::read;
 
 use crate::folder::TABLES;
 use crate::log;
@@ -92,12 +93,6 @@ const SCHEMA: &str = "
         micros INTEGER NOT NULL,
         PRIMARY KEY (day, tier)
     );
-    CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5(
-        text,
-        doc UNINDEXED,
-        chain UNINDEXED,
-        tokenize = 'unicode61 remove_diacritics 2'
-    );
     CREATE TABLE IF NOT EXISTS indexed (
         doc BLOB PRIMARY KEY,
         head BLOB NOT NULL
@@ -125,6 +120,17 @@ const SCHEMA: &str = "
     );
 ";
 
+/// What documents say, by glyph: as it is there, and as it reads if that is
+/// otherwise.
+const WORDS: &str = "
+    CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5(
+        text,
+        read,
+        doc UNINDEXED,
+        chain UNINDEXED,
+        tokenize = 'unicode61 remove_diacritics 2'
+    );
+";
 /// Whether the rows of the feed have names: servers before protocol 7 gave
 /// them none.
 const NAMED: &str =
@@ -196,6 +202,7 @@ impl Db {
             bail!("The tables are from before servers told their layout.");
         }
         sql.execute_batch(SCHEMA)?;
+        sql.execute_batch(WORDS)?;
         let named: i64 = sql.query_row(NAMED, [], |row| row.get(0))?;
         if named == 0 {
             sql.execute_batch("ALTER TABLE feed ADD COLUMN name BLOB")?;
@@ -601,6 +608,8 @@ impl Db {
             return Ok(false);
         }
         let step = self.sql.transaction()?;
+        step.execute("DROP TABLE words", [])?;
+        step.execute_batch(WORDS)?;
         step.execute("DELETE FROM indexed", [])?;
         step.execute("DELETE FROM scheme", [])?;
         step.execute(
@@ -655,9 +664,11 @@ impl Db {
         step.execute("DELETE FROM words WHERE doc = ?1", [key])?;
         said.iter()
             .try_for_each(|(chain, text)| {
+                let read = Some(read(text)).filter(|read| read != text);
                 step.execute(
-                    "INSERT INTO words (text, doc, chain) VALUES (?1, ?2, ?3)",
-                    params![text, key.as_slice(), bytes(chain)],
+                    "INSERT INTO words (text, read, doc, chain)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![text, read, key.as_slice(), bytes(chain)],
                 )
                 .map(drop)
             })?;
@@ -681,7 +692,7 @@ impl Db {
         limit: usize,
     ) -> Result<Vec<(DocID, Vec<GlyphID>, String)>> {
         let mut rows = self.sql.prepare(
-            "SELECT doc, chain, snippet(words, 0, ?2, ?3, '…', 16)
+            "SELECT doc, chain, snippet(words, -1, ?2, ?3, '…', 16)
              FROM words WHERE words MATCH ?1
              AND (?5 IS NULL
                  OR lower(hex(doc)) IN (SELECT value FROM json_each(?5)))

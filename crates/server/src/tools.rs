@@ -43,6 +43,7 @@ use stepanova_core::session::Asked;
 use stepanova_core::spaces::HOME;
 use stepanova_core::spaces::Spaces;
 use stepanova_core::version::Stamp;
+use stepanova_core::wire::HITS;
 use stepanova_core::wire::Hit;
 use stepanova_core::wire::Response;
 use stepanova_core::wire::Spent;
@@ -287,13 +288,17 @@ impl Tools {
         let titled = self
             .service
             .listed((text, 1), (&Spaces::default(), HOME))?;
+        let more = match hits.len() < HITS {
+            false => "\n(More say it: search for more words.)",
+            true => "",
+        };
         let lines = match lines.is_empty() {
             true => "None.".to_owned(),
             false => lines.join("\n"),
         };
         Ok(vec![Part::Text(format!(
             "By title: {titled}\n\nReplies and highlights that say it:\n\
-             {lines}\n\nWords inside a PDF or an EPUB are found by naming \
+             {lines}{more}\n\nWords inside a PDF or an EPUB are found by naming \
              it: give its id as doc."
         ))])
     }

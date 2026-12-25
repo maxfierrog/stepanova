@@ -70,6 +70,9 @@ pub const SOURCE: &str = env!("CARGO_PKG_REPOSITORY");
 /// say it.
 pub const NOT_PAIRED: &str = "This device is not paired with the server.";
 
+/// The most hits a search gives: there may be more than those.
+pub const HITS: usize = 50;
+
 /// The route raw objects travel on, followed by an object's hex hash.
 pub const OBJECTS: &str = "/v1/object/";
 

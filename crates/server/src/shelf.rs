@@ -860,15 +860,19 @@ impl Service {
     }
 
     /// Where `volume` says `text`, whatever its capitals and accents, by
-    /// part, and which of its parts cannot be read.
+    /// part, and which of its parts were not searched: those that cannot be
+    /// read, and those without text, if it says it nowhere or most are so.
     pub(crate) fn sought(&self, volume: &Volume, sought: &str) -> String {
         let unit = volume.unit();
-        let mut unread = Vec::new();
-        let lines: Vec<String> = (0..volume.len())
+        let (mut unread, mut bare) = (Vec::new(), Vec::new());
+        let mut lines: Vec<(String, String)> = (0..volume.len())
             .filter_map(|n| {
-                let text = volume.text(n)?;
+                let text = volume.text(n).unwrap_or_default();
                 if text == UNREAD {
                     unread.push((n + 1).to_string());
+                }
+                if text.trim().is_empty() {
+                    bare.push((n + 1).to_string());
                 }
                 let held: Vec<char> = text.chars().collect();
                 let places = found(&held, sought);
@@ -877,34 +881,35 @@ impl Service {
                 let to = held.len().min(first.end + SNIPPET);
                 let around: String = held[from..to].iter().collect();
                 let words: Vec<&str> = around.split_whitespace().collect();
-                Some(format!(
-                    "- {unit} {}, {} time(s): …{}…",
-                    n + 1,
-                    places.len(),
-                    words.join(" ")
-                ))
+                let times = places.len();
+                let words = words.join(" ");
+                let part = (n + 1).to_string();
+                let line =
+                    format!("- {unit} {part}, {times} time(s): …{words}…");
+                Some((part, line))
             })
-            .take(FOUND)
             .collect();
+        let more = lines
+            .split_off(FOUND.min(lines.len()))
+            .into_iter()
+            .map(|(part, _)| part)
+            .collect();
+        let (_, lines): (Vec<String>, Vec<String>) = lines.into_iter().unzip();
         let title = &volume.title;
-        let told = match (lines.is_empty(), unread.is_empty()) {
+        let searched = unread.is_empty() && bare.is_empty();
+        let told = match (lines.is_empty(), searched) {
             (true, false) => format!("\"{title}\": \"{sought}\" not found."),
             (true, true) => {
                 format!("\"{title}\" does not say \"{sought}\".")
             },
             (false, _) => lines.join("\n"),
         };
-        match unread.len() {
-            0 => told,
-            n => {
-                unread.truncate(LISTED);
-                let unread = unread.join(", ");
-                format!(
-                    "{told}\n{n} {unit}(s) cannot be read, so this may say \
-                     too little: {unread}"
-                )
-            },
+        if !lines.is_empty() && bare.len() * 2 < volume.len() {
+            bare.clear();
         }
+        let unread = passed(unread, unit, "cannot be read or searched");
+        let bare = passed(bare, unit, "have no text to search; look at them");
+        told + &passed(more, unit, "more say it") + &unread + &bare
     }
 }
 
@@ -980,6 +985,20 @@ pub(crate) fn linked(title: &str, doc: DocID) -> String {
 /// `pieces`, parted by blank lines.
 fn lines(pieces: &[String]) -> String {
     pieces.join("\n\n")
+}
+
+/// That the `parts` of a document, each a `unit`, are so as `why` says, and
+/// are not among the lines of a search: nothing if there are none.
+fn passed(mut parts: Vec<String>, unit: &str, why: &str) -> String {
+    let n = parts.len();
+    if n > LISTED {
+        parts.truncate(LISTED);
+        parts.push("…".to_owned());
+    }
+    match n {
+        0 => String::new(),
+        n => format!("\n{n} {unit}(s) {why}: {}", parts.join(", ")),
+    }
 }
 
 /// The start of `text`, up to `most` bytes, saying so if there is more.
@@ -1206,6 +1225,43 @@ pub(crate) mod test {
         assert!(!given.contains("After it."), "{given}");
         let bare = self::session(&service);
         assert_eq!(service.linked(&bare, GlyphID(1)), None);
+    }
+
+    #[test]
+    fn a_search_of_a_book_tells_what_it_leaves_out() {
+        let (_dir, service) = served();
+        let sought = |pages: &[&str], text| {
+            let bytes = printed(pages);
+            let book = service
+                .file(&bytes, ("Rivers", Work::default()))
+                .unwrap();
+            let volume = service
+                .volume(book, Edition::Latest)
+                .unwrap();
+            service.sought(&volume, text)
+        };
+        assert_eq!(
+            sought(&["On rivers", "", ""], "sea"),
+            "\"Rivers\": \"sea\" not found.\n2 page(s) have no text to \
+             search; look at them: 2, 3"
+        );
+        let found = sought(&["On rivers", "", "Mud", "Sand"], "rivers");
+        assert!(
+            !found.contains("no text"),
+            "one blank page: {found}"
+        );
+        assert_eq!(
+            sought(&["Rivers", "Mud"], "sea"),
+            "\"Rivers\" does not say \"sea\"."
+        );
+        let many = sought(&["Mud"; FOUND + 3], "mud");
+        let rest = format!(
+            "\n3 page(s) more say it: {}, {}, {}",
+            FOUND + 1,
+            FOUND + 2,
+            FOUND + 3
+        );
+        assert!(many.ends_with(&rest), "{many}");
     }
 
     #[test]
@@ -1702,7 +1758,7 @@ pub(crate) mod test {
             service.sought(&volume, text)
         };
         let lacks = "\"On Rivers\": \"lakes\" not found.\n1 page(s) cannot be \
-                     read, so this may say too little: 2";
+                     read or searched: 2";
         assert_eq!(seeks("lakes"), lacks);
         assert!(seeks("rivers").starts_with("- page 1, 1 time(s)"));
         assert!(

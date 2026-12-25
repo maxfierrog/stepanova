@@ -106,11 +106,13 @@ mod settings {
     pub(crate) mod history;
     pub(crate) mod jobs;
     pub(crate) mod libraries;
+    pub(crate) mod pairing;
     pub(crate) mod panes;
     pub(crate) mod server;
     pub(crate) mod sidebar;
     pub(crate) mod wifi;
 }
+mod pair;
 mod sync;
 mod store {
     pub(crate) mod asks;

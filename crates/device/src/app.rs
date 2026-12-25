@@ -110,6 +110,8 @@ use crate::overlay::quick;
 use crate::overlay::quick::Facts;
 use crate::overlay::typography;
 use crate::overlay::versions;
+use crate::pair::Door;
+use crate::pair::Paired;
 use crate::ports::Cmd;
 use crate::ports::Cue;
 use crate::ports::Landed;
@@ -889,7 +891,8 @@ impl App {
                 }
                 None
             },
-            News::Queried(query, answer, key) => self.heard(query, answer, key),
+            News::Queried(query, answer) => self.heard(query, answer),
+            News::Paired(door, paired) => self.paired(door, paired),
             News::Saving(doc, why) => {
                 self.desk
                     .saving(doc, why, &self.ports);
@@ -940,6 +943,7 @@ impl App {
             | News::Rendered(_)
             | News::Backing(..)
             | News::Queried(..)
+            | News::Paired(..)
             | News::Synced(..)
             | News::Saving(..)
             | News::Versioned
@@ -1728,12 +1732,18 @@ impl App {
     }
 
     /// Applies a tap on widget `id` of the libraries, which may begin to step
-    /// into one: what was written here is kept first, and sent if the server
-    /// is in reach.
+    /// into one, or to pair with the server of a new one.
     fn visit(&mut self, id: libraries::Id) {
-        let Some(library) = self.settings.rack.tap(id) else {
-            return;
-        };
+        match self.settings.rack.tap(id) {
+            Some(libraries::Wish::Step(library)) => self.enter(library),
+            Some(libraries::Wish::Pair(ask)) => self.ports.join(ask),
+            None => {},
+        }
+    }
+
+    /// Begins to step into `library`: what was written here is kept first,
+    /// and sent if the server is in reach.
+    fn enter(&mut self, library: DeviceID) {
         self.forget();
         self.desk
             .sheet
@@ -1811,10 +1821,7 @@ impl App {
     /// or pairing again as it asks.
     fn serve(&mut self, id: server::Id) -> Damage {
         match self.settings.server.tap(id)? {
-            Pairing::Pair { address, code } => {
-                self.ports
-                    .query(Query::Pair(address, code));
-            },
+            Pairing::Pair(ask) => self.ports.join(ask),
             Pairing::Keep(bond) => self.bond(&bond),
             Pairing::Unpair => {
                 self.ports.unpair();
@@ -1825,13 +1832,63 @@ impl App {
         None
     }
 
+    /// Takes what pairing came to, as asked for by `door`, or why to nothing:
+    /// the library is backed up from now on, or another is stepped into, or
+    /// what was asked by says why neither is so.
+    fn paired(&mut self, door: Door, paired: Result<Paired, String>) -> Damage {
+        let steps = self.settings.steps(door);
+        match paired {
+            Ok(Paired::Founded(library)) => self.founded(library, door),
+            Ok(Paired::Here(bond, setup)) => {
+                self.bond(&bond);
+                self.settings.server.paired(bond);
+                return setup.and_then(|setup| self.outfit(*setup));
+            },
+            Ok(Paired::There(name)) => {
+                steps?.failed(format!("Already here: {name}."))
+            },
+            Ok(Paired::Bare) => steps?.bare(),
+            Err(why) => steps?.failed(why),
+        }
+        None
+    }
+
+    /// Takes that `library` was made for a server just paired with, as asked
+    /// for by `door`, and steps into it if that is still being waited for.
+    fn founded(&mut self, library: DeviceID, door: Door) {
+        let asks = match door {
+            Door::Moved | Door::This => self.settings.group == Group::Server,
+            Door::New => self.settings.rack.steps.is_some(),
+        };
+        if !asks || self.view != View::Settings || self.covered() {
+            return;
+        }
+        let wish = self
+            .settings
+            .choose(Group::Library);
+        self.grant(wish);
+        self.pane();
+        self.enter(library);
+    }
+
+    /// Sets a library nobody set yet as `setup` says, what is the tablet's own
+    /// aside.
+    fn outfit(&mut self, setup: Profile) -> Damage {
+        let was = self.settings.profile.clone();
+        if was != Settings::known(Profile::default().on(&was)) {
+            return None;
+        }
+        self.settings.profile = Settings::known(setup.on(&was));
+        self.keep();
+        self.obey(&was)
+    }
+
     /// Takes the server's `answer` to `query`, or why there is none: to the
-    /// search, the Server pane, or the Agent pane, as it asked.
+    /// search or the Agent pane, as it asked.
     fn heard(
         &mut self,
         query: Query,
         answer: Result<Response, String>,
-        key: Option<Hash>,
     ) -> Damage {
         let unexpected = |_| UNEXPECTED.to_owned();
         match (query, answer) {
@@ -1844,22 +1901,6 @@ impl App {
                 let shown = self.shelf.found(&sought, hits);
                 let library = self.view == View::Library;
                 (shown && library).then(|| (self.area(), Class::Ui))
-            },
-            (Query::Pair(address, _), answer) => {
-                let paired = match answer {
-                    Ok(Response::Grant { token, .. }) => Ok(Bond {
-                        token: Some(token),
-                        pin: key,
-                        address,
-                    }),
-                    Ok(other) => Err(unexpected(other)),
-                    Err(why) => Err(why),
-                };
-                if let Ok(bond) = &paired {
-                    self.bond(bond);
-                }
-                self.settings.server.paired(paired);
-                None
             },
             (Query::Agent, Ok(Response::Agent(state))) => {
                 self.settings.agent = state;
@@ -2843,6 +2884,7 @@ mod test {
     use stepanova_core::shelves::Shelves;
     use stepanova_core::spaces::Spaces;
     use stepanova_core::version::Bump;
+    use stepanova_core::wire::Address;
     use stepanova_core::wire::Hello;
     use stepanova_epub::pack;
     use stepanova_pdf::book::Book;
@@ -2857,6 +2899,7 @@ mod test {
     use stepanova_ui::scene::Node;
     use stepanova_ui::viewport::Viewport;
     use stepanova_ui::widget::Edge;
+    use tempfile::TempDir;
     use tempfile::tempdir;
     use tiny_skia::Pixmap;
 
@@ -5181,15 +5224,10 @@ mod test {
                 None,
                 Box::new(Hello::ours(DeviceID::new([1; 16]))),
             )),
-            Report::News(News::Queried(
-                Query::Agent,
-                Err("Offline".into()),
-                None,
-            )),
+            Report::News(News::Queried(Query::Agent, Err("Offline".into()))),
             Report::News(News::Queried(
                 Query::Search(Sought::default()),
                 Ok(Response::Hits(Vec::new())),
-                None,
             )),
         ];
         reports
@@ -5303,22 +5341,26 @@ mod test {
         assert_eq!(keeper.join().unwrap(), kept);
     }
 
-    #[test]
-    fn a_library_is_stepped_into_once_what_waits_is_sent_or_not_waited_for() {
-        let home = tempdir().unwrap();
+    /// The app of [`stored`] inside the first of two libraries in `home`, and
+    /// the id of the other.
+    fn housed(home: &TempDir) -> (Stocked, App, DeviceID) {
         let (libraries, other) = two(home.path());
         let first = libraries
             .store(None)
             .unwrap()
             .device();
-        let (_dir, app) = stored();
-        let mut app = App {
-            ports: app
-                .ports
-                .reporting(channel().0, first)
-                .within(Arc::new(libraries)),
-            ..app
-        };
+        let (dir, app) = stored();
+        let ports = app
+            .ports
+            .reporting(channel().0, first)
+            .within(Arc::new(libraries));
+        (dir, App { ports, ..app }, other)
+    }
+
+    #[test]
+    fn a_library_is_stepped_into_once_what_waits_is_sent_or_not_waited_for() {
+        let home = tempdir().unwrap();
+        let (_dir, mut app, other) = housed(&home);
         act(&mut app, swiped(Side::Left));
         let bond = home
             .path()
@@ -5346,6 +5388,63 @@ mod test {
         act(&mut app, Report::News(News::Link(Reach::Down)));
         app.due();
         assert_eq!(app.after, Some(After::Step(other)));
+    }
+
+    #[test]
+    fn a_library_made_for_a_server_is_stepped_into_if_still_waited_for() {
+        let home = tempdir().unwrap();
+        let (_dir, mut app, other) = housed(&home);
+        let made = |door| {
+            let paired = Ok(Paired::Founded(other));
+            Report::News(News::Paired(door, paired))
+        };
+        act(&mut app, swiped(Side::Left));
+        tap(&mut app, sidebar::Id::Group(Group::Library));
+        tap(&mut app, libraries::Id::New);
+        tap(&mut app, libraries::Id::Cancel);
+        act(&mut app, made(Door::New));
+        assert_eq!(app.settings.rack.ready(), None, "called off");
+        tap(&mut app, libraries::Id::New);
+        act(&mut app, made(Door::New));
+        assert_eq!(app.settings.rack.ready(), Some(other));
+        tap(&mut app, sidebar::Id::Group(Group::Server));
+        assert_eq!(
+            app.settings.rack.ready(),
+            None,
+            "the pane is left"
+        );
+        act(&mut app, made(Door::This));
+        assert_eq!(app.settings.group, Group::Library);
+        app.due();
+        assert_eq!(app.after, Some(After::Step(other)));
+    }
+
+    #[test]
+    fn a_library_nobody_set_is_set_as_its_server_knows() {
+        let (_dir, mut app) = stored();
+        let mut setup = Profile::default();
+        setup.settings.answers = Size::Large;
+        setup.settings.clock = Clock::Half;
+        let bond = Bond {
+            address: Address::parse("home.example").unwrap(),
+            token: Some("token".into()),
+            pin: None,
+        };
+        let here = |setup: &Profile| {
+            let setup = Some(Box::new(setup.clone()));
+            let paired = Ok(Paired::Here(bond.clone(), setup));
+            Report::News(News::Paired(Door::This, paired))
+        };
+        act(&mut app, here(&setup));
+        assert_eq!(app.chosen().answers, Size::Large);
+        assert_eq!(
+            app.chosen().clock,
+            Clock::Full,
+            "the tablet's own"
+        );
+        setup.settings.answers = Size::Small;
+        act(&mut app, here(&setup));
+        assert_eq!(app.chosen().answers, Size::Large, "it was set");
     }
 
     #[test]

@@ -61,8 +61,6 @@ use stepanova_core::meta::Meta;
 use stepanova_core::meta::Sent;
 use stepanova_core::objects::Objects;
 use stepanova_core::objects::Staged;
-use stepanova_core::pairing::Secret;
-use stepanova_core::pairing::proves;
 use stepanova_core::session::Answer;
 use stepanova_core::session::Asked;
 use stepanova_core::version::Head;
@@ -120,16 +118,13 @@ use crate::store::history::Past;
 
 /* CONSTANTS */
 
-/// Why a device does not pair with a server that cannot show it knows the
-/// code.
-const IMPOSTOR: &str = "What answers there is not the code's server.";
 /// Why what this build cannot decode, whose bytes were as named, is left.
 const NEWER: &str = "A newer version of the app wrote it.";
 /// The oldest protocol this build speaks: the first whose answers have the
 /// interactive bubbles it shows.
 const LEAST: u16 = 9;
 /// Why what the store has no room for, or cannot write, is not had.
-const UNKEPT: &str = "The tablet could not store it.";
+pub(crate) const UNKEPT: &str = "The tablet could not store it.";
 /// Why a document the store cannot read whole is not backed up.
 const UNREAD: &str = "The tablet cannot read all of it.";
 /// Why a document is not backed up that others keep changing meanwhile.
@@ -2228,7 +2223,7 @@ fn ran(items: &[Item], device: DeviceID) -> Vec<Asked> {
 
 /// The versions of `line` the server at `remote` holds from `from` on, or
 /// from its latest.
-fn versions(
+pub(crate) fn versions(
     remote: &Remote,
     line: Line,
     from: Option<Hash>,
@@ -2348,33 +2343,11 @@ pub(crate) fn find(
     remote.answer(request)
 }
 
-/// Pairs `device` with the server at `remote` by `code`, as typed: what it
-/// grants, once it proves that it knows the code too, under the very
-/// certificate it showed; or why there is none, as a person reads it.
-pub(crate) fn pair(
-    remote: &Remote,
-    device: DeviceID,
-    code: &str,
-) -> Result<Response, String> {
-    greet(remote, device, None).map_err(|e| told(&e))?;
-    let key = remote.key().ok_or(IMPOSTOR)?;
-    let secret = Secret::new(code, key);
-    let proof = secret.asks(device);
-    let answer = remote.answer(Request::Pair { device, proof })?;
-    let Response::Grant { token, proof } = &answer else {
-        return Ok(answer);
-    };
-    match proves(*proof, secret.grants(device, token)) {
-        true => Ok(answer),
-        false => Err(IMPOSTOR.to_owned()),
-    }
-}
-
 #[cfg(test)]
 pub(crate) mod trial;
 
 #[cfg(test)]
-mod test {
+pub(crate) mod test {
     use super::*;
 
     use std::fs::Permissions;
@@ -2450,7 +2423,6 @@ mod test {
     use stepanova_server::claude::Completion;
     use stepanova_server::claude::Models;
     use stepanova_server::http;
-    use stepanova_server::pair::code;
     use stepanova_server::reply::Formula;
     use stepanova_server::reply::each;
     use tempfile::tempdir;
@@ -2465,7 +2437,7 @@ mod test {
     use crate::store::docs::tell;
 
     /// A server on a free loopback port, and its address.
-    fn served(dir: &Path) -> (Arc<Service>, Address) {
+    pub(crate) fn served(dir: &Path) -> (Arc<Service>, Address) {
         serving(Service::open(dir).unwrap())
     }
 
@@ -2476,7 +2448,7 @@ mod test {
 
     /// `service`, answering only the devices paired with it, served on a
     /// free local port, and its address.
-    fn listening(service: Service) -> (Arc<Service>, Address) {
+    pub(crate) fn listening(service: Service) -> (Arc<Service>, Address) {
         let service = Arc::new(service);
         let runtime = Runtime::new().unwrap();
         let listener = runtime
@@ -2557,7 +2529,7 @@ mod test {
     }
 
     /// A thread, waited for once this is dropped.
-    pub(super) struct Keeper(Option<JoinHandle<()>>);
+    pub(crate) struct Keeper(Option<JoinHandle<()>>);
 
     impl Drop for Keeper {
         fn drop(&mut self) {
@@ -2567,12 +2539,12 @@ mod test {
 
     /// A store in `dir` on a thread of its own: its thread, ending once
     /// nothing holds its line, its line and its device.
-    pub(super) fn kept(dir: &Path) -> (Keeper, Sender<Task>, DeviceID) {
+    pub(crate) fn kept(dir: &Path) -> (Keeper, Sender<Task>, DeviceID) {
         keeping(Store::open(dir).unwrap())
     }
 
     /// The same of `store`.
-    fn keeping(store: Store) -> (Keeper, Sender<Task>, DeviceID) {
+    pub(crate) fn keeping(store: Store) -> (Keeper, Sender<Task>, DeviceID) {
         let device = store.device();
         let (tasks, inbox) = channel();
         let keeper = thread::spawn(move || store.run(inbox));
@@ -2581,7 +2553,7 @@ mod test {
 
     /// A new note titled `title` holding file `bytes`, checkpointed once:
     /// the note and the file.
-    pub(super) fn written(
+    pub(crate) fn written(
         store: &Sender<Task>,
         title: &str,
         bytes: Vec<u8>,
@@ -2604,7 +2576,7 @@ mod test {
 
     /// The lines of a sync thread for `store`, as `device`, to the server
     /// at `base`.
-    fn mirrored(
+    pub(crate) fn mirrored(
         base: &Address,
         store: &Sender<Task>,
         device: DeviceID,
@@ -2652,7 +2624,7 @@ mod test {
     }
 
     /// One pass of `mirror`, as `command` says.
-    fn passed(mirror: &Mirror, command: Command) -> Result<()> {
+    pub(crate) fn passed(mirror: &Mirror, command: Command) -> Result<()> {
         mirror
             .pass(command, &mut Pace::default())
             .map(drop)
@@ -2841,7 +2813,7 @@ mod test {
     }
 
     /// The head the server `service` holds of `doc`, if any.
-    fn held(service: &Arc<Service>, doc: DocID) -> Option<Hash> {
+    pub(crate) fn held(service: &Arc<Service>, doc: DocID) -> Option<Hash> {
         latest(fed(service))
             .remove(&doc)
             .filter(|latest| !latest.deleted)
@@ -2891,7 +2863,7 @@ mod test {
 
     /// A server that says hello, then gives `answers`, one each, and is
     /// then gone; its address.
-    fn greeting(answers: Vec<Response>) -> Address {
+    pub(crate) fn greeting(answers: Vec<Response>) -> Address {
         let mut answers = iter::once(hello(PROTOCOL)).chain(answers);
         faked(move |_, _| answers.next())
     }
@@ -3482,7 +3454,7 @@ mod test {
         let search = Query::Search(sought);
         let answer = || {
             first(&heard, |report| match report {
-                Report::News(News::Queried(query, answer, _)) => {
+                Report::News(News::Queried(query, answer)) => {
                     Some((query, answer))
                 },
                 _ => None,
@@ -3566,29 +3538,6 @@ mod test {
         let found = query(&Remote::new(&address), device, search);
         let why = "The server needs a newer Stepanova.";
         assert_eq!(found, Err(why.to_owned()));
-    }
-
-    #[test]
-    fn pairing_keeps_the_certificate_it_was_shown() {
-        let dir = tempdir().unwrap();
-        let (service, base) = served(&dir.path().join("server"));
-        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
-        let (reports, heard) = channel();
-        let ports = Ports::new(channel().0, tasks.clone(), channel().0)
-            .reporting(reports, device);
-        let code = code(&dir.path().join("server")).unwrap();
-        ports.query(Query::Pair(base, code));
-        let paired = first(&heard, |report| match report {
-            Report::News(News::Queried(_, Ok(Response::Grant { .. }), key)) => {
-                Some(key)
-            },
-            _ => None,
-        });
-        assert_eq!(
-            paired,
-            Some(Some(service.key())),
-            "the server's own"
-        );
     }
 
     /// Copies directory `from`, and all in it, to `to`.
@@ -3910,68 +3859,6 @@ mod test {
             .unwrap();
         assert!(!left.again);
         assert!(held(&service, sick).is_some(), "once it can");
-    }
-
-    #[test]
-    fn a_server_that_does_not_know_the_code_is_never_paired_with() {
-        let dir = tempdir().unwrap();
-        let service = Service::open(&dir.path().join("server")).unwrap();
-        let (service, base) = listening(service);
-        let device = DeviceID::new([4; 16]);
-        let remote = Remote::new(&base);
-        assert!(
-            pair(&remote, device, "KQMXABCD").is_err(),
-            "no code yet"
-        );
-        let elsewhere = Hash::of(b"the certificate of a machine between");
-        let code = code(&dir.path().join("server")).unwrap();
-        let relayed = Request::Pair {
-            proof: Secret::new(&code, elsewhere).asks(device),
-            device,
-        };
-        let refused = remote.answer(relayed);
-        assert_eq!(
-            refused,
-            Err("That code does not hold.".to_owned())
-        );
-        let key = Arc::new(Mutex::new(Some(elsewhere)));
-        let granting = greeting(vec![Response::Grant {
-            token: "token".into(),
-            proof: elsewhere,
-        }]);
-        let paired = pair(&Remote::keyed(&granting, key), device, &code);
-        assert_eq!(paired, Err(IMPOSTOR.to_owned()));
-        drop(service);
-        fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn a_device_is_backed_up_once_paired_by_the_code_its_server_gave() {
-        let dir = tempdir().unwrap();
-        let service = Service::open(&dir.path().join("server")).unwrap();
-        let (service, base) = listening(service);
-        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
-        let unpaired = mirrored(&base, &tasks, device);
-        let refused = passed(&unpaired, Command::Sync).unwrap_err();
-        assert_eq!(
-            again(&refused),
-            Some(Again::Allowed),
-            "not paired"
-        );
-        let code = code(&dir.path().join("server")).unwrap();
-        let remote = Remote::new(&base);
-        let wrong = pair(&remote, device, "AAAAAAAA").unwrap_err();
-        assert_eq!(wrong, "That code does not hold.");
-        let paired = pair(&remote, device, &code);
-        let Ok(Response::Grant { token, .. }) = paired else {
-            panic!("a token: {paired:?}");
-        };
-        let (reports, _) = channel();
-        let remote = Remote::new(&base).carrying(Some(token));
-        let paired = Mirror::new(remote, tasks.clone(), reports, device);
-        let (doc, _) = opened(&tasks);
-        passed(&paired, Command::Sync).unwrap();
-        assert!(held(&service, doc).is_some(), "backed up");
     }
 
     #[test]

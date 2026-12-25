@@ -53,6 +53,15 @@ pub(crate) struct Past {
     pub(crate) head: Head,
 }
 
+/// How a library is set at first: as a tablet of its server's was, by the
+/// version `latest` there and the objects it is made of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Setup {
+    pub(crate) objects: [Vec<u8>; 2],
+    pub(crate) profile: Profile,
+    pub(crate) latest: Hash,
+}
+
 /// What a push of the versions carries: the one the server last took, the
 /// latest, and the objects of each since, checkpoints and what they hold.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -165,6 +174,18 @@ impl Store {
             .try_for_each(|bytes| self.objects.put(bytes).map(drop))?;
         self.chained(Some(latest))?;
         self.snapshot()
+    }
+
+    /// Sets the library as `setup` says, its versions following the server's.
+    pub(super) fn begin(&mut self, setup: Setup) -> Result<()> {
+        let Setup {
+            profile,
+            objects,
+            latest,
+        } = setup;
+        let bytes = sealed(&profile)?;
+        replace(&self.root.join(PROFILE), &bytes)?;
+        self.rejoin(latest, &objects)
     }
 
     /// Believes nothing of which versions the server holds any more.

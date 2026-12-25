@@ -87,6 +87,8 @@ const TAIL: u16 = 4;
 const HEARD: u16 = 6;
 /// The hello's tag for when the server's vault last had all it holds.
 const VAULTED: u16 = 8;
+/// The hello's tag for a server that holds no document.
+const BARE: u16 = 10;
 /// An answer's tag for the last item of the server's news.
 const LAST: u16 = 2;
 
@@ -475,6 +477,8 @@ pub struct Hello {
     pub vaulted: Option<i64>,
     /// Who it is.
     pub device: DeviceID,
+    /// Whether it is a server that holds no document, and says so.
+    pub bare: bool,
 }
 
 /// Where a server answers: a host, by name or IP address, a port, and
@@ -576,6 +580,7 @@ impl Hello {
             source: SOURCE.to_owned(),
             protocol: PROTOCOL,
             vaulted: None,
+            bare: false,
             heard: None,
             tail: None,
             device,
@@ -910,7 +915,8 @@ impl Encode for Hello {
             .said(VERSION, &self.version)
             .some(TAIL, tail.as_ref())
             .some(HEARD, self.heard.as_ref())
-            .some(VAULTED, vaulted.as_ref());
+            .some(VAULTED, vaulted.as_ref())
+            .some(BARE, self.bare.then_some(&()));
         w.put(&ext);
     }
 }
@@ -925,6 +931,7 @@ impl Decode for Hello {
         let mut ext: Ext = r.get()?;
         Ok(Hello {
             heard: ext.take(HEARD),
+            bare: ext.flag(BARE),
             device,
             protocol,
             source,
@@ -1015,6 +1022,7 @@ mod test {
             version: String::new(),
             tail: Some(300),
             vaulted: Some(9),
+            bare: false,
             heard: None,
             protocol,
         }

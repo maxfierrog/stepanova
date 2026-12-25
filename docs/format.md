@@ -1787,7 +1787,10 @@ names the question as the model read it (Server store, Contexts).
 |         |                      | tag 4: a server's feed's last  |
 |         |                      | sequence, `u64`, little-endian |
 |         |                      | tag 6: an item of the server's |
-|         |                      | news, `raw 16`                 |
+|         |                      | news, `raw 16`; tag 8: when    |
+|         |                      | its vault last had all, `i64`, |
+|         |                      | little-endian; tag 10: it      |
+|         |                      | holds no document, empty       |
 
 The version (tag 2, UTF-8, such as `0.1.0`) is the saying build's; it is
 not critical, so a build that does not know it drops it, and a hello
@@ -1804,6 +1807,10 @@ device then counts nothing as acknowledged, reads the news from the start and
 pushes every document. It does so too if it was told of none. A server says
 its feed's last sequence (tag 4) for devices that speak no protocol newer than
 6, which compare it with their own.
+
+A server that holds no document says so (tag 10), to a stranger too: a tablet
+about to pair with it may then give it the library it has. One that does not
+say it counts as holding some.
 
 `wire::PROTOCOL` is (3, 9), and the device speaks none older than 9 (`LEAST` in
 `crates/device/src/sync.rs`), the first that answers with the bubbles it shows.

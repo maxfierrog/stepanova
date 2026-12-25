@@ -34,6 +34,7 @@ ureq = { workspace = true, features = ["native-tls"] }
 rustls.workspace = true
 tokio-rustls.workspace = true
 rcgen.workspace = true
+tar.workspace = true
 tz-rs.workspace = true
 rustix = { version = "1", features = ["fs", "process"] }
 

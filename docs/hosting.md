@@ -162,6 +162,28 @@ tablet open *Settings*, *Library*, *New library*, which pairs with it as
 above. The tablet holds each on its own: nothing goes from one to the other,
 and only the one that is open syncs.
 
+## Taking documents out
+
+`list` tells what the library holds, and `export` writes a document as a file,
+or `--all` of them, into the folder it is run in. A document is meant by its
+title, by words of its title, its authors or its tags, or by the start of its
+id, as `list` has it. It leaves as it was when it last synced:
+
+```sh
+stepanova-server export --dir ~/Stepanova --to original on rivers
+```
+
+| `--to`     | What it is                                             |
+| ---------- | ------------------------------------------------------ |
+| `original` | The PDF or EPUB as it came, with nothing written on it |
+
+From a container, it leaves through a pipe, a folder as a tar:
+
+```sh
+docker compose exec -T stepanova stepanova-server export --to original on rivers -o - > rivers.pdf
+docker compose exec -T stepanova stepanova-server export --to original --all -o - | tar x
+```
+
 ## Moving to another machine
 
 From anywhere to anywhere, whichever system each runs: a Mac at home, a rented

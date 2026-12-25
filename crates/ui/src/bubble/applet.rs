@@ -140,6 +140,8 @@ const NAMED: usize = 40;
 pub const BUTTON: &str = "the button and what it is for";
 /// What options and their title are called among it.
 pub const PICKER: &str = "what there is to choose";
+/// What the name of a view among it begins with, one in words and one drawn.
+pub const VIEWS: [&str; 2] = ["the sentence on", "the view of"];
 /// Parts of the configuration that tell how a bubble shows things: the hours,
 /// the panels and the side they are on, how large its text is, and the model
 /// asked where nothing else is said. What each is here says nothing.
@@ -793,8 +795,9 @@ impl Setter<'_> {
             None => "",
         };
         let state = state.unwrap_or_default();
-        let kind = if view.words { "sentence on" } else { "view of" };
-        let name = format!("the {kind} {of}{side}{state}");
+        let [says, shows] = VIEWS;
+        let kind = if view.words { says } else { shows };
+        let name = format!("{kind} {of}{side}{state}");
         self.laid.piece(laid, name, (x, y));
         foot
     }

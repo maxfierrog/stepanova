@@ -22,6 +22,7 @@ use stepanova_core::hash::Hash;
 use stepanova_core::profile::Size;
 use stepanova_draw::drawing::Drawing;
 use stepanova_ui::bubble::applet::Things;
+use stepanova_ui::bubble::applet::VIEWS;
 use stepanova_ui::bubble::applet::lay;
 use stepanova_ui::bubble::applet::tapped;
 use stepanova_ui::bubble::card::ROOM;
@@ -142,8 +143,9 @@ impl Service {
             .pieces
             .iter()
             .find(|((_, _, wide, tall), name)| {
-                (name.starts_with("the view of")
-                    || name.starts_with("the sentence on"))
+                VIEWS
+                    .iter()
+                    .any(|view| name.starts_with(view))
                     && *tall > 0.0
                     && *wide < SLIGHT * em
             });
@@ -314,6 +316,33 @@ mod test {
                                    { "when": { "after": words } }]));
         assert!(wrong[0].contains("of the height of a screen"));
         assert_eq!(wrong.len(), 1, "{wrong:?}");
+    }
+
+    #[test]
+    fn a_view_too_narrow_to_be_seen_is_refused() {
+        let (_dir, service, _) = served();
+        ["picture", "words"]
+            .into_iter()
+            .for_each(|kind| {
+                let view = json!({ "view": "time zone", "in": kind });
+                let args = json!({
+                    "title": "On Paris time", "button": "Keep",
+                    "set": [{ "setting": "time zone", "to": "Europe/Paris" }],
+                    "parts": [{ "row": [view, "Words."],
+                                "widths": [0.1, 20] }],
+                });
+                let asker = (DEVICE, DocID::new([6; 16]));
+                let applet = service
+                    .composed(&args, asker, &Job::begun(None))
+                    .unwrap();
+                let things = service.things(&applet, DEVICE);
+                let refused = service
+                    .sheets(&applet, &things)
+                    .err()
+                    .unwrap();
+                let why = refused.to_string();
+                assert!(why.contains("is too narrow"), "{why}");
+            });
     }
 
     #[test]

@@ -17,6 +17,7 @@ use stepanova_core::applet::Value;
 use stepanova_core::codec::open;
 use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
+use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::meta::Card;
@@ -87,12 +88,8 @@ impl Catalog {
                 Some(Held { card, head, id })
             })
             .collect();
-        let profile = db
-            .configured()?
-            .and_then(|head| {
-                let head: Head = open(&objects.read(&head).ok()?).ok()?;
-                open(&objects.read(&head.tree).ok()?).ok()
-            })
+        let profile = last(&db, &objects)?
+            .map(|(_, profile)| profile)
             .unwrap_or_default();
         Ok(Self {
             profile,
@@ -253,6 +250,20 @@ pub fn titled(dir: &Path, title: &str) -> Result<usize> {
     Ok(held.iter().filter(same).count())
 }
 
+/// The tablet that `db` and `objects` say was set last, and how, if one was
+/// and that reads.
+pub(crate) fn last(
+    db: &Db,
+    objects: &Objects,
+) -> Result<Option<(DeviceID, Profile)>> {
+    let set = |head: &Hash| {
+        let head: Head = open(&objects.read(head).ok()?).ok()?;
+        open(&objects.read(&head.tree).ok()?).ok()
+    };
+    let at = db.configured()?;
+    Ok(at.and_then(|(device, head)| Some((device, set(&head)?))))
+}
+
 /// What is said of a document whose entry has not come yet.
 fn blank() -> Card {
     Meta::new(UNTITLED.into(), Stamp::default()).card()
@@ -265,7 +276,6 @@ pub(crate) mod test {
     use std::fs;
 
     use stepanova_core::glyph::Body;
-    use stepanova_core::hash::DeviceID;
     use stepanova_core::meta::Work;
     use tempfile::tempdir;
 

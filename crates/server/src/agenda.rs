@@ -10,6 +10,7 @@ use std::slice;
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;
+use anyhow::ensure;
 use serde_json::Map;
 use serde_json::Value;
 use stepanova_core::config::Piece;
@@ -43,6 +44,7 @@ use crate::tools::Kind;
 use crate::tools::fits;
 use crate::tools::said;
 use crate::work::flat;
+use crate::work::free;
 use crate::work::unseen;
 
 /* CONSTANTS */
@@ -129,6 +131,55 @@ pub(crate) fn set(
         routine.session = asker.1;
     }
     Ok(Piece::Routine(routine.id, Some(routine)))
+}
+
+/// `routine`, of a file from elsewhere, as `profile` can have it beside its
+/// own, for the tablet and the session of `asker`, if it is like those the
+/// agent may offer.
+pub(crate) fn taken(
+    profile: &Profile,
+    routine: &Routine,
+    asker: (DeviceID, DocID),
+) -> Result<Routine> {
+    let known = |title: &str| {
+        profile
+            .routines
+            .iter()
+            .any(|routine| alike(&routine.title, title))
+    };
+    let title = flat(&routine.title);
+    ensure!(!title.is_empty(), "The job has no title.");
+    let zone = match routine.zone.as_str() {
+        "" => profile.zone.clone(),
+        name => zoned(name)
+            .with_context(|| format!("There is no time zone {name:?}."))?,
+    };
+    let blank = fresh(
+        profile,
+        &free(&title, "", |title| !known(title)),
+        asker,
+    )?;
+    let words = shown(&routine.words);
+    ensure!(
+        !words.trim().is_empty(),
+        "The job {title:?} asks nothing."
+    );
+    ensure!(
+        title.chars().count() <= TITLE && words.chars().count() <= WORDS,
+        "The job {title:?} is longer than one may be."
+    );
+    ensure!(
+        runs(&routine.hours, routine.days),
+        "The job {title:?} has no times it could run at."
+    );
+    Ok(Routine {
+        hours: routine.hours.clone(),
+        params: routine.params,
+        days: routine.days,
+        words,
+        zone,
+        ..blank
+    })
 }
 
 /// The jobs of `profile`, for the agent, one that runs on `device` being
@@ -273,6 +324,28 @@ fn altered(
         bail!("needs times, such as [\"07:00\"].");
     }
     Ok(routine)
+}
+
+/// Whether the agent may have a job run at `hours` on `days`.
+fn runs(hours: &Hours, days: Days) -> bool {
+    let day = match days {
+        Days::Month(set) => set != 0,
+        Days::Every(step, _) => (1..=MOST).contains(&step),
+        Days::Week(set) => (1..=DAILY).contains(&set),
+    };
+    let hour = match hours {
+        Hours::Every(step, from, to) => {
+            (LEAST..=DAY).contains(step) && from <= to && *to < DAY
+        },
+        Hours::At(times) => {
+            (1..=TIMES).contains(&times.len())
+                && times.is_sorted_by(|one, two| one < two)
+                && times
+                    .iter()
+                    .all(|time| *time < DAY)
+        },
+    };
+    day && hour
 }
 
 /// `words` with nothing in them that the user, who is to agree to them, does

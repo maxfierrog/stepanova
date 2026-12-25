@@ -259,18 +259,29 @@ impl Db {
         Ok(row.optional()?)
     }
 
-    /// The version the configuration that moved last is at, whichever
-    /// device's it is, if there is any.
-    pub fn configured(&self) -> Result<Option<Hash>> {
+    /// The device whose configuration moved last, if there is any, and the
+    /// version that is at.
+    pub fn configured(&self) -> Result<Option<(DeviceID, Hash)>> {
         let mut kind = bytes(&Line::Config(DeviceID::new([0; 16])));
         kind.truncate(1);
         let row = self.sql.query_row(
-            "SELECT head FROM lines WHERE substr(line, 1, 1) = ?1
+            "SELECT line, head FROM lines WHERE substr(line, 1, 1) = ?1
              ORDER BY seq DESC LIMIT 1",
             [kind],
-            |row| row.get(0).map(Hash::new),
+            |row| {
+                Ok((
+                    row.get::<_, Vec<u8>>(0)?,
+                    row.get(1).map(Hash::new)?,
+                ))
+            },
         );
-        Ok(row.optional()?)
+        let Some((line, head)) = row.optional()? else {
+            return Ok(None);
+        };
+        Ok(match whole(&line)? {
+            Line::Config(device) => Some((device, head)),
+            Line::Content(_) | Line::Entry(_) => None,
+        })
     }
 
     /// The highest id a preset or job offered to `device` was given: 0 if

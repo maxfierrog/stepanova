@@ -27,6 +27,7 @@ use stepanova_core::codec::REVISION;
 use stepanova_core::codec::bytes;
 use stepanova_core::codec::open;
 use stepanova_core::codec::seal;
+use stepanova_core::config::Piece;
 use stepanova_core::geom::Point;
 use stepanova_core::geom::Rect;
 use stepanova_core::geom::Sp;
@@ -38,6 +39,7 @@ use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::meta::Card;
+use stepanova_core::meta::Meta;
 use stepanova_core::objects::Objects;
 use stepanova_core::objects::Staged;
 use stepanova_core::objects::random;
@@ -59,6 +61,8 @@ use crate::import::Filed;
 use crate::import::drafted;
 use crate::import::rooted;
 use crate::import::stamp;
+use crate::offer::Offer;
+use crate::offer::TITLE;
 use crate::opener::Reader;
 use crate::parcel::LARGE;
 use crate::parcel::WHOLE;
@@ -105,9 +109,11 @@ enum Sort {
 
 /* STRUCTURES */
 
-/// A file unpacked: its objects, each what its name says, and its documents.
+/// A file unpacked: its objects, each what its name says, its documents, and
+/// the parts it has of how a tablet is set.
 struct Unpacked {
     files: HashMap<Hash, Staged>,
+    pieces: Vec<Piece>,
     docs: Vec<Packed>,
 }
 
@@ -115,6 +121,8 @@ struct Unpacked {
 struct Loose {
     /// The documents its links and copies are of, of those in the file.
     to: HashSet<DocID>,
+    /// What it offers, if it is the session that does.
+    offers: Vec<String>,
     card: Card,
     doc: Doc,
     id: DocID,
@@ -130,7 +138,18 @@ pub(crate) fn arrived(
     (front, from): (Front, &mut dyn Read),
 ) -> Result<Vec<Filed>> {
     let unpacked = Unpacked::of(objects, front, from)?;
-    let docs = unpacked.docs()?;
+    let mut docs = unpacked.docs()?;
+    if !unpacked.pieces.is_empty() {
+        let id = DocID::new(random()?);
+        let offer = Offer::of((db, objects), id, &unpacked.pieces)?;
+        docs.push(Loose {
+            card: Meta::new(TITLE.into(), stamp()).card(),
+            to: HashSet::new(),
+            offers: offer.names,
+            doc: offer.doc,
+            id,
+        });
+    }
     let named: HashSet<Hash> = docs
         .iter()
         .flat_map(|loose| loose.doc.tree().files())
@@ -152,9 +171,16 @@ pub(crate) fn arrived(
     db.add(fresh)?;
     Ok(docs
         .into_iter()
-        .map(|Loose { card, id, .. }| {
-            let author = card.work.authors.first().cloned();
-            (id, card.title, author)
+        .map(|loose| Filed {
+            author: loose
+                .card
+                .work
+                .authors
+                .first()
+                .cloned(),
+            title: loose.card.title,
+            offers: loose.offers,
+            doc: loose.id,
         })
         .collect())
 }
@@ -268,6 +294,7 @@ impl Unpacked {
             .collect::<Result<_>>()?;
         ensure!(from.read(&mut [0])? == 0, DAMAGED);
         Ok(Self {
+            pieces: bundle.pieces,
             docs: bundle.docs,
             files,
         })
@@ -275,7 +302,8 @@ impl Unpacked {
 
     /// Its documents, each loose, sound, and under an id nothing else has.
     fn docs(&self) -> Result<Vec<Loose>> {
-        ensure!(!self.docs.is_empty(), DAMAGED);
+        let empty = self.docs.is_empty() && self.pieces.is_empty();
+        ensure!(!empty, DAMAGED);
         let ids = (1..=self.docs.len())
             .map(|n| Ok((numbered(n), DocID::new(random()?))))
             .collect::<Result<HashMap<DocID, DocID>>>()?;
@@ -319,6 +347,7 @@ impl Unpacked {
         Ok(Loose {
             card: tidied(carried(&packed.card), stamp()),
             to: sources(&doc.tree()),
+            offers: Vec::new(),
             doc,
             id,
         })
@@ -493,7 +522,6 @@ mod test {
     use stepanova_core::bundle::FRONT;
     use stepanova_core::geom::BP;
     use stepanova_core::glyph::Raster;
-    use stepanova_core::meta::Meta;
     use stepanova_core::portal::Portal;
     use stepanova_core::version;
     use stepanova_core::version::Stamp;
@@ -551,10 +579,10 @@ mod test {
                 let came = came.unwrap();
                 let titles: Vec<&str> = came
                     .iter()
-                    .map(|(_, title, _)| title.as_str())
+                    .map(|filed| filed.title.as_str())
                     .collect();
                 assert_eq!(titles, ["Field notes", "On Lakes"]);
-                let (notes, lakes) = (came[0].0, came[1].0);
+                let (notes, lakes) = (came[0].doc, came[1].doc);
                 assert!(!there.contains(&notes) && notes != lakes);
                 let (now, portal) = link(dir.path(), notes, None);
                 assert!(portal.linked);
@@ -693,7 +721,7 @@ mod test {
                 let (_, came) = taken(&crafted(&tree, &[file]));
                 assert_eq!(came.is_ok(), good, "{n}: {came:?}");
                 if let Ok(came) = came {
-                    assert_eq!(came[0].1, "From afar", "on one line");
+                    assert_eq!(came[0].title, "From afar", "on one line");
                 }
             });
     }

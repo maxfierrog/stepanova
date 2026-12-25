@@ -39,6 +39,7 @@ mod ink;
 pub mod jobs;
 mod layout;
 pub mod math;
+mod offer;
 mod opener;
 pub mod pair;
 mod parcel;
@@ -652,7 +653,9 @@ impl Service {
         from: Option<Hash>,
     ) -> Result<Vec<(Hash, Head)>> {
         let from = match (from, db.at(line)?, line) {
-            (None, None, Line::Config(_)) => db.configured()?,
+            (None, None, Line::Config(_)) => db
+                .configured()?
+                .map(|(_, head)| head),
             (None, held, _) => held.map(|(now, _)| now),
             (from, ..) => from,
         };

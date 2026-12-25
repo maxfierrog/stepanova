@@ -53,13 +53,25 @@ const PIPED: &str = "-";
 
 /* TYPE ALIASES */
 
-/// A document filed: its identity, its title, and who wrote it, if its file
-/// says.
-pub type Filed = (DocID, String, Option<String>);
-
 /// Makes the root of the document a file becomes of the hash it is stored
 /// under.
 pub(crate) type Rooted = fn(Hash) -> Body;
+
+/* API STRUCTURES */
+
+/// A document filed.
+#[derive(Debug)]
+pub struct Filed {
+    /// Who wrote it, if its file says.
+    pub author: Option<String>,
+    /// What of how a tablet is set waits in it for a tap: what each is
+    /// called.
+    pub offers: Vec<String>,
+    /// Its title.
+    pub title: String,
+    /// Its identity.
+    pub doc: DocID,
+}
 
 /* IMPLEMENTATIONS */
 
@@ -108,7 +120,12 @@ pub fn import(dir: &Path, path: &Path) -> Result<Vec<Filed>> {
     };
     let known = (title.as_str(), work);
     let doc = file(&mut db, (&objects, device), &bytes, known)?;
-    Ok(vec![(doc, title, author)])
+    Ok(vec![Filed {
+        offers: Vec::new(),
+        author,
+        title,
+        doc,
+    }])
 }
 
 /// Files the PDF or EPUB in `bytes` as a new document titled `title`, in
@@ -217,7 +234,9 @@ mod test {
         let file = dir.path().join("On Rivers.pdf");
         let bytes = printed(&["Rivers end."]);
         fs::write(&file, &bytes).unwrap();
-        let [(doc, title, _)] = &import(dir.path(), &file).unwrap()[..] else {
+        let [Filed { doc, title, .. }] =
+            &import(dir.path(), &file).unwrap()[..]
+        else {
             panic!("one");
         };
         assert_eq!(title, "On Rivers");
@@ -246,7 +265,7 @@ mod test {
         assert_eq!(service.get(pdf.media).unwrap(), bytes);
         let again = import(dir.path(), &file).unwrap();
         assert_ne!(
-            again[0].0, *doc,
+            again[0].doc, *doc,
             "a document of its own each time"
         );
         fs::write(&file, b"%PDF-1.7 the rest").unwrap();
@@ -269,7 +288,7 @@ mod test {
         let named = ("On Rivers &amp; Seas", "A. Writer");
         let bytes = book(named, &["<p>Water.</p>"], &[]);
         fs::write(&file, &bytes).unwrap();
-        let (_, title, author) = import(dir.path(), &file)
+        let Filed { title, author, .. } = import(dir.path(), &file)
             .unwrap()
             .remove(0);
         assert_eq!(title, "On Rivers & Seas");
@@ -294,7 +313,7 @@ mod test {
         };
         assert_eq!(service.get(epub.media).unwrap(), bytes);
         fs::write(&file, book(("", ""), &["<p>Water.</p>"], &[])).unwrap();
-        let (_, title, author) = import(dir.path(), &file)
+        let Filed { title, author, .. } = import(dir.path(), &file)
             .unwrap()
             .remove(0);
         assert_eq!((title.as_str(), author), ("pg1998-images", None));

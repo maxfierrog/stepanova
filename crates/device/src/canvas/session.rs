@@ -16,7 +16,6 @@ use std::time::Instant;
 
 use stepanova_core::geom;
 use stepanova_core::geom::Rect;
-use stepanova_core::geom::Scale;
 use stepanova_core::geom::Sp;
 use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
@@ -28,7 +27,6 @@ use stepanova_core::path::Span;
 use stepanova_core::profile::Size;
 use stepanova_core::richtext::Block;
 use stepanova_core::richtext::Inline;
-use stepanova_core::session;
 use stepanova_core::session::PLAIN;
 use stepanova_core::session::Stage;
 use stepanova_core::session::Turn;
@@ -800,12 +798,6 @@ fn spell(secs: u64) -> String {
     }
 }
 
-/// A new session, as wide as the panel: one turn, open to writing. Writing
-/// is then as large in it as on a note.
-pub(crate) fn blank() -> Doc {
-    session::new(Scale::PANEL.sp(PANEL.0.into()))
-}
-
 /// The line a cutoff stroke through `points`, in its turn's space, draws
 /// across a turn `width` wide, left to right; none if it is no line across:
 /// one spanning less than a third of the width, or taller than it is wide,
@@ -862,11 +854,13 @@ pub(crate) mod test {
     const REACH: i32 = 22;
 
     use stepanova_core::edit::Edit;
+    use stepanova_core::geom::Scale;
     use stepanova_core::glyph::Body;
     use stepanova_core::glyph::Brush;
     use stepanova_core::glyph::Paint;
     use stepanova_core::glyph::Spot;
     use stepanova_core::glyph::Tree;
+    use stepanova_core::session;
     use stepanova_core::session::Params;
 
     use stepanova_core::richtext::Block;
@@ -893,6 +887,7 @@ pub(crate) mod test {
     use stepanova_ui::column::ROOM;
     use stepanova_ui::column::SPACE;
     use stepanova_ui::column::WAITING;
+    use stepanova_ui::column::blank;
     use stepanova_ui::flow;
     use stepanova_ui::ink::Ink;
     use stepanova_ui::ink::Mark;

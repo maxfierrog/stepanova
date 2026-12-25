@@ -60,6 +60,7 @@ use stepanova_server::export::Wanted;
 use stepanova_server::harness::Harness;
 use stepanova_server::harness::Limits;
 use stepanova_server::http;
+use stepanova_server::import::Filed;
 use stepanova_server::import::import;
 use stepanova_server::math::MathJax;
 use stepanova_server::pair::HOLDS;
@@ -117,7 +118,8 @@ enum Command {
     /// Files PDFs, EPUBs and what another Stepanova exported into the library
     /// in `dir`, each as a new document, for devices to pull: a PDF titled by
     /// its file name, all else as it says itself; whether a server is running
-    /// on it or not.
+    /// on it or not. A preset, panels, pages or a job wait in a session of
+    /// their own for a tap.
     Import {
         /// Where the library is kept.
         #[arg(long, env = DIR)]
@@ -601,16 +603,27 @@ fn near(ip: IpAddr) -> bool {
 /// has the title of another there.
 fn filed(dir: &Path, file: &Path) -> Result<()> {
     let filed = import(dir, file)?;
-    filed
-        .iter()
-        .for_each(|(doc, title, author)| {
+    filed.iter().for_each(
+        |Filed {
+             offers,
+             author,
+             title,
+             doc,
+         }| {
             let by = author.as_ref();
             let by = by.map_or(String::new(), |by| format!(", by {by}"));
-            println!("{doc} {title}{by}");
-        });
+            match &offers[..] {
+                [] => println!("{doc} {title}{by}"),
+                offers => offers.iter().for_each(|name| {
+                    println!("{name}: tap it in {title:?}.");
+                }),
+            }
+        },
+    );
     filed
         .iter()
-        .try_for_each(|(_, title, _)| {
+        .filter(|filed| filed.offers.is_empty())
+        .try_for_each(|Filed { title, .. }| {
             if titled(dir, title)? > 1 {
                 println!("You have another {title:?}.");
             }

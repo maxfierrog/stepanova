@@ -18,6 +18,7 @@ use std::iter::successors;
 use crate::codec::record;
 use crate::hash::DocID;
 use crate::shelves::Page;
+use crate::words::alike;
 
 /* CONSTANTS */
 
@@ -210,6 +211,35 @@ impl Spaces {
             .map_or(HOME, |space| space.id)
     }
 
+    /// What a space `id` within `within` can be called, if it is to be called
+    /// `name`: a number after it tells it from others there called the same,
+    /// and nothing in it reads as the way between two.
+    pub fn called(&self, id: u16, name: &str, within: u16) -> String {
+        let words: Vec<&str> = name
+            .split_whitespace()
+            .filter(|word| *word != "/")
+            .collect();
+        let name: String = words
+            .join(" ")
+            .chars()
+            .take(LONG - 4)
+            .collect();
+        let taken = |name: &str| {
+            self.all.iter().any(|space| {
+                let there = !space.gone && space.id != id;
+                there && space.within == within && alike(&space.name, name)
+            })
+        };
+        let numbered = |n: usize| match n {
+            1 => name.clone(),
+            n => format!("{name} {n}"),
+        };
+        (1..=self.all.len())
+            .map(numbered)
+            .find(|name| !taken(name))
+            .unwrap_or_else(|| numbered(self.all.len() + 1))
+    }
+
     /// Has there be a space `id`, called `name`, within `within`, or, of
     /// home, has it be called that.
     pub fn seat(&mut self, id: u16, name: &str, within: u16) {
@@ -239,8 +269,11 @@ impl Spaces {
         *self = self.tidy();
     }
 
-    /// Divides the space `id` into `pages`.
-    pub fn divide(&mut self, id: u16, pages: Vec<Page>) {
+    /// Divides the space `id` into `pages`: one, undivided, is none.
+    pub fn divide(&mut self, id: u16, mut pages: Vec<Page>) {
+        if pages == [Page::default()] {
+            pages.clear();
+        }
         self.made(id).pages = pages;
     }
 
@@ -535,7 +568,7 @@ mod test {
         by_year.seat(5, "2026", 1);
         by_year.file(doc(3), 5);
         by_year.file(doc(7), 5);
-        by_year.divide(5, vec![Page::default()]);
+        by_year.divide(5, vec![Page::default(); 2]);
         let ways = [&was, &by_year.tidy()];
         assert_eq!(Spaces::stands(&ways, &was), [true, false]);
         let mut now = Spaces::moved(&ways, 1, &was);

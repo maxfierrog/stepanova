@@ -17,39 +17,29 @@ use stepanova_core::meta::Home;
 use stepanova_core::meta::Meta;
 use stepanova_core::meta::Root;
 use stepanova_ui::geom::Area;
-use stepanova_ui::icon::Icon;
 use stepanova_ui::keyboard::Key;
-use stepanova_ui::keyboard::Typed;
-use stepanova_ui::keyboard::Typing;
 use stepanova_ui::scene::Align;
 use stepanova_ui::scene::Look;
 use stepanova_ui::scene::Scene;
-use stepanova_ui::token::FILL_INVERSE;
-use stepanova_ui::token::ICON_DEFAULT;
-use stepanova_ui::token::LINE_STRONG;
 use stepanova_ui::token::SMALL;
-use stepanova_ui::token::TEXT_INVERSE;
-use stepanova_ui::token::TEXT_PRIMARY;
 use stepanova_ui::token::TEXT_SECONDARY;
-use stepanova_ui::token::TITLE;
 use stepanova_ui::widget;
 use stepanova_ui::widget::wrap;
 
+use crate::library::naming::Naming;
 use crate::os::clock::day;
 use crate::os::clock::spelled;
 
 /* CONSTANTS */
 
 const MARGIN: i32 = 60;
-const WIDTH: i32 = 1060;
+pub(crate) const WIDTH: i32 = 1060;
 const HANG: i32 = 24;
 /// How far apart lines are, and how much further those of another matter.
 const LINE: i32 = 39;
 const GAP: i32 = 20;
 /// How many lines what a work is about takes at most.
 const ABOUT: usize = 7;
-/// How large the pencil after the title is.
-const PENCIL: i32 = 36;
 
 /* ENUMERATIONS */
 
@@ -69,15 +59,11 @@ pub(crate) enum Id {
 
 /* API STRUCTURES */
 
-/// The card while it is open: the document it is of, what is typed over the
-/// document's title, if anything is, what that was as typing began, and
-/// whether the next key replaces it.
+/// The card while it is open: the document it is of, and what is typed over
+/// the document's title.
 pub(crate) struct Opened {
-    naming: Option<String>,
-    typing: Typing,
-    before: String,
-    whole: bool,
-    doc: DocID,
+    pub(crate) naming: Naming,
+    pub(crate) doc: DocID,
 }
 
 /// What the card says about a document.
@@ -95,48 +81,9 @@ impl Opened {
     /// The card of `doc`, just opened.
     pub(crate) fn new(doc: DocID) -> Self {
         Self {
-            typing: Typing::default(),
-            before: String::new(),
-            naming: None,
-            whole: false,
+            naming: Naming::default(),
             doc,
         }
-    }
-
-    /// The document it is of.
-    pub(crate) fn doc(&self) -> DocID {
-        self.doc
-    }
-
-    /// Starts typing over `title`, or adding to it if that has begun.
-    pub(crate) fn begin(&mut self, title: &str) {
-        self.whole = self.naming.is_none();
-        if self.whole {
-            self.naming = Some(title.to_owned());
-            title.clone_into(&mut self.before);
-            self.typing.open(false);
-        }
-    }
-
-    /// Applies `key` to the title. Returns whether it is still being typed.
-    pub(crate) fn press(&mut self, key: Key) -> bool {
-        let Some(title) = &mut self.naming else {
-            return false;
-        };
-        if self.whole && matches!(key, Key::Char(_) | Key::Space | Key::Back) {
-            self.whole = false;
-            title.clear();
-        }
-        self.typing.press(key, title) != Typed::Done
-    }
-
-    /// Ends the typing, if any: the title typed, unless it is blank, or as
-    /// it was when typing began.
-    pub(crate) fn named(&mut self) -> Option<String> {
-        self.typing.rest();
-        let title = self.naming.take()?;
-        let title = title.trim();
-        (!title.is_empty() && title != self.before).then(|| title.to_owned())
     }
 }
 
@@ -149,11 +96,13 @@ pub(crate) fn view(
     (about, open): (&About, &Opened),
 ) {
     let id = Id::Card;
-    let room = (size.0, open.typing.bottom(size, size.1));
+    let typing = &open.naming.typing;
+    let room = (size.0, typing.bottom(size, size.1));
     let card = place(room, thumb, tall(&about.facts));
     let (x, y, _, _) = card.bounds().unwrap_or_default();
     widget::modal(scene, size, (Id::Outside, id), card);
-    title(scene, (x, y), (&about.title, open));
+    open.naming
+        .view(scene, Id::Title, (x, y, WIDTH), &about.title);
     let close = (x + WIDTH - 24 - widget::CLOSE, y + 28);
     widget::close(scene, Id::Close, close);
     let rule = Area::sized(x + 40, y + 116, WIDTH - 64, 2);
@@ -175,55 +124,10 @@ pub(crate) fn view(
             scene.push(id, Area::sized(x + 40, top, WIDTH - 64, 31), look);
         });
     let key = |key| Id::Key(key);
-    open.typing
-        .view(scene, size, "Done", key);
+    typing.view(scene, size, "Done", key);
 }
 
 /* Utilities for view */
-
-/// The title of the card `open` at (`x`, `y`) with a pencil after it, or,
-/// while it is typed, what is typed, in a box: white on black while the next
-/// key replaces it.
-fn title(
-    scene: &mut Scene<Id>,
-    (x, y): (i32, i32),
-    (title, open): (&str, &Opened),
-) {
-    let id = Id::Title;
-    let field = Area::sized(x + 16, y + 16, WIDTH - 128, 84);
-    let wide = widget::measure(title, TITLE).min(WIDTH - 200);
-    let words = Area::sized(x + 40, y + 30, wide, 53);
-    scene.target(id, field);
-    let color = match &open.naming {
-        Some(typed) if !open.whole => {
-            let line = Area::sized(x + 40, y + 30, WIDTH - 176, 53);
-            widget::boxed(scene, id, field, LINE_STRONG);
-            widget::line(scene, id, line, (typed, "Title"), TITLE, true);
-            return;
-        },
-        Some(_) => {
-            let chosen = Look::fill(FILL_INVERSE, 0.0);
-            widget::boxed(scene, id, field, LINE_STRONG);
-            scene.push(id, words.grow(4), chosen);
-            TEXT_INVERSE
-        },
-        None => {
-            let at = (x + 56 + wide, y + 39);
-            let pencil = Look::Icon {
-                color: ICON_DEFAULT,
-                icon: Icon::Pen,
-            };
-            scene.push(
-                id,
-                Area::sized(at.0, at.1, PENCIL, PENCIL),
-                pencil,
-            );
-            TEXT_PRIMARY
-        },
-    };
-    let look = Look::label(title, TITLE, color, Align::Start);
-    scene.push(id, words, look);
-}
 
 /// How tall the lines of `facts` are, all told.
 fn tall(facts: &[Vec<String>]) -> i32 {
@@ -235,7 +139,7 @@ fn tall(facts: &[Vec<String>]) -> i32 {
 /// The card's area, for facts `tall` pixels tall: below the thumbnail, or
 /// above it when there is no room, centred on it within the screen's
 /// margins, and never off its top.
-fn place(size: (i32, i32), thumb: Area, tall: i32) -> Area {
+pub(crate) fn place(size: (i32, i32), thumb: Area, tall: i32) -> Area {
     let height = 182 + tall;
     let (x0, y0, x1, y1) = thumb.bounds().unwrap_or_default();
     let centre = (x0 + x1 + 1) / 2;
@@ -653,7 +557,7 @@ mod test {
     fn a_card_typed_in_stays_clear_of_the_keyboard() {
         let mut opened = Opened::new(DocID::new([7; 16]));
         let thumb = Area::sized(445, 1229, 345, 617);
-        opened.begin("Note");
+        opened.naming.begin("Note");
         let mut scene: Scene<Id> = Scene::new();
         view(
             &mut scene,

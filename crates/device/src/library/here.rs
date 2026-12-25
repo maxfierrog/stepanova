@@ -1,0 +1,379 @@
+//! # Here Module
+//!
+//! Where in the library's spaces the person is: the space on view, and those
+//! around it that they came through. Each of these is kept as it was left,
+//! on the screen the next was opened from, and scrolled as it was, to go
+//! back to. The way to the space on view stands at the top of the library,
+//! as quiet as the status across from it: a tap on a space there goes to
+//! it. If there is no room for all of them, those in the middle give way.
+
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::mem;
+
+use stepanova_core::hash::DocID;
+use stepanova_core::profile::Profile;
+use stepanova_core::shelves::Page;
+use stepanova_core::spaces::HOME;
+use stepanova_core::spaces::Space;
+use stepanova_core::spaces::Spaces;
+use stepanova_ui::geom::Area;
+use stepanova_ui::scene::Scene;
+use stepanova_ui::token::SMALL;
+use stepanova_ui::token::SMALL_STRONG;
+use stepanova_ui::token::TEXT_PRIMARY;
+use stepanova_ui::token::TEXT_SECONDARY;
+use stepanova_ui::widget;
+
+use crate::library::pages::Pages;
+
+/* CONSTANTS */
+
+/// Where the way starts, how far down it is, and how tall it is.
+const LEFT: i32 = 60;
+const DOWN: i32 = 15;
+const TALL: i32 = 32;
+/// How far down a finger still means it.
+const REACH: i32 = 60;
+/// How much room there is on either side of what is between two spaces.
+const APART: i32 = 12;
+/// How far it stays from the right edge, for the status to be there.
+const RIGHT: i32 = 160;
+/// How many documents show in a space seen from the one around it.
+const FEW: usize = 4;
+/// What is between two spaces, and what stands for those left out.
+const BETWEEN: &str = "\u{203a}";
+const REST: &str = "\u{2026}";
+
+/* ENUMERATIONS */
+
+/// The widgets of the way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Id {
+    /// The space with this id.
+    Space(u16),
+    /// What is between spaces, which answers no taps.
+    Between,
+}
+
+/* API STRUCTURES */
+
+/// Where the person is, and the library's spaces.
+#[derive(Default)]
+pub(crate) struct Here {
+    pub(crate) spaces: Spaces,
+    /// The spaces around this one that the person came through, the outermost
+    /// first.
+    left: Vec<Left>,
+    /// How home is divided.
+    home: Vec<Page>,
+    /// For every space deeper in this one, the space right within this one
+    /// that leads there.
+    under: HashMap<u16, u16>,
+    /// The id a new space has, if there can be one.
+    pub(crate) vacant: Option<u16>,
+    pub(crate) id: u16,
+}
+
+/// A space right within the one on view: how many documents are in it, and
+/// those opened last.
+pub(crate) struct Within<'a> {
+    pub(crate) docs: Vec<DocID>,
+    pub(crate) space: &'a Space,
+    pub(crate) count: usize,
+}
+
+/// A space as it was left: the screen the next one was opened from, and how
+/// far its sections were scrolled.
+pub(crate) struct Left {
+    pub(crate) screen: usize,
+    pub(crate) pages: Pages,
+    id: u16,
+}
+
+/* IMPLEMENTATIONS */
+
+impl Here {
+    /// How the space `id` is divided.
+    fn divided(&self, id: u16) -> Pages {
+        Pages::new(match id {
+            HOME => self.home.clone(),
+            id => self.spaces.pages(id).to_vec(),
+        })
+    }
+
+    /// Takes in the spaces `profile` has, `screen` being the one on view, and
+    /// `pages` how the space there is divided: where the person is now, if
+    /// that space is there no more, or is divided otherwise. What was left on
+    /// the way and is no longer on it is forgotten.
+    pub(crate) fn learn(
+        &mut self,
+        profile: &Profile,
+        (screen, pages): (usize, &Pages),
+    ) -> Option<Left> {
+        self.home
+            .clone_from(&profile.pages);
+        self.spaces
+            .clone_from(&profile.spaces);
+        self.vacant = profile.vacant();
+        let id = self.spaces.near(self.id);
+        let moved = id != self.id;
+        let back = moved
+            .then(|| self.back(id))
+            .flatten();
+        self.go(id);
+        let path = self.spaces.path(id);
+        let left = mem::take(&mut self.left);
+        self.left = left
+            .into_iter()
+            .filter(|left| left.id != id && path.contains(&left.id))
+            .map(|left| self.renewed(left))
+            .collect();
+        match back {
+            Some(left) => Some(self.renewed(left)),
+            None => {
+                let now = self.divided(id);
+                (moved || now.kept() != pages.kept()).then_some(Left {
+                    screen: if moved { 1 } else { screen },
+                    pages: now,
+                    id,
+                })
+            },
+        }
+    }
+
+    /// `left`, divided as it is now, seen from its first documents if that is
+    /// otherwise than as it was left.
+    fn renewed(&self, left: Left) -> Left {
+        let pages = self.divided(left.id);
+        match pages.kept() == left.pages.kept() {
+            false => Left { pages, ..left },
+            true => left,
+        }
+    }
+
+    /// Goes to the space `id`.
+    fn go(&mut self, id: u16) {
+        self.under = self
+            .spaces
+            .within(id)
+            .into_iter()
+            .flat_map(|space| {
+                let deeper = self.spaces.below(space.id);
+                deeper
+                    .into_iter()
+                    .map(|deep| (deep, space.id))
+            })
+            .collect();
+        self.id = id;
+    }
+
+    /// Goes to the space `id`, within this one, which is left as `left` says:
+    /// how it is divided.
+    pub(crate) fn enter(
+        &mut self,
+        id: u16,
+        (screen, pages): (usize, Pages),
+    ) -> Pages {
+        self.left.push(Left {
+            id: self.id,
+            screen,
+            pages,
+        });
+        self.go(id);
+        self.divided(id)
+    }
+
+    /// Goes to the space `id`, one around this one: as it was left, if the
+    /// person came through it, and else how it is divided, and which space
+    /// within it leads to where they were.
+    pub(crate) fn climb(&mut self, id: u16) -> Result<Left, (Pages, u16)> {
+        let path = self.spaces.path(self.id);
+        let at = path
+            .iter()
+            .position(|on| *on == id)
+            .unwrap_or_default();
+        let next = path.get(at + 1).copied();
+        let back = self.back(id);
+        self.go(id);
+        back.ok_or_else(|| (self.divided(id), next.unwrap_or(id)))
+    }
+
+    /// Takes out how the space `id` was left, if the person came through it,
+    /// and all they went to from there.
+    fn back(&mut self, id: u16) -> Option<Left> {
+        let at = self
+            .left
+            .iter()
+            .position(|left| left.id == id)?;
+        self.left
+            .split_off(at)
+            .into_iter()
+            .next()
+    }
+
+    /// The space around this one, if this is not home.
+    pub(crate) fn around(&self) -> Option<u16> {
+        (self.id != HOME).then(|| self.spaces.around(self.id))
+    }
+
+    /// Whether `doc` is in this space, or in one within it.
+    pub(crate) fn holds(&self, doc: DocID) -> bool {
+        let at = self.spaces.at(&doc);
+        [HOME, at].contains(&self.id) || self.under.contains_key(&at)
+    }
+
+    /// How many of `docs` are in each space, or deeper.
+    pub(crate) fn counts(
+        &self,
+        docs: impl Iterator<Item = DocID>,
+    ) -> HashMap<u16, usize> {
+        docs.flat_map(|doc| {
+            self.spaces
+                .path(self.spaces.at(&doc))
+        })
+        .fold(HashMap::new(), |mut counts, id| {
+            *counts.entry(id).or_default() += 1;
+            counts
+        })
+    }
+
+    /// The spaces right within this one, by name, and what of `docs` is in
+    /// each, the last opened first.
+    pub(crate) fn within(
+        &self,
+        docs: impl Iterator<Item = DocID>,
+    ) -> Vec<Within<'_>> {
+        let mut held: HashMap<u16, (usize, Vec<DocID>)> = HashMap::new();
+        docs.filter_map(|doc| {
+            let space = self
+                .under
+                .get(&self.spaces.at(&doc))?;
+            Some((doc, *space))
+        })
+        .for_each(|(doc, space)| {
+            let (count, docs) = held.entry(space).or_default();
+            *count += 1;
+            docs.extend((*count <= FEW).then_some(doc));
+        });
+        self.spaces
+            .within(self.id)
+            .into_iter()
+            .map(|space| {
+                let held = held.remove(&space.id);
+                let (count, docs) = held.unwrap_or_default();
+                Within { docs, space, count }
+            })
+            .collect()
+    }
+
+    /// Adds the way to the space on view, at the top left of a screen `width`
+    /// wide, answering taps if it is `live`.
+    pub(crate) fn view(&self, scene: &mut Scene<Id>, width: i32, live: bool) {
+        let path = self.spaces.path(self.id);
+        let room = width - LEFT - RIGHT;
+        let shown = fitting(&path, room, |id| self.spaces.name(id));
+        let last = shown.len().saturating_sub(1);
+        shown
+            .into_iter()
+            .enumerate()
+            .fold(LEFT, |x, (n, (id, name))| {
+                let x = match n {
+                    0 => x,
+                    _ => between(scene, x),
+                };
+                let (kind, color) = match n == last {
+                    false => (SMALL, TEXT_SECONDARY),
+                    true => (SMALL_STRONG, TEXT_PRIMARY),
+                };
+                let wide = widget::measure(&name, kind);
+                let area = Area::sized(x, DOWN, wide, TALL);
+                let end = x + wide + APART;
+                let id = Id::Space(id);
+                widget::text(scene, id, area, &name, kind, color);
+                if live {
+                    scene.target(id, Area::new(x - APART, 0, end, REACH));
+                    scene.run(id);
+                }
+                x + wide
+            });
+    }
+}
+
+/// Adds what is between two spaces, the first of which ends at `x`: where the
+/// second starts.
+fn between(scene: &mut Scene<Id>, x: i32) -> i32 {
+    let wide = widget::measure(BETWEEN, SMALL);
+    let area = Area::sized(x + APART, DOWN, wide, TALL);
+    let id = Id::Between;
+    widget::text(scene, id, area, BETWEEN, SMALL, TEXT_SECONDARY);
+    x + 2 * APART + wide
+}
+
+/// The spaces of `path`, each called as `name` says, as far as there is
+/// `room`: in place of those in the middle there is no room for, the last of
+/// them, as dots.
+fn fitting<'a>(
+    path: &[u16],
+    room: i32,
+    name: impl Fn(u16) -> &'a str,
+) -> Vec<(u16, Cow<'a, str>)> {
+    let least = 2 * APART + widget::measure(BETWEEN, SMALL);
+    let without = |out: usize| -> Vec<(u16, Cow<'a, str>)> {
+        path.iter()
+            .enumerate()
+            .filter(|(n, _)| *n == 0 || *n >= out)
+            .map(|(n, id)| match n > 0 && n == out && out > 0 {
+                true => (*id, Cow::Borrowed(REST)),
+                false => (*id, Cow::Borrowed(name(*id))),
+            })
+            .collect()
+    };
+    let wide = |shown: &[(u16, Cow<'a, str>)]| -> i32 {
+        shown
+            .iter()
+            .map(|(_, name)| widget::measure(name, SMALL_STRONG) + least)
+            .sum()
+    };
+    (0..path.len().saturating_sub(1).max(1))
+        .map(without)
+        .find(|shown| wide(shown) <= room)
+        .unwrap_or_else(|| without(path.len().saturating_sub(2)))
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn the_way_leaves_out_the_middle_if_it_is_long() {
+        let path = [0, 1, 2, 3, 4];
+        let name = |id| ["Home", "Science", "Physics", "Rivers", "Papers"][id];
+        let shown = |room| -> Vec<(u16, String)> {
+            fitting(&path, room, |id| name(usize::from(id)))
+                .into_iter()
+                .map(|(id, name)| (id, name.into_owned()))
+                .collect()
+        };
+        let told = |all: Vec<(u16, String)>| {
+            all.into_iter()
+                .map(|(_, name)| name)
+                .collect::<Vec<String>>()
+                .join(" ")
+        };
+        assert_eq!(
+            told(shown(1200)),
+            "Home Science Physics Rivers Papers"
+        );
+        let few = shown(400);
+        assert_eq!(few[1], (2, REST.into()), "to the last left out");
+        assert_eq!(told(few), "Home \u{2026} Rivers Papers");
+        assert_eq!(
+            told(shown(10)),
+            "Home \u{2026} Papers",
+            "at least"
+        );
+        let lone = fitting(&[0], 10, |_| "Home");
+        assert_eq!(lone, [(0, Cow::Borrowed("Home"))]);
+    }
+}

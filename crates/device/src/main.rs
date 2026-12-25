@@ -41,7 +41,10 @@ mod library {
     pub(crate) mod arrange;
     pub(crate) mod catalog;
     pub(crate) mod content;
+    pub(crate) mod foot;
     pub(crate) mod grid;
+    pub(crate) mod here;
+    pub(crate) mod naming;
     pub(crate) mod pages;
     pub(crate) mod picker;
     pub(crate) mod plots;
@@ -49,7 +52,9 @@ mod library {
     pub(crate) mod search;
     pub(crate) mod select;
     pub(crate) mod shelf;
+    pub(crate) mod space;
     pub(crate) mod tags;
+    pub(crate) mod tree;
 }
 #[allow(unsafe_code)]
 mod os {

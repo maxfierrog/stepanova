@@ -15,6 +15,7 @@
 //! tapping another, has the two trade places.
 
 use derive_more::From;
+use stepanova_core::config::Piece;
 use stepanova_core::entry::Fact;
 use stepanova_core::hash::DocID;
 use stepanova_core::meta::Change;
@@ -23,12 +24,16 @@ use stepanova_core::meta::Last;
 use stepanova_core::meta::Meta;
 use stepanova_core::meta::Root;
 use stepanova_core::profile::Open;
+use stepanova_core::profile::Profile;
 use stepanova_core::profile::Settings;
 use stepanova_core::profile::Size;
 use stepanova_core::shelves::Filter;
 use stepanova_core::shelves::Order;
+#[cfg(test)]
 use stepanova_core::shelves::Page;
 use stepanova_core::shelves::Section;
+use stepanova_core::spaces::HOME;
+use stepanova_core::spaces::Spaces;
 use stepanova_core::version::Stamp;
 use stepanova_ui::geom::Area;
 use stepanova_ui::geom::Point;
@@ -59,6 +64,7 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::hash::Hash;
+use std::mem;
 
 use crate::canvas::paper::Paper;
 use crate::library::about;
@@ -73,7 +79,14 @@ use crate::library::content::Hits;
 use crate::library::grid;
 use crate::library::grid::Card;
 use crate::library::grid::Grid;
+use crate::library::grid::Nest;
+use crate::library::grid::QUARTER;
+use crate::library::grid::Tile;
+use crate::library::here;
+use crate::library::here::Here;
+use crate::library::here::Within;
 use crate::library::pages::Pages;
+use crate::library::pages::sideways;
 use crate::library::picker::Templates;
 use crate::library::plots::Plot;
 use crate::library::plots::plots;
@@ -83,8 +96,11 @@ use crate::library::search::Search;
 use crate::library::select;
 use crate::library::select::Batch;
 use crate::library::select::Selection;
+use crate::library::space;
 use crate::library::tags;
 use crate::library::tags::Tags;
+use crate::library::tree;
+use crate::library::tree::Tree;
 use crate::os::device::volume;
 use crate::os::input::SLIP;
 use crate::ports::Arrival;
@@ -115,7 +131,13 @@ pub(crate) enum Id {
     Select(select::Id),
     About(about::Id),
     Tags(tags::Id),
+    /// The card of a space.
+    Space(space::Id),
+    /// The card that chooses one.
+    Tree(tree::Id),
     Grid(grid::Id),
+    /// The way to the space on view.
+    Here(here::Id),
     Arrange(arrange::Id),
     /// The indicator's mark for the screen with this number: search is 0,
     /// a page its number, and the empty one after the last.
@@ -141,27 +163,37 @@ pub(crate) struct Shelf {
     about: Option<Opened>,
     /// The card of tags for the documents selected, while it is open.
     tags: Option<Tags>,
+    /// The card of a space, while it is open.
+    open: Option<space::Opened>,
+    /// The card that chooses a space, while it is open: for the documents
+    /// selected, or for the space of the other card to be moved to.
+    tree: Option<Tree>,
     undo: Option<Undo>,
     search: Search,
     screen: usize,
     arranging: Option<Arranging>,
     moving: Option<usize>,
+    /// How the space on view is divided.
     pages: Pages,
+    here: Here,
 }
 
 /* STRUCTURES */
 
-/// A document's preview, at the grid's size and at a search result's.
+/// A document's preview, at the grid's size, at a search result's, and as it
+/// is among others in the thumbnail of a space, once one shows it.
 struct Preview {
-    full: Picture,
+    quarter: Option<Picture>,
     mini: Option<Picture>,
+    full: Picture,
 }
 
 /// What Undo restores after Done: the selection with its toggles, the
-/// entries as they were, and the documents deleted or unloaded only once
-/// Undo is gone.
+/// entries as they were, the spaces, if documents went to another, and the
+/// documents deleted or unloaded only once Undo is gone.
 struct Undo {
     before: Vec<(DocID, Meta)>,
+    spaces: Option<Spaces>,
     selection: Selection,
     unloaded: Vec<DocID>,
     deleted: Vec<DocID>,
@@ -175,7 +207,11 @@ impl Preview {
     fn of(full: Picture) -> Self {
         let (w, h) = search::MINI;
         let mini = full.shrunk(w as u32, h as u32);
-        Self { full, mini }
+        Self {
+            quarter: None,
+            mini,
+            full,
+        }
     }
 }
 
@@ -212,30 +248,70 @@ impl Shelf {
             search: Search::default(),
             about: None,
             tags: None,
+            open: None,
+            tree: None,
             undo: None,
             screen: 1,
             catalog: Catalog::new(catalog),
             pages: Pages::default(),
+            here: Here::default(),
             arranging: None,
             moving: None,
         }
     }
 
-    /// The same library, with `pages`.
-    pub(crate) fn paged(self, pages: Vec<Page>) -> Self {
-        let pages = Pages::new(pages);
-        Self { pages, ..self }
+    /// Has the library have the spaces `profile` does, each divided as it says
+    /// from now on. If the space on view is one no longer, the one around it
+    /// is.
+    pub(crate) fn learn(&mut self, profile: &Profile) {
+        let shown = (self.screen, &self.pages);
+        if let Some(left) = self.here.learn(profile, shown) {
+            self.screen = left.screen.min(left.pages.count());
+            self.pages = left.pages;
+        }
     }
 
-    /// Divides the library as `pages` say from now on.
-    pub(crate) fn divide(&mut self, pages: Vec<Page>) {
-        self.pages = Pages::new(pages);
-        self.screen = self.screen.min(self.pages.count());
+    /// Has `profile` have the spaces there are, and say how the one on view
+    /// is divided.
+    pub(crate) fn keep(&mut self, profile: &mut Profile) {
+        let pages = self.pages.kept();
+        let mut spaces = self.here.spaces.clone();
+        match self.here.id {
+            HOME => profile.pages = pages,
+            id => spaces.divide(id, pages),
+        }
+        profile.put(Piece::Spaces(spaces));
+        self.learn(profile);
     }
 
-    /// The library's pages, to keep.
+    /// Files `doc` in the space `id`, or the one around it, if that is there
+    /// no more.
+    pub(crate) fn lodge(&mut self, doc: DocID, id: u16) {
+        let near = self.here.spaces.near(id);
+        self.here.spaces.file(doc, near);
+    }
+
+    /// The pages of the space on view.
+    #[cfg(test)]
     pub(crate) fn pages(&self) -> Vec<Page> {
         self.pages.kept()
+    }
+
+    /// The space on view.
+    pub(crate) fn here(&self) -> u16 {
+        self.here.id
+    }
+
+    /// Goes to the space around the one on view, unless that is home or a
+    /// multiselect holds the screen; whether it did.
+    pub(crate) fn up(&mut self, size: (i32, i32)) -> bool {
+        let around = self
+            .here
+            .around()
+            .filter(|_| !self.selecting() && self.open.is_none());
+        around
+            .inspect(|id| self.climb(*id, size))
+            .is_some()
     }
 
     /// Shows documents again, if the library was being arranged, and lets
@@ -335,14 +411,22 @@ impl Shelf {
             .pages
             .layout(self.screen, size);
         let (plots, _) = plots(&shelves, size);
-        let shown: Vec<DocID> = plots
+        let tiles = plots
             .iter()
-            .flat_map(|plot| self.cards(plot))
-            .map(|card| card.doc)
-            .collect();
-        shown
+            .flat_map(|plot| self.tiles(plot, size));
+        let (docs, nested): (Vec<Vec<DocID>>, Vec<Vec<DocID>>) = tiles
+            .map(|tile| match tile {
+                Tile::Space(nest) => (Vec::new(), nest.docs),
+                Tile::Doc(card) => (vec![card.doc], Vec::new()),
+            })
+            .unzip();
+        docs.concat()
             .into_iter()
             .for_each(|doc| self.develop(doc, ports, size.0, chosen));
+        nested
+            .concat()
+            .into_iter()
+            .for_each(|doc| self.quarter(doc));
     }
 
     /// The templates there are, by title: those of sessions apart from all
@@ -368,19 +452,22 @@ impl Shelf {
     }
 
     /// The document whose preview to draw next while there is nothing else
-    /// to do, ready for when it comes on view; none if none is missing.
+    /// to do, ready for when it comes on view, those the spaces show first;
+    /// none if none is missing.
     pub(crate) fn owed(&self) -> Option<DocID> {
         let hidden = self.pages.unhides();
-        self.catalog
-            .recent()
-            .iter()
-            .chain(
-                self.catalog
-                    .hidden()
-                    .iter()
-                    .filter(|_| hidden),
-            )
-            .map(|(doc, _)| *doc)
+        let nested = self
+            .nested()
+            .into_iter()
+            .flat_map(|within| within.docs);
+        let all = self.catalog.recent().iter().chain(
+            self.catalog
+                .hidden()
+                .iter()
+                .filter(|_| hidden),
+        );
+        nested
+            .chain(all.map(|(doc, _)| *doc))
             .find(|doc| self.lacks(*doc))
     }
 
@@ -446,13 +533,24 @@ impl Shelf {
                 Outcome::Drawn(None)
             },
             Id::Grid(grid::Id::Doc(doc)) => Outcome::Open(doc.into(), None),
-            Id::Select(id) => {
-                self.choose(id, ports);
+            Id::Grid(grid::Id::Space(id)) if !self.selecting() => {
+                self.enter(id);
+                Outcome::Drawn(Some(page(size)))
+            },
+            Id::Here(here::Id::Space(id)) if id != self.here.id => {
+                self.climb(id, size);
+                Outcome::Drawn(Some(page(size)))
+            },
+            Id::Here(here::Id::Space(id)) => self.unfold(id, size),
+            Id::Space(id) => self.manage(id, size),
+            Id::Tree(id) => self.branch(id, size),
+            Id::Select(select::Id::Space) => {
+                self.tree = self.sorted(size);
                 Outcome::Drawn(None)
             },
+            Id::Select(id) => self.chosen(id, ports),
             Id::Grid(grid::Id::Blank) if self.selecting() => {
-                self.choose(select::Id::Done, ports);
-                Outcome::Drawn(None)
+                self.chosen(select::Id::Done, ports)
             },
             Id::About(id) => {
                 self.retitle(id, ports, size);
@@ -484,7 +582,7 @@ impl Shelf {
                 self.arranging = Some(Arranging::new(self.catalog.tags()));
                 Outcome::Shelve(Some(page(size)))
             },
-            Id::Grid(_) | Id::Indicator => Outcome::Drawn(None),
+            Id::Grid(_) | Id::Here(_) | Id::Indicator => Outcome::Drawn(None),
         }
     }
 
@@ -509,6 +607,11 @@ impl Shelf {
                 self.arranging = Some(Arranging::new(self.catalog.tags()));
                 Outcome::Drawn(Some(page(size)))
             },
+            Id::Grid(grid::Id::Space(id)) if !self.selecting() => {
+                self.forget(ports);
+                self.unfold(id, size)
+            },
+            Id::Here(here::Id::Space(id)) => self.unfold(id, size),
             Id::Screen(n) if self.movable(n) => {
                 self.moving = Some(n);
                 Outcome::Drawn(None)
@@ -546,7 +649,11 @@ impl Shelf {
         (from, to): (Point, Point),
         size: (i32, i32),
     ) -> Outcome {
-        if self.about.is_some() {
+        if let Some(tree) = &mut self.tree {
+            tree.turn(to.x < from.x || to.y < from.y, size);
+            return Outcome::Drawn(None);
+        }
+        if self.about.is_some() || self.open.is_some() {
             return Outcome::Drawn(None);
         }
         if let Some(tags) = &mut self.tags {
@@ -626,7 +733,7 @@ impl Shelf {
             .iter()
             .find(|plot| plot.area.contains(from))?;
         let grid = Grid::of(plot);
-        let count = self.stock(plot.section).len();
+        let count = self.count(plot, size);
         let (columns, _) = grid.fits;
         let before = self.first(plot, count);
         let rows = list::rows(dy, grid.step);
@@ -685,8 +792,9 @@ impl Shelf {
         }
     }
 
-    /// Applies a tap on the multiselect bar or on Undo.
-    pub(crate) fn choose(&mut self, id: select::Id, ports: &Ports) {
+    /// Applies a tap on the multiselect bar or on Undo. Returns whether there
+    /// are other spaces for it, or something else in them.
+    pub(crate) fn choose(&mut self, id: select::Id, ports: &Ports) -> bool {
         match id {
             select::Id::Toggle(action) => {
                 if let Some(selection) = self.select.as_mut() {
@@ -700,10 +808,11 @@ impl Shelf {
                     .as_ref()
                     .map(|select| Tags::new(select.tags(&self.catalog), true));
             },
-            select::Id::Done => self.apply(ports),
-            select::Id::Undo => self.revert(ports),
-            select::Id::Count | select::Id::Bar => {},
+            select::Id::Done => return self.apply(ports),
+            select::Id::Undo => return self.revert(ports),
+            select::Id::Space | select::Id::Count | select::Id::Bar => {},
         }
+        false
     }
 
     /// Gives the document of the About card the title typed over its own,
@@ -712,7 +821,7 @@ impl Shelf {
         let Some(open) = &mut self.about else {
             return;
         };
-        let (doc, named) = (open.doc(), open.named());
+        let (doc, named) = (open.doc, open.naming.named());
         let meta = self.catalog.get(doc);
         let changed =
             |title: &String| meta.is_some_and(|meta| meta.title != *title);
@@ -886,7 +995,7 @@ impl Shelf {
             self.tags = None;
         }
         self.about
-            .take_if(|open| open.doc() == doc);
+            .take_if(|open| open.doc == doc);
         if let Some(undo) = &mut self.undo {
             undo.selection
                 .lose(doc, &self.catalog);
@@ -935,11 +1044,24 @@ impl Shelf {
                 None => self.grid(scene, size),
             },
         }
+        let live = !self.selecting();
+        scene.nest(|scene| self.here.view(scene, size.0, live));
         let typing = self.screen == 0 && self.search.typing();
         let busy = typing
             || self.awaits
             || self.select.is_some()
-            || self.about.is_some();
+            || self.about.is_some()
+            || self.open.is_some();
+        if let Some(open) = &self.open {
+            let named = (
+                self.here.spaces.name(open.id),
+                &*self.held(open.id),
+            );
+            scene.nest(|scene| open.view(scene, size, named));
+        }
+        if let Some(tree) = &self.tree {
+            scene.nest(|scene| tree.view(scene, size));
+        }
         if let Some(undo) = &self.undo {
             scene.nest(|scene| select::undo(scene, size, &undo.summary));
         } else if !busy {
@@ -1060,6 +1182,69 @@ impl Shelf {
         self.screen
     }
 
+    /// Goes to the space `id`, within the one on view: its first page.
+    fn enter(&mut self, id: u16) {
+        self.rest();
+        let pages = mem::take(&mut self.pages);
+        self.pages = self
+            .here
+            .enter(id, (self.screen, pages));
+        self.screen = 1;
+    }
+
+    /// Goes to the space `id`, around the one on view, on a `size` screen: as
+    /// it was left, or, if the person did not come through it, where it shows
+    /// the space that leads to the one they were in.
+    fn climb(&mut self, id: u16, size: (i32, i32)) {
+        self.rest();
+        let (pages, next) = match self.here.climb(id) {
+            Ok(left) => {
+                self.screen = left.screen;
+                self.pages = left.pages;
+                return;
+            },
+            Err(back) => back,
+        };
+        self.pages = pages;
+        self.reveal(next, size);
+    }
+
+    /// Shows the space `id`, right within the one on view, where that shows
+    /// its spaces, on a `size` screen.
+    fn reveal(&mut self, id: u16, size: (i32, i32)) {
+        let (n, spot) = self.pages.lead(sideways(size));
+        self.screen = n;
+        let shelves = self.pages.layout(n, size);
+        let (plots, _) = plots(&shelves, size);
+        let at = self
+            .nested()
+            .iter()
+            .position(|within| within.space.id == id);
+        let first = plots
+            .iter()
+            .find(|plot| plot.spot == spot)
+            .zip(at)
+            .map(|(plot, at)| {
+                let (columns, _) = Grid::of(plot).fits;
+                at / columns * columns
+            });
+        self.pages
+            .scroll(n, spot, first.unwrap_or_default());
+    }
+
+    /// Lets go of what is under way in the space on view, for another to be.
+    fn rest(&mut self) {
+        self.settle();
+        self.search.rest();
+    }
+
+    /// The spaces right within the one on view, and what is in each.
+    fn nested(&self) -> Vec<Within<'_>> {
+        let recent = self.catalog.recent().iter();
+        self.here
+            .within(recent.map(|(doc, _)| *doc))
+    }
+
     fn grid(&self, scene: &mut Scene<Id>, size: (i32, i32)) {
         let screen = Area::sized(0, 0, size.0, size.1);
         scene.target(grid::Id::Blank.into(), screen);
@@ -1068,16 +1253,16 @@ impl Shelf {
             .layout(self.screen, size);
         let (plots, bars) = plots(&shelves, size);
         plots.iter().for_each(|plot| {
-            let cards = self.cards(plot);
+            let tiles = self.tiles(plot, size);
             let whole = plots.len() == 1;
-            scene.nest(|scene| grid::view(scene, plot, &cards, whole));
+            scene.nest(|scene| grid::view(scene, plot, &tiles, whole));
         });
         bars.iter().for_each(|bar| {
             let line = Look::fill(LINE_DEFAULT, 0.0);
             scene.push(grid::Id::Blank.into(), bar.area, line);
         });
         if let Some(open) = &self.about
-            && let Some((thumb, about)) = self.card_of(open.doc(), size)
+            && let Some((thumb, about)) = self.card_of(open.doc, size)
         {
             let shown = (&about, open);
             scene.nest(|scene| about::view(scene, size, thumb, shown));
@@ -1096,10 +1281,10 @@ impl Shelf {
         let Some(open) = &mut self.about else {
             return;
         };
-        let doc = open.doc();
+        let doc = open.doc;
         match (id, self.catalog.get(doc)) {
-            (about::Id::Title, Some(meta)) => open.begin(&meta.title),
-            (about::Id::Key(key), _) if open.press(key) => {},
+            (about::Id::Title, Some(meta)) => open.naming.begin(&meta.title),
+            (about::Id::Key(key), _) if open.naming.press(key) => {},
             _ => self.name(ports),
         }
         let closed = matches!(id, about::Id::Close | about::Id::Outside);
@@ -1122,17 +1307,214 @@ impl Shelf {
         }
     }
 
+    /// Applies a tap on the multiselect bar or on Undo, as the app is to know
+    /// of it.
+    fn chosen(&mut self, id: select::Id, ports: &Ports) -> Outcome {
+        match self.choose(id, ports) {
+            false => Outcome::Drawn(None),
+            true => Outcome::Shelve(None),
+        }
+    }
+
+    /// The card that chooses a space for the documents selected: the one they
+    /// are all in is chosen, if there is one, or the one staged.
+    fn sorted(&self, size: (i32, i32)) -> Option<Tree> {
+        let select = self.select.as_ref()?;
+        let staged = select.space.clone();
+        let mut at = select
+            .docs()
+            .map(|doc| self.here.spaces.at(&doc));
+        let first = at.next();
+        let alone = at.all(|at| Some(at) == first);
+        let (chosen, spaces) = match staged {
+            None => (first.filter(|_| alone), self.here.spaces.clone()),
+            Some((id, spaces)) => (Some(id), spaces),
+        };
+        let vacant = self
+            .here
+            .vacant
+            .max(spaces.highest().checked_add(1));
+        let all = (spaces, self.counts());
+        Some(Tree::new(all, (chosen, vacant), size))
+    }
+
+    /// How many documents are in each space, or deeper.
+    fn counts(&self) -> HashMap<u16, usize> {
+        let recent = self.catalog.recent().iter();
+        self.here
+            .counts(recent.map(|(doc, _)| *doc))
+    }
+
+    /// How much is in the space `id`, in words.
+    fn held(&self, id: u16) -> String {
+        let docs = self.counts().get(&id).copied();
+        let docs = select::counted(docs.unwrap_or_default());
+        match self.here.spaces.below(id).len() - 1 {
+            0 => docs,
+            1 => format!("{docs} · 1 space"),
+            n => format!("{docs} · {n} spaces"),
+        }
+    }
+
+    /// Opens the card of the space `id`, hanging from where it shows on a
+    /// `size` screen.
+    fn unfold(&mut self, id: u16, size: (i32, i32)) -> Outcome {
+        let mut scene = Scene::new();
+        self.view(&mut scene, size);
+        let tile = Id::Grid(grid::Id::Space(id));
+        let way = Id::Here(here::Id::Space(id));
+        let from = scene
+            .nodes()
+            .iter()
+            .find(|node| [tile, way].contains(&node.id))
+            .map(|node| node.area);
+        let from = from.unwrap_or(Area::sized(0, 0, 1, 1));
+        self.open = Some(space::Opened::new(id, from));
+        Outcome::Drawn(None)
+    }
+
+    /// Applies a tap on the card of a space, on a `size` screen: typing goes
+    /// on until a tap that is neither a key nor the name.
+    fn manage(&mut self, id: space::Id, size: (i32, i32)) -> Outcome {
+        let Some(open) = &mut self.open else {
+            return Outcome::Drawn(None);
+        };
+        let (at, sure) = (open.id, mem::take(&mut open.sure));
+        match id {
+            space::Id::Title => {
+                let name = self.here.spaces.name(at);
+                open.naming.begin(name);
+                return Outcome::Drawn(None);
+            },
+            space::Id::Key(key) if open.naming.press(key) => {
+                return Outcome::Drawn(None);
+            },
+            space::Id::Remove => open.sure = !sure,
+            _ => {},
+        }
+        let named = self.rename();
+        let changed = match id {
+            space::Id::Remove if sure => {
+                self.open = None;
+                self.here.spaces.remove(at);
+                return Outcome::Shelve(Some(page(size)));
+            },
+            space::Id::New => return self.make(at, size),
+            space::Id::Move => {
+                let around = Some(self.here.spaces.around(at));
+                let all = (self.here.spaces.clone(), self.counts());
+                let tree = Tree::new(all, (around, None), size);
+                self.tree = Some(tree.moving(at));
+                false
+            },
+            space::Id::Close | space::Id::Outside => {
+                self.open = None;
+                false
+            },
+            _ => false,
+        };
+        match named || changed {
+            false => Outcome::Drawn(None),
+            true => Outcome::Shelve(None),
+        }
+    }
+
+    /// Has the space of the card be called what is typed over its name, if
+    /// anything is. Returns whether it is.
+    pub(crate) fn rename(&mut self) -> bool {
+        let Some(open) = &mut self.open else {
+            return false;
+        };
+        let Some(name) = open.naming.named() else {
+            return false;
+        };
+        let spaces = &mut self.here.spaces;
+        let within = spaces
+            .get(open.id)
+            .map_or(HOME, |space| space.within);
+        let name = spaces.called(open.id, &name, within);
+        spaces.seat(open.id, &name, within);
+        true
+    }
+
+    /// Makes a space within the space `id`, shown behind the card if that is
+    /// on view on a `size` screen, and has the card be of the new one, its
+    /// name about to be typed over.
+    fn make(&mut self, id: u16, size: (i32, i32)) -> Outcome {
+        let (Some(open), Some(new)) = (&mut self.open, self.here.vacant) else {
+            return Outcome::Drawn(None);
+        };
+        let name = self
+            .here
+            .spaces
+            .called(new, "New space", id);
+        self.here
+            .spaces
+            .seat(new, &name, id);
+        *open = space::Opened::new(new, open.from);
+        open.naming.begin(&name);
+        if id == self.here.id {
+            self.reveal(new, size);
+        }
+        Outcome::Shelve(Some(page(size)))
+    }
+
+    /// Applies a tap on the card that chooses a space, on a `size` screen:
+    /// where the documents selected go waits for Done with the toggles.
+    fn branch(&mut self, id: tree::Id, size: (i32, i32)) -> Outcome {
+        let Some(tree) = &mut self.tree else {
+            return Outcome::Drawn(None);
+        };
+        let to = match tree.tap(id, size) {
+            tree::Upshot::Drawn => return Outcome::Drawn(None),
+            tree::Upshot::Chosen(to) => Some(to),
+            tree::Upshot::Closed => None,
+        };
+        match (to, &mut self.select, &self.open) {
+            (Some(to), Some(select), _) => {
+                select.space = Some((to, tree.spaces.clone()));
+                Outcome::Drawn(None)
+            },
+            (Some(to), None, Some(open)) => {
+                let spaces = &mut self.here.spaces;
+                let name = spaces.name(open.id).to_owned();
+                let name = spaces.called(open.id, &name, to);
+                spaces.seat(open.id, &name, to);
+                self.tree = None;
+                Outcome::Shelve(Some(page(size)))
+            },
+            _ => {
+                self.tree = None;
+                Outcome::Drawn(None)
+            },
+        }
+    }
+
+    /// Has the documents of `selection` be in the space staged for them, and
+    /// there be those typed for that: how the spaces were, if they are now
+    /// otherwise.
+    fn sort(&mut self, selection: &Selection) -> Option<Spaces> {
+        let (to, spaces) = selection.space.clone()?;
+        let before = mem::replace(&mut self.here.spaces, spaces);
+        selection
+            .docs()
+            .for_each(|doc| self.lodge(doc, to));
+        (before != self.here.spaces).then_some(before)
+    }
+
     /// Ends the multiselect, doing what its toggles say; what was done can
-    /// be undone, if anything was.
-    fn apply(&mut self, ports: &Ports) {
+    /// be undone, if anything was. Returns whether there are other spaces for
+    /// it, or something else in them.
+    fn apply(&mut self, ports: &Ports) -> bool {
         let Some(selection) = self.select.take() else {
-            return;
+            return false;
         };
         self.about = None;
         self.tags = None;
+        self.tree = None;
         let batch = selection.batch();
         if batch == Batch::default() {
-            return;
+            return false;
         }
         let chosen: Vec<DocID> = selection.docs().collect();
         let before = self
@@ -1165,6 +1547,11 @@ impl Shelf {
             .filter(|(_, changes)| !changes.is_empty())
             .for_each(|(doc, changes)| ports.change(doc, changes));
         let (unloaded, says) = self.place(&chosen, batch.unload, ports);
+        let spaces = match batch.delete {
+            false => self.sort(&selection),
+            true => None,
+        };
+        let sorted = spaces.is_some();
         let summary: Vec<String> = batch
             .summary(chosen.len())
             .into_iter()
@@ -1176,7 +1563,9 @@ impl Shelf {
             unloaded,
             deleted,
             before,
+            spaces,
         });
+        sorted
     }
 
     /// Marks as unloaded those of `chosen` that can be, if `unload`, or has
@@ -1236,10 +1625,11 @@ impl Shelf {
     }
 
     /// Takes back what Done did, and nothing else: an entry stays as it has
-    /// come to be since in all that Done left alone.
-    fn revert(&mut self, ports: &Ports) {
+    /// come to be since in all that Done left alone. Returns whether the
+    /// spaces, or what is in them, are otherwise for it.
+    fn revert(&mut self, ports: &Ports) -> bool {
         let Some(undo) = self.undo.take() else {
-            return;
+            return false;
         };
         let batch = undo.selection.batch();
         undo.before
@@ -1267,6 +1657,9 @@ impl Shelf {
                 self.file(doc, meta, None);
             });
         self.select = Some(undo.selection);
+        undo.spaces
+            .map(|spaces| self.here.spaces = spaces)
+            .is_some()
     }
 
     fn single(&self) -> Option<DocID> {
@@ -1287,10 +1680,12 @@ impl Shelf {
         let (plots, _) = plots(&shelves, size);
         let thumb = plots.iter().find_map(|plot| {
             let stock = self.stock(plot.section);
+            let count = self.count(plot, size);
             let n = stock
                 .iter()
                 .position(|(d, _)| *d == doc)?;
-            let place = n.checked_sub(self.first(plot, stock.len()))?;
+            let n = count - stock.len() + n;
+            let place = n.checked_sub(self.first(plot, count))?;
             Grid::of(plot).place(place)
         });
         let meta = self.catalog.get(doc)?;
@@ -1302,8 +1697,24 @@ impl Shelf {
         Some((thumb.unwrap_or(middle), about))
     }
 
-    /// The first of `count` documents the section of `plot` shows: its
-    /// scroll, held within the last screenful as documents come and go.
+    /// Whether the section of `plot` has the spaces of the library before its
+    /// documents, on a `size` screen.
+    fn leads(&self, plot: &Plot<'_>, size: (i32, i32)) -> bool {
+        self.pages.lead(sideways(size)) == (self.screen, plot.spot)
+    }
+
+    /// How many spaces and documents the section of `plot` has, on a `size`
+    /// screen.
+    fn count(&self, plot: &Plot<'_>, size: (i32, i32)) -> usize {
+        let nested = match self.leads(plot, size) {
+            true => self.nested().len(),
+            false => 0,
+        };
+        nested + self.stock(plot.section).len()
+    }
+
+    /// The first of `count` tiles the section of `plot` shows: its scroll,
+    /// held within the last screenful as documents come and go.
     fn first(&self, plot: &Plot<'_>, count: usize) -> usize {
         self.pages
             .skip(self.screen, plot.spot)
@@ -1320,10 +1731,11 @@ impl Shelf {
         };
         let mut stock: Vec<(DocID, &Meta)> = all
             .iter()
-            .filter(|(_, meta)| {
+            .filter(|(doc, meta)| {
                 section
                     .filter
                     .shows(meta.root, meta.hidden, &meta.work)
+                    && self.here.holds(*doc)
             })
             .map(|(doc, meta)| (*doc, meta))
             .collect();
@@ -1372,22 +1784,64 @@ impl Shelf {
         }
     }
 
-    /// The documents the section of `plot` shows on the screen.
-    fn cards(&self, plot: &Plot<'_>) -> Vec<Card<'_>> {
+    /// The spaces and documents the section of `plot` shows on a `size`
+    /// screen.
+    fn tiles(&self, plot: &Plot<'_>, size: (i32, i32)) -> Vec<Tile<'_>> {
         let stock = self.stock(plot.section);
+        let nested = match self.leads(plot, size) {
+            true => self.nested(),
+            false => Vec::new(),
+        };
+        let first = self.first(plot, nested.len() + stock.len());
         let (across, down) = Grid::of(plot).fits;
-        stock
-            .iter()
-            .skip(self.first(plot, stock.len()))
+        let docs = stock
+            .into_iter()
+            .map(|(doc, meta)| {
+                let chosen = self.select.as_ref();
+                Tile::Doc(Card {
+                    chosen: chosen.map(|select| select.has(doc)),
+                    ..self.card(doc, meta)
+                })
+            });
+        nested
+            .into_iter()
+            .map(|within| Tile::Space(self.nest(within)))
+            .chain(docs)
+            .skip(first)
             .take(across * down)
-            .map(|(doc, meta)| Card {
-                chosen: self
-                    .select
-                    .as_ref()
-                    .map(|s| s.has(*doc)),
-                ..self.card(*doc, meta)
-            })
             .collect()
+    }
+
+    /// The space of `within`, as it is shown.
+    fn nest<'a>(&self, within: Within<'a>) -> Nest<'a> {
+        let mini = |doc: &DocID| {
+            self.previews
+                .get(doc)?
+                .quarter
+                .clone()
+        };
+        Nest {
+            minis: within
+                .docs
+                .iter()
+                .map(mini)
+                .collect(),
+            name: &within.space.name,
+            count: within.count,
+            id: within.space.id,
+            docs: within.docs,
+        }
+    }
+
+    /// Has there be a preview of `doc` for the thumbnail of a space, if it is
+    /// drawn.
+    fn quarter(&mut self, doc: DocID) {
+        let (width, height) = (QUARTER.0 as u32, QUARTER.1 as u32);
+        if let Some(preview) = self.previews.get_mut(&doc)
+            && preview.quarter.is_none()
+        {
+            preview.quarter = preview.full.shrunk(width, height);
+        }
     }
 
     /// Document `doc`, with entry `meta`, as it is shown.
@@ -1949,6 +2403,199 @@ mod test {
         assert_eq!(idle[0].freed, 90_000_000);
     }
 
+    /// A library of ten notes, the first three in the space "Physics", 1, and
+    /// the third in "Papers", 2, in that; and what is kept of it.
+    fn housed() -> (Shelf, Profile, Ports, Receiver<Task>) {
+        let (_, ports, tasks) = shelf();
+        let catalog = (0..10u8)
+            .map(|n| {
+                let at = Stamp(100 - i64::from(n));
+                (note(n), Meta::new(format!("Note {n}"), at))
+            })
+            .collect();
+        let mut profile = Profile::default();
+        profile
+            .spaces
+            .seat(1, "Physics", HOME);
+        profile.spaces.seat(2, "Papers", 1);
+        [(0, 1), (1, 1), (2, 2)]
+            .into_iter()
+            .for_each(|(n, id)| profile.spaces.file(note(n), id));
+        let mut shelf = Shelf::new(catalog);
+        shelf.learn(&profile);
+        (shelf, profile, ports, tasks)
+    }
+
+    const fn note(n: u8) -> DocID {
+        DocID::new([n; 16])
+    }
+
+    /// Taps `id` in `shelf`, and keeps in `profile` what is to be kept.
+    fn tapped(
+        (shelf, profile): (&mut Shelf, &mut Profile),
+        id: impl Into<Id>,
+        ports: &Ports,
+    ) {
+        if let Outcome::Shelve(_) = shelf.tap(id.into(), ports, UPRIGHT) {
+            shelf.keep(profile);
+        }
+    }
+
+    /// The documents `shelf` shows, by the numbers of their notes, and the
+    /// spaces.
+    fn seen(shelf: &Shelf) -> (Vec<u8>, Vec<u16>) {
+        let scene = drawn(shelf, UPRIGHT);
+        let docs = (0..10).filter(|n| {
+            scene
+                .find(grid::Id::Doc(note(*n)).into())
+                .is_some()
+        });
+        let spaces = (1..10).filter(|id| {
+            scene
+                .find(grid::Id::Space(*id).into())
+                .is_some()
+        });
+        (docs.collect(), spaces.collect())
+    }
+
+    #[test]
+    fn a_space_is_a_library_of_what_is_in_it_and_in_those_within_it() {
+        let (mut shelf, mut profile, ports, _tasks) = housed();
+        let all = (&mut shelf, &mut profile);
+        assert_eq!(
+            seen(all.0),
+            ((0..10).collect(), vec![1]),
+            "home has all"
+        );
+        tapped((all.0, all.1), grid::Id::Space(1), &ports);
+        assert_eq!(seen(all.0), (vec![0, 1, 2], vec![2]));
+        tapped((all.0, all.1), Id::Add, &ports);
+        assert!(
+            all.1.pages.is_empty(),
+            "home is divided as it was"
+        );
+        all.0.pages.add();
+        all.0.keep(all.1);
+        assert_eq!(all.1.spaces.pages(1).len(), 3);
+        tapped((all.0, all.1), Id::Screen(1), &ports);
+        tapped((all.0, all.1), grid::Id::Space(2), &ports);
+        assert_eq!(seen(all.0), (vec![2], Vec::new()));
+        assert_eq!(all.0.pages().len(), 1, "with pages of its own");
+    }
+
+    #[test]
+    fn the_way_goes_back_to_where_the_next_space_was_opened_from() {
+        let (mut shelf, mut profile, ports, _tasks) = housed();
+        let way = |id| Id::Here(here::Id::Space(id));
+        let split = Shelves::Section(Section {
+            filter: Filter::Hidden,
+            ..Section::default()
+        });
+        profile.pages = vec![Page::Upright(split), Page::default()];
+        shelf.learn(&profile);
+        shelf.show(2);
+        assert_eq!(
+            seen(&shelf).1,
+            [1],
+            "with the first of all documents"
+        );
+        shelf.enter(1);
+        shelf.enter(2);
+        assert!(shelf.up(UPRIGHT) && shelf.here() == 1);
+        shelf.enter(2);
+        shelf.tap(way(HOME), &ports, UPRIGHT);
+        assert_eq!((shelf.here(), shelf.screen), (HOME, 2));
+        assert!(!shelf.up(UPRIGHT), "home is around all");
+        shelf.enter(1);
+        shelf.here = Here::default();
+        shelf.learn(&profile);
+        shelf
+            .here
+            .enter(2, (1, Pages::default()));
+        shelf.here.climb(HOME).ok();
+        shelf
+            .here
+            .enter(2, (1, Pages::default()));
+        let (_, next) = shelf.here.climb(1).err().unwrap();
+        assert_eq!(
+            next, 2,
+            "not come through, but known to lead there"
+        );
+    }
+
+    #[test]
+    fn a_space_done_away_with_leaves_the_person_in_the_one_around_it() {
+        let (mut shelf, mut profile, ports, _tasks) = housed();
+        shelf.enter(1);
+        shelf.enter(2);
+        let way = Id::Here(here::Id::Space(2));
+        let mut all = (&mut shelf, &mut profile);
+        let mut tap = |id: Id| tapped((all.0, all.1), id, &ports);
+        tap(way);
+        tap(space::Id::Remove.into());
+        tap(space::Id::Card.into());
+        tap(space::Id::Remove.into());
+        tap(space::Id::Remove.into());
+        all = (&mut shelf, &mut profile);
+        assert_eq!(all.0.here(), 1, "after two taps in a row");
+        assert_eq!(seen(all.0), (vec![0, 1, 2], Vec::new()));
+        assert!(all.0.open.is_none());
+        assert_eq!(all.1.spaces.at(&note(2)), 1);
+    }
+
+    #[test]
+    fn a_new_space_is_named_at_once_and_moved() {
+        let (mut shelf, mut profile, ports, _tasks) = housed();
+        let mut tap = |id: Id| {
+            tapped((&mut shelf, &mut profile), id, &ports);
+        };
+        tap(Id::Here(here::Id::Space(HOME)));
+        tap(space::Id::New.into());
+        "physics"
+            .chars()
+            .for_each(|c| tap(space::Id::Key(Key::Char(c)).into()));
+        tap(space::Id::Key(Key::Action).into());
+        tap(space::Id::Move.into());
+        tap(tree::Id::Space(1).into());
+        tap(space::Id::Close.into());
+        assert_eq!(profile.spaces.trail(3), "Physics / physics 2");
+        assert_eq!(profile.vacant(), Some(4));
+        assert!(shelf.open.is_none() && shelf.tree.is_none());
+    }
+
+    #[test]
+    fn documents_go_to_a_space_once_done_and_undo_takes_it_back() {
+        let (mut shelf, mut profile, ports, _tasks) = housed();
+        let before = profile.spaces.clone();
+        let mut tap = |id: Id| {
+            tapped((&mut shelf, &mut profile), id, &ports);
+            profile.spaces.clone()
+        };
+        tap(Id::Grid(grid::Id::Blank));
+        shelf.press(note(5));
+        shelf.pick(note(2));
+        let mut tap = |id: Id| {
+            tapped((&mut shelf, &mut profile), id, &ports);
+            profile.spaces.clone()
+        };
+        tap(select::Id::Space.into());
+        tap(tree::Id::Space(1).into());
+        tap(tree::Id::New.into());
+        "Rivers"
+            .chars()
+            .for_each(|c| drop(tap(tree::Id::Key(Key::Char(c)).into())));
+        tap(tree::Id::Key(Key::Action).into());
+        let staged = tap(tree::Id::Close.into());
+        assert_eq!(staged, before, "Done is yet to be tapped");
+        let after = tap(select::Id::Done.into());
+        assert_eq!(after.trail(3), "Physics / Rivers");
+        assert_eq!([2, 5].map(|n| after.at(&note(n))), [3, 3]);
+        assert_eq!(tap(select::Id::Undo.into()), before);
+        tap(select::Id::Done.into());
+        let says = shelf.undo.as_ref().unwrap();
+        assert_eq!(says.summary, "2 documents moved to “Rivers”");
+    }
+
     #[test]
     fn deleting_waits_until_undo_is_gone() {
         let (mut shelf, ports, tasks) = shelf();
@@ -1971,7 +2618,7 @@ mod test {
         shelf.press(DOC);
         shelf.choose(select::Id::About, &ports);
         let (thumb, about) = shelf
-            .card_of(shelf.about.as_ref().unwrap().doc(), (1620, 2160))
+            .card_of(shelf.about.as_ref().unwrap().doc, (1620, 2160))
             .unwrap();
         assert_eq!(thumb.bounds().map(|b| b.0), Some(60));
         assert_eq!(about.title, "Note");

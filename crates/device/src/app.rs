@@ -27,6 +27,7 @@ use stepanova_core::portal::Origin;
 use stepanova_core::profile::Profile;
 use stepanova_core::profile::Settings as Chosen;
 use stepanova_core::session::Asked;
+use stepanova_core::spaces::HOME;
 use stepanova_core::version::Stamp;
 use stepanova_core::wire::JobState;
 use stepanova_core::wire::Response;
@@ -229,6 +230,8 @@ enum View {
 /// The app's state.
 pub(crate) struct App {
     worn: Option<u16>,
+    /// The space the note on view was begun in, while it has no document yet.
+    begun: Option<u16>,
     outlined: bool,
     flash: bool,
     after: Option<After>,
@@ -294,7 +297,8 @@ impl App {
         catalog: Vec<(DocID, Meta)>,
         profile: Profile,
     ) -> Self {
-        let shelf = Shelf::new(catalog).paged(profile.pages.clone());
+        let mut shelf = Shelf::new(catalog);
+        shelf.learn(&profile);
         let mut desk = Desk::new(profile.settings.asks);
         desk.suit(&profile.settings);
         Self {
@@ -329,6 +333,7 @@ impl App {
             outlined: false,
             flash: false,
             worn: None,
+            begun: None,
             quick: false,
             online: false,
             after: None,
@@ -411,6 +416,9 @@ impl App {
             }
         }
         self.shelf.name(&self.ports);
+        if self.shelf.rename() {
+            self.shelve();
+        }
         (self.rests, self.touched) = (clock::instant(), None);
         let late = mem::take(&mut self.late);
         late.into_iter().for_each(|news| {
@@ -1308,10 +1316,22 @@ impl App {
             },
             (View::Note, Side::Left) => self.go(View::Library),
             (View::Settings, Side::Right) => self.go(self.under),
-            (View::Library, Side::Left) => self.go(View::Settings),
+            (View::Library, Side::Left) => self.out(),
             (View::Picker, Side::Left) => self.go(self.under),
             _ => None,
         }
+    }
+
+    /// Goes from the library's space on view to the one around it, or, from
+    /// home, to the settings.
+    fn out(&mut self) -> Damage {
+        if self.shelf.here() == HOME {
+            return self.go(View::Settings);
+        }
+        self.quick = false;
+        self.shelf
+            .up(self.size)
+            .then(|| (self.area(), Class::Page))
     }
 
     /// A drag moves the page on view, unless it is hardly one. It scrolls a
@@ -1378,8 +1398,7 @@ impl App {
             },
             Outcome::Arrange(change) => self.arrange(change),
             Outcome::Shelve(damage) => {
-                self.settings.profile.pages = self.shelf.pages();
-                self.keep();
+                self.shelve();
                 damage
             },
             Outcome::Drawn(damage) => damage,
@@ -1522,6 +1541,26 @@ impl App {
         if doc.is_some_and(|doc| self.settings.dress(doc, self.worn)) {
             self.keep();
         }
+        if let Some(doc) = doc {
+            self.lodge(doc);
+        }
+    }
+
+    /// Files `doc`, on view, in the space it was begun in, if it is new.
+    fn lodge(&mut self, doc: DocID) {
+        if let Some(space) = self.begun.take()
+            && space != HOME
+        {
+            self.shelf.lodge(doc, space);
+            self.shelve();
+        }
+    }
+
+    /// Keeps how the library is divided, and into which spaces.
+    fn shelve(&mut self) {
+        self.shelf
+            .keep(&mut self.settings.profile);
+        self.keep();
     }
 
     /// Whether two fingers move the page on view: not under quick settings
@@ -1742,8 +1781,8 @@ impl App {
     fn obey(&mut self, was: &Profile) -> Damage {
         let is = &self.settings.profile;
         let (then, now) = (was.settings, is.settings);
-        if is.pages != was.pages {
-            self.shelf.divide(is.pages.clone());
+        if (&is.pages, &is.spaces) != (&was.pages, &was.spaces) {
+            self.shelf.learn(is);
         }
         if (now.roams, &is.zone) != (then.roams, &was.zone) {
             clock::settle(&is.zone);
@@ -2010,6 +2049,9 @@ impl App {
         let chosen = *self.chosen();
         self.shelf
             .develop(doc, &self.ports, self.size.0, &chosen);
+        if self.view == View::Library {
+            self.fill();
+        }
         self.frame(Vec::new());
     }
 
@@ -2243,6 +2285,7 @@ impl App {
         self.leave(true);
         self.desk.blank();
         self.worn = None;
+        self.begun = Some(self.shelf.here());
         self.go(View::Note)
     }
 
@@ -2251,6 +2294,7 @@ impl App {
         self.desk
             .session(self.size.0, &self.ports);
         self.worn = None;
+        self.begun = Some(self.shelf.here());
         self.go(View::Note)
     }
 
@@ -2279,6 +2323,7 @@ impl App {
             return self.unread(doc.into());
         }
         self.worn = None;
+        self.begun = Some(self.shelf.here());
         self.go(View::Note)
     }
 
@@ -2514,6 +2559,7 @@ impl App {
             .leave(&self.ports, self.size, thumbs);
         self.ports.covering(None);
         if let Some((doc, meta, picture)) = left {
+            self.lodge(doc);
             let changes = meta
                 .last
                 .map(|last| Change::Fact(Fact::Last(Some(last))))
@@ -2793,6 +2839,7 @@ mod test {
     use stepanova_core::shelves::Page;
     use stepanova_core::shelves::Section;
     use stepanova_core::shelves::Shelves;
+    use stepanova_core::spaces::Spaces;
     use stepanova_core::version::Bump;
     use stepanova_core::wire::Hello;
     use stepanova_epub::pack;
@@ -5414,6 +5461,63 @@ mod test {
         assert_eq!(past.len(), 7, "a version a tap");
         assert_eq!(past[0].profile, before.0, "and on the disk");
         assert!(!dir.path().join("promise").exists());
+    }
+
+    #[test]
+    fn a_note_begun_in_a_space_is_in_it_and_a_swipe_leads_out_of_it() {
+        let (_dir, mut app) = stored();
+        let mut spaces = Spaces::default();
+        spaces.seat(1, "Physics", HOME);
+        app.change(&[Value::Config(Piece::Spaces(spaces))]);
+        app.view = View::Library;
+        app.frame(Vec::new());
+        tap(&mut app, grid::Id::Space(1));
+        assert_eq!(app.shelf.here(), 1);
+        app.blank();
+        assert!(
+            app.settings
+                .profile
+                .spaces
+                .filed
+                .is_empty()
+        );
+        act(&mut app, Report::Pen(Pen::Stroke(1, line(500))));
+        let doc = app.desk.doc().unwrap();
+        assert_eq!(
+            app.settings
+                .profile
+                .spaces
+                .at(&doc),
+            1
+        );
+        assert_eq!(
+            app.ports.past()[0]
+                .profile
+                .spaces
+                .at(&doc),
+            0
+        );
+        act(&mut app, swiped(Side::Left));
+        assert!(app.view == View::Library && shows(&app, grid::Id::Doc(doc)));
+        act(&mut app, swiped(Side::Left));
+        assert_eq!(
+            (app.view, app.shelf.here()),
+            (View::Library, HOME)
+        );
+        app.blank();
+        act(&mut app, Report::Pen(Pen::Stroke(2, line(700))));
+        act(&mut app, swiped(Side::Left));
+        assert_eq!(
+            app.settings
+                .profile
+                .spaces
+                .filed
+                .len(),
+            1,
+            "at home"
+        );
+        act(&mut app, swiped(Side::Left));
+        assert_eq!(app.view, View::Settings, "from home as ever");
     }
 
     #[test]

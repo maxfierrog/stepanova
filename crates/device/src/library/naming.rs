@@ -1,0 +1,123 @@
+//! # Naming Module
+//!
+//! A name at the head of a card, with a pencil after it, that can be typed
+//! over: once tapped it is chosen whole, so that the first key replaces it;
+//! tapped again, it is added to. What is typed is kept however the typing
+//! ends, unless nothing is left of it.
+
+use std::hash::Hash;
+
+use stepanova_ui::geom::Area;
+use stepanova_ui::icon::Icon;
+use stepanova_ui::keyboard::Key;
+use stepanova_ui::keyboard::Typed;
+use stepanova_ui::keyboard::Typing;
+use stepanova_ui::scene::Align;
+use stepanova_ui::scene::Look;
+use stepanova_ui::scene::Scene;
+use stepanova_ui::token::FILL_INVERSE;
+use stepanova_ui::token::ICON_DEFAULT;
+use stepanova_ui::token::LINE_STRONG;
+use stepanova_ui::token::TEXT_INVERSE;
+use stepanova_ui::token::TEXT_PRIMARY;
+use stepanova_ui::token::TITLE;
+use stepanova_ui::widget;
+
+/* CONSTANTS */
+
+/// How large the pencil after the name is.
+const PENCIL: i32 = 36;
+
+/* API STRUCTURES */
+
+/// What is typed over a name, if anything is, what that was as typing began,
+/// and whether the next key replaces it.
+#[derive(Default)]
+pub(crate) struct Naming {
+    pub(crate) typing: Typing,
+    typed: Option<String>,
+    before: String,
+    whole: bool,
+}
+
+/* IMPLEMENTATIONS */
+
+impl Naming {
+    /// Starts typing over `name`, or adding to it if that has begun.
+    pub(crate) fn begin(&mut self, name: &str) {
+        self.whole = self.typed.is_none();
+        if self.whole {
+            self.typed = Some(name.to_owned());
+            name.clone_into(&mut self.before);
+            self.typing.open(false);
+        }
+    }
+
+    /// Applies `key` to the name. Returns whether it is still being typed.
+    pub(crate) fn press(&mut self, key: Key) -> bool {
+        let Some(name) = &mut self.typed else {
+            return false;
+        };
+        if self.whole && matches!(key, Key::Char(_) | Key::Space | Key::Back) {
+            self.whole = false;
+            name.clear();
+        }
+        self.typing.press(key, name) != Typed::Done
+    }
+
+    /// Ends the typing, if any: the name typed, unless it is blank, or as it
+    /// was when typing began.
+    pub(crate) fn named(&mut self) -> Option<String> {
+        self.typing.rest();
+        let name = self.typed.take()?;
+        let name = name.trim();
+        (!name.is_empty() && name != self.before).then(|| name.to_owned())
+    }
+
+    /// Adds `name` as widget `id` of a card `width` wide at (`x`, `y`), with
+    /// a pencil after it, or, while it is typed, what is typed, in a box:
+    /// white on black while the next key replaces it.
+    pub(crate) fn view<I>(
+        &self,
+        scene: &mut Scene<I>,
+        id: I,
+        (x, y, width): (i32, i32, i32),
+        name: &str,
+    ) where
+        I: Copy + Eq + Hash,
+    {
+        let field = Area::sized(x + 16, y + 16, width - 128, 84);
+        let wide = widget::measure(name, TITLE).min(width - 200);
+        let words = Area::sized(x + 40, y + 30, wide, 53);
+        scene.target(id, field);
+        let color = match &self.typed {
+            Some(typed) if !self.whole => {
+                let line = Area::sized(x + 40, y + 30, width - 176, 53);
+                widget::boxed(scene, id, field, LINE_STRONG);
+                widget::line(scene, id, line, (typed, "Title"), TITLE, true);
+                return;
+            },
+            Some(_) => {
+                let chosen = Look::fill(FILL_INVERSE, 0.0);
+                widget::boxed(scene, id, field, LINE_STRONG);
+                scene.push(id, words.grow(4), chosen);
+                TEXT_INVERSE
+            },
+            None => {
+                let at = (x + 56 + wide, y + 39);
+                let pencil = Look::Icon {
+                    color: ICON_DEFAULT,
+                    icon: Icon::Pen,
+                };
+                scene.push(
+                    id,
+                    Area::sized(at.0, at.1, PENCIL, PENCIL),
+                    pencil,
+                );
+                TEXT_PRIMARY
+            },
+        };
+        let look = Look::label(name, TITLE, color, Align::Start);
+        scene.push(id, words, look);
+    }
+}

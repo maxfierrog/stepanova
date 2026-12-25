@@ -18,6 +18,8 @@ use std::io::Cursor;
 use std::io::ErrorKind;
 use std::io::Read;
 use std::io::Write;
+use std::iter;
+use std::mem;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process;
@@ -30,7 +32,6 @@ use anyhow::bail;
 use anyhow::ensure;
 use clap::ValueEnum;
 use stepanova_core::glyph::Body;
-use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Tree;
 use stepanova_core::meta::Root;
@@ -58,7 +59,7 @@ const NOTHING: &str = "There is nothing to export so.";
 /// The most bytes of a title in the name of a file.
 const LONG: usize = 120;
 /// Why an EPUB does not leave as pictures.
-const UNPAGED: &str = "An EPUB has no pages: --to original takes it out.";
+const UNPAGED: &str = "An EPUB has no pages: --to md has its highlights.";
 /// What parts the names of folders, on one system or another.
 const APART: [char; 3] = ['/', '\\', ':'];
 
@@ -80,6 +81,9 @@ pub enum Target {
     Pdf,
     /// Any document but an EPUB, as a picture of each page.
     Png,
+    /// Any document, in words: Markdown, with pictures of what is written by
+    /// hand.
+    Md,
 }
 
 /// What a document leaves as.
@@ -132,9 +136,9 @@ pub struct Told {
 
 /* STRUCTURES */
 
-/// The page of a document, from 1, that could not be made.
+/// What the page or the file of a document is called that could not be made.
 #[derive(Debug)]
-struct Unmade(usize);
+struct Unmade(String);
 
 /// A document as it leaves.
 struct Leaf {
@@ -204,6 +208,7 @@ impl Wanted {
             Target::Original => original(catalog, held),
             Target::Pdf => printed(catalog, held),
             Target::Png => pictured(catalog, held),
+            Target::Md => worded(catalog, held),
         }
     }
 
@@ -236,7 +241,9 @@ impl Wanted {
             _ if self.piped() && self.all => {
                 Place::Tar(FOLDER, Box::new(Builder::new(pipe)))
             },
-            _ if self.piped() && self.target == Target::Png => {
+            _ if self.piped()
+                && matches!(self.target, Target::Png | Target::Md) =>
+            {
                 Place::Tar("", Box::new(Builder::new(pipe)))
             },
             _ if self.piped() => Place::Pipe(pipe),
@@ -264,14 +271,14 @@ impl Target {
             Target::Original => catalog
                 .root(held)
                 .is_none_or(|root| matches!(root, Root::Epub | Root::Pdf)),
-            Target::Stepanova | Target::Pdf | Target::Png => true,
+            Target::Stepanova | Target::Pdf | Target::Png | Target::Md => true,
         }
     }
 }
 
 impl Display for Unmade {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(f, "Page {} cannot be drawn", self.0)
+        write!(f, "{} cannot be drawn", self.0)
     }
 }
 
@@ -469,8 +476,8 @@ fn printed(catalog: &Catalog, held: &Held) -> Result<Leaf> {
         Some(Body::Epub(_)) => {
             let marks = marks(&doc.tree());
             let (one, more) = (
-                "highlight is not in it",
-                "highlights are not in it",
+                "highlight is not in it: --to md has it",
+                "highlights are not in it: --to md has them",
             );
             return Ok(Leaf {
                 less: several(marks, one, more),
@@ -479,7 +486,9 @@ fn printed(catalog: &Catalog, held: &Held) -> Result<Leaf> {
         },
         _ => {},
     }
-    let (about, drawn) = drawn(catalog, held, doc)?;
+    let bubbles = applets(&doc).len();
+    let drawn = Drawn::of(&Order::of(catalog, held, (doc, false)))?;
+    let about = dated(catalog, held, (paged(drawn.pages), bubbles));
     let data = Data {
         len: drawn.len,
         from: Box::new(drawn),
@@ -496,13 +505,15 @@ fn pictured(catalog: &Catalog, held: &Held) -> Result<Leaf> {
     let doc = catalog.opened(held)?;
     let epub = matches!(doc.body(GlyphID::ROOT), Some(Body::Epub(_)));
     ensure!(!epub, UNPAGED);
-    let (about, mut drawn) = drawn(catalog, held, doc)?;
+    let bubbles = applets(&doc).len();
+    let mut drawn = Drawn::of(&Order::of(catalog, held, (doc, false)))?;
+    let about = dated(catalog, held, (paged(drawn.pages), bubbles));
     let wide = drawn.pages.to_string().len();
     let files = (0..drawn.pages).map(move |n| {
         let page = n + 1;
         let picture = drawn
             .picture(n)
-            .context(Unmade(page))?;
+            .context(Unmade(format!("Page {page}")))?;
         Ok((format!("Page {page:0wide$}.png"), picture.into()))
     });
     Ok(Leaf {
@@ -512,14 +523,50 @@ fn pictured(catalog: &Catalog, held: &Held) -> Result<Leaf> {
     })
 }
 
-/// `doc`, what `held` of `catalog` is, drawn, and what is said of that.
-fn drawn(catalog: &Catalog, held: &Held, doc: Doc) -> Result<(String, Drawn)> {
+/// `held` of `catalog` in words, with the pictures and the drawings they name.
+fn worded(catalog: &Catalog, held: &Held) -> Result<Leaf> {
+    let doc = catalog.opened(held)?;
     let bubbles = applets(&doc).len();
-    let drawn = Drawn::of(&Order::of(catalog, held, doc))?;
-    let pages = match drawn.pages {
-        1 => "1 page".into(),
-        n => format!("{n} pages"),
-    };
+    let mut drawn = Drawn::of(&Order::of(catalog, held, (doc, true)))?;
+    let mut text = Vec::new();
+    drawn.read_to_end(&mut text)?;
+    let names = mem::take(&mut drawn.names);
+    let of = several(names.len(), "picture", "pictures");
+    let of = of.map(|of| format!(", {}", of.trim_end_matches('.')));
+    let about = dated(catalog, held, (of.unwrap_or_default(), bubbles));
+    let first = format!("{}.md", called(&held.title()));
+    let pictures = names
+        .into_iter()
+        .enumerate()
+        .map(move |(n, name)| {
+            let picture = drawn
+                .picture(n)
+                .with_context(|| Unmade(name.clone()))?;
+            Ok((name, picture.into()))
+        });
+    let files = iter::once(Ok((first, text.into()))).chain(pictures);
+    Ok(Leaf {
+        shape: Shape::Folder(Box::new(files)),
+        less: None,
+        about,
+    })
+}
+
+/// `n` pages, said after a name.
+fn paged(n: usize) -> String {
+    match n {
+        1 => ", 1 page".into(),
+        n => format!(", {n} pages"),
+    }
+}
+
+/// What is said of `held` of `catalog` after its name: what it leaves `as` it
+/// is, of when that is, and that its interactive `bubbles` are of now.
+fn dated(
+    catalog: &Catalog,
+    held: &Held,
+    (of, bubbles): (String, usize),
+) -> String {
     let when = catalog
         .when(held)
         .map(|when| format!(", as of {when}"));
@@ -529,7 +576,7 @@ fn drawn(catalog: &Catalog, held: &Held, doc: Doc) -> Result<(String, Drawn)> {
     );
     let now = several(bubbles, one, more).map(|now| format!(" {now}"));
     let (when, now) = (when.unwrap_or_default(), now.unwrap_or_default());
-    Ok((format!(", {pages}{when}.{now}"), drawn))
+    format!("{of}{when}.{now}")
 }
 
 /// How many highlights are in `tree`.

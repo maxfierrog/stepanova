@@ -53,6 +53,8 @@ const LINE: f64 = 1.1;
 /// How large one set apart is to that: what is small in it stays easy to
 /// read, and it still sits calmly with the text.
 const APART: f64 = 1.25;
+/// The level of the lowest heading there is.
+const LOWEST: usize = 6;
 /// How deep quotes, lists and emphasis nest: well within what is stored.
 const DEEP: usize = 12;
 
@@ -228,17 +230,53 @@ pub fn shown(markdown: &str, known: Known) -> String {
             Kind::Text(text) => piece.source.clone_from(text),
             Kind::Code(_) | Kind::Math(_) => {},
         });
-    let mut cuts = cuts(&text, known);
-    cuts.sort_by_key(|(cut, _)| (cut.start, cut.end));
-    let (mut out, mut at) = (String::new(), 0);
-    cuts.into_iter()
-        .for_each(|(cut, with)| {
-            out.push_str(&text[at..cut.start.max(at)]);
-            out.push_str(&with);
-            at = cut.end.max(at);
-        });
-    out.push_str(&text[at..]);
-    restored(&out, &pieces)
+    restored(&changed(&text, cuts(&text, known)), &pieces)
+}
+
+/// `markdown` with each block of code in it, in order, as `with` has it, or
+/// left as it is; nothing if they are not as many.
+pub(crate) fn coded(markdown: &str, with: &[Option<String>]) -> Option<String> {
+    let (text, pieces) = taken(markdown);
+    let blocks: Vec<Range<usize>> = read(&text)
+        .into_offset_iter()
+        .filter_map(|(event, at)| {
+            let code = matches!(event, Event::Start(Tag::CodeBlock(_)));
+            let end = at.start + text[at.clone()].trim_end().len();
+            code.then_some(at.start..end)
+        })
+        .collect();
+    let cuts = blocks
+        .iter()
+        .zip(with)
+        .filter_map(|(block, with)| Some((block.clone(), with.clone()?)))
+        .collect();
+    (blocks.len() == with.len())
+        .then(|| restored(&changed(&text, cuts), &pieces))
+}
+
+/// `markdown` with its headings lowered, the highest to level `top`.
+pub(crate) fn lowered(markdown: &str, top: usize) -> String {
+    let (text, pieces) = taken(markdown);
+    let heads: Vec<(usize, usize)> = read(&text)
+        .into_offset_iter()
+        .filter_map(|(event, at)| match event {
+            Event::Start(Tag::Heading { level, .. }) => {
+                let marked = text[at.start..].starts_with('#');
+                marked.then_some((level as usize, at.start))
+            },
+            _ => None,
+        })
+        .collect();
+    let highest = heads
+        .iter()
+        .map(|(level, _)| *level)
+        .min();
+    let by = top.saturating_sub(highest.unwrap_or(top));
+    let cuts = heads
+        .into_iter()
+        .map(|(level, at)| (at..at, "#".repeat(by.min(LOWEST - level))))
+        .collect();
+    restored(&changed(&text, cuts), &pieces)
 }
 
 /// What draws each formula of a text by itself, as `draw` draws its LaTeX.
@@ -253,6 +291,20 @@ pub fn each(
 }
 
 /* Utilities for shown */
+
+/// `text` with what is cut out of it, and what stands for that instead.
+fn changed(text: &str, mut cuts: Vec<Cut>) -> String {
+    cuts.sort_by_key(|(cut, _)| (cut.start, cut.end));
+    let (mut out, mut at) = (String::new(), 0);
+    cuts.into_iter()
+        .for_each(|(cut, with)| {
+            out.push_str(&text[at..cut.start.max(at)]);
+            out.push_str(&with);
+            at = cut.end.max(at);
+        });
+    out.push_str(&text[at..]);
+    out
+}
 
 /// What of `text` a page does not show, each with what is to stand for it.
 fn cuts(text: &str, known: Known) -> Vec<Cut> {

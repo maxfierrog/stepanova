@@ -177,6 +177,7 @@ stepanova-server export --dir ~/Stepanova on rivers
 | ----------- | ----------------------------------------------------------- |
 | `pdf`       | Any document as it looks, with its writing, in pages        |
 | `png`       | The same, a folder with a picture of each page              |
+| `md`        | Any document in words, a folder with a Markdown file        |
 | `stepanova` | Any document, with its writing, for another Stepanova       |
 | `original`  | The PDF or EPUB as it came, with nothing written on it      |
 
@@ -184,6 +185,10 @@ Without `--to`, it leaves as a PDF, whose words can be searched and copied. A
 link in it leads to its place in the same file, and a book keeps its table of
 contents. A PDF nobody wrote on leaves as it came, and so does an EPUB, without
 its highlights, which does not leave as pictures.
+
+In words, a document is what is highlighted and quoted in it, by page or by
+chapter, and a session its answers. What is written by hand has no words, so
+the page or the question it is on goes along as a picture, as bubbles do.
 
 A document in a `.stepanova` file is cut loose from the library: a link to
 another document is a copy there, unless `--linked` takes along what it links

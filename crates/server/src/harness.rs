@@ -26,6 +26,7 @@ use std::io::ErrorKind;
 use std::io::Read;
 use std::io::Write;
 use std::iter;
+use std::mem;
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::fs::OpenOptionsExt;
@@ -230,6 +231,9 @@ struct Said {
     /// The text it wrote since it last used a tool: what comes before that is
     /// said of the work, not to the user.
     text: String,
+    /// The last it wrote before that: the answer, if it ends well without
+    /// another word.
+    before: String,
     /// The message that text ends with, by its id.
     message: String,
     /// What it says in the model's place, as of an error, if that was last.
@@ -810,7 +814,10 @@ impl Said {
                     .unwrap_or_default();
                 blocks.for_each(|block| match block["type"].as_str() {
                     Some("tool_use") => {
-                        self.text.clear();
+                        let text = mem::take(&mut self.text);
+                        if !text.trim().is_empty() {
+                            self.before = text;
+                        }
                         if let Some(doing) = doing(block) {
                             job.does(doing);
                         }
@@ -862,7 +869,11 @@ impl Said {
         }
         let (markdown, cut) = match (failed, refused) {
             (false, _) if self.text.trim().is_empty() => {
-                (word.to_owned(), stops == "max_tokens")
+                let word = match word.trim().is_empty() {
+                    true => self.before,
+                    false => word.to_owned(),
+                };
+                (word, stops == "max_tokens")
             },
             (false, _) => (self.text, stops == "max_tokens"),
             (true, Some(why)) => bail!("{why}"),
@@ -1228,6 +1239,7 @@ pub(crate) mod test {
     use crate::trial::Api;
     use crate::trial::KEY;
     use crate::trial::MODEL;
+    use crate::trial::Slip;
     use crate::trial::Use;
 
     /// Set where all that the tests try must be there.
@@ -1279,7 +1291,7 @@ pub(crate) mod test {
 
         /// One where the model uses three tools, and its answer is first `odd`,
         /// cut off, or, if that is empty, a connection lost.
-        fn faltering(odd: &'static str) -> Option<Trial> {
+        fn faltering(odd: Slip) -> Option<Trial> {
             let uses = (0..3)
                 .map(|n| bash(format!("echo {n}")))
                 .collect();
@@ -2216,7 +2228,7 @@ pub(crate) mod test {
 
     #[test]
     fn a_question_outlasts_a_connection_lost_for_a_moment() {
-        let Some(trial) = Trial::faltering("") else {
+        let Some(trial) = Trial::faltering(Slip::Silent) else {
             return;
         };
         let answer = trial.answered();
@@ -2225,9 +2237,25 @@ pub(crate) mod test {
     }
 
     #[test]
+    fn a_reply_broken_off_is_asked_for_again_as_it_comes() {
+        let Some(trial) = Trial::faltering(Slip::Broken) else {
+            return;
+        };
+        assert_eq!(trial.answered().reply.source, "Done.");
+        let heard = trial.api.heard();
+        assert_eq!(heard.len(), 5, "one more than its steps");
+        assert!(
+            heard
+                .iter()
+                .all(|(_, body)| body["stream"] == true),
+            "one asked for whole is silent for longer than it may be"
+        );
+    }
+
+    #[test]
     fn an_answer_too_long_for_one_message_is_whole() {
         let half = "The first half of a long answer, ";
-        let Some(trial) = Trial::faltering(half) else {
+        let Some(trial) = Trial::faltering(Slip::Long(half)) else {
             return;
         };
         let answer = trial.answered();
@@ -2276,6 +2304,14 @@ pub(crate) mod test {
         let all = [&work[..], &answers].concat();
         let due = "It is\n\nso, all told.".to_owned();
         assert_eq!(heard(&all).unwrap(), (due, true));
+        let ended = [json!({ "type": "result", "is_error": false })];
+        let silent = heard(&[&all[..], &work[1..], &ended].concat());
+        let due = "It is\n\nso, all told.".to_owned();
+        assert_eq!(
+            silent.unwrap(),
+            (due, false),
+            "written before a tool"
+        );
         let fault = [says("d", ITSELF, text("API Error: 400"))];
         let failed = heard(&[&all[..], &fault].concat()).unwrap_err();
         assert_eq!(failed.to_string(), "API Error: 400");

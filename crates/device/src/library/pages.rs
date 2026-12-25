@@ -18,6 +18,7 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 
 use crate::library::grid::Grid;
+use crate::library::plots::Plot;
 use crate::library::plots::plots;
 
 /* CONSTANTS */
@@ -98,6 +99,33 @@ impl Pages {
                     .iter()
                     .any(|plot| plot.section.filter == Filter::Hidden)
             })
+    }
+
+    /// The section the spaces of the library come first in, with the screen
+    /// `sideways` or upright, by its page and its spot there: the first that
+    /// shows all documents, or else the first of all.
+    pub(crate) fn lead(&self, sideways: bool) -> (usize, u32) {
+        let sections: Vec<(usize, u32, bool)> = self
+            .leaves
+            .iter()
+            .zip(1..)
+            .flat_map(|(leaf, n)| {
+                let (plots, _) = plots(leaf.page.base(sideways), (0, 0));
+                let of = |plot: &Plot<'_>| {
+                    let all = plot.section.filter == Filter::All;
+                    (n, plot.spot, all)
+                };
+                plots
+                    .iter()
+                    .map(of)
+                    .collect::<Vec<(usize, u32, bool)>>()
+            })
+            .collect();
+        sections
+            .iter()
+            .find(|(_, _, all)| *all)
+            .or(sections.first())
+            .map_or((1, 1), |(n, spot, _)| (*n, *spot))
     }
 
     /// Whether the person divided page `n` for a `size` screen, and for one
@@ -205,7 +233,7 @@ impl Pages {
 }
 
 /// Whether a `size` screen is held sideways.
-fn sideways(size: (i32, i32)) -> bool {
+pub(crate) fn sideways(size: (i32, i32)) -> bool {
     size.0 > size.1
 }
 

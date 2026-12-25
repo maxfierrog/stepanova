@@ -12,21 +12,18 @@ use std::hash::Hash;
 
 use stepanova_core::words::alike;
 use stepanova_ui::geom::Area;
-use stepanova_ui::icon::Icon;
 use stepanova_ui::keyboard::Key;
 use stepanova_ui::keyboard::Typed;
 use stepanova_ui::keyboard::Typing;
-use stepanova_ui::scene::Align;
-use stepanova_ui::scene::Look;
 use stepanova_ui::scene::Scene;
-use stepanova_ui::token::BODY;
 use stepanova_ui::token::BODY_STRONG;
-use stepanova_ui::token::ICON_DEFAULT;
-use stepanova_ui::token::LINE_STRONG;
 use stepanova_ui::token::TEXT_PRIMARY;
-use stepanova_ui::token::TEXT_SECONDARY;
 use stepanova_ui::token::TITLE;
 use stepanova_ui::widget;
+
+use crate::library::foot::Foot;
+use crate::library::foot::floor;
+use crate::library::foot::turned;
 
 /* CONSTANTS */
 
@@ -37,8 +34,8 @@ const SIDE: i32 = 40;
 const TOP: (i32, i32) = (150, 84);
 /// How tall what is under the chips is.
 const FOOT: i32 = 116;
-/// How far above the foot of the screen, or the keyboard, the card ends.
-const CLEAR: (i32, i32) = (140, 24);
+/// How far below the top of the screen the card keeps.
+const CLEAR: i32 = 24;
 /// The most rows of chips a leaf has.
 const ROWS: usize = 8;
 /// The widest a chip is.
@@ -128,17 +125,8 @@ impl Tags {
     /// Shows the next leaf on a `size` screen, or the one before, if there
     /// is one.
     pub(crate) fn turn(&mut self, next: bool, size: (i32, i32)) {
-        let last = self
-            .leaves(size)
-            .len()
-            .saturating_sub(1);
-        self.leaf = match next {
-            true => (self.leaf + 1).min(last),
-            false => self
-                .leaf
-                .min(last)
-                .saturating_sub(1),
-        };
+        let count = self.leaves(size).len();
+        self.leaf = turned(self.leaf, count, next);
     }
 
     /// Adds the card on a `size` screen, and the keyboard while a tag is
@@ -157,7 +145,10 @@ impl Tags {
         let low = self.typing.up() || self.adds || leaves.len() > 1;
         let foot = if low { FOOT } else { SIDE - 20 };
         let height = TOP.0 + rows as i32 * TOP.1 + foot;
-        let (x, y) = ((size.0 - WIDTH) / 2, self.floor(size) - height);
+        let (x, y) = (
+            (size.0 - WIDTH) / 2,
+            floor(&self.typing, size) - height,
+        );
         let card = Area::sized(x, y, WIDTH, height);
         widget::modal(scene, size, (Id::Outside, id), card);
         let title = Area::sized(x + SIDE, y + 30, WIDTH - 200, 53);
@@ -172,11 +163,18 @@ impl Tags {
             .flatten()
             .zip((0..).map(|n| y + TOP.0 + n * TOP.1))
             .for_each(|(row, y)| self.row(scene, (x + SIDE, y), row));
-        self.foot(
-            scene,
-            (x + SIDE, y + height - FOOT + 16),
-            (leaf, leaves.len()),
-        );
+        let typed = self.typed.as_deref();
+        let foot = Foot {
+            typed: typed.filter(|_| self.typing.up()),
+            new: self
+                .adds
+                .then_some((Id::New, "New tag")),
+            leaf: (leaf, leaves.len()),
+            turn: Id::Turn,
+            card: id,
+        };
+        let at = (x + SIDE, y + height - FOOT + 16);
+        foot.view(scene, at, x + WIDTH - SIDE);
         let key = |key| Id::Key(key);
         self.typing
             .view(scene, size, "Add", key);
@@ -228,14 +226,6 @@ impl Tags {
         Upshot::Tag(tag, true)
     }
 
-    /// How far down a `size` screen the card may reach.
-    fn floor(&self, size: (i32, i32)) -> i32 {
-        match self.typing.up() {
-            true => self.typing.bottom(size, size.1) - CLEAR.1,
-            false => size.1 - CLEAR.0,
-        }
-    }
-
     /// The tags of each row of each leaf, by their numbers, with as many
     /// rows to a leaf as there is room for on a `size` screen.
     fn leaves(&self, size: (i32, i32)) -> Vec<Vec<Vec<usize>>> {
@@ -244,7 +234,7 @@ impl Tags {
             .iter()
             .map(|(tag, _)| wide(tag))
             .collect();
-        let room = (self.floor(size) - CLEAR.1 - TOP.0 - FOOT) / TOP.1;
+        let room = (floor(&self.typing, size) - CLEAR - TOP.0 - FOOT) / TOP.1;
         let most = usize::try_from(room)
             .unwrap_or_default()
             .clamp(1, ROWS);
@@ -265,57 +255,6 @@ impl Tags {
             widget::chip(scene, Id::Tag(*n), chip, (tag, *on));
             x + wide(tag) + widget::APART
         });
-    }
-
-    /// What is under the chips, from the left at `x` and `y`: what is typed,
-    /// or the button to type a new tag, and leaf `at` of `count`, with the
-    /// ways to the others.
-    fn foot(
-        &self,
-        scene: &mut Scene<Id>,
-        (x, y): (i32, i32),
-        (at, count): (usize, usize),
-    ) {
-        let id = Id::Card;
-        let end = x + WIDTH - 2 * SIDE;
-        if let Some(typed) = self
-            .typed
-            .as_ref()
-            .filter(|_| self.typing.up())
-        {
-            let field = Area::sized(x, y, end - x, widget::BUTTON);
-            widget::boxed(scene, id, field, LINE_STRONG);
-            let line = Area::sized(x + 24, y + 17, end - x - 48, 36);
-            widget::line(scene, id, line, (typed, "New tag"), BODY, true);
-            return;
-        }
-        if self.adds {
-            widget::button(scene, Id::New, (x, y), "New tag");
-        }
-        if count < 2 {
-            return;
-        }
-        let button = widget::BUTTON;
-        let turns = [
-            (false, end - 2 * button - 120),
-            (true, end - button),
-        ];
-        turns
-            .into_iter()
-            .for_each(|(next, x)| {
-                let area = Area::sized(x, y, button, button);
-                let id = Id::Turn(next);
-                let icon = if next { Icon::Next } else { Icon::Previous };
-                let color = ICON_DEFAULT;
-                widget::boxed(scene, id, area, LINE_STRONG);
-                scene.push(id, area.grow(-15), Look::Icon { icon, color });
-                scene.target(id, area);
-                scene.run(id);
-            });
-        let says = format!("{} / {count}", at + 1);
-        let look = Look::label(&says, BODY, TEXT_SECONDARY, Align::Center);
-        let words = Area::sized(end - button - 120, y + 17, 120, 36);
-        scene.push(id, words, look);
     }
 }
 

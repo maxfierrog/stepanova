@@ -1,11 +1,13 @@
 //! # Select Module
 //!
 //! Multiselect in the library: the selection, and the bar of staged toggles
-//! floating at the bottom ("N selected | Hide Lock Tag Unload Delete | Done").
+//! floating at the bottom ("N selected | Hide Lock Tag Space Unload Delete |
+//! Done").
 //! A toggle shows the desired end state: it starts on only if every selected
 //! document already has that state, selecting more resets the starting state of
 //! the toggles left untouched, and an untouched toggle changes nothing. Tag
-//! opens the card of tags, where each is such a toggle, too. Unload frees the
+//! opens the card of tags, where each is such a toggle, too, and Space the one
+//! of spaces, for one to be chosen that they go to. Unload frees the
 //! room a document takes on the tablet, and leaves it in the library and on the
 //! server; turned off, it has the document come back. Delete removes it from
 //! both, and greys out the other toggles while on. Done applies them all at
@@ -14,6 +16,7 @@
 use stepanova_core::hash::DocID;
 use stepanova_core::meta::Home;
 use stepanova_core::meta::Meta;
+use stepanova_core::spaces::Spaces;
 use stepanova_ui::scene::Scene;
 use stepanova_ui::token::BODY;
 use stepanova_ui::token::BODY_STRONG;
@@ -55,6 +58,8 @@ pub(crate) enum Id {
     Toggle(Action),
     /// Opens the card of tags.
     Tags,
+    /// Opens the card of spaces.
+    Space,
     /// Opens the About card, in place of the count for one document.
     About,
     Count,
@@ -66,19 +71,22 @@ pub(crate) enum Id {
 /* API STRUCTURES */
 
 /// The documents selected, the tags staged to be put on them all or taken
-/// off, and the toggles staged for them.
+/// off, the space staged for them to go to, and the toggles staged for them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Selection {
+    /// Where they are to go, and the spaces there are to be.
+    pub(crate) space: Option<(u16, Spaces)>,
     tags: BTreeMap<String, bool>,
     docs: BTreeSet<DocID>,
     toggles: [Toggle; 4],
 }
 
-/// What Done changes: a flag set or cleared everywhere, or left alone, and
-/// the tags all are to have or lack.
+/// What Done changes: a flag set or cleared everywhere, or left alone, the
+/// tags all are to have or lack, and the space they go to.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Batch {
     pub(crate) tags: Vec<(String, bool)>,
+    pub(crate) space: Option<String>,
     pub(crate) unload: Option<bool>,
     pub(crate) hide: Option<bool>,
     pub(crate) lock: Option<bool>,
@@ -102,6 +110,7 @@ impl Selection {
             toggles: [Toggle::default(); 4],
             docs: BTreeSet::from([doc]),
             tags: BTreeMap::new(),
+            space: None,
         };
         selection.refresh(catalog);
         selection
@@ -195,6 +204,10 @@ impl Selection {
             unload: change(Action::Unload),
             hide: change(Action::Hide),
             lock: change(Action::Lock),
+            space: self
+                .space
+                .as_ref()
+                .map(|(id, spaces)| spaces.name(*id).to_owned()),
             tags: self
                 .tags
                 .iter()
@@ -219,6 +232,9 @@ impl Batch {
                     .map(str::to_owned),
                 self.labelled("tagged", true),
                 self.labelled("untagged", false),
+                self.space
+                    .as_ref()
+                    .map(|space| format!("moved to \u{201c}{space}\u{201d}")),
             ]
             .into_iter()
             .flatten()
@@ -299,6 +315,15 @@ pub(crate) fn bar(
             false => Mode::Greyed,
         },
     };
+    let space = Slot::Word {
+        text: "Space".into(),
+        id: Id::Space,
+        kind: BODY,
+        mode: match selection.live(Action::Hide) {
+            true => Mode::Toggle(selection.space.is_some()),
+            false => Mode::Greyed,
+        },
+    };
     let done = Slot::Word {
         text: "Done".into(),
         id: Id::Done,
@@ -309,7 +334,7 @@ pub(crate) fn bar(
     let slots: Vec<Slot<Id>> = [count, Slot::Rule]
         .into_iter()
         .chain(flags)
-        .chain([tag])
+        .chain([tag, space])
         .chain(toggles)
         .chain([Slot::Rule, done])
         .collect();
@@ -409,6 +434,7 @@ mod test {
             sel.batch(),
             Batch {
                 tags: Vec::new(),
+                space: None,
                 hide: None,
                 lock: None,
                 unload: None,

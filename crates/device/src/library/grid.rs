@@ -11,10 +11,19 @@ use stepanova_core::meta::Home;
 use stepanova_core::meta::Meta;
 use stepanova_ui::geom::Area;
 use stepanova_ui::icon::Icon;
+use stepanova_ui::scene::Look;
 use stepanova_ui::scene::Picture;
 use stepanova_ui::scene::Scene;
+use stepanova_ui::token::BODY_STRONG;
 use stepanova_ui::token::HEADING;
+use stepanova_ui::token::ICON_DEFAULT;
+use stepanova_ui::token::LINE_DEFAULT;
+use stepanova_ui::token::RADIUS_S;
+use stepanova_ui::token::SMALL;
+use stepanova_ui::token::STROKE_DEFAULT;
+use stepanova_ui::token::STROKE_THIN;
 use stepanova_ui::token::TEXT_PRIMARY;
+use stepanova_ui::token::TEXT_SECONDARY;
 use stepanova_ui::widget;
 use stepanova_ui::widget::PREVIEW;
 use stepanova_ui::widget::THUMB;
@@ -23,14 +32,18 @@ use std::hash::Hash;
 
 use crate::library::about;
 use crate::library::plots::Plot;
+use crate::library::search::MINI;
 use crate::library::search::RESULT;
 use crate::library::search::row;
+use crate::library::select;
 
 /* CONSTANTS */
 
 /// The least gaps between thumbnails, across and down: across, they are
 /// spread from one margin to the other.
 const GAP: (i32, i32) = (56, 72);
+/// How large a preview is in the thumbnail of a space.
+pub(crate) const QUARTER: (i32, i32) = (129, 172);
 /// How far down a section its documents start.
 const TOP: i32 = 149;
 
@@ -41,11 +54,31 @@ const TOP: i32 = 149;
 pub(crate) enum Id {
     /// A document.
     Doc(DocID),
+    /// The space with this id.
+    Space(u16),
     /// Everything else.
     Blank,
 }
 
 /* API STRUCTURES */
+
+/// What a section shows: spaces before documents.
+#[derive(Clone, Debug)]
+pub(crate) enum Tile<'a> {
+    Space(Nest<'a>),
+    Doc(Card<'a>),
+}
+
+/// What a section shows of a space: how many documents are in it, and those
+/// opened last, with their previews.
+#[derive(Clone, Debug)]
+pub(crate) struct Nest<'a> {
+    pub(crate) minis: Vec<Option<Picture>>,
+    pub(crate) docs: Vec<DocID>,
+    pub(crate) name: &'a str,
+    pub(crate) count: usize,
+    pub(crate) id: u16,
+}
 
 /// What a section shows of a document.
 #[derive(Clone, Debug)]
@@ -124,12 +157,12 @@ impl Grid {
     }
 }
 
-/// Adds the section of `plot` showing `cards`, in order, the page peeking
+/// Adds the section of `plot` showing `tiles`, in order, the page peeking
 /// in if it is `whole` library.
 pub(crate) fn view(
     scene: &mut Scene<Id>,
     plot: &Plot<'_>,
-    cards: &[Card<'_>],
+    tiles: &[Tile<'_>],
     whole: bool,
 ) {
     let id = Id::Blank;
@@ -140,24 +173,26 @@ pub(crate) fn view(
     let heading = Area::sized(x, y + 61, plot.inner.size().0, 41);
     let title = &plot.section.title;
     widget::text(scene, id, heading, title, HEADING, TEXT_PRIMARY);
-    if cards.is_empty() {
+    if tiles.is_empty() {
         widget::empty(scene, id, plot.area);
     }
-    if cards.is_empty() && whole {
+    if tiles.is_empty() && whole {
         widget::peek(scene, id, plot.area.size());
     }
     let grid = Grid::of(plot);
-    cards
+    tiles
         .iter()
         .enumerate()
-        .filter_map(|(n, card)| Some((card, grid.place(n)?)))
-        .for_each(|(card, area)| match grid.rows {
-            false => {
+        .filter_map(|(n, tile)| Some((tile, grid.place(n)?)))
+        .for_each(|(tile, area)| match (tile, grid.rows) {
+            (Tile::Space(nest), false) => folder(scene, nest, area),
+            (Tile::Space(nest), true) => shelved(scene, nest, area),
+            (Tile::Doc(card), false) => {
                 let id = Id::Doc(card.doc);
                 let under = about::credits(card.meta, PREVIEW.0);
                 thumbnail(scene, id, (card, &under), area);
             },
-            true => {
+            (Tile::Doc(card), true) => {
                 let id = Id::Doc(card.doc);
                 row(scene, id, area, card.meta, &[], card.mini.clone());
                 let (x, y, _, _) = area.bounds().unwrap_or_default();
@@ -170,6 +205,80 @@ pub(crate) fn view(
 }
 
 /* Utilities for view */
+
+/// Adds the space `nest` as a thumbnail at the top left of `area`: a frame
+/// with the documents opened last in it, two by two, its name, and how many
+/// there are.
+fn folder(scene: &mut Scene<Id>, nest: &Nest<'_>, area: Area) {
+    let id = Id::Space(nest.id);
+    let (x, y, _, _) = area.bounds().unwrap_or_default();
+    let count = [select::counted(nest.count)];
+    let words = (nest.name, &count[..]);
+    widget::thumbnail(scene, id, (x, y), None, words);
+    let (wide, tall) = QUARTER;
+    let (over, under) = (
+        (PREVIEW.0 - 2 * wide) / 3,
+        (PREVIEW.1 - 2 * tall) / 3,
+    );
+    nest.minis
+        .iter()
+        .zip(0..4)
+        .for_each(|(mini, n)| {
+            let x = x + over + n % 2 * (wide + over);
+            let y = y + under + n / 2 * (tall + under);
+            let frame = Area::sized(x, y, wide, tall);
+            let line = Look::ring(LINE_DEFAULT, STROKE_THIN, RADIUS_S);
+            if let Some(mini) = mini {
+                scene.push(id, frame, Look::Image(mini.clone()));
+            }
+            scene.push(id, frame, line);
+        });
+    if nest.minis.is_empty() {
+        let side = 72;
+        let x = x + (PREVIEW.0 - side) / 2;
+        let y = y + (PREVIEW.1 - side) / 2;
+        let icon = Icon::Library;
+        let look = Look::Icon {
+            color: LINE_DEFAULT,
+            icon,
+        };
+        scene.push(id, Area::sized(x, y, side, side), look);
+    }
+}
+
+/// Adds the space `nest` as a row in `area`: its icon in a frame, its name,
+/// and how many documents are in it.
+fn shelved(scene: &mut Scene<Id>, nest: &Nest<'_>, area: Area) {
+    let id = Id::Space(nest.id);
+    let (x, y, _, _) = area.bounds().unwrap_or_default();
+    let (width, _) = area.size();
+    let (wide, tall) = MINI;
+    let frame = Area::sized(x, y + 20, wide, tall);
+    let ring = Look::ring(LINE_DEFAULT, STROKE_DEFAULT, RADIUS_S);
+    scene.push(id, frame, ring);
+    let icon = Look::Icon {
+        icon: Icon::Library,
+        color: ICON_DEFAULT,
+    };
+    let (dx, dy) = ((wide - 36) / 2, (tall - 36) / 2);
+    scene.push(id, Area::sized(x + dx, y + 20 + dy, 36, 36), icon);
+    let count = select::counted(nest.count);
+    let side = widget::measure(&count, SMALL);
+    let middle = y + 20 + tall / 2;
+    let left = x + wide + 32;
+    let name = Area::sized(left, middle - 18, width - wide - 64 - side, 36);
+    widget::text(
+        scene,
+        id,
+        name,
+        nest.name,
+        BODY_STRONG,
+        TEXT_PRIMARY,
+    );
+    let facts = Area::sized(x + width - side, middle - 16, side, 32);
+    widget::text(scene, id, facts, &count, SMALL, TEXT_SECONDARY);
+    scene.target(id, Area::sized(x, y, width, RESULT - 8));
+}
 
 /// Adds the thumbnail of `card` as widget `id` at the top left of `area`, with
 /// the lines `under` under its title.
@@ -225,7 +334,7 @@ mod test {
     /// The section at place `n` of `shelves`, showing 14 documents.
     fn shown(shelves: &Shelves, n: usize) -> Scene<Id> {
         let meta = Meta::new("Note".into(), Stamp(1));
-        let cards: Vec<Card> = (0..14)
+        let cards: Vec<Tile> = (0..14)
             .map(|n| Card {
                 doc: DocID::new([n; 16]),
                 preview: None,
@@ -233,6 +342,7 @@ mod test {
                 meta: &meta,
                 mini: None,
             })
+            .map(Tile::Doc)
             .collect();
         let mut scene = Scene::new();
         let (plots, _) = plots(shelves, (1620, 2160));

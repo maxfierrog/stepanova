@@ -41,6 +41,7 @@ pub mod bubble {
     //! Interactive bubbles, laid out and drawn.
 
     pub mod applet;
+    pub mod branch;
     pub mod card;
     pub mod exhibit;
     pub mod laid;

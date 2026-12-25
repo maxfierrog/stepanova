@@ -154,11 +154,14 @@ impl Models {
 
 impl Claude {
     /// Claude through `key`, `models` behind the tiers, what it reads
-    /// cached an hour if `hour`, and else five minutes.
+    /// cached an hour if `hour`, and else five minutes. Each request has a
+    /// connection of its own: one that is kept is no longer limited in how
+    /// long it may go quiet.
     pub fn new(key: String, models: Models, hour: bool) -> Result<Self> {
         let tls = TlsConnector::new()?;
         let agent = AgentBuilder::new()
             .tls_connector(Arc::new(tls))
+            .max_idle_connections(0)
             .timeout_connect(CONNECT)
             .timeout_read(QUIET)
             .build();
@@ -501,6 +504,10 @@ mod test {
     use stepanova_core::session::Effort;
 
     use std::io::Cursor;
+    use std::io::Write;
+    use std::net::TcpListener;
+    use std::net::TcpStream;
+    use std::sync::mpsc::channel;
 
     use stepanova_core::session::Params;
 
@@ -528,6 +535,43 @@ mod test {
                 tier: Tier::Strongest,
             },
         }
+    }
+
+    #[test]
+    fn each_request_has_a_connection_of_its_own() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (came, comes) = channel();
+        thread::spawn(move || {
+            listener
+                .incoming()
+                .flatten()
+                .for_each(|stream| {
+                    came.send(()).unwrap();
+                    thread::spawn(move || listing(stream));
+                });
+        });
+        let claude = Claude::new("key".into(), Models::all("one"), false);
+        let claude = claude.unwrap().at(&base);
+        (0..2).for_each(|_| assert_eq!(claude.list().unwrap(), ["one"]));
+        assert_eq!(comes.try_iter().count(), 2);
+    }
+
+    /// Answers every request that comes over `stream`, as one that is kept.
+    fn listing(mut stream: TcpStream) {
+        let body = r#"{"data":[{"id":"one"}]}"#;
+        let size = body.len();
+        let reply =
+            format!("HTTP/1.1 200 OK\r\ncontent-length: {size}\r\n\r\n{body}");
+        BufReader::new(stream.try_clone().unwrap())
+            .lines()
+            .map_while(Result::ok)
+            .filter(String::is_empty)
+            .for_each(|_| {
+                stream
+                    .write_all(reply.as_bytes())
+                    .unwrap()
+            });
     }
 
     #[test]

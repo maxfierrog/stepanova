@@ -2,13 +2,13 @@
 //!
 //! Content-addressed storage: every object is a read-only file named by the
 //! BLAKE3 hash of its bytes, under `objects/<first byte>/<hash>`. Writes are
-//! atomic and durable (write a temporary file, sync it, rename it into
-//! place, sync the directory), and writing an object twice is harmless.
-//! An object too large to hold in memory is staged instead: streamed into
-//! a temporary file, hashed as it is written, in one go or several, and
-//! adopted into place later by whoever owns the objects. Beside them, the files the device and
-//! the server each keep whole, their identities among them. This is the only
-//! file I/O in `core`.
+//! atomic and durable (write a temporary file, sync it, rename it into place,
+//! sync the directory), and writing an object twice is harmless. An object too
+//! large to hold in memory is staged instead: streamed into a temporary file,
+//! hashed as it is written, in one go or several, and adopted into place later
+//! by whoever owns the objects. Beside them, the files the device and the
+//! server each keep whole, their identities among them. This is the only file
+//! I/O in `core`.
 
 use std::fs;
 use std::fs::File;

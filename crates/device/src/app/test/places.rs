@@ -1,3 +1,6 @@
+use stepanova_core::meta::Card;
+use stepanova_core::meta::Synced;
+
 use super::*;
 use crate::library::map;
 
@@ -50,6 +53,37 @@ fn place(app: &App, doc: DocID) -> u16 {
         .profile
         .spaces
         .at(&doc)
+}
+
+#[test]
+fn a_document_new_here_goes_where_it_was_imported_to_and_only_once() {
+    let (_dir, mut app, ..) = housed();
+    let doc = DocID::new([9; 16]);
+    let new = Meta::new("Rivers".into(), Stamp(1));
+    let card = Card {
+        place: "physics/Water".into(),
+        ..new.card()
+    };
+    let meta = Meta {
+        synced: Some(Synced {
+            head: None,
+            mints: 0,
+            card,
+        }),
+        ..new
+    };
+    let filed = || Report::News(News::Filed(doc, Box::new(meta.clone())));
+    act(&mut app, filed());
+    let at = place(&app, doc);
+    let spaces = &app.settings.profile.spaces;
+    assert_eq!(spaces.trail(at), "Physics / Water");
+    visit(&mut app, &[1]);
+    let shown = find(&app, grid::Id::Space(at));
+    assert!(shown.is_some(), "it is made");
+    app.shelf.lodge(doc, 5);
+    app.shelve();
+    act(&mut app, filed());
+    assert_eq!(place(&app, doc), 5, "where it was moved since");
 }
 
 #[test]

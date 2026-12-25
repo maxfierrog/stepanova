@@ -228,6 +228,13 @@ stepanova-server import --dir ~/Stepanova rivers.pdf "Field notes.stepanova"
 docker compose exec -T stepanova stepanova-server import - < "Field notes.stepanova"
 ```
 
+They are in the library's home, to be moved from there, unless you say which
+space they go into, which is made if it is not there:
+
+```sh
+stepanova-server import --dir ~/Stepanova --space Math/algebra groups.pdf
+```
+
 What comes in a `.stepanova` file is yours to go on with: to write in, and, in
 a session, to ask more. All of it is taken in, or nothing, if any of it is
 damaged, or more than a tablet can show. It replaces nothing: what a friend

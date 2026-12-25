@@ -722,8 +722,9 @@ mod test {
     use super::*;
 
     use stepanova_core::hash::DeviceID;
-    use stepanova_core::meta::Work;
+    use stepanova_core::meta::Meta;
     use stepanova_core::objects::Objects;
+    use stepanova_core::version::Stamp;
     use stepanova_pdf::pack::printed;
     use tar::Archive;
     use tempfile::TempDir;
@@ -748,8 +749,8 @@ mod test {
         let titles = ["../../On: Rivers", "On Lakes", "On lakes"];
         let books = titles.map(|title| {
             let bytes = printed(&[title]);
-            let known = (title, Work::default());
-            import::file(&mut db, by, &bytes, known).unwrap();
+            let card = Meta::new(title.into(), Stamp(1)).card();
+            import::file(&mut db, by, &bytes, card).unwrap();
             bytes
         });
         (dir, books.into())

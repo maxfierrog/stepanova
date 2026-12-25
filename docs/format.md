@@ -151,6 +151,7 @@ Defined tags:
 | `Meta`    | 24  | `SENT`   | `Card`, then `Stamp`               |
 | `Meta`    | 26  | `NEWS`   | flag, empty                        |
 | `Card`    | 2   | `KNOWN`  | `Work`                             |
+| `Card`    | 4   | `PLACE`  | `str`                              |
 | `Profile` | 2   | `THUMBS` | one raw byte                       |
 | `Profile` | 4   | `OPEN`   | one raw byte                       |
 | `Profile` | 6   | `TIER`   | one raw byte                       |
@@ -966,6 +967,10 @@ What of an entry the device and the server share.
 
 Tag 2, `KNOWN`, holds the `Work`, and is written when any of it is known. It
 ignores bytes after its value, and one that does not read counts as absent.
+Tag 4, `PLACE`, holds the way to the space a new document goes into, as names
+with `/` between them, and is read the same. The server writes it, if whoever
+imports a document says so; a device that has the document reads it no more,
+and leaves it out of what it writes. No bit below names it.
 
 Card fields are named by bits of a `uint16`, which are not extension tags:
 

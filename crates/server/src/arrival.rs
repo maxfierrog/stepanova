@@ -131,11 +131,13 @@ struct Loose {
 /* IMPLEMENTATIONS */
 
 /// Files the documents of the file that starts with `front` and goes on with
-/// `from` into `db` and `objects`, as written by `device`: all, or none.
+/// `from` into `db` and `objects`, as written by `device`: all, or none. A
+/// device that gets them puts them where `place` leads.
 pub(crate) fn arrived(
     db: &mut Db,
     (objects, device): (&Objects, DeviceID),
     (front, from): (Front, &mut dyn Read),
+    place: &str,
 ) -> Result<Vec<Filed>> {
     let unpacked = Unpacked::of(objects, front, from)?;
     let mut docs = unpacked.docs()?;
@@ -163,7 +165,10 @@ pub(crate) fn arrived(
         .iter()
         .map(|loose| {
             let head = heads[&loose.id];
-            let card = loose.card.clone();
+            let card = Card {
+                place: place.to_owned(),
+                ..loose.card.clone()
+            };
             let entry = drafted((objects, device), None, card)?;
             Ok((loose.id, head, entry))
         })
@@ -550,7 +555,7 @@ mod test {
             .read_to_end(&mut start)
             .unwrap();
         let front = Front::read(&start).unwrap();
-        let came = arrived(&mut db, by, (front, &mut from));
+        let came = arrived(&mut db, by, (front, &mut from), "");
         (dir, came)
     }
 

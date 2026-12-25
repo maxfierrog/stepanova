@@ -812,6 +812,9 @@ impl App {
                 shown.filter(|_| self.view == View::Note)
             },
             News::Filed(doc, meta) => {
+                if self.entry(doc).is_none() {
+                    self.house(doc, &meta);
+                }
                 self.desk.filed(doc, &meta);
                 if meta.home == Home::Wanted {
                     self.awaited
@@ -1618,6 +1621,23 @@ impl App {
         {
             self.shelf.lodge(doc, space);
             self.shelve();
+        }
+    }
+
+    /// Puts `doc`, which is new here, and of which the library says `meta`, in
+    /// the space that whoever filed it on the server said, if they did.
+    fn house(&mut self, doc: DocID, meta: &Meta) {
+        let Some(synced) = &meta.synced else {
+            return;
+        };
+        let was = self.settings.profile.clone();
+        if self
+            .settings
+            .profile
+            .lodge(doc, &synced.card.place)
+        {
+            self.keep();
+            self.obey(&was);
         }
     }
 

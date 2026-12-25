@@ -152,7 +152,7 @@ pub enum Request {
         /// The fields to set, as `Card`'s field bits.
         fields: u16,
         /// Their values.
-        card: Card,
+        card: Box<Card>,
         /// The document.
         doc: DocID,
     },

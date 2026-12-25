@@ -400,7 +400,7 @@ mod test {
         let file = dir.join("it.stepanova");
         let front = Front::of(&bundle).written();
         fs::write(&file, [front, bundle].concat()).unwrap();
-        import(dir, &file)
+        import(dir, &file, "")
     }
 
     /// The first turn of the session `doc` in the library in `dir`.
@@ -523,7 +523,7 @@ mod test {
                 };
                 assert!(!holds(SESSION.bytes()) && !holds(AFAR.bytes()));
                 let (to, ..) = served();
-                let came = import(to.path(), &out).unwrap();
+                let came = import(to.path(), &out, "").unwrap();
                 assert_eq!((came.len(), came[0].offers.len()), (1, 1));
             });
     }

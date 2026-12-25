@@ -227,6 +227,12 @@ fn added() -> Vec<(&'static str, Vec<u8>)> {
     vec![
         ("bundle", seal(&bundled())),
         (
+            "placed card",
+            changed("entry card", |card: &mut Card| {
+                card.place = "Math/algebra".into();
+            }),
+        ),
+        (
             "news meta",
             changed("meta", |meta| {
                 *meta = Meta::new("AIS".into(), Stamp(7));

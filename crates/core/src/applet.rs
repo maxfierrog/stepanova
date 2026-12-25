@@ -1154,6 +1154,7 @@ pub(crate) mod test {
             let card = Card {
                 title: "Title".into(),
                 work: Work::default(),
+                place: String::new(),
                 created: Stamp(1),
                 hidden: false,
                 locked: false,

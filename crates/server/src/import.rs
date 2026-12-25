@@ -77,8 +77,9 @@ pub struct Filed {
 
 /// Files the PDF, the EPUB, or the documents of the Stepanova file at `path`,
 /// or piped in if it is "-", into the library kept in `dir`, whether a server
-/// is running on it or not.
-pub fn import(dir: &Path, path: &Path) -> Result<Vec<Filed>> {
+/// is running on it or not; a device that gets them puts them where `place`
+/// leads (see [`Card`]).
+pub fn import(dir: &Path, path: &Path, place: &str) -> Result<Vec<Filed>> {
     let mut db = Db::held(dir)?;
     let objects = Objects::beside(&dir.join(OBJECTS));
     let device = identity(&dir.join(ID))?;
@@ -95,7 +96,8 @@ pub fn import(dir: &Path, path: &Path) -> Result<Vec<Filed>> {
     let told = |why| anyhow!("{}: {why:#}", path.display());
     if let Some(front) = Front::read(&bytes) {
         let by = (&objects, device);
-        return arrived(&mut db, by, (front, &mut from)).map_err(told);
+        let from = (front, &mut from as &mut dyn Read);
+        return arrived(&mut db, by, from, place).map_err(told);
     }
     from.read_to_end(&mut bytes)
         .with_context(unread)?;
@@ -118,8 +120,12 @@ pub fn import(dir: &Path, path: &Path) -> Result<Vec<Filed>> {
         authors: author.iter().cloned().collect(),
         ..Work::default()
     };
-    let known = (title.as_str(), work);
-    let doc = file(&mut db, (&objects, device), &bytes, known)?;
+    let card = Card {
+        place: place.to_owned(),
+        work,
+        ..Meta::new(title.clone(), stamp()).card()
+    };
+    let doc = file(&mut db, (&objects, device), &bytes, card)?;
     Ok(vec![Filed {
         offers: Vec::new(),
         author,
@@ -128,20 +134,17 @@ pub fn import(dir: &Path, path: &Path) -> Result<Vec<Filed>> {
     }])
 }
 
-/// Files the PDF or EPUB in `bytes` as a new document titled `title`, in
-/// `db` and `objects`, as written by `device`. `work` is what is known of
-/// the work it holds. It is not read here, as nobody vouches for it, but by
-/// a [`Reader`].
+/// Files the PDF or EPUB in `bytes` as a new document of which the library
+/// says `card`, in `db` and `objects`, as written by `device`. It is not read
+/// here, as nobody vouches for it, but by a [`Reader`].
 pub(crate) fn file(
     db: &mut Db,
     (objects, device): (&Objects, DeviceID),
     bytes: &[u8],
-    (title, work): (&str, Work),
+    card: Card,
 ) -> Result<DocID> {
     let root = rooted(bytes).context("It is neither a PDF nor an EPUB.")?;
     let content = Doc::new(root(objects.put(bytes)?));
-    let card = Meta::new(title.to_owned(), stamp()).card();
-    let card = Card { work, ..card };
     filed(db, (objects, device), &content, card)
 }
 
@@ -235,7 +238,7 @@ mod test {
         let bytes = printed(&["Rivers end."]);
         fs::write(&file, &bytes).unwrap();
         let [Filed { doc, title, .. }] =
-            &import(dir.path(), &file).unwrap()[..]
+            &import(dir.path(), &file, "").unwrap()[..]
         else {
             panic!("one");
         };
@@ -263,13 +266,13 @@ mod test {
         };
         assert_eq!(pdf.media, Hash::of(&bytes));
         assert_eq!(service.get(pdf.media).unwrap(), bytes);
-        let again = import(dir.path(), &file).unwrap();
+        let again = import(dir.path(), &file, "").unwrap();
         assert_ne!(
             again[0].doc, *doc,
             "a document of its own each time"
         );
         fs::write(&file, b"%PDF-1.7 the rest").unwrap();
-        let broken = import(dir.path(), &file).unwrap_err();
+        let broken = import(dir.path(), &file, "").unwrap_err();
         assert!(
             broken
                 .to_string()
@@ -288,7 +291,7 @@ mod test {
         let named = ("On Rivers &amp; Seas", "A. Writer");
         let bytes = book(named, &["<p>Water.</p>"], &[]);
         fs::write(&file, &bytes).unwrap();
-        let Filed { title, author, .. } = import(dir.path(), &file)
+        let Filed { title, author, .. } = import(dir.path(), &file, "Rivers")
             .unwrap()
             .remove(0);
         assert_eq!(title, "On Rivers & Seas");
@@ -306,6 +309,7 @@ mod test {
             panic!("{items:?}");
         };
         assert_eq!(card.work.authors, ["A. Writer"]);
+        assert_eq!(card.place, "Rivers", "the space it is for");
         let objects = Objects::beside(&dir.path().join("objects"));
         let content = version::doc(&objects, head).unwrap();
         let Some(Body::Epub(epub)) = content.body(GlyphID::ROOT) else {
@@ -313,12 +317,12 @@ mod test {
         };
         assert_eq!(service.get(epub.media).unwrap(), bytes);
         fs::write(&file, book(("", ""), &["<p>Water.</p>"], &[])).unwrap();
-        let Filed { title, author, .. } = import(dir.path(), &file)
+        let Filed { title, author, .. } = import(dir.path(), &file, "")
             .unwrap()
             .remove(0);
         assert_eq!((title.as_str(), author), ("pg1998-images", None));
         fs::write(&file, book(named, &[], &[])).unwrap();
-        let broken = import(dir.path(), &file).unwrap_err();
+        let broken = import(dir.path(), &file, "").unwrap_err();
         assert!(
             broken
                 .to_string()
@@ -332,21 +336,21 @@ mod test {
         let dir = tempdir().unwrap();
         let file = dir.path().join("Book.epub");
         fs::write(&file, b"PK a book").unwrap();
-        let none = import(dir.path(), &file).unwrap_err();
+        let none = import(dir.path(), &file, "").unwrap_err();
         assert!(
             none.to_string()
                 .contains("no library"),
             "{none}"
         );
         drop(Service::open(dir.path()).unwrap());
-        let refused = import(dir.path(), &file).unwrap_err();
+        let refused = import(dir.path(), &file, "").unwrap_err();
         assert!(
             refused
                 .to_string()
                 .contains("neither a PDF, an EPUB nor"),
             "{refused}"
         );
-        assert!(import(dir.path(), &dir.path().join("none.pdf")).is_err());
+        assert!(import(dir.path(), &dir.path().join("none.pdf"), "").is_err());
         let objects = Objects::beside(&dir.path().join("objects"));
         assert_eq!(objects.list().unwrap(), Vec::<Hash>::new());
     }

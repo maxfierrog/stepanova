@@ -72,28 +72,26 @@ pub fn picture(
         (AROUND + INSET as i32) as f32,
         (AROUND + above as i32) as f32,
     );
-    let area = |(x, y): (f32, f32), (wide, tall): (f32, f32)| {
-        let left = (corner.0 + x).round() as i32;
-        let top = (corner.1 + y).round() as i32;
-        Area::sized(left, top, wide.ceil() as i32, tall.ceil() as i32)
+    let at = |(x, y): (f32, f32)| {
+        (
+            (corner.0 + x).round() as i32,
+            (corner.1 + y).round() as i32,
+        )
     };
     laid.items
         .iter()
         .for_each(|item| match item {
             Item::Text(flow, _, (x, y)) => flow
-                .marks
-                .iter()
-                .filter_map(|mark| mark.look(1.0, &figure))
-                .for_each(|(look, (left, top, wide, tall))| {
-                    let size = (wide + 1.0, tall + 1.0);
-                    scene.push((), area((x + left, y + top), size), look);
-                }),
+                .looks(
+                    1.0,
+                    |(left, top)| at((x + left, y + top)),
+                    &figure,
+                )
+                .for_each(|(area, look)| scene.push((), area, look)),
             Item::Look(look, (x, y, wide, tall)) => {
-                scene.push(
-                    (),
-                    area((*x, *y), (*wide, *tall)),
-                    look.scaled(1.0),
-                );
+                let ((x, y), wide) = (at((*x, *y)), wide.ceil() as i32);
+                let area = Area::sized(x, y, wide, tall.ceil() as i32);
+                scene.push((), area, look.scaled(1.0));
             },
         });
     let mut strip = Strip::new(whole, Class::Page);

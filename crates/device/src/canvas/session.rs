@@ -644,23 +644,17 @@ impl Turns {
         view: &Viewport,
         scene: &mut Scene<()>,
     ) {
-        let scale = self.scale(view);
-        let drawn = |at: (f32, f32), size: (f32, f32)| {
-            let at = (from.0 + at.0, from.1 + at.1);
+        let at = |(x, y): (f32, f32)| {
+            let at = (from.0 + x, from.1 + y);
             let rect = self
                 .column
-                .placed(bubble, at, size);
-            let corner = view.px(rect.min);
-            let (w, h) = ((size.0 * scale).ceil(), (size.1 * scale).ceil());
-            Area::sized(corner.x, corner.y, w as i32 + 1, h as i32 + 1)
+                .placed(bubble, at, (0.0, 0.0));
+            let Point { x, y } = view.px(rect.min);
+            (x, y)
         };
         let figure = |object| self.figures.get(&object)?.clone();
-        flow.marks
-            .iter()
-            .filter_map(|mark| mark.look(scale, figure))
-            .for_each(|(look, (x, y, wide, tall))| {
-                scene.push((), drawn((x, y), (wide, tall)), look);
-            });
+        flow.looks(self.scale(view), at, figure)
+            .for_each(|(area, look)| scene.push((), area, look));
         flow.leads()
             .iter()
             .map(|lead| {

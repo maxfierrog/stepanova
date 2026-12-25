@@ -10,7 +10,6 @@ use stepanova_core::geom::Point;
 use stepanova_core::geom::Scale;
 use stepanova_core::richtext::Block;
 use stepanova_core::richtext::Inline;
-use stepanova_ui::flow::Mark;
 use stepanova_ui::flow::flow;
 use stepanova_ui::geom::Area;
 use stepanova_ui::paint::Class;
@@ -82,9 +81,15 @@ pub(super) fn picture(
     let mut scene = Scene::new();
     let rule = Look::fill(ICON_DEFAULT, 0.0);
     scene.push((), fine(0, 0, RULE, size.1), rule);
-    set.marks
-        .iter()
-        .for_each(|mark| word(&mut scene, mark));
+    let at = |(x, y): (f32, f32)| {
+        let fine = |long: f32| (long * FINE as f32) as i32;
+        (
+            fine(x + (RULE + ROOM) as f32),
+            fine(y + EDGE as f32),
+        )
+    };
+    set.looks(FINE as f32, at, |_| None)
+        .for_each(|(area, look)| scene.push((), area, look));
     let color = match words {
         Some(_) => TEXT_SECONDARY,
         None => TEXT_PRIMARY,
@@ -111,20 +116,6 @@ fn cited((title, place): (&str, &str), kind: Type) -> String {
         .map(whole)
         .find(|line| measure(line, kind) + 2 <= WIDE)
         .unwrap_or_else(|| whole(0))
-}
-
-/// Adds `mark`, a word of the text, beside the rule.
-fn word(scene: &mut Scene<()>, mark: &Mark) {
-    let fine = FINE as f32;
-    if let Some((look, (x, y, wide, tall))) = mark.look(fine, |_| None) {
-        let area = Area::sized(
-            ((x + (RULE + ROOM) as f32) * fine) as i32,
-            ((y + EDGE as f32) * fine) as i32,
-            (wide * fine).ceil() as i32 + 1,
-            (tall * fine).ceil() as i32 + 1,
-        );
-        scene.push((), area, look);
-    }
 }
 
 /// `text` as it reads in one piece: a word a line's end broke with a hyphen

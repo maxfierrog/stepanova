@@ -52,7 +52,7 @@ const NEW: u16 = 4;
 const OTHER: u16 = 8;
 /// How long what says when a job runs is at most, in letters, to stand in one
 /// line beside that.
-const BRIEF: usize = 24;
+const BRIEF: usize = 30;
 /// How many things are drawn side by side at most.
 const MOST: usize = 4;
 /// What the way things are is called where nothing else says it, and the one

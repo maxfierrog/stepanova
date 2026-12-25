@@ -53,6 +53,7 @@ use crate::token::PAPER;
 use crate::token::STROKE_DEFAULT;
 use crate::token::TEXT_SECONDARY;
 use crate::token::Type;
+use crate::widget::even;
 
 /* CONSTANTS */
 
@@ -604,11 +605,17 @@ impl Object {
             .join(" \u{b7} ");
         let hand = lit.hand(LARGE * em, align);
         let kind = Type::new(FINE * em, REGULAR);
-        let longest = span(&head, hand.0).max(span(&rest, kind));
-        let mut object = Object::sized((longest + 1.0).min(room), 0.0);
+        let own = even(&head, hand.0, room as i32) as f32 + 1.0;
+        let longest = own.max(span(&rest, kind) + 1.0);
+        let mut object = Object::sized(longest.min(room), 0.0);
         let wide = object.wide;
+        let left = match align {
+            Align::Start => 0.0,
+            Align::Center => (wide - own) / 2.0,
+            Align::End => wide - own,
+        };
         let laid = &mut object.laid;
-        let foot = laid.write(&head, (hand, PLENTY, 1.3), (0.0, 0.0, wide));
+        let foot = laid.write(&head, (hand, PLENTY, 1.3), (left, 0.0, own));
         let quiet = (kind, lit.tone(), align);
         laid.height = match rest.is_empty() {
             true => foot,

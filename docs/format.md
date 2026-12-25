@@ -1114,7 +1114,7 @@ The store's directory is `/home/root/.local/share/stepanova` (`STORE` in
 | Path                           | Content                                  |
 | ------------------------------ | ---------------------------------------- |
 | `FORMAT`                       | one line of text, below                  |
-| `LOCK`                         | empty; locked while the store is open    |
+| `LOCK`                         | empty; locked while Stepanova runs       |
 | `device`                       | `raw 16`: the `DeviceID`                 |
 | `objects/<xx>/<hash>`          | an object, read-only (mode 0444)         |
 | `objects/tmp/<hash>.<p>.<n>`   | an object being written                  |

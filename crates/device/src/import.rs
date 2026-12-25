@@ -23,7 +23,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::os::clock::stamp;
-use crate::store::docs::Store;
+use crate::store::libraries::Libraries;
 
 /* API STRUCTURES */
 
@@ -57,7 +57,8 @@ pub(crate) fn run(root: &Path, paths: &[String]) -> Result<()> {
     if paths.is_empty() {
         bail!("Usage: stepanova import FILE...");
     }
-    let mut store = Store::open(root)?;
+    let libraries = Libraries::open(root)?;
+    let mut store = libraries.store()?;
     paths.iter().try_for_each(|path| {
         let path = Path::new(path);
         let bytes = fs::read(path)
@@ -145,7 +146,8 @@ mod test {
         let root = dir.path().join("store");
         run(&root, &paths[..2]).unwrap();
         assert!(run(&root, &paths[2..]).is_err());
-        let store = Store::open(&root).unwrap();
+        let libraries = Libraries::open(&root).unwrap();
+        let store = libraries.store().unwrap();
         let mut filed: Vec<(String, &str, Option<u32>, Option<String>)> = store
             .catalog()
             .into_iter()

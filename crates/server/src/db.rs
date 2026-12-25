@@ -222,6 +222,23 @@ impl Db {
         Db::open(&path)
     }
 
+    /// The tables of the library kept in `dir`, all as they are now, to be
+    /// read alone, whether a server is running on it or not.
+    pub(crate) fn seen(dir: &Path) -> Result<Db> {
+        let path = dir.join(TABLES);
+        if !path.is_file() {
+            bail!("There is no library in {}.", dir.display());
+        }
+        let Watch { sql } = Watch::over(&path)?;
+        let layout: i64 =
+            sql.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if layout != LAYOUT {
+            bail!("The tables are laid out by another version of the server.");
+        }
+        sql.execute_batch("BEGIN")?;
+        Ok(Db { sql })
+    }
+
     /// The version `line` is at, if it has any, and the feed sequence it
     /// was moved there at.
     pub fn at(&self, line: Line) -> Result<Option<(Hash, u64)>> {

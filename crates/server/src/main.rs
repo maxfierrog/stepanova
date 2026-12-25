@@ -7,8 +7,8 @@
 //! installed, and otherwise directly; or, for trying a device without
 //! spending API credit, answers each with the same canned Markdown. `pair`,
 //! run on the server's own computer, asks the running server for a code to
-//! pair a device with, and `import` files PDFs and EPUBs for the devices to
-//! pull.
+//! pair a device with, `import` files PDFs and EPUBs for the devices to pull,
+//! and `list` tells what the library holds.
 
 #![forbid(unsafe_code)]
 
@@ -46,6 +46,7 @@ use stepanova_server::Service;
 use stepanova_server::agent::Prompt;
 use stepanova_server::apart::Task;
 use stepanova_server::apart::settle;
+use stepanova_server::catalog::list;
 use stepanova_server::claude::Claude;
 use stepanova_server::claude::Completion;
 use stepanova_server::claude::Models;
@@ -73,6 +74,8 @@ use tokio::signal::unix::signal;
 /* CONSTANTS */
 
 const KEY: &str = "ANTHROPIC_API_KEY";
+/// Where the library is kept, if no option says.
+const DIR: &str = "STEPANOVA_DIR";
 /// Why a server that answers every device does not start.
 const OPEN: &str = "--open answers every device, so give an --address that \
                     only this computer or its own network reaches";
@@ -103,7 +106,7 @@ enum Command {
     /// in `dir`, running or not.
     Pair {
         /// Where the library is kept.
-        #[arg(long)]
+        #[arg(long, env = DIR)]
         dir: PathBuf,
     },
     /// Files PDFs and EPUBs into the library in `dir`, each as a new
@@ -111,11 +114,24 @@ enum Command {
     /// as it says itself; whether a server is running on it or not.
     Import {
         /// Where the library is kept.
-        #[arg(long)]
+        #[arg(long, env = DIR)]
         dir: PathBuf,
         /// The PDFs and EPUBs.
         #[arg(required = true)]
         files: Vec<PathBuf>,
+    },
+    /// Lists what the library holds: the start of each document's id, what
+    /// it is, its title, the day it was made, and its tags.
+    List {
+        /// Where the library is kept.
+        #[arg(long, env = DIR)]
+        dir: PathBuf,
+        /// Those kept out of the library on the tablet too.
+        #[arg(long)]
+        hidden: bool,
+        /// Only what has this title, or else all of these words in its
+        /// title, its authors or its tags.
+        words: Vec<String>,
     },
     /// Does what the server itself runs this program for.
     #[command(hide = true)]
@@ -128,7 +144,7 @@ enum Command {
     /// nor the vault is.
     Recovery {
         /// Where the library is kept.
-        #[arg(long)]
+        #[arg(long, env = DIR)]
         dir: PathBuf,
     },
     /// Makes a library of its own in `dir`, a new folder, of what the one in
@@ -146,14 +162,14 @@ enum Command {
     /// `dir`, by identity.
     Devices {
         /// Where the library is kept.
-        #[arg(long)]
+        #[arg(long, env = DIR)]
         dir: PathBuf,
     },
     /// Unpairs a device, as for a tablet lost: its token is refused from
     /// now on, even by the server running.
     Revoke {
         /// Where the library is kept.
-        #[arg(long)]
+        #[arg(long, env = DIR)]
         dir: PathBuf,
         /// The start of the device's identity, as `devices` lists it.
         device: String,
@@ -176,7 +192,7 @@ struct Line {
 #[derive(Args)]
 struct Serve {
     /// Where the library is kept.
-    #[arg(long)]
+    #[arg(long, env = DIR)]
     dir: PathBuf,
     /// Where to keep a second copy of all of it, encrypted, that a server on
     /// any machine starts from: any place restic knows, such as
@@ -435,6 +451,12 @@ async fn main() -> Result<()> {
                 0 => Ok(()),
                 _ => bail!("{missed} of {} not imported.", files.len()),
             }
+        },
+        Command::List { dir, hidden, words } => {
+            list(&dir, &words.join(" "), hidden)?
+                .iter()
+                .for_each(|line| println!("{line}"));
+            Ok(())
         },
         Command::Recovery { dir } => {
             let (place, key) = recovery(&dir)?;

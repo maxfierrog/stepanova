@@ -418,8 +418,7 @@ impl App {
                 break;
             }
         }
-        self.shelf.name(&self.ports);
-        if self.shelf.rename() {
+        if self.shelf.name(&self.ports) {
             self.shelve();
         }
         (self.rests, self.touched) = (clock::instant(), None);
@@ -612,6 +611,12 @@ impl App {
         Some((self.area(), Class::Page))
     }
 
+    /// Whether quick settings or the map of the spaces are over what is on
+    /// view.
+    fn over(&self) -> bool {
+        self.quick || self.shelf.charted()
+    }
+
     /// Whether something covers all that is open: the sleep screen, or the
     /// pad of the passcode.
     fn covered(&self) -> bool {
@@ -789,7 +794,7 @@ impl App {
             News::Rendered(done) => {
                 let shown = self.desk.sheet.accept(done);
                 let quiet = |(area, _)| (area, Class::Ui);
-                let shown = if self.quick { shown.map(quiet) } else { shown };
+                let shown = if self.over() { shown.map(quiet) } else { shown };
                 shown.filter(|_| self.view == View::Note)
             },
             News::Set(edition) => {
@@ -1109,6 +1114,12 @@ impl App {
             Id::Picker(picker::Id::Blank(Band::Session)) => self.session(),
             Id::Picker(picker::Id::Blank(Band::Note)) => self.blank(),
             Id::Picker(picker::Id::Template(doc)) => self.copied(doc),
+            Id::Picker(picker::Id::Space) => {
+                if self.shelf.make(self.size) {
+                    self.shelve();
+                }
+                self.go(View::Library)
+            },
             Id::Picker(picker::Id::Turn(band, page)) => {
                 self.picker.turn(band, page);
                 None
@@ -1188,8 +1199,8 @@ impl App {
 
     /// A finger moving from `from`, now at `to`: it drags the panel it
     /// holds, or whose grip it started on, or the separator of the library's
-    /// sections, or else the page on view, unless it is coming in from a
-    /// side of the screen.
+    /// sections, or else the page on view, unless it is coming in from a side
+    /// of the screen.
     fn dragging(&mut self, from: Point, to: Point) -> Damage {
         let held = self
             .desk
@@ -1214,7 +1225,7 @@ impl App {
         let ghosts = self
             .shelf
             .landing((from, to), self.size);
-        if !self.quick && !ghosts.is_empty() {
+        if !self.over() && !ghosts.is_empty() {
             self.outline(ghosts, Cue::Sheet);
         }
         None
@@ -1333,6 +1344,15 @@ impl App {
         }
     }
 
+    /// Goes to the space `id` of the library, from wherever the person is.
+    fn alight(&mut self, id: u16) -> Damage {
+        if self.view != View::Library {
+            self.go(View::Library);
+        }
+        self.shelf.enter(id);
+        Some((self.area(), Class::Page))
+    }
+
     /// Goes from the library's space on view to the one around it, or, from
     /// home, to the settings.
     fn out(&mut self) -> Damage {
@@ -1349,7 +1369,8 @@ impl App {
     /// list by whole rows: at least one, more for a longer drag, against
     /// the finger's direction. Quick settings take none.
     fn drag(&mut self, from: Point, to: Point) -> Damage {
-        if self.view == View::Library && !self.quick {
+        let charted = self.shelf.charted();
+        if (self.view == View::Library || charted) && !self.quick {
             let screen = self.shelf.screen();
             let outcome = self
                 .shelf
@@ -1411,6 +1432,7 @@ impl App {
                 damage
             },
             Outcome::Drawn(damage) => damage,
+            Outcome::Enter(id) => self.alight(id),
             Outcome::Change(values) => self.change(&values),
         }
     }
@@ -1586,7 +1608,7 @@ impl App {
     /// Whether two fingers move the page on view: not under quick settings
     /// or the editor of the panels.
     fn pages(&self) -> bool {
-        self.view == View::Note && !self.quick && !self.desk.editing()
+        self.view == View::Note && !self.over() && !self.desk.editing()
     }
 
     fn pinch(&mut self, from: [Point; 2], to: [Point; 2]) -> Damage {
@@ -2806,6 +2828,7 @@ impl App {
             let above = (size.0, size.1 - lift);
             scene.nest(|scene| awaited.view(scene, above, self.online));
         }
+        scene.nest(|scene| self.shelf.overlay(scene, size));
         let icon = match self.readings.link {
             Link::Airplane => Icon::Airplane,
             Link::Offline => Icon::Offline,

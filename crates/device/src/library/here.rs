@@ -182,20 +182,30 @@ impl Here {
         self.id = id;
     }
 
-    /// Goes to the space `id`, within this one, which is left as `left` says:
-    /// how it is divided.
+    /// Goes to the space `id`, wherever it is, this one being left on `screen`
+    /// and divided as `pages` says: as it was left, if the person came through
+    /// it, and else on its first page. What they came through on the way there
+    /// stays as they left it, to go back to.
     pub(crate) fn enter(
         &mut self,
         id: u16,
         (screen, pages): (usize, Pages),
-    ) -> Pages {
+    ) -> Left {
         self.left.push(Left {
             id: self.id,
             screen,
             pages,
         });
+        let path = self.spaces.path(id);
+        self.left
+            .retain(|left| path.contains(&left.id));
+        let back = self.back(id);
         self.go(id);
-        self.divided(id)
+        back.unwrap_or_else(|| Left {
+            pages: self.divided(id),
+            screen: 1,
+            id,
+        })
     }
 
     /// Goes to the space `id`, one around this one: as it was left, if the

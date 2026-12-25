@@ -1,7 +1,7 @@
 //! # Tags Module
 //!
 //! The tags card: the library's tags as chips, a leaf of them at a time, on
-//! a card above what it was opened from. Over a multiselect it says which
+//! a card in the middle of the screen. Over a multiselect it says which
 //! tags all the documents chosen have, and puts one on or takes it off as
 //! its chip is tapped; there a new one can be typed, too. Over a section
 //! being arranged it says which one the section shows, and a tap chooses
@@ -22,7 +22,8 @@ use stepanova_ui::token::TITLE;
 use stepanova_ui::widget;
 
 use crate::library::foot::Foot;
-use crate::library::foot::floor;
+use crate::library::foot::middle;
+use crate::library::foot::room;
 use crate::library::foot::turned;
 
 /* CONSTANTS */
@@ -34,7 +35,7 @@ const SIDE: i32 = 40;
 const TOP: (i32, i32) = (150, 84);
 /// How tall what is under the chips is.
 const FOOT: i32 = 116;
-/// How far below the top of the screen the card keeps.
+/// How far from the top of the screen, and from its foot, the card keeps.
 const CLEAR: i32 = 24;
 /// The most rows of chips a leaf has.
 const ROWS: usize = 8;
@@ -147,7 +148,7 @@ impl Tags {
         let height = TOP.0 + rows as i32 * TOP.1 + foot;
         let (x, y) = (
             (size.0 - WIDTH) / 2,
-            floor(&self.typing, size) - height,
+            middle(height, room(&self.typing, size)),
         );
         let card = Area::sized(x, y, WIDTH, height);
         widget::modal(scene, size, (Id::Outside, id), card);
@@ -234,7 +235,8 @@ impl Tags {
             .iter()
             .map(|(tag, _)| wide(tag))
             .collect();
-        let room = (floor(&self.typing, size) - CLEAR - TOP.0 - FOOT) / TOP.1;
+        let deep = room(&self.typing, size) - 2 * CLEAR - TOP.0 - FOOT;
+        let room = deep / TOP.1;
         let most = usize::try_from(room)
             .unwrap_or_default()
             .clamp(1, ROWS);

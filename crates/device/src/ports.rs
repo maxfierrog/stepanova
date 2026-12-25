@@ -333,6 +333,8 @@ pub(crate) enum Outcome {
     Change(Vec<Value>),
     /// Keep this change to the presets, then repaint.
     Arrange(Rearrangement),
+    /// Go to this space of the library.
+    Enter(u16),
     /// Keep how the library is divided now, then repaint this, if anything.
     Shelve(Option<(Area, Class)>),
 }

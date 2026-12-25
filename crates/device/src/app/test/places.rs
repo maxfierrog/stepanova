@@ -1,5 +1,5 @@
 use super::*;
-use crate::library::tree;
+use crate::library::map;
 
 /// "Physics", 1, with "Papers", 3, in it, and "Cooking", 5, and a note begun
 /// in each of the last two.
@@ -89,17 +89,32 @@ fn what_is_selected_moves_and_nothing_that_changed_since() {
     visit(&mut app, &[5]);
     let at = find(&app, grid::Id::Doc(soup)).unwrap();
     act(&mut app, Event::Press(at).into());
-    tap(&mut app, select::Id::Space);
-    tap(&mut app, shelf::Id::Tree(tree::Id::Space(1)));
     let new = begun(&mut app, 3);
     let mut spaces = app.settings.profile.spaces.clone();
     spaces.seat(8, "Travel", HOME);
     app.change(&[Value::Config(Piece::Spaces(spaces))]);
-    if !shows(&app, select::Id::Done) {
-        tap(&mut app, shelf::Id::Tree(tree::Id::Close));
-    }
-    tap(&mut app, select::Id::Done);
+    tap(&mut app, select::Id::Move);
+    tap(&mut app, shelf::Id::Map(map::Id::Space(1)));
     assert_eq!([place(&app, soup), place(&app, new)], [1, 5]);
     let spaces = &app.settings.profile.spaces;
     assert!(spaces.get(8).is_some(), "made meanwhile");
+}
+
+#[test]
+fn an_empty_space_is_made_from_the_new_screen() {
+    let (_dir, mut app, ..) = housed();
+    visit(&mut app, &[1]);
+    act(&mut app, swiped(Side::Right));
+    tap(&mut app, picker::Id::Space);
+    let spaces = |app: &App| app.settings.profile.spaces.clone();
+    assert_eq!((app.view, app.shelf.here()), (View::Library, 1));
+    let made = spaces(&app)
+        .within(1)
+        .iter()
+        .find(|space| space.name == "New space")
+        .map(|space| space.id)
+        .unwrap();
+    assert!(shows(&app, grid::Id::Space(made)));
+    tap(&mut app, select::Id::Undo);
+    assert!(spaces(&app).get(made).is_none());
 }

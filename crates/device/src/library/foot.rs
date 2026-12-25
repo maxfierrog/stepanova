@@ -101,11 +101,14 @@ pub(crate) fn turned(at: usize, count: usize, next: bool) -> usize {
     }
 }
 
-/// How far down a `size` screen a card over it may reach: well above its foot,
-/// or just above the keyboard, if something is typed.
-pub(crate) fn floor(typing: &Typing, size: (i32, i32)) -> i32 {
-    match typing.up() {
-        true => typing.bottom(size, size.1) - 24,
-        false => size.1 - 140,
-    }
+/// How far down a room `deep` pixels deep a card `tall` pixels tall starts,
+/// in the middle of it.
+pub(crate) fn middle(tall: i32, deep: i32) -> i32 {
+    (deep - tall).max(0) / 2
+}
+
+/// How deep the room for a card over a `size` screen is: down to the keyboard,
+/// if something is typed.
+pub(crate) fn room(typing: &Typing, size: (i32, i32)) -> i32 {
+    typing.bottom(size, size.1)
 }

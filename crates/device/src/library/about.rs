@@ -1,21 +1,19 @@
 //! # About Module
 //!
-//! The About card: a floating card over the library that hangs from the one
-//! selected document's thumbnail, below it or above it when there is no
-//! room, centred on it but not aligned to the grid. It shows the title, a
-//! close button, and read-only facts. A thin white margin stops the
-//! thumbnails beneath short of its border; there are no shadows. Closing it,
-//! or tapping outside, returns to multiselect. The title is chosen whole
-//! once tapped, so that the first key replaces it, as a note named by its
-//! date needs; tapped again, it is added to. It is kept however the typing
-//! ends, unless nothing is left of it.
+//! The About card, of a document or of a space: in the middle of the screen,
+//! over the library. It shows the title, a close button, and read-only facts.
+//! A thin white margin stops the thumbnails beneath short of its border; there
+//! are no shadows. Closing it, or tapping outside, returns to what was there.
+//! The title is chosen whole once tapped, so that the first key replaces it,
+//! as a note named by its date needs; tapped again, it is added to. It is kept
+//! however the typing ends, unless nothing is left of it.
 
 use std::hash::Hash;
 
-use stepanova_core::hash::DocID;
 use stepanova_core::meta::Home;
 use stepanova_core::meta::Meta;
 use stepanova_core::meta::Root;
+use stepanova_core::spaces::LONG;
 use stepanova_ui::geom::Area;
 use stepanova_ui::keyboard::Key;
 use stepanova_ui::scene::Align;
@@ -26,15 +24,16 @@ use stepanova_ui::token::TEXT_SECONDARY;
 use stepanova_ui::widget;
 use stepanova_ui::widget::wrap;
 
+use crate::library::foot::middle;
+use crate::library::foot::room;
 use crate::library::naming::Naming;
+use crate::library::select::Thing;
 use crate::os::clock::day;
 use crate::os::clock::spelled;
 
 /* CONSTANTS */
 
-const MARGIN: i32 = 60;
-pub(crate) const WIDTH: i32 = 1060;
-const HANG: i32 = 24;
+const WIDTH: i32 = 1060;
 /// How far apart lines are, and how much further those of another matter.
 const LINE: i32 = 39;
 const GAP: i32 = 20;
@@ -59,14 +58,13 @@ pub(crate) enum Id {
 
 /* API STRUCTURES */
 
-/// The card while it is open: the document it is of, and what is typed over
-/// the document's title.
+/// The card while it is open: what it is of, and what is typed over its title.
 pub(crate) struct Opened {
     pub(crate) naming: Naming,
-    pub(crate) doc: DocID,
+    pub(crate) of: Thing,
 }
 
-/// What the card says about a document.
+/// What the card says.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct About {
     /// Lines of facts, each a few joined by middle dots, by what they tell
@@ -78,28 +76,29 @@ pub(crate) struct About {
 /* IMPLEMENTATIONS */
 
 impl Opened {
-    /// The card of `doc`, just opened.
-    pub(crate) fn new(doc: DocID) -> Self {
-        Self {
-            naming: Naming::default(),
-            doc,
-        }
+    /// The card of `of`, just opened.
+    pub(crate) fn new(of: Thing) -> Self {
+        let naming = match of {
+            Thing::Space(_) => Naming::within(LONG),
+            Thing::Doc(_) => Naming::default(),
+        };
+        Self { naming, of }
     }
 }
 
-/// Adds the card `open` for `about`, hanging from the thumbnail at `thumb`,
-/// on a `size` screen, and the keyboard while the title is typed.
+/// Adds the card `open` for `about` on a `size` screen, and the keyboard while
+/// the title is typed.
 pub(crate) fn view(
     scene: &mut Scene<Id>,
     size: (i32, i32),
-    thumb: Area,
     (about, open): (&About, &Opened),
 ) {
     let id = Id::Card;
     let typing = &open.naming.typing;
-    let room = (size.0, typing.bottom(size, size.1));
-    let card = place(room, thumb, tall(&about.facts));
-    let (x, y, _, _) = card.bounds().unwrap_or_default();
+    let height = 182 + tall(&about.facts);
+    let x = (size.0 - WIDTH) / 2;
+    let y = middle(height, room(typing, size));
+    let card = Area::sized(x, y, WIDTH, height);
     widget::modal(scene, size, (Id::Outside, id), card);
     open.naming
         .view(scene, Id::Title, (x, y, WIDTH), &about.title);
@@ -136,26 +135,10 @@ fn tall(facts: &[Vec<String>]) -> i32 {
     LINE * lines as i32 + GAP * gaps
 }
 
-/// The card's area, for facts `tall` pixels tall: below the thumbnail, or
-/// above it when there is no room, centred on it within the screen's
-/// margins, and never off its top.
-pub(crate) fn place(size: (i32, i32), thumb: Area, tall: i32) -> Area {
-    let height = 182 + tall;
-    let (x0, y0, x1, y1) = thumb.bounds().unwrap_or_default();
-    let centre = (x0 + x1 + 1) / 2;
-    let x = (centre - WIDTH / 2).clamp(MARGIN, size.0 - MARGIN - WIDTH);
-    let below = y1 + 1 + HANG;
-    let y = match below + height + HANG <= size.1 {
-        true => below,
-        false => (y0 - HANG - height).max(HANG),
-    };
-    Area::sized(x, y, WIDTH, height)
-}
-
 /// What the card says of a document, as far as it is known: who wrote it,
 /// when it appeared and what it goes by; what it is about; and its kind and
-/// size, and its dates.
-pub(crate) fn facts(meta: &Meta) -> Vec<Vec<String>> {
+/// size, in which space it is, as `at` says, and its dates.
+pub(crate) fn facts(meta: &Meta, at: Option<String>) -> Vec<Vec<String>> {
     let work = &meta.work;
     let by = match &meta.by()[..] {
         [] => String::new(),
@@ -177,7 +160,12 @@ pub(crate) fn facts(meta: &Meta) -> Vec<Vec<String>> {
         (work.tags.join(", "), 2),
     ];
     let file = format!("{} · {}", kind(meta), home(meta));
-    [known, about, vec![(file, 1), (dates(meta), 1)]]
+    let own = vec![
+        (file, 1),
+        (at.unwrap_or_default(), 2),
+        (dates(meta), 1),
+    ];
+    [known, about, own]
         .into_iter()
         .map(|facts| {
             let lines = |(said, most): (String, usize)| {
@@ -359,25 +347,16 @@ mod test {
     }
 
     #[test]
-    fn the_card_hangs_below_its_thumbnail_and_above_near_the_bottom() {
-        let thumb = Area::sized(445, 149, 345, 617);
-        let card = place((1620, 2160), thumb, 78);
-        assert_eq!(card.bounds().map(|b| b.1), Some(790));
-        let low = Area::sized(445, 1529, 345, 617);
-        let card = place((1620, 2160), low, 78);
-        assert!(
-            card.bounds()
-                .is_some_and(|b| b.3 <= 1529)
-        );
-    }
-
-    #[test]
     fn a_book_names_its_author_first() {
         let mut meta = Meta::new("It".into(), Stamp(0));
-        assert_eq!(facts(&meta).len(), 1, "nothing else is known");
+        assert_eq!(
+            facts(&meta, None).len(),
+            1,
+            "nothing else is known"
+        );
         meta.author = Some("Friedrich Nietzsche".into());
-        assert_eq!(facts(&meta)[0], ["By Friedrich Nietzsche"]);
-        assert_eq!(facts(&meta).len(), 2);
+        assert_eq!(facts(&meta, None)[0], ["By Friedrich Nietzsche"]);
+        assert_eq!(facts(&meta, None).len(), 2);
         assert!(
             summary(&meta, (900, 0)).starts_with("Friedrich Nietzsche · Note")
         );
@@ -398,7 +377,7 @@ mod test {
         };
         let mut meta = Meta::new("Attention".into(), Stamp(0));
         meta.work = known;
-        let told = facts(&meta);
+        let told = facts(&meta, None);
         let lines: Vec<usize> = told.iter().map(Vec::len).collect();
         assert_eq!(lines, [2 + 1 + 1, ABOUT + 1, 2], "{told:?}");
         assert!(
@@ -536,41 +515,34 @@ mod test {
     #[test]
     fn taps_close_the_card_or_land_on_it() {
         let mut scene: Scene<Id> = Scene::new();
-        let thumb = Area::sized(445, 149, 345, 617);
-        let opened = Opened::new(DocID::new([7; 16]));
-        view(
-            &mut scene,
-            (1620, 2160),
-            thumb,
-            (&about(), &opened),
-        );
+        let opened = Opened::new(Thing::Space(7));
+        view(&mut scene, (1620, 2160), (&about(), &opened));
         let hit = |x, y| scene.hit(Point::new(x, y));
         assert_eq!(hit(100, 100), Some(Id::Outside));
-        assert_eq!(hit(600, 900), Some(Id::Card));
-        let (x, y, _, _) = place((1620, 2160), thumb, 78)
-            .bounds()
-            .unwrap();
-        assert_eq!(hit(x + WIDTH - 52, y + 56), Some(Id::Close));
+        assert_eq!(hit(810, 1080), Some(Id::Card), "in the middle");
+        let close = scene.find(Id::Close).unwrap();
+        assert!((900..1080).contains(&close.y));
     }
 
     #[test]
     fn a_card_typed_in_stays_clear_of_the_keyboard() {
-        let mut opened = Opened::new(DocID::new([7; 16]));
-        let thumb = Area::sized(445, 1229, 345, 617);
+        let mut opened = Opened::new(Thing::Space(7));
         opened.naming.begin("Note");
         let mut scene: Scene<Id> = Scene::new();
-        view(
-            &mut scene,
-            (1620, 2160),
-            thumb,
-            (&about(), &opened),
-        );
+        view(&mut scene, (1620, 2160), (&about(), &opened));
         assert!(
             scene.find(Id::Title).is_some(),
             "a tap there does nothing"
         );
         let close = scene.find(Id::Close).unwrap();
-        assert!(close.y < 1229, "the card is above its thumbnail");
+        let keyboard = opened
+            .naming
+            .typing
+            .bottom((1620, 2160), 2160);
+        assert!(
+            close.y < keyboard / 2,
+            "in the middle of the rest"
+        );
         assert!(
             scene
                 .find(Id::Key(Key::Action))

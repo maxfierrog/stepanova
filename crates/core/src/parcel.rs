@@ -17,6 +17,7 @@
 use crate::applet::Applet;
 use crate::applet::Group;
 use crate::applet::Part;
+use crate::applet::Value;
 use crate::digest::Print;
 use crate::digest::subtree;
 use crate::edit::Outcome;
@@ -57,9 +58,9 @@ const UNLIKE: Print = Print::new([0; 32]);
 
 /* TYPE ALIASES */
 
-/// Cuts a picture lying at a place to the shapes it shows through, if it can
+/// Cuts a picture lying at a place to the shape it shows through, if it can
 /// be read.
-type Cuts<'a> = &'a dyn Fn(Raster, Place, &[Shape]) -> Option<Raster>;
+type Cuts<'a> = &'a dyn Fn(Raster, Place, &Shape) -> Option<Raster>;
 
 /* API STRUCTURES */
 
@@ -74,14 +75,14 @@ pub struct Terms<'a> {
 }
 
 /// How much of a document stays behind.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Left {
+    /// Where each link that leads nowhere now did lead.
+    pub links: Vec<DocID>,
     /// Interactive bubbles, of what is not theirs alone.
     pub bubbles: usize,
     /// What a newer version of Stepanova wrote, or cannot be read.
     pub strange: usize,
-    /// Links that lead nowhere now.
-    pub links: usize,
 }
 
 /* STRUCTURES */
@@ -95,8 +96,8 @@ struct Knife<'a> {
 /// The copy or link that a glyph is in.
 #[derive(Clone, Copy)]
 struct Within<'a> {
-    /// The shapes it shows through.
-    mask: &'a [Shape],
+    /// The shape its pictures show through.
+    mask: Option<&'a Shape>,
     /// Whether what it was taken from goes along.
     known: bool,
 }
@@ -128,6 +129,16 @@ pub fn carried(card: &Card) -> Card {
     }
 }
 
+impl Left {
+    /// What stays behind of two documents.
+    pub fn and(mut self, other: Left) -> Left {
+        self.bubbles += other.bubbles;
+        self.strange += other.strange;
+        self.links.extend(other.links);
+        self
+    }
+}
+
 impl Knife<'_> {
     /// `tree`, `within` a copy or a link if it is, loose with all it holds;
     /// nothing if it stays behind.
@@ -138,7 +149,7 @@ impl Knife<'_> {
             .portal()
             .map(|portal| Within {
                 known: self.knows(portal.origin.path.doc),
-                mask: &portal.mask,
+                mask: portal.mask.first(),
             });
         let kids: Vec<Tree> = tree
             .kids
@@ -172,9 +183,11 @@ impl Knife<'_> {
                 Some(Body::Highlight(Highlight { span, paint }))
             },
             Body::Raster(raster) => {
-                let cut = within.map_or(Some(*raster), |within| {
-                    (self.terms.cuts)(*raster, tree.place, within.mask)
-                });
+                let mask = within.and_then(|within| within.mask);
+                let cut = match mask {
+                    Some(mask) => (self.terms.cuts)(*raster, tree.place, mask),
+                    None => Some(*raster),
+                };
                 self.left.strange += usize::from(cut.is_none());
                 cut.map(Body::Raster)
             },
@@ -215,8 +228,9 @@ impl Knife<'_> {
             path, cite, when, ..
         } = portal.origin;
         let known = (self.terms.known)(path.doc);
-        let lost = known.is_none() && path.doc != NOBODY;
-        self.left.links += usize::from(lost && portal.linked);
+        if known.is_none() && portal.linked {
+            self.left.links.push(path.doc);
+        }
         let same =
             |(old, new)| (subtree(old) == portal.taken).then(|| subtree(new));
         let taken = known.and(snaps).and_then(same);
@@ -265,7 +279,13 @@ impl Knife<'_> {
 
     /// `applet`, if all it is of is its own.
     fn applet(&mut self, applet: &Applet) -> Option<Applet> {
-        if !applet.values().is_empty() {
+        let alone = applet
+            .controls()
+            .into_iter()
+            .flat_map(|control| &control.states)
+            .flat_map(|state| &state.says)
+            .all(|value| matches!(value, Value::Own(..)));
+        if !alone || !applet.values().is_empty() {
             self.left.bubbles += 1;
             return None;
         }
@@ -371,7 +391,7 @@ impl Knife<'_> {
                 }
                 match to {
                     None => self.left.strange += 1,
-                    Some(_) => self.left.links += 1,
+                    Some(doc) => self.left.links.push(doc),
                 }
                 Inline::Text(plain)
             },
@@ -544,9 +564,9 @@ mod test {
         };
         let (loose, left) = closed(&doc, &terms).unwrap();
         let expected = Left {
+            links: vec![FAR; 3],
             strange: 0,
             bubbles: 1,
-            links: 3,
         };
         assert_eq!(left, expected);
         let bytes = seal(&loose.tree());

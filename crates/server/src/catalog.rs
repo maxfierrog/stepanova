@@ -9,6 +9,7 @@
 use std::fs::File;
 use std::io;
 use std::path::Path;
+use std::path::PathBuf;
 
 use anyhow::Result;
 use anyhow::bail;
@@ -131,6 +132,23 @@ impl Catalog {
     /// The document `held` as it was last synced.
     pub(crate) fn opened(&self, held: &Held) -> Read<Doc> {
         version::doc(&self.objects, &held.head)
+    }
+
+    /// The document with this id, if it holds one.
+    pub(crate) fn holds(&self, doc: DocID) -> Option<&Held> {
+        self.held
+            .iter()
+            .find(|held| held.id == doc)
+    }
+
+    /// The bytes of object `name`.
+    pub(crate) fn read(&self, name: &Hash) -> io::Result<Vec<u8>> {
+        self.objects.read(name)
+    }
+
+    /// Where object `name` is stored, if it is.
+    pub(crate) fn path(&self, name: &Hash) -> PathBuf {
+        self.objects.path(name)
     }
 
     /// The file stored as `media`, to be read.

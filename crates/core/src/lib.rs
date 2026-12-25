@@ -11,6 +11,7 @@ pub mod applet;
 #[cfg(test)]
 mod arb;
 pub mod backdrop;
+pub mod bundle;
 pub mod capture;
 pub mod codec;
 pub mod color;

@@ -198,7 +198,7 @@ fn lay(
 
 /// The mask letting through the inside of the polygon through `points`,
 /// mapped by `at`, over `out`.
-fn clip(
+pub(crate) fn clip(
     points: &[Point],
     at: &dyn Fn(Point) -> (f32, f32),
     out: &Pixmap,

@@ -39,6 +39,7 @@ mod layout;
 pub mod math;
 mod opener;
 pub mod pair;
+mod parcel;
 mod plain;
 pub mod prices;
 #[cfg(test)]

@@ -200,6 +200,7 @@ and refuses bytes left after it (`Trailing`).
 | `Buffer`  | 7    | 1      | `portal::Buffer`   | `buffer`           |
 | `Message` | 8    | 1      | `wire::Message`    | HTTP bodies        |
 | `Card`    | 9    | 1      | `meta::Card`       | `objects/`         |
+| `Bundle`  | 10   | 1      | `bundle::Bundle`   | `.stepanova` files |
 
 An object's name is the BLAKE3 hash of its stored bytes: the sealed bytes
 of a sealed object, or the bytes of a file. Files (PDFs, PNGs) are stored
@@ -1523,6 +1524,51 @@ model each answered question as stored under its context, and draw it
 again only if the context is not stored or does not read, so the model's
 view of the history stays as it was. What a question links to, which
 Claude Code is told beside it, is not kept: it is read anew each time.
+
+## Files between libraries (kind 10)
+
+`Title.stepanova` is a document that left a library, with or without those it
+links to, for another library to take in. It is, in this order:
+
+| Part    | Bytes                                                          |
+| ------- | -------------------------------------------------------------- |
+| front   | 1,024                                                          |
+| bundle  | the sealed `Bundle`, as many as the front says                 |
+| objects | each that the bundle lists, as it is stored, one after another |
+
+The front:
+
+| Field    | Encoding | Notes                                             |
+| -------- | -------- | ------------------------------------------------- |
+| magic    | `raw 10` | `Stepanova` and a line feed                       |
+| revision | `uint32` | the `REVISION` that the rest is written in        |
+| bundle   | `hash`   | of the sealed bundle                              |
+| len      | `uint`   | how long that is                                  |
+| zeros    |          | up to 1,024 bytes: no `%PDF-` is looked for later |
+
+### Bundle
+
+| Field  | Encoding       | Notes                                            |
+| ------ | -------------- | ------------------------------------------------ |
+| docs   | `[Packed]`     | the one that was asked for first                 |
+| files  | `[hash, uint]` | every object and its length, as they follow      |
+| pieces | `[Piece]`      | parts of a configuration, to be offered          |
+| ext    | `ext`          | no defined tags; dropped                         |
+
+### Packed
+
+| Field | Encoding | Notes                            |
+| ----- | -------- | -------------------------------- |
+| tree  | `hash`   | its sealed `Tree`, in `files`    |
+| next  | `uint`   | the next id a glyph of it may have |
+| card  | `Card`   | without `last`; never locked     |
+| ext   | `ext`    | no defined tags; dropped         |
+
+A document's `DocID` in a file is its number, from 1, in 16 bytes, the largest
+first. Id 0 stands for a document that stayed behind, and 32 zero bytes for a
+version, a context or a digest that did. `core/src/parcel.rs` says what of a
+document goes along. What is taken in is cut loose once more, as nobody
+vouches for a file.
 
 ## Wire
 

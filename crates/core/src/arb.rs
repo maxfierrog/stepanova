@@ -22,6 +22,7 @@ use crate::applet::Control;
 use crate::applet::Look;
 use crate::applet::State;
 use crate::applet::Value;
+use crate::bundle::Bundle;
 use crate::capture::Source;
 use crate::capture::capture;
 use crate::codec::Error;
@@ -421,6 +422,7 @@ proptest! {
         notes in (any_of::<Tree>(), any_of::<Edit>(), any_of::<Buffer>()),
         versions in (any_of::<Head>(), any_of::<Refs>(), any_of::<Card>()),
         own in (any_of::<Meta>(), any_of::<Profile>()),
+        bundle in any_of::<Bundle>(),
         message in any_of::<Message>(),
     ) {
         kept(notes.0, |_| ())?;
@@ -431,6 +433,7 @@ proptest! {
         kept(versions.2, |_| ())?;
         kept(own.0, |meta| meta.ext = Ext::default())?;
         kept(own.1, |profile| profile.ext = Ext::default())?;
+        kept(bundle, |_| ())?;
         kept(message, |message| {
             if let Message::Response(
                 Response::Feed { items, .. } | Response::News { items, .. },

@@ -11,6 +11,7 @@ use stepanova_core::geom::Sp;
 use stepanova_core::glyph::Raster;
 use tiny_skia::BlendMode;
 use tiny_skia::FillRule;
+use tiny_skia::IntSize;
 use tiny_skia::LineCap;
 use tiny_skia::LineJoin;
 use tiny_skia::Mask;
@@ -83,6 +84,20 @@ impl Strip {
     pub fn pixels(&mut self) -> Pixels<'_> {
         let (w, _) = self.area.size();
         Pixels::new(&mut self.pixels, w as usize, self.area)
+    }
+
+    /// The strip as a picture, if it has any pixels.
+    pub fn picture(&self) -> Option<Pixmap> {
+        let (w, h) = self.area.size();
+        let bytes = self
+            .pixels
+            .iter()
+            .flat_map(|px| {
+                let [b, g, r, _] = px.to_le_bytes();
+                [r, g, b, u8::MAX]
+            })
+            .collect();
+        Pixmap::from_vec(bytes, IntSize::from_wh(w as u32, h as u32)?)
     }
 
     /// Draws the nodes of `scene` that meet the strip over its pixels.

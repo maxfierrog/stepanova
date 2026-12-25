@@ -30,12 +30,13 @@ use stepanova_ui::print::Ink;
 use stepanova_ui::scene::Picture;
 use stepanova_ui::text::Face;
 use stepanova_ui::text::Line;
+use stepanova_ui::token::Type;
 use stepanova_ui::viewport::Viewport;
 use stepanova_ui::widget::PREVIEW;
+use stepanova_ui::widget::wrap;
 use tiny_skia::Color;
 use tiny_skia::FillRule;
 use tiny_skia::FilterQuality;
-use tiny_skia::IntSize;
 use tiny_skia::Paint;
 use tiny_skia::PathBuilder;
 use tiny_skia::Pixmap;
@@ -53,13 +54,13 @@ use crate::ports::Ports;
 /* CONSTANTS */
 
 const SPAN: i32 = 1380;
-/// The sizes of the title and the author on a cover made for a book, in
-/// pixels to the em, and how far apart their lines are, in ems.
-const TITLE: f32 = 27.0;
-const AUTHOR: f32 = 19.0;
+/// How the title and the author on a cover made for a book are set, and how
+/// far apart their lines are, in ems.
+const TITLE: Type = serif(27.0);
+const AUTHOR: Type = serif(19.0);
 const LEADING: f32 = 1.25;
 /// The room beside them.
-const BESIDE: f32 = 28.0;
+const BESIDE: i32 = 28;
 /// How small a quotation may be drawn and its first words still be read.
 const LEGIBLE: f32 = 0.42;
 /// The zooms an image of a part of a document is taken at, if it may, and at
@@ -106,21 +107,7 @@ pub(crate) fn session(
     let mut strip = Strip::new(area, Class::Page);
     turns.paint(&note.view(), &mut strip);
     note.paint(&mut strip.pixels());
-    shrunk(&strip.pixels, size)
-}
-
-/// A screen painted as `pixels`, opaque RGB32 values row by row, `size`
-/// pixels wide and tall.
-pub(crate) fn screen(pixels: &[u32], size: (i32, i32)) -> Option<Pixmap> {
-    let bytes: Vec<u8> = pixels
-        .iter()
-        .flat_map(|px| {
-            let [_, r, g, b] = px.to_be_bytes();
-            [r, g, b, 255]
-        })
-        .collect();
-    let screen = IntSize::from_wh(size.0 as u32, size.1 as u32)?;
-    Pixmap::from_vec(bytes, screen)
+    shrunk(&strip.picture()?)
 }
 
 /// What an image of just `region` of a document, in its space, is seen from,
@@ -154,13 +141,11 @@ pub(crate) fn images(tree: &Tree, ports: &Ports) -> Images {
         .collect()
 }
 
-/// The preview of a screen painted as `pixels`, `size` pixels wide and
-/// tall, as [`screen`] has it, shrunk to the thumbnail's width.
-fn shrunk(pixels: &[u32], size: (i32, i32)) -> Option<Picture> {
-    let screen = screen(pixels, size)?;
+/// The preview of what `screen` shows, shrunk to the thumbnail's width.
+fn shrunk(screen: &Pixmap) -> Option<Picture> {
     let (w, h) = PREVIEW;
     let mut pixmap = Pixmap::new(w as u32, h as u32)?;
-    let scale = w as f32 / size.0 as f32;
+    let scale = w as f32 / screen.width() as f32;
     let paint = PixmapPaint {
         quality: FilterQuality::Bicubic,
         ..PixmapPaint::default()
@@ -242,12 +227,13 @@ fn bound(tome: &Tome) -> Option<Picture> {
 /// Sets `title` on `pixmap`, in the middle, over `author`.
 fn titled(pixmap: &mut Pixmap, (title, author): (String, String)) {
     let (wide, tall) = (pixmap.width() as f32, pixmap.height() as f32);
-    let lines: Vec<(String, f32)> = [(title, TITLE), (author, AUTHOR)]
+    let room = pixmap.width() as i32 - 2 * BESIDE;
+    let lines: Vec<(String, Type)> = [(title, TITLE), (author, AUTHOR)]
         .into_iter()
-        .flat_map(|(said, size)| {
-            wrapped(&said, size, wide - 2.0 * BESIDE)
+        .flat_map(|(said, kind)| {
+            wrap(&said, kind, room, usize::MAX)
                 .into_iter()
-                .map(move |line| (line, size))
+                .map(move |line| (line, kind))
         })
         .collect();
     let black = Paint {
@@ -256,33 +242,23 @@ fn titled(pixmap: &mut Pixmap, (title, author): (String, String)) {
     };
     lines
         .into_iter()
-        .fold(0.3 * tall, |y, (said, size)| {
-            let line = Line::set(Face::Serif, &said, size, 400.0);
+        .fold(0.3 * tall, |y, (said, kind)| {
+            let line = Line::set(kind.face, &said, kind.size, kind.weight);
             let at = Transform::from_translate((wide - line.width) / 2.0, y);
             if let Some(path) = line.path {
                 pixmap.fill_path(&path, &black, FillRule::Winding, at, None);
             }
-            y + size * LEADING
+            y + kind.size * LEADING
         });
 }
 
-/// `said` in lines no wider than `room`, at `size` pixels to the em, as
-/// long as its words let them be.
-fn wrapped(said: &str, size: f32, room: f32) -> Vec<String> {
-    let fits =
-        |line: &str| Line::measure(Face::Serif, line, size, 400.0) <= room;
-    said.split_whitespace()
-        .fold(Vec::new(), |mut lines, word| {
-            let longer = lines
-                .last()
-                .map(|line| format!("{line} {word}"))
-                .filter(|line| fits(line));
-            match (longer, lines.last_mut()) {
-                (Some(longer), Some(line)) => *line = longer,
-                _ => lines.push(word.to_owned()),
-            }
-            lines
-        })
+/// The reading face at `size` pixels to the em.
+const fn serif(size: f32) -> Type {
+    Type {
+        face: Face::Serif,
+        weight: 400.0,
+        size,
+    }
 }
 
 /// The miniature of `entry`, a portal: what it holds, as a note would show

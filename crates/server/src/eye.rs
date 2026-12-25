@@ -168,19 +168,8 @@ impl Service {
             let bytes = self.objects.read(&object).ok()?;
             Drawing::read(&bytes).map(Arc::new)
         };
-        let (pixels, (wide, tall)) = picture(&laid, figure);
-        let sheet = Pixmap::new(wide as u32, tall as u32);
-        let mut sheet = sheet.context("It is too large to look at.")?;
-        sheet
-            .data_mut()
-            .as_chunks_mut::<4>()
-            .0
-            .iter_mut()
-            .zip(pixels)
-            .for_each(|(to, pixel)| {
-                let [blue, green, red, _] = pixel.to_le_bytes();
-                to.copy_from_slice(&[red, green, blue, u8::MAX]);
-            });
+        let sheet =
+            picture(&laid, figure).context("It is too large to look at.")?;
         Ok(Sheet {
             picture: shrunk(sheet)?.encode_png()?,
             laid,

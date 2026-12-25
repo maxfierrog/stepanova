@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use stepanova_core::hash::Hash;
 use stepanova_draw::drawing::Drawing;
+use tiny_skia::Pixmap;
 
 use crate::bubble::laid::Item;
 use crate::bubble::laid::Laid;
@@ -52,11 +53,11 @@ pub fn margins(laid: &Laid) -> (i64, i64) {
 }
 
 /// The card of `laid`, with some of the ground around it, its drawings as
-/// `figure` has them: its pixels, and how many across and down.
+/// `figure` has them, unless it is too large for a picture.
 pub fn picture(
     laid: &Laid,
     figure: impl Fn(Hash) -> Option<Arc<Drawing>>,
-) -> (Vec<u32>, (i32, i32)) {
+) -> Option<Pixmap> {
     let (above, foot) = margins(laid);
     let tall = above + laid.height.ceil() as i64 + foot;
     let card = Area::sized(AROUND, AROUND, WIDE as i32, tall as i32);
@@ -97,5 +98,5 @@ pub fn picture(
         });
     let mut strip = Strip::new(whole, Class::Page);
     strip.draw(&scene);
-    (strip.pixels, (w, h))
+    strip.picture()
 }

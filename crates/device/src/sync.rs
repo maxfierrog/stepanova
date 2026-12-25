@@ -3002,6 +3002,31 @@ pub(crate) mod test {
         })
     }
 
+    /// A faked server that knows nothing and takes nothing, but for what
+    /// `answers` makes of a request.
+    fn refusing(
+        mut answers: impl FnMut(&Request) -> Option<Response> + Send + 'static,
+    ) -> Address {
+        let refused = || Some(Response::refused(Again::Never, "No."));
+        faked(move |_, request| {
+            let Some(Message::Request(request)) = request else {
+                return refused();
+            };
+            answers(&request).or_else(|| match request {
+                Request::Versions { .. } => {
+                    Some(Response::Versions(Vec::new()))
+                },
+                Request::Have(_) => Some(Response::Missing(Vec::new())),
+                Request::Hello(_) => Some(hello(PROTOCOL)),
+                Request::News(_) => Some(Response::News {
+                    items: Vec::new().into(),
+                    last: None,
+                }),
+                _ => refused(),
+            })
+        })
+    }
+
     /// The last item of a faked server's news.
     const TOLD: NewsID = NewsID::new([9; 16]);
 
@@ -4089,25 +4114,13 @@ pub(crate) mod test {
         let (posed, poses) = channel();
         let list = dir.path().join("asking");
         assert!(!fs::read(&list).unwrap().is_empty());
-        let base = faked(move |_, request| {
-            let Some(Message::Request(request)) = request else {
-                return Some(Response::refused(Again::Never, "No."));
-            };
-            Some(match request {
-                Request::Hello(_) => hello(PROTOCOL),
-                Request::News(_) => Response::News {
-                    items: Vec::new().into(),
-                    last: None,
-                },
-                Request::Seek { .. } => {
-                    let _ = posed.send(());
-                    Response::Job(JobState::Failed("No.".into()))
-                },
-                _ => {
-                    let _ = fs::write(&list, "");
-                    Response::refused(Again::Never, "No.")
-                },
-            })
+        let base = refusing(move |request| {
+            match request {
+                Request::Hello(_) | Request::News(_) => {},
+                Request::Seek { .. } => posed.send(()).unwrap(),
+                _ => fs::write(&list, "").unwrap(),
+            }
+            None
         });
         let (mirror, _answers) = hearing(&base, &tasks, device);
         let _ = passed(&mirror, Command::Look);
@@ -4119,21 +4132,7 @@ pub(crate) mod test {
         let dir = tempdir().unwrap();
         let (_keeper, tasks, device) = kept(dir.path());
         let (note, _) = written(&tasks, "Notes", b"a file".to_vec());
-        let base = faked(move |_, request| {
-            let Some(Message::Request(request)) = request else {
-                return Some(Response::refused(Again::Never, "No."));
-            };
-            Some(match request {
-                Request::Versions { .. } => Response::Versions(Vec::new()),
-                Request::Have(_) => Response::Missing(Vec::new()),
-                Request::Hello(_) => hello(PROTOCOL),
-                Request::News(_) => Response::News {
-                    items: Vec::new().into(),
-                    last: None,
-                },
-                _ => Response::refused(Again::Never, "No."),
-            })
-        });
+        let base = refusing(|_| None);
         let (mirror, heard) = hearing(&base, &tasks, device);
         tasks
             .send(Task::Delete { doc: note })
@@ -4157,24 +4156,11 @@ pub(crate) mod test {
         let (note, _) = written(&tasks, "Notes", b"a file".to_vec());
         let (asked, _) = asking(&tasks);
         let (named, names) = channel();
-        let base = faked(move |_, request| {
-            let Some(Message::Request(request)) = request else {
-                return Some(Response::refused(Again::Never, "No."));
-            };
-            Some(match request {
-                Request::Versions { .. } => Response::Versions(Vec::new()),
-                Request::Have(_) => Response::Missing(Vec::new()),
-                Request::Hello(_) => hello(PROTOCOL),
-                Request::News(_) => Response::News {
-                    items: Vec::new().into(),
-                    last: None,
-                },
-                Request::Seek { behind, .. } => {
-                    let _ = named.send(behind);
-                    Response::Job(JobState::Failed("No.".into()))
-                },
-                _ => Response::refused(Again::Never, "No."),
-            })
+        let base = refusing(move |request| {
+            if let Request::Seek { behind, .. } = request {
+                let _ = named.send(behind.clone());
+            }
+            None
         });
         let (mirror, _answers) = hearing(&base, &tasks, device);
         let done = passed(&mirror, Command::Look);

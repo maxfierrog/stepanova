@@ -58,7 +58,7 @@ pub(crate) fn run(root: &Path, paths: &[String]) -> Result<()> {
         bail!("Usage: stepanova import FILE...");
     }
     let libraries = Libraries::open(root)?;
-    let mut store = libraries.store()?;
+    let mut store = libraries.store(None)?;
     paths.iter().try_for_each(|path| {
         let path = Path::new(path);
         let bytes = fs::read(path)
@@ -147,7 +147,7 @@ mod test {
         run(&root, &paths[..2]).unwrap();
         assert!(run(&root, &paths[2..]).is_err());
         let libraries = Libraries::open(&root).unwrap();
-        let store = libraries.store().unwrap();
+        let store = libraries.store(None).unwrap();
         let mut filed: Vec<(String, &str, Option<u32>, Option<String>)> = store
             .catalog()
             .into_iter()

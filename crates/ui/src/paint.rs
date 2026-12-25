@@ -3,13 +3,20 @@
 //! Turns damaged areas into strips: blocks of finished pixels for the screen
 //! thread to present, each with the refresh class that picks its waveform.
 //! The caller stamps content into a strip first, then the scene's nodes are
-//! drawn over it with tiny-skia.
+//! drawn over it with tiny-skia. Lines and what a picture is cut to are drawn
+//! the same wherever else pixels show them.
 
+use stepanova_core::geom::Shape;
+use stepanova_core::geom::Sp;
+use stepanova_core::glyph::Raster;
 use tiny_skia::BlendMode;
+use tiny_skia::FillRule;
 use tiny_skia::LineCap;
 use tiny_skia::LineJoin;
+use tiny_skia::Mask;
 use tiny_skia::Paint;
 use tiny_skia::Path;
+use tiny_skia::PathBuilder;
 use tiny_skia::Pixmap;
 use tiny_skia::PixmapMut;
 use tiny_skia::PixmapPaint;
@@ -127,6 +134,54 @@ pub fn merge(mut damage: Vec<(Area, Class)>) -> Vec<(Area, Class)> {
     damage
 }
 
+/// Draws the line along `path` on `out`, where `at` takes it, in `ink`: how
+/// wide it is, and how long its dashes are and the gaps between them.
+pub fn line(
+    out: &mut PixmapMut,
+    path: &Path,
+    (width, dash): (f32, Option<[f32; 2]>),
+    ink: Ink,
+    at: Transform,
+) {
+    let stroke = Stroke {
+        dash: dash.and_then(|dash| StrokeDash::new(dash.to_vec(), 0.0)),
+        line_join: LineJoin::Round,
+        line_cap: LineCap::Round,
+        width,
+        ..Stroke::default()
+    };
+    out.stroke_path(path, &paint(ink), &stroke, at, None);
+}
+
+/// The part of a picture of `size` where what `at` takes there of `pixels`,
+/// the image of `raster`, shows: that inside `mask`, in the raster's space.
+pub fn inside(
+    (raster, mask): (&Raster, &Shape),
+    pixels: &Pixmap,
+    (size, at): ((u32, u32), Transform),
+) -> Option<Mask> {
+    let part = |at: Sp, of: Sp, count: u32| {
+        (at.0 as f64 / of.0.max(1) as f64 * f64::from(count)) as f32
+    };
+    let mut path = PathBuilder::new();
+    mask.corners()
+        .into_iter()
+        .map(|corner| {
+            let x = part(corner.x, raster.width, pixels.width());
+            (x, part(corner.y, raster.height, pixels.height()))
+        })
+        .enumerate()
+        .for_each(|(n, (x, y))| match n {
+            0 => path.move_to(x, y),
+            _ => path.line_to(x, y),
+        });
+    path.close();
+    let path = path.finish()?;
+    let mut mask = Mask::new(size.0, size.1)?;
+    mask.fill_path(&path, FillRule::Winding, true, at);
+    Some(mask)
+}
+
 /* Utilities for Strip */
 
 /// Draws `printed`, a mark a look is made of, on `out`, where `at` takes the
@@ -151,25 +206,6 @@ fn show(out: &mut PixmapMut, printed: &Printed, at: Transform) {
         | Mark::Lead(_)
         | Mark::Said(_) => {},
     }
-}
-
-/// Draws the line along `path` on `out`, where `at` takes it, in `ink`: how
-/// wide it is, and how long its dashes are and the gaps between them.
-fn line(
-    out: &mut PixmapMut,
-    path: &Path,
-    (width, dash): (f32, Option<[f32; 2]>),
-    ink: Ink,
-    at: Transform,
-) {
-    let stroke = Stroke {
-        dash: dash.and_then(|dash| StrokeDash::new(dash.to_vec(), 0.0)),
-        line_join: LineJoin::Round,
-        line_cap: LineCap::Round,
-        width,
-        ..Stroke::default()
-    };
-    out.stroke_path(path, &paint(ink), &stroke, at, None);
 }
 
 /// What draws in `ink`.

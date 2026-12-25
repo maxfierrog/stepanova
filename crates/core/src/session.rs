@@ -25,6 +25,7 @@ use crate::codec::Writer;
 use crate::codec::record;
 use crate::codec::tagged;
 use crate::edit::Edit;
+use crate::edit::Outcome;
 use crate::geom::Place;
 use crate::geom::Point;
 use crate::geom::Sp;
@@ -525,6 +526,49 @@ pub fn count(doc: &Doc) -> Option<u32> {
             .count() as u32
     };
     matches!(session, Body::Session(_)).then(turns)
+}
+
+/// `doc` with nothing for an answer to what its last turn asks, or would ask,
+/// and a new one below, so that nobody sends that: as it is, if nothing is
+/// written there, or it is no session.
+pub fn silenced(mut doc: Doc) -> Outcome<Doc> {
+    [closing, sending, emptied]
+        .iter()
+        .try_for_each(|step| {
+            step(&doc)
+                .iter()
+                .try_for_each(|edit| doc.apply(edit).map(drop))
+        })?;
+    Ok(doc)
+}
+
+/// The edit that closes what is written in the last turn of `doc`.
+fn closing(doc: &Doc) -> Option<Edit> {
+    close(doc, Params::default())
+}
+
+/// The edit that has the last turn of `doc` wait, on nobody.
+fn sending(doc: &Doc) -> Option<Edit> {
+    let nobody = DocID::new([0; 16]);
+    send(doc, nobody, Hash::new([0; 32]), 0).map(|(_, edit)| edit)
+}
+
+/// The edit that answers the turn that waits in `doc` with nothing.
+fn emptied(doc: &Doc) -> Option<Edit> {
+    let Turn::Ask(Stage::Pending { ticket, .. }) = last(doc)?.1 else {
+        return None;
+    };
+    let reply = Reply {
+        source: String::new(),
+        blocks: Vec::new(),
+    };
+    let empty = Answer {
+        context: Hash::new([0; 32]),
+        applets: Vec::new(),
+        label: String::new(),
+        reply,
+    };
+    answer(doc, ticket, empty)
 }
 
 /// What ends question `asked` of `doc` once its job ended with `answer`,

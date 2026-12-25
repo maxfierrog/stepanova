@@ -235,18 +235,36 @@ pub fn chained(count: usize) -> Vec<u8> {
 /// are images, as of a scan or an old print, whose "a" is drawn by `glyph`.
 pub fn stamped(count: usize, glyph: &str) -> Vec<u8> {
     let rows = "(aaaaaaaaaaaaaaaaaaaa) Tj 0 -1 Td ".repeat(count / 20);
+    let content = format!("BT /F 5 Tf 72 700 Td {rows} ET");
+    typeset(&content, &[(97, "a".to_owned())], glyph)
+}
+
+/// A PDF of one page that shows `content`, in a font `F` whose `glyphs`, each
+/// by its code and its name, are all drawn by `glyph`, as wide as the font is
+/// tall.
+pub fn typeset(content: &str, glyphs: &[(u8, String)], glyph: &str) -> Vec<u8> {
+    let drawn: String = glyphs
+        .iter()
+        .map(|(_, name)| format!("/{name} 6 0 R "))
+        .collect();
+    let codes: String = glyphs
+        .iter()
+        .map(|(code, name)| format!("{code} /{name} "))
+        .collect();
+    let widths = "1000 ".repeat(256);
     let objects = [
         "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
          /Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R >>"
             .to_owned(),
-        stream("", &format!("BT /F 5 Tf 72 700 Td {rows} ET")),
-        "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] \
-         /FontMatrix [0.001 0 0 0.001 0 0] /FirstChar 97 /LastChar 97 \
-         /Widths [1000] /CharProcs << /a 6 0 R >> \
-         /Encoding << /Type /Encoding /Differences [97 /a] >> >>"
-            .to_owned(),
+        stream("", content),
+        format!(
+            "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] \
+             /FontMatrix [0.001 0 0 0.001 0 0] /FirstChar 0 /LastChar 255 \
+             /Widths [{widths}] /CharProcs << {drawn}>> \
+             /Encoding << /Type /Encoding /Differences [{codes}] >> >>"
+        ),
         stream("", &format!("1000 0 d0 {glyph}")),
     ];
     file(&objects)

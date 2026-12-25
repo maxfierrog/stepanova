@@ -56,7 +56,7 @@ use crate::version::Mint;
 /// The protocols this build speaks, oldest to newest. The newest is bumped
 /// with each new request, response, item or refusal; a side sends one only
 /// if the protocol both speak has it.
-pub const PROTOCOL: (u16, u16) = (3, 9);
+pub const PROTOCOL: (u16, u16) = (3, 10);
 /// The states of a job, as they are written: one that left interactive
 /// bubbles is another, which only a device that can show them is told.
 const RUNNING: u64 = 0;
@@ -195,6 +195,13 @@ pub enum Request {
     },
     /// The glyphs whose text holds every word of a query, best first.
     Search(String),
+    /// The same, of these documents alone. Protocol 10.
+    Find {
+        /// The documents.
+        docs: Vec<DocID>,
+        /// The query.
+        text: String,
+    },
     /// Pairs `device` with the server by the code made there: a token for
     /// its requests, if it proves that it knows it. Protocol 4.
     Pair {
@@ -661,6 +668,7 @@ tagged!(Request {
     19 => Versions { line, from },
     20 => Pose { device, ask, behind },
     21 => Seek { device, ask, behind },
+    22 => Find { docs, text },
 });
 
 tagged!(Response {
@@ -799,6 +807,7 @@ impl Request {
             | Request::News(_) => 7,
             Request::Pose { .. } => 8,
             Request::Seek { .. } => 9,
+            Request::Find { .. } => 10,
         }
     }
 }

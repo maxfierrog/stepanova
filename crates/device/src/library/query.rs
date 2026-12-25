@@ -6,8 +6,10 @@
 //! match a word of the title, which it does if it begins it, or if it is
 //! within one edit of it (two for long words), or a word of its authors or
 //! subjects. Tokens narrow by field: title, type (PDF or note), date (when
-//! it was made or opened, or the work appeared), location, author, and tag
-//! (what a work is about). A match reports the title's matched words, as
+//! it was made or opened, or the work appeared), location, author, tag
+//! (what a work is about), and the space it is in, or one around that. A
+//! search begun in a space starts with the token of that very space, whatever
+//! others are called. A match reports the title's matched words, as
 //! character ranges, to underline, and what it cost, so the closest matches
 //! can come first.
 
@@ -16,6 +18,8 @@ use std::ops::Range;
 use stepanova_core::hash::DocID;
 use stepanova_core::meta::Meta;
 use stepanova_core::meta::Root;
+use stepanova_core::spaces::HOME;
+use stepanova_core::spaces::Spaces;
 use stepanova_core::words::folded;
 use stepanova_core::words::words;
 use strsim::osa_distance;
@@ -35,6 +39,7 @@ const SHORT: usize = 4;
 pub(crate) enum Field {
     Location,
     Author,
+    Space,
     Title,
     Type,
     Date,
@@ -43,11 +48,21 @@ pub(crate) enum Field {
 
 /* API STRUCTURES */
 
-/// A field and the value to find in it.
+/// A field and the value to find in it; or the very space to find in, by its
+/// id.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Token {
+    pub(crate) space: Option<u16>,
     pub(crate) value: String,
     pub(crate) field: Field,
+}
+
+/// What a search is of: every document of the library, and the spaces they
+/// are in.
+#[derive(Clone, Copy)]
+pub(crate) struct Stock<'a> {
+    pub(crate) docs: &'a [(DocID, Meta)],
+    pub(crate) spaces: &'a Spaces,
 }
 
 /// How a document matched: the character ranges of its title to
@@ -71,7 +86,8 @@ pub(crate) struct Query {
 
 impl Field {
     /// Every field, in the order of the facet chips.
-    pub(crate) const ALL: [Field; 6] = [
+    pub(crate) const ALL: [Field; 7] = [
+        Field::Space,
         Field::Title,
         Field::Author,
         Field::Tag,
@@ -85,6 +101,7 @@ impl Field {
         match self {
             Field::Location => "Location",
             Field::Author => "Author",
+            Field::Space => "In",
             Field::Title => "Title",
             Field::Type => "Type",
             Field::Date => "Date",
@@ -104,7 +121,86 @@ impl Field {
     }
 }
 
+impl Token {
+    /// The space with id `space`, to find in.
+    pub(crate) fn of(space: u16) -> Self {
+        Self {
+            field: Field::Space,
+            value: String::new(),
+            space: Some(space),
+        }
+    }
+
+    /// What it finds, as its chip shows it, in a library with `spaces`.
+    pub(crate) fn shown<'a>(&'a self, spaces: &'a Spaces) -> &'a str {
+        match self.space {
+            Some(id) => spaces.name(spaces.near(id)),
+            None => &self.value,
+        }
+    }
+
+    /// Whether `doc`, that `meta` tells of, in a library with `spaces`, has
+    /// its value in its field.
+    fn narrows(&self, (doc, meta): (DocID, &Meta), spaces: &Spaces) -> bool {
+        let value = folded(self.value.trim());
+        let has = |text: &str| folded(text).contains(&value);
+        match self.field {
+            Field::Type => match meta.root {
+                Root::Session => has("AIS") || has("AI session"),
+                root => has(root.name()),
+            },
+            Field::Space => {
+                let mut path = spaces
+                    .path(spaces.at(&doc))
+                    .into_iter();
+                match self.space {
+                    Some(id) => path.any(|on| on == spaces.near(id)),
+                    None => path.any(|on| has(spaces.name(on))),
+                }
+            },
+            Field::Location => has(about::home(meta)),
+            Field::Date => {
+                has(&about::dates(meta)) || has(&spelled(&meta.work.date))
+            },
+            Field::Title => has(&meta.title),
+            Field::Author => meta.by().into_iter().any(has),
+            Field::Tag => meta
+                .work
+                .tags
+                .iter()
+                .any(|tag| has(tag)),
+        }
+    }
+}
+
 impl Query {
+    /// The query a search begun in the space `id` starts from.
+    pub(crate) fn within(id: u16) -> Self {
+        let tokens = match id {
+            HOME => Vec::new(),
+            id => vec![Token::of(id)],
+        };
+        Self {
+            tokens,
+            ..Self::default()
+        }
+    }
+
+    /// Whether it finds nothing yet: it says at most in which space to.
+    pub(crate) fn idle(&self) -> bool {
+        let given = |token: &Token| token.space.is_some();
+        self.tokens.iter().all(given) && self.text.trim().is_empty()
+    }
+
+    /// Whether what `asked` finds has all that this does: it is for the same
+    /// words, and narrows by nothing this does not.
+    pub(crate) fn follows(&self, asked: &Query) -> bool {
+        let kept = |token| self.tokens.contains(token);
+        !self.text.trim().is_empty()
+            && self.text.trim() == asked.text.trim()
+            && asked.tokens.iter().all(kept)
+    }
+
     /// Whether it has neither tokens nor text.
     pub(crate) fn is_empty(&self) -> bool {
         self.tokens.is_empty() && self.text.trim().is_empty()
@@ -122,8 +218,11 @@ impl Query {
     pub(crate) fn start(&mut self, field: Field) {
         self.close();
         let value = String::new();
-        self.tokens
-            .push(Token { value, field });
+        self.tokens.push(Token {
+            space: None,
+            value,
+            field,
+        });
         self.open = true;
     }
 
@@ -173,32 +272,37 @@ impl Query {
         self.open = false;
     }
 
-    /// The documents of `catalog` that all its tokens narrow to.
+    /// The documents of `stock` that all its tokens narrow to.
     pub(crate) fn narrowed<'a>(
         &self,
-        catalog: &'a [(DocID, Meta)],
+        stock: Stock<'a>,
     ) -> Vec<(DocID, &'a Meta)> {
-        let kept = |meta: &Meta| {
+        let kept = |about| {
             self.tokens
                 .iter()
-                .all(|t| narrows(t, meta))
+                .all(|t| t.narrows(about, stock.spaces))
         };
-        catalog
+        stock
+            .docs
             .iter()
-            .filter(|(_, meta)| kept(meta))
             .map(|(doc, meta)| (*doc, meta))
+            .filter(|about| kept(*about))
             .collect()
     }
 
-    /// How `meta` matches, if it does: every token narrows to it, and
-    /// every word of the title tokens matches a word of its title, and of
+    /// How `doc`, that `meta` tells of, in a library with `spaces`,
+    /// matches, if it does: every token narrows to it, and every word of the title tokens matches a word of its title, and of
     /// the text, one of its title, its authors or its subjects.
-    pub(crate) fn matches(&self, meta: &Meta) -> Option<Hit> {
+    pub(crate) fn matches(
+        &self,
+        (doc, meta): (DocID, &Meta),
+        spaces: &Spaces,
+    ) -> Option<Hit> {
         let narrowed = self
             .tokens
             .iter()
             .filter(|t| t.field != Field::Title)
-            .all(|token| narrows(token, meta));
+            .all(|token| token.narrows((doc, meta), spaces));
         if !narrowed {
             return None;
         }
@@ -268,29 +372,6 @@ impl Query {
     }
 }
 
-/// Whether `meta` has `token`'s value in its field.
-fn narrows(token: &Token, meta: &Meta) -> bool {
-    let value = folded(token.value.trim());
-    let has = |text: &str| folded(text).contains(&value);
-    match token.field {
-        Field::Type => match meta.root {
-            Root::Session => has("AIS") || has("AI session"),
-            root => has(root.name()),
-        },
-        Field::Location => has(about::home(meta)),
-        Field::Date => {
-            has(&about::dates(meta)) || has(&spelled(&meta.work.date))
-        },
-        Field::Title => has(&meta.title),
-        Field::Author => meta.by().into_iter().any(has),
-        Field::Tag => meta
-            .work
-            .tags
-            .iter()
-            .any(|tag| has(tag)),
-    }
-}
-
 /// What matching query word `word` to title word `candidate`, both
 /// folded, costs: nothing if they are the same, one if it begins it, and one
 /// more than its edits if it is within an edit of it, two for long words.
@@ -325,6 +406,14 @@ mod test {
         }
     }
 
+    impl Query {
+        /// How a document `meta` tells of matches, at home.
+        fn hit(&self, meta: &Meta) -> Option<Hit> {
+            let doc = DocID::new([1; 16]);
+            self.matches((doc, meta), &Spaces::default())
+        }
+    }
+
     fn query(text: &str) -> Query {
         Query {
             text: text.into(),
@@ -336,7 +425,7 @@ mod test {
     fn titles_match_ignoring_case_accents_and_a_typo() {
         let book = meta("Probability and Measure", Some(608));
         let marks = |q: &str, meta: &Meta| {
-            let hit = query(q).matches(meta)?;
+            let hit = query(q).hit(meta)?;
             let ends = hit
                 .marks
                 .iter()
@@ -344,26 +433,21 @@ mod test {
             Some(ends.collect::<Vec<_>>())
         };
         assert_eq!(marks("measure", &book), Some(vec![(16, 23)]));
-        assert!(
-            query("MEAS")
-                .matches(&book)
-                .is_some(),
-            "a prefix"
-        );
+        assert!(query("MEAS").hit(&book).is_some(), "a prefix");
         assert!(
             query("meausre")
-                .matches(&book)
+                .hit(&book)
                 .is_some(),
             "a swap"
         );
         assert!(
             query("probabilty measure")
-                .matches(&book)
+                .hit(&book)
                 .is_some()
         );
         assert!(
             query("integral")
-                .matches(&book)
+                .hit(&book)
                 .is_none()
         );
         let french = meta("Théorie de la mesure", None);
@@ -374,7 +458,7 @@ mod test {
     fn a_letter_is_found_whatever_its_accents_and_however_written() {
         let found = |q: &str, title: &str| {
             query(q)
-                .matches(&meta(title, None))
+                .hit(&meta(title, None))
                 .is_some()
         };
         assert!(
@@ -395,7 +479,7 @@ mod test {
     fn closer_matches_cost_less() {
         let cost = |q: &str, title: &str| {
             query(q)
-                .matches(&meta(title, None))
+                .hit(&meta(title, None))
                 .map(|hit| hit.cost)
         };
         assert_eq!(cost("measure", "Measure"), Some(0));
@@ -415,27 +499,21 @@ mod test {
         let mut pdf = query("measure");
         pdf.start(Field::Type);
         pdf.line().push_str("pdf");
-        assert!(pdf.matches(&book).is_some());
-        assert!(pdf.matches(&note).is_none());
+        assert!(pdf.hit(&book).is_some());
+        assert!(pdf.hit(&note).is_none());
         let mut date = query("");
         date.start(Field::Date);
         date.line().push_str("pdf");
-        assert!(
-            date.matches(&book).is_none(),
-            "dates hold no kinds"
-        );
+        assert!(date.hit(&book).is_none(), "dates hold no kinds");
         let mut author = query("");
         author.start(Field::Author);
         author.line().push_str("halmos");
-        assert!(
-            author.matches(&book).is_none(),
-            "nothing says who"
-        );
+        assert!(author.hit(&book).is_none(), "nothing says who");
         let book = Meta {
             author: Some("Paul R. Halmos".into()),
             ..book
         };
-        assert!(author.matches(&book).is_some());
+        assert!(author.hit(&book).is_some());
     }
 
     #[test]
@@ -443,7 +521,7 @@ mod test {
         let mut book = meta("Twilight of the Idols", Some(90));
         assert!(
             query("nietzsche")
-                .matches(&book)
+                .hit(&book)
                 .is_none()
         );
         book.work = Work {
@@ -453,7 +531,7 @@ mod test {
             ..Work::default()
         };
         let marks = query("nietzche idols")
-            .matches(&book)
+            .hit(&book)
             .unwrap()
             .marks;
         assert_eq!(
@@ -463,14 +541,14 @@ mod test {
         );
         assert!(
             query("philos")
-                .matches(&book)
+                .hit(&book)
                 .is_some()
         );
         let narrowed = |field, value: &str| {
             let mut query = query("");
             query.start(field);
             query.line().push_str(value);
-            query.matches(&book).is_some()
+            query.hit(&book).is_some()
         };
         assert!(narrowed(Field::Tag, "moral"));
         assert!(narrowed(Field::Date, "jan 1889"));

@@ -1833,13 +1833,13 @@ impl App {
     ) -> Damage {
         let unexpected = |_| UNEXPECTED.to_owned();
         match (query, answer) {
-            (Query::Search(query), answer) => {
+            (Query::Search(sought), answer) => {
                 let hits = match answer {
                     Ok(Response::Hits(hits)) => Ok(hits),
                     Ok(other) => Err(unexpected(other)),
                     Err(why) => Err(why),
                 };
-                let shown = self.shelf.found(&query, hits);
+                let shown = self.shelf.found(&sought, hits);
                 let library = self.view == View::Library;
                 (shown && library).then(|| (self.area(), Class::Ui))
             },
@@ -2863,6 +2863,7 @@ mod test {
     use crate::canvas::panels::Paging;
     use crate::canvas::panels::Tool;
     use crate::canvas::reading::Reading;
+    use crate::library::content::Sought;
     use crate::library::select::Action;
     use crate::os::clock::stamp;
     use crate::os::wifi::Air;
@@ -5132,7 +5133,7 @@ mod test {
                 None,
             )),
             Report::News(News::Queried(
-                Query::Search("outer".into()),
+                Query::Search(Sought::default()),
                 Ok(Response::Hits(Vec::new())),
                 None,
             )),

@@ -80,6 +80,7 @@ use stepanova_pdf::book::Bytes;
 use thiserror::Error;
 
 use crate::import::Facts;
+use crate::library::content::Sought;
 use crate::os::clock::stamp;
 use crate::os::deep::deep;
 use crate::os::log::say;
@@ -2325,6 +2326,28 @@ pub(crate) fn query(
     remote.answer(request)
 }
 
+/// What the server at `remote` finds, for `device`, of what is `sought`: in
+/// every document, if it is too old to be told in which.
+pub(crate) fn find(
+    remote: &Remote,
+    device: DeviceID,
+    sought: &Sought,
+) -> Result<Response, String> {
+    greet(remote, device, None).map_err(|e| told(&e))?;
+    let text = sought.words.clone();
+    let of = |docs: &Vec<DocID>| Request::Find {
+        text: text.clone(),
+        docs: docs.clone(),
+    };
+    let request = sought
+        .docs
+        .as_ref()
+        .map(of)
+        .filter(|request| remote.speaks(request))
+        .unwrap_or(Request::Search(text));
+    remote.answer(request)
+}
+
 /// Pairs `device` with the server at `remote` by `code`, as typed: what it
 /// grants, once it proves that it knows the code too, under the very
 /// certificate it showed; or why there is none, as a person reads it.
@@ -3452,7 +3475,11 @@ mod test {
         let (reports, heard) = channel();
         let mut ports = Ports::new(channel().0, tasks.clone(), channel().0)
             .reporting(reports, device);
-        let search = Query::Search("outer".into());
+        let sought = Sought {
+            docs: Some(vec![DocID::new([7; 16])]),
+            words: "outer".into(),
+        };
+        let search = Query::Search(sought);
         let answer = || {
             first(&heard, |report| match report {
                 Report::News(News::Queried(query, answer, _)) => {
@@ -3500,6 +3527,35 @@ mod test {
         );
         let count = asked.load(Ordering::SeqCst);
         assert_eq!(count, 1, "the search alone");
+    }
+
+    #[test]
+    fn a_search_names_its_documents_to_a_server_that_can_be_told() {
+        let sought = Sought {
+            docs: Some(vec![DocID::new([7; 16])]),
+            words: "outer".into(),
+        };
+        let asked = |protocol: u16| {
+            let (requests, heard) = channel();
+            let address = faked(move |_, request| {
+                let Some(Message::Request(request)) = request else {
+                    return None;
+                };
+                if matches!(request, Request::Hello(_)) {
+                    return Some(hello((3, protocol)));
+                }
+                requests.send(request).ok()?;
+                Some(Response::Hits(Vec::new()))
+            });
+            let device = DeviceID::new([4; 16]);
+            let found = find(&Remote::new(&address), device, &sought);
+            assert_eq!(found, Ok(Response::Hits(Vec::new())));
+            heard.recv().unwrap()
+        };
+        let older = asked(9);
+        assert_eq!(older, Request::Search("outer".into()));
+        assert!(matches!(asked(10), Request::Find { docs, .. }
+            if Some(&docs) == sought.docs.as_ref()));
     }
 
     #[test]

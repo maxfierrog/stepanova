@@ -221,6 +221,16 @@ impl Remote {
         self.agreed.set(Some(protocol));
     }
 
+    /// Whether the server speaks a protocol that has `request`, as the hellos
+    /// agreed, or none has been said.
+    pub(crate) fn speaks(&self, request: &Request) -> bool {
+        let agreed = self
+            .agreed
+            .get()
+            .unwrap_or(u16::MAX);
+        request.since() <= agreed
+    }
+
     /// The last item of the server's news, as its latest answer named it: a
     /// server whose news holds it did all it answered so far.
     pub(crate) fn heard(&self) -> Option<NewsID> {
@@ -230,11 +240,7 @@ impl Remote {
     /// Sends `request` and reads the answer, failing with [`Refused`] if the
     /// server refuses it.
     pub(crate) fn ask(&self, request: Request) -> Result<Response> {
-        let agreed = self
-            .agreed
-            .get()
-            .unwrap_or(u16::MAX);
-        if request.since() > agreed {
+        if !self.speaks(&request) {
             let why = ELDER.to_owned();
             return Err(Refused {
                 again: Again::Never,

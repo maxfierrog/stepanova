@@ -30,6 +30,7 @@ use stepanova_ui::token::TEXT_PRIMARY;
 use stepanova_ui::token::TEXT_SECONDARY;
 use stepanova_ui::widget;
 
+use crate::library::query::Query;
 use crate::library::search::Id;
 
 /* CONSTANTS */
@@ -54,13 +55,23 @@ pub(crate) type Hits = Result<Vec<Hit>, String>;
 
 /* API STRUCTURES */
 
-/// A search of content: the query asked, what the server found, once it
-/// has answered, and how many of its documents are scrolled past.
+/// What the server is asked to find: words, in the documents named, or in
+/// any if none are.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Sought {
+    pub(crate) docs: Option<Vec<DocID>>,
+    pub(crate) words: String,
+}
+
+/// A search of content: the query it is for, what was asked of the server,
+/// what that found, once it has answered, and how many of its documents are
+/// scrolled past.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Content {
+    pub(crate) sought: Sought,
     pub(crate) hits: Option<Hits>,
     pub(crate) scroll: Scroll,
-    pub(crate) query: String,
+    pub(crate) query: Query,
 }
 
 /* IMPLEMENTATIONS */
@@ -303,8 +314,7 @@ mod test {
             .collect();
         let mut content = Content {
             hits: Some(Ok(hits)),
-            query: "outer".into(),
-            scroll: Scroll::default(),
+            ..Content::default()
         };
         let list = Area::sized(24, 372, 1572, 1648);
         let drawn = |content: &Content| {

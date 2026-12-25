@@ -65,6 +65,7 @@ use std::time::Duration;
 
 use crate::canvas::preview::jacket;
 use crate::canvas::trail::Trace;
+use crate::library::content::Sought;
 use crate::os::deep::deep;
 use crate::os::input::Event;
 use crate::os::input::Sample;
@@ -229,8 +230,8 @@ pub(crate) enum News {
 pub(crate) enum Query {
     /// Pair with the server at an address, by a code, as typed.
     Pair(Address, String),
-    /// Search the content of every document for a query.
-    Search(String),
+    /// Search the content of documents.
+    Search(Sought),
     /// What answers questions, and what it has cost.
     Agent,
 }
@@ -400,7 +401,7 @@ impl Query {
     ) -> Result<Response, String> {
         let request = match self {
             Query::Pair(_, code) => return sync::pair(remote, device, code),
-            Query::Search(query) => Request::Search(query.clone()),
+            Query::Search(sought) => return sync::find(remote, device, sought),
             Query::Agent => Request::Agent,
         };
         sync::query(remote, device, request)

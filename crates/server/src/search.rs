@@ -71,16 +71,20 @@ impl Service {
         }
     }
 
-    /// What a search for `text` finds: the glyphs whose text holds each of
-    /// its words as a word begins, best first.
-    pub(crate) fn search(&self, text: &str) -> Result<Response> {
+    /// What a search for `text` finds, of `docs` alone if any are given: the
+    /// glyphs whose text holds each of its words as a word begins, best first.
+    pub(crate) fn search(
+        &self,
+        text: &str,
+        docs: Option<&[DocID]>,
+    ) -> Result<Response> {
         let Some(query) = query(text) else {
             return Ok(Response::Hits(Vec::new()));
         };
         self.reindex()?;
         let hits = self
             .tables()
-            .search(&query, HITS)?
+            .search(&query, docs, HITS)?
             .into_iter()
             .map(|(doc, chain, snippet)| {
                 let (snippet, marks) = marked(&snippet);
@@ -204,7 +208,9 @@ mod test {
             .tables()
             .set(doc, head)
             .unwrap();
-        let found = service.search("words").unwrap();
+        let found = service
+            .search("words", None)
+            .unwrap();
         assert_eq!(found, Response::Hits(Vec::new()));
         assert_eq!(service.tables().stale().unwrap(), []);
     }

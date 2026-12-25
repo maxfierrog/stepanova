@@ -22,6 +22,7 @@ use rusqlite::Transaction;
 use rusqlite::backup::Backup;
 use rusqlite::backup::StepResult;
 use rusqlite::params;
+use serde_json::Value;
 use stepanova_core::codec::bytes;
 use stepanova_core::codec::whole;
 use stepanova_core::glyph::GlyphID;
@@ -669,21 +670,30 @@ impl Db {
         Ok(())
     }
 
-    /// The glyphs whose text matches `query`, best first, at most `limit`:
-    /// each one's document and chain, and a snippet of its text with the
-    /// matched words between [`OPEN`] and [`CLOSE`].
+    /// The glyphs whose text matches `query`, of `docs` alone if any are
+    /// given, best first, at most `limit`: each one's document and chain, and a
+    /// snippet of its text with the matched words between [`OPEN`] and
+    /// [`CLOSE`].
     pub fn search(
         &self,
         query: &str,
+        docs: Option<&[DocID]>,
         limit: usize,
     ) -> Result<Vec<(DocID, Vec<GlyphID>, String)>> {
         let mut rows = self.sql.prepare(
             "SELECT doc, chain, snippet(words, 0, ?2, ?3, '…', 16)
-             FROM words WHERE words MATCH ?1 ORDER BY rank LIMIT ?4",
+             FROM words WHERE words MATCH ?1
+             AND (?5 IS NULL
+                 OR lower(hex(doc)) IN (SELECT value FROM json_each(?5)))
+             ORDER BY rank LIMIT ?4",
         )?;
         let (open, close) = (OPEN.to_string(), CLOSE.to_string());
+        let docs = docs.map(|docs| {
+            let named = docs.iter().map(DocID::to_string);
+            Value::from(named.collect::<Vec<_>>()).to_string()
+        });
         let rows = rows
-            .query_map(params![query, open, close, limit], |row| {
+            .query_map(params![query, open, close, limit, docs], |row| {
                 Ok((
                     row.get::<_, Vec<u8>>(0)?,
                     row.get::<_, Vec<u8>>(1)?,
@@ -1081,6 +1091,34 @@ mod test {
     }
 
     #[test]
+    fn a_search_of_some_documents_has_as_many_of_them_as_there_are() {
+        let dir = tempdir().unwrap();
+        let mut db = Db::open(&dir.path().join("server.db")).unwrap();
+        let docs: Vec<DocID> = (0..9)
+            .map(|n| DocID::new([0xa0 | n; 16]))
+            .collect();
+        docs.iter().for_each(|doc| {
+            let said = [(vec![GlyphID(1)], "words".into())];
+            db.set(*doc, Hash::of(b"head"))
+                .unwrap();
+            db.index(*doc, Hash::of(b"head"), &said)
+                .unwrap();
+        });
+        let found = |of: Option<&[DocID]>| -> Vec<DocID> {
+            let found = db
+                .search("\"word\"*", of, 5)
+                .unwrap();
+            found
+                .into_iter()
+                .map(|(doc, ..)| doc)
+                .collect()
+        };
+        assert_eq!(found(None).len(), 5, "the most there may be");
+        assert_eq!(found(Some(&docs[7..])), docs[7..]);
+        assert_eq!(found(Some(&[])), []);
+    }
+
+    #[test]
     fn a_head_is_stale_until_indexed() {
         let dir = tempdir().unwrap();
         let mut db = Db::open(&dir.path().join("server.db")).unwrap();
@@ -1096,7 +1134,9 @@ mod test {
             .unwrap();
         assert!(!db.scheme(1).unwrap(), "the same scheme");
         assert!(db.stale().unwrap().is_empty(), "and kept");
-        let found = db.search("\"word\"*", 5).unwrap();
+        let found = db
+            .search("\"word\"*", None, 5)
+            .unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(
             (found[0].0, &found[0].1),
@@ -1106,7 +1146,7 @@ mod test {
         db.index(doc, head, &[(vec![GlyphID(1)], "words".into())])
             .unwrap();
         assert!(
-            db.search("\"word\"*", 5)
+            db.search("\"word\"*", None, 5)
                 .unwrap()
                 .is_empty(),
             "deleted while it was read"

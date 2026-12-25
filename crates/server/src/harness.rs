@@ -135,8 +135,9 @@ const UNUSED: Duration = Duration::from_secs(60 * 86_400);
 const COMMAND: u32 = 8;
 /// How long the program has to end by itself once told to.
 const GRACE: Duration = Duration::from_secs(3);
-/// How long the program may take to say its version.
-const PROMPT: Duration = Duration::from_secs(20);
+/// How long the program may take to say its version, on a small machine that
+/// has only just started too.
+const PROMPT: Duration = Duration::from_secs(60);
 /// The most memory a question's processes may use, in bytes.
 const MEMORY: u64 = 6 << 30;
 /// What a Linux disk has for each file or folder it can have.

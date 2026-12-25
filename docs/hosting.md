@@ -162,6 +162,10 @@ tablet open *Settings*, *Library*, *New library*, which pairs with it as
 above. The tablet holds each on its own: nothing goes from one to the other,
 and only the one that is open syncs.
 
+Give it a vault of its own too, at another place and with no
+`STEPANOVA_VAULT_KEY` at first. With the lines of the first server it would
+take that one's library over, as a new machine does.
+
 ## Taking documents out
 
 `list` tells what the library holds, and `export` writes a document as a file,

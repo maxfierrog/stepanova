@@ -865,7 +865,7 @@ impl Service {
     pub(crate) fn sought(&self, volume: &Volume, sought: &str) -> String {
         let unit = volume.unit();
         let (mut unread, mut bare) = (Vec::new(), Vec::new());
-        let lines: Vec<String> = (0..volume.len())
+        let mut lines: Vec<(String, String)> = (0..volume.len())
             .filter_map(|n| {
                 let text = volume.text(n).unwrap_or_default();
                 if text == UNREAD {
@@ -881,15 +881,20 @@ impl Service {
                 let to = held.len().min(first.end + SNIPPET);
                 let around: String = held[from..to].iter().collect();
                 let words: Vec<&str> = around.split_whitespace().collect();
-                Some(format!(
-                    "- {unit} {}, {} time(s): …{}…",
-                    n + 1,
-                    places.len(),
-                    words.join(" ")
-                ))
+                let times = places.len();
+                let words = words.join(" ");
+                let part = (n + 1).to_string();
+                let line =
+                    format!("- {unit} {part}, {times} time(s): …{words}…");
+                Some((part, line))
             })
-            .take(FOUND)
             .collect();
+        let more = lines
+            .split_off(FOUND.min(lines.len()))
+            .into_iter()
+            .map(|(part, _)| part)
+            .collect();
+        let (_, lines): (Vec<String>, Vec<String>) = lines.into_iter().unzip();
         let title = &volume.title;
         let searched = unread.is_empty() && bare.is_empty();
         let told = match (lines.is_empty(), searched) {
@@ -904,7 +909,7 @@ impl Service {
         }
         let unread = passed(unread, unit, "cannot be read or searched");
         let bare = passed(bare, unit, "have no text to search; look at them");
-        told + &unread + &bare
+        told + &passed(more, unit, "more say it") + &unread + &bare
     }
 }
 
@@ -983,10 +988,13 @@ fn lines(pieces: &[String]) -> String {
 }
 
 /// That the `parts` of a document, each a `unit`, are so as `why` says, and
-/// were not searched: nothing if there are none.
+/// are not among the lines of a search: nothing if there are none.
 fn passed(mut parts: Vec<String>, unit: &str, why: &str) -> String {
     let n = parts.len();
-    parts.truncate(LISTED);
+    if n > LISTED {
+        parts.truncate(LISTED);
+        parts.push("…".to_owned());
+    }
     match n {
         0 => String::new(),
         n => format!("\n{n} {unit}(s) {why}: {}", parts.join(", ")),
@@ -1220,7 +1228,7 @@ pub(crate) mod test {
     }
 
     #[test]
-    fn a_scan_is_not_said_to_lack_what_no_search_can_tell() {
+    fn a_search_of_a_book_tells_what_it_leaves_out() {
         let (_dir, service) = served();
         let sought = |pages: &[&str], text| {
             let bytes = printed(pages);
@@ -1246,6 +1254,14 @@ pub(crate) mod test {
             sought(&["Rivers", "Mud"], "sea"),
             "\"Rivers\" does not say \"sea\"."
         );
+        let many = sought(&["Mud"; FOUND + 3], "mud");
+        let rest = format!(
+            "\n3 page(s) more say it: {}, {}, {}",
+            FOUND + 1,
+            FOUND + 2,
+            FOUND + 3
+        );
+        assert!(many.ends_with(&rest), "{many}");
     }
 
     #[test]

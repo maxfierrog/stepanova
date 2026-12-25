@@ -28,7 +28,6 @@ use tiny_skia::Rect;
 use std::iter;
 use std::mem;
 use std::num::NonZeroU32;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::bubble::laid::Frame;
@@ -91,6 +90,8 @@ pub enum Mark {
         chars: Option<(u32, u32)>,
         /// The document it leads to, if it does.
         leads: Option<DocID>,
+        /// The word as it is set.
+        word: Arc<Word>,
         /// Its outline.
         path: Arc<Path>,
         /// The band of its line.
@@ -123,7 +124,7 @@ enum Piece {
     Word {
         leads: Option<DocID>,
         chars: (u32, u32),
-        line: Rc<Word>,
+        line: Arc<Word>,
         tone: u8,
     },
     /// A figure, its size and depth in pixels.
@@ -491,7 +492,7 @@ fn markers(
     items: &[Vec<Block>],
     first: Option<NonZeroU32>,
     size: f32,
-) -> Vec<Rc<Word>> {
+) -> Vec<Arc<Word>> {
     (0..items.len() as u64)
         .map(|n| match first {
             Some(first) => format!("{}.", u64::from(first.get()) + n),
@@ -503,7 +504,7 @@ fn markers(
 
 /// How wide the widest of `markers` is, and how far items hang from them,
 /// with text `size` pixels to the em.
-fn hang(markers: &[Rc<Word>], size: f32) -> (f32, f32) {
+fn hang(markers: &[Arc<Word>], size: f32) -> (f32, f32) {
     let widest = markers
         .iter()
         .map(|marker| marker.width)
@@ -759,9 +760,9 @@ fn cut<'a, S, M>(
     word: &'a str,
     room: f32,
     (set, measure): (&S, &M),
-) -> Vec<(&'a str, Rc<Word>)>
+) -> Vec<(&'a str, Arc<Word>)>
 where
-    S: Fn(&str) -> Rc<Word>,
+    S: Fn(&str) -> Arc<Word>,
     M: Fn(&str) -> f32,
 {
     let mut rest = word;
@@ -980,7 +981,7 @@ fn scale(figure: &Figure, size: f32, room: f32) -> f32 {
 /// `tone`, being `chars` of the plain text and leading to `leads`: nothing
 /// if it shows nothing.
 fn word(
-    set: &Word,
+    set: &Arc<Word>,
     (at, line): ((f32, f32), (f32, f32)),
     (tone, chars, leads): (u8, Option<(u32, u32)>, Option<DocID>),
 ) -> Option<Mark> {
@@ -988,6 +989,7 @@ fn word(
     let path = Arc::clone(path);
     let at = (at.0 + left, at.1 + top);
     Some(Mark::Text {
+        word: Arc::clone(set),
         chars,
         leads,
         path,
@@ -1021,41 +1023,19 @@ fn push_figure(
 }
 
 /// `mark` moved `dy` pixels down.
-fn moved(mark: Mark, dy: f32) -> Mark {
-    let shift = |area: Rect| {
-        Rect::from_xywh(
-            area.x(),
-            area.y() + dy,
-            area.width(),
-            area.height(),
-        )
-        .unwrap_or(area)
-    };
-    match mark {
-        Mark::Text {
-            chars,
-            leads,
-            path,
-            line,
-            at,
-            tone,
-        } => Mark::Text {
-            line: (line.0 + dy, line.1 + dy),
-            at: (at.0, at.1 + dy),
-            chars,
-            leads,
-            path,
-            tone,
+fn moved(mut mark: Mark, dy: f32) -> Mark {
+    match &mut mark {
+        Mark::Figure { area, .. } | Mark::Bar { area, .. } => {
+            let (x, y) = (area.x(), area.y() + dy);
+            let down = Rect::from_xywh(x, y, area.width(), area.height());
+            *area = down.unwrap_or(*area);
         },
-        Mark::Figure { area, object } => Mark::Figure {
-            area: shift(area),
-            object,
-        },
-        Mark::Bar { area, tone } => Mark::Bar {
-            area: shift(area),
-            tone,
+        Mark::Text { line, at, .. } => {
+            *line = (line.0 + dy, line.1 + dy);
+            at.1 += dy;
         },
     }
+    mark
 }
 
 #[cfg(test)]

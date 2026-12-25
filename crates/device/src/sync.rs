@@ -2799,7 +2799,7 @@ pub(crate) mod test {
     }
 
     /// All the server `service` tells the devices paired with it.
-    fn fed(service: &Arc<Service>) -> Vec<Item> {
+    pub(super) fn fed(service: &Arc<Service>) -> Vec<Item> {
         match service.handle(Request::Feed(0, false)) {
             Response::Feed { items, .. } => items.items,
             other => panic!("a feed: {other:?}"),

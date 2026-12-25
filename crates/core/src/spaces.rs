@@ -286,6 +286,19 @@ impl Spaces {
         space.name = name;
     }
 
+    /// Has the spaces of `other` that there is no trace of be here too.
+    pub fn join(&mut self, other: &Self) {
+        let new: Vec<Space> = other
+            .all
+            .iter()
+            .filter(|space| self.row(space.id).is_none())
+            .cloned()
+            .collect();
+        self.all.extend(new);
+        self.all
+            .sort_by_key(|space| space.id);
+    }
+
     /// Takes the space `id` away: what is in it is in the one around it.
     pub fn remove(&mut self, id: u16) {
         if let Some(space) = self

@@ -77,6 +77,10 @@ const LOCK: &str = "/sys/power/wake_lock";
 const NAME: &str = "stepanova";
 /// What the program is told, to go on in another library.
 pub(crate) const STEP: &str = "step";
+/// What starts the stock UI, and before that has systemd forget how often
+/// it was started: the tablet restarts once that is too often.
+const START: &str = "start xochitl";
+const PARDON: &str = "reset-failed xochitl";
 /// The file there is while the screen is locked, gone with a restart.
 const SEAL: &str = "/run/stepanova.locked";
 
@@ -158,9 +162,10 @@ impl Takeover {
 
 impl Drop for Takeover {
     fn drop(&mut self) {
+        let _ = systemctl(PARDON);
         let back = match Path::new(SEAL).exists() {
             true => systemctl("reboot"),
-            false => systemctl("start xochitl"),
+            false => systemctl(START),
         };
         if let Err(e) = back {
             say!("{e:#}");
@@ -248,7 +253,7 @@ fn heed() -> io::Result<Arc<AtomicBool>> {
 fn watchdog() -> Result<ChildStdin> {
     let script = format!(
         "read _; if [ -e {SEAL} ]; then exec systemctl reboot; fi; \
-         systemctl start xochitl; echo {NAME} > {UNLOCK}; exec \"$0\" {WAIT}"
+         systemctl {PARDON}; systemctl {START}; echo {NAME} > {UNLOCK}; exec \"$0\" {WAIT}"
     );
     let mut child = Command::new("sh")
         .args(["-c", &script])

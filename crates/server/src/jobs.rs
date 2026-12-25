@@ -41,7 +41,6 @@ use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::objects::present;
-use stepanova_core::portal::Origin;
 use stepanova_core::richtext::Block;
 use stepanova_core::session::Answer;
 use stepanova_core::session::Asked;
@@ -61,7 +60,7 @@ use crate::Service;
 use crate::agent::Lookups;
 use crate::agent::Part;
 use crate::agent::Prompt;
-use crate::agent::Standing;
+use crate::agent::Tie;
 use crate::agent::prompt;
 use crate::claude::Completion;
 use crate::claude::Unanswered;
@@ -635,7 +634,7 @@ impl Service {
     }
 
     /// What `draw` makes with what the server holds: images, stored
-    /// questions, facts of quoted sources, and how what interactive bubbles
+    /// questions, what links lead to, and how what interactive bubbles
     /// are of is, on `device`. Fails if one of them cannot be read, rather
     /// than draw without it.
     pub(crate) fn looking<T>(
@@ -652,12 +651,12 @@ impl Service {
         };
         let image = |png: &Hash| Pixmap::decode_png(&read(png)?).ok();
         let stored = |context: &Hash| kept(context, &read);
-        let facts = |origin: &Origin| self.standing(origin);
+        let links = |tie: &Tie| self.tell(tie);
         let now = |value: &Applied| self.now(value, device);
         let look = Lookups {
             stored: &stored,
             image: &image,
-            facts: &facts,
+            links: &links,
             now: &now,
         };
         let drawn = draw(&look);
@@ -682,21 +681,6 @@ impl Service {
             .collect::<Result<Vec<Value>>>()?;
         let list = json!({ "parts": listed }).to_string();
         Ok(self.objects.put(list.as_bytes())?)
-    }
-
-    /// What the server knows now of the source `origin` quotes: of one
-    /// deleted it keeps the card, and not the head.
-    pub(crate) fn standing(&self, origin: &Origin) -> Standing {
-        let db = self.tables();
-        let doc = origin.path.doc;
-        match (db.head(doc), db.card(doc)) {
-            (Ok(Some((head, _))), _) if head != origin.version.head => {
-                Standing::Changed
-            },
-            (Ok(Some(_)), _) => Standing::Same,
-            (_, Ok(Some(_))) => Standing::Deleted,
-            _ => Standing::Missing,
-        }
     }
 
     /// The document checkpoint `head` holds, if the server holds all of it

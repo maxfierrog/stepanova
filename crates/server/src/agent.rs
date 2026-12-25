@@ -4,8 +4,7 @@
 //! session's turns up to the one asked, in order: each question the user
 //! wrote is a picture of what it holds (its strokes, and what its portals
 //! hold, drawn where they sit), then a line for each portal it quotes,
-//! nested as they nest: the source as cited, the version quoted, the page
-//! taken from, and whether the source has changed or been deleted since;
+//! nested as they nest, told as links are wherever the model reads of one;
 //! and each reply is the Markdown it was made from. The cut of the turn
 //! asked carries the model parameters.
 
@@ -16,7 +15,7 @@ use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
 use stepanova_core::hash::Hash;
 use stepanova_core::path::Span;
-use stepanova_core::portal::Origin;
+use stepanova_core::portal::Portal;
 use stepanova_core::session::Params;
 use stepanova_core::session::Stage;
 use stepanova_core::session::Turn;
@@ -33,7 +32,6 @@ use crate::ink::Mark;
 use crate::ink::inside;
 use crate::ink::pictures;
 use crate::shelf::clipped;
-use crate::work::flat;
 
 /* CONSTANTS */
 
@@ -54,6 +52,8 @@ const QUOTES: &str = "The page above quotes:";
 const LIT: usize = 30;
 const MARKED: &str = "The user highlighted in your answers:";
 const THEIRS: &str = "Highlighted in the answers the session came with:";
+/// The most links told of at once.
+pub(crate) const LINKS: usize = 150;
 /// What the model is told when the earliest turns are left out.
 const EARLIER: &str = "(Earlier turns of this session are left out.)";
 /// About how many characters of text make a token, erring high.
@@ -85,8 +85,8 @@ pub type Images<'a> = &'a dyn Fn(&Hash) -> Option<Pixmap>;
 /// Reads the question stored under a context, if it is.
 pub type Stored<'a> = &'a dyn Fn(&Hash) -> Option<Vec<Part>>;
 
-/// Tells what the server knows now of the source a portal quotes.
-pub type Facts<'a> = &'a dyn Fn(&Origin) -> Standing;
+/// Tells, on a line, what something linked to is, and what became of it.
+pub type Links<'a> = &'a dyn Fn(&Tie) -> String;
 
 /* ENUMERATIONS */
 
@@ -112,32 +112,30 @@ pub enum Part {
     Text(String),
 }
 
-/// What the server knows now of the source a portal quotes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Standing {
-    /// It has changed since the version quoted.
-    Changed,
-    /// It was deleted.
-    Deleted,
-    /// The server never held it, or cannot tell.
-    Missing,
-    /// It is as quoted.
-    Same,
-}
-
 /* API STRUCTURES */
 
 /// What a prompt is drawn with: images decoded, questions as stored under
-/// their contexts, and what the server knows now of quoted sources.
+/// their contexts, and what the server knows now of what is linked to.
 pub struct Lookups<'a> {
     /// Decodes an image.
     pub image: Images<'a>,
     /// Reads a stored question.
     pub stored: Stored<'a>,
-    /// Tells of a quoted source.
-    pub facts: Facts<'a>,
+    /// Tells what a link leads to.
+    pub links: Links<'a>,
     /// Tells how what an interactive bubble is of is.
     pub now: Now<'a>,
+}
+
+/// Something a document links to: the portal, how deep in others' copies
+/// it lies, and what it quotes.
+pub struct Tie<'a> {
+    /// The words it quotes, if it is of a highlight.
+    pub words: Option<String>,
+    /// The portal.
+    pub portal: &'a Portal,
+    /// How deep it lies.
+    pub depth: usize,
 }
 
 /// One turn of the conversation, as the model reads it.
@@ -163,18 +161,6 @@ pub struct Prompt {
 }
 
 /* IMPLEMENTATIONS */
-
-impl Standing {
-    /// What it is, for the model, after what tells of the source.
-    pub(crate) fn told(self) -> &'static str {
-        match self {
-            Standing::Missing => " It is not on the server.",
-            Standing::Deleted => " It has been deleted.",
-            Standing::Changed => " It has changed since.",
-            Standing::Same => "",
-        }
-    }
-}
 
 /// The question turn `turn` of session `doc` asks: the conversation up to
 /// it, each question answered before as `stored` holds it under its
@@ -474,11 +460,8 @@ pub(crate) fn said(doc: &Doc, id: GlyphID, look: &Lookups) -> Option<Said> {
                 true => vec![Part::Text(BLANK.into())],
                 false => drawn,
             };
-            let quoted = quotes(doc, &kept, look.facts, 0);
-            if !quoted.is_empty() {
-                let list = quoted.join("\n");
-                parts.push(Part::Text(format!("{QUOTES}\n{list}")));
-            }
+            let quoted = listed(&ties(doc, &kept, 0), QUOTES, look.links);
+            parts.extend(quoted.map(Part::Text));
             (Speaker::User, parts)
         },
     };
@@ -505,44 +488,45 @@ pub(crate) fn above(doc: &Doc, id: GlyphID, stage: &Stage) -> Vec<GlyphID> {
         .collect()
 }
 
-/// A line for each portal among `kids` of `doc`, and for each portal in
-/// theirs in turn, indented `depth` deep: its source as cited, the version
-/// quoted, where in the source it was taken, what `facts` says of the
-/// source now, and the words it quotes, if it is of a highlight.
-fn quotes(
-    doc: &Doc,
+/// What `kids` of `doc` link to, in reading order, with what the copies
+/// they hold link to in turn, `depth` deep.
+pub(crate) fn ties<'a>(
+    doc: &'a Doc,
     kids: &[GlyphID],
-    facts: Facts,
     depth: usize,
-) -> Vec<String> {
+) -> Vec<Tie<'a>> {
     kids.iter()
-        .filter_map(|kid| match doc.body(*kid) {
-            Some(Body::Portal(portal)) => Some((*kid, portal)),
-            _ => None,
-        })
-        .flat_map(|(id, portal)| {
-            let origin = &portal.origin;
-            let page = origin
-                .path
-                .chain
-                .first()
-                .and_then(|glyph| glyph.number())
-                .map(|n| format!(", page {}", n + 1))
-                .unwrap_or_default();
-            let fact = facts(origin).told();
-            let snap = snapped(doc, id);
-            let words = words(doc, &snap)
-                .map(|words| format!(" It reads: \"{}\"", flat(&words)))
-                .unwrap_or_default();
-            let indent = "  ".repeat(depth);
-            let line = format!(
-                "{indent}- \"{}\", version {}{page}.{fact}{words}",
-                flat(&origin.cite),
-                origin.version.number
-            );
-            iter::once(line).chain(quotes(doc, &snap, facts, depth + 1))
+        .flat_map(|kid| match doc.body(*kid) {
+            Some(Body::Portal(portal)) => {
+                let snap = snapped(doc, *kid);
+                let tie = Tie {
+                    words: words(doc, &snap),
+                    portal,
+                    depth,
+                };
+                [tie]
+                    .into_iter()
+                    .chain(ties(doc, &snap, depth + 1))
+                    .collect()
+            },
+            _ => ties(doc, doc.kids(*kid), depth),
         })
         .collect()
+}
+
+/// `ties`, a line each, as `tell` tells them, indented as deep as they lie,
+/// under `heading`, if there are any.
+pub(crate) fn listed(
+    ties: &[Tie],
+    heading: &str,
+    tell: Links,
+) -> Option<String> {
+    let lines: String = ties
+        .iter()
+        .take(LINKS)
+        .map(|tie| format!("\n{}- {}", "  ".repeat(tie.depth), tell(tie)))
+        .collect();
+    (!lines.is_empty()).then(|| format!("{heading}{lines}"))
 }
 
 /// What portal `id` of `doc` holds a copy of: its snap's kids.
@@ -555,7 +539,7 @@ pub(crate) fn snapped(doc: &Doc, id: GlyphID) -> Vec<GlyphID> {
 }
 
 /// The words the first highlight among `snap`, glyphs of `doc`, quotes.
-pub(crate) fn words(doc: &Doc, snap: &[GlyphID]) -> Option<String> {
+fn words(doc: &Doc, snap: &[GlyphID]) -> Option<String> {
     snap.iter()
         .find_map(|kid| match doc.body(*kid) {
             Some(Body::Highlight(highlight)) => {
@@ -719,8 +703,8 @@ pub(crate) mod test {
         capture::quote(&highlighted(), of, picture, &taken(), true).unwrap()
     }
 
-    /// What the model is told of `entry`, pasted in a question, its source
-    /// changed since.
+    /// What the model is told of `entry`, pasted in a question: what each
+    /// link cites, and the words it quotes.
     fn told(entry: &Tree) -> String {
         let mut doc = Doc::new(Body::Session(Session {
             width: Sp(500 << 16),
@@ -744,11 +728,14 @@ pub(crate) mod test {
             .unwrap();
         let none = |_: &Hash| None;
         let nothing = |_: &Hash| None;
-        let newer = |_: &Origin| Standing::Changed;
+        let links = |tie: &Tie| {
+            let cite = &tie.portal.origin.cite;
+            format!("{cite}: {:?}", tie.words)
+        };
         let look = Lookups {
             image: &none,
             stored: &nothing,
-            facts: &newer,
+            links: &links,
             now: &|_| None,
         };
         let asked = prompt(&doc, GlyphID(1), &look).unwrap();
@@ -757,16 +744,6 @@ pub(crate) mod test {
             panic!("a line for the portal: {said:?}");
         };
         quoted.clone()
-    }
-
-    #[test]
-    fn a_quoted_highlight_is_told_in_words() {
-        assert_eq!(
-            told(&quoted()),
-            "The page above quotes:\n- \"Billingsley, Probability and \
-             Measure\", version 0.1.0, page 3. It has changed since. It \
-             reads: \"Every set has an outer measure\""
-        );
     }
 
     #[test]
@@ -807,32 +784,27 @@ pub(crate) mod test {
     }
 
     #[test]
-    fn a_quoted_portal_is_named_with_its_source_and_what_became_of_it() {
-        let mut source = Doc::new(Body::Canvas);
-        source
-            .apply(&Edit::insert(
-                GlyphID::ROOT,
-                0,
-                Tree::leaf(GlyphID(1), ink((0, 0), (40, 30))),
-            ))
-            .unwrap();
+    fn a_question_tells_each_link_with_what_the_copy_in_it_links_to() {
+        let root = GlyphID::ROOT;
+        let mut note = Doc::new(Body::Canvas);
+        let paste = capture::paste(&note, root, 0, &quoted(), Place::IDENTITY);
+        note.apply(&paste).unwrap();
         let around = Shape::Rect(Rect {
             min: Point::new(Sp(-10), Sp(-10)),
             max: Point::new(Sp(100 << 16), Sp(100 << 16)),
         });
-        let entry = capture::capture(
-            &source,
-            (GlyphID::ROOT, None),
-            (&around, &[GlyphID(1)]),
-            &taken(),
-            true,
-        )
-        .unwrap();
-        let quoted = told(&entry);
+        let held = (&around, note.kids(root));
+        let source = Source {
+            cite: "A note".into(),
+            ..taken()
+        };
+        let entry =
+            capture::capture(&note, (root, None), held, &source, true).unwrap();
         assert_eq!(
-            quoted,
-            "The page above quotes:\n- \"Billingsley, Probability and \
-             Measure\", version 0.1.0. It has changed since."
+            told(&entry),
+            "The page above quotes:\n- A note: None\n  - Billingsley, \
+             Probability and Measure: Some(\"Every set has an outer \
+             measure\")"
         );
     }
 
@@ -946,11 +918,10 @@ pub(crate) mod test {
             });
         let none = |_: &Hash| None;
         let nothing = |_: &Hash| None;
-        let same = |_: &Origin| Standing::Same;
         let look = Lookups {
             image: &none,
             stored: &nothing,
-            facts: &same,
+            links: &|_| String::new(),
             now: &|_| None,
         };
         let asked = prompt(&doc, GlyphID(5), &look).unwrap();
@@ -984,7 +955,7 @@ pub(crate) mod test {
             named.then(|| vec![Part::Text("As it was read.".into())])
         };
         let look = Lookups {
-            facts: &|_| panic!("told of again"),
+            links: &|_| panic!("told of again"),
             stored: &kept,
             ..look
         };
@@ -1049,7 +1020,7 @@ pub(crate) mod test {
             "{told}"
         );
         let look = Lookups {
-            facts: &same,
+            links: &|_| String::new(),
             stored: &nothing,
             ..look
         };

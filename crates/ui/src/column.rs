@@ -512,7 +512,7 @@ impl Bubble {
     }
 
     /// The room above what it holds.
-    fn above(&self) -> i64 {
+    pub(crate) fn above(&self) -> i64 {
         match &self.inside {
             Inside::Applet(posed) => card::margins(&posed.laid).0,
             _ => ABOVE,

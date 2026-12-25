@@ -151,11 +151,19 @@ impl Knife<'_> {
                 known: self.knows(portal.origin.path.doc),
                 mask: portal.mask.first(),
             });
+        let linked = self.left.links.len();
         let kids: Vec<Tree> = tree
             .kids
             .iter()
             .filter_map(|kid| self.tree(kid, inner.or(within)))
             .collect();
+        if tree
+            .body
+            .portal()
+            .is_some_and(|portal| portal.linked)
+        {
+            self.left.links.truncate(linked);
+        }
         if kids.is_empty() && matches!(body, Body::Page) {
             return None;
         }

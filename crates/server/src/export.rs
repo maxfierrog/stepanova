@@ -147,6 +147,8 @@ struct Unmade(String);
 struct Leaf {
     /// What is said of it after its name.
     about: String,
+    /// How many others are in it.
+    along: usize,
     /// What could not go along, in words.
     less: Option<String>,
     shape: Shape,
@@ -221,7 +223,12 @@ impl Wanted {
         held: &Held,
     ) -> Result<Leaf> {
         match self.target {
-            Target::Stepanova => native(catalog, held, self.linked),
+            Target::Stepanova => {
+                let along = |held: &Held| {
+                    self.linked && (self.hidden || held.card.told())
+                };
+                Ok(Parcel::of(catalog, held, &along)?.into())
+            },
             Target::Original => original(catalog, held),
             Target::Pdf => printed(catalog, held),
             Target::Png => pictured(catalog, held),
@@ -315,6 +322,7 @@ impl From<Parcel> for Leaf {
         };
         Self {
             about: format!(": {}.", parcel.titles.join(", ")),
+            along: parcel.titles.len() - 1,
             shape: Shape::File("stepanova", data),
             less,
         }
@@ -356,10 +364,17 @@ impl Outlet<'_> {
                     missed.push(format!("{title}: {why:#}"));
                 },
                 Ok(leaf) => {
-                    let less = leaf
-                        .less
-                        .as_ref()
-                        .map(|less| format!("{title}: {less}"));
+                    let said = [
+                        (leaf.along > 0).then(|| leaf.about.clone()),
+                        leaf.less
+                            .as_ref()
+                            .map(|less| format!(": {less}")),
+                    ];
+                    let said = said
+                        .into_iter()
+                        .flatten()
+                        .map(|said| format!("{title}{said}"));
+                    let said: Vec<String> = said.collect();
                     match self.put(&title, leaf) {
                         Err(why) if why.is::<Unmade>() => {
                             missed.push(format!("{title}: {why:#}"));
@@ -367,7 +382,7 @@ impl Outlet<'_> {
                         },
                         put => drop(put?),
                     }
-                    done.extend(less);
+                    done.extend(said);
                     count += 1;
                 },
             }
@@ -480,13 +495,8 @@ fn original(catalog: &Catalog, held: &Held) -> Result<Leaf> {
         shape: Shape::File(end, Data::of(file)?),
         about: String::new(),
         less: None,
+        along: 0,
     })
-}
-
-/// The file `held` of `catalog` goes on in elsewhere, with what it links to
-/// if they are `linked`.
-fn native(catalog: &Catalog, held: &Held, linked: bool) -> Result<Leaf> {
-    Ok(Parcel::of(catalog, held, linked)?.into())
 }
 
 /// The file `held` of `catalog` is drawn as, page by page: a PDF nobody wrote
@@ -507,6 +517,7 @@ fn printed(catalog: &Catalog, held: &Held) -> Result<Leaf> {
     Ok(Leaf {
         shape: Shape::File("pdf", data),
         less: None,
+        along: 0,
         about,
     })
 }
@@ -528,6 +539,7 @@ fn pictured(catalog: &Catalog, held: &Held) -> Result<Leaf> {
     Ok(Leaf {
         shape: Shape::Folder(Box::new(files)),
         less: None,
+        along: 0,
         about,
     })
 }
@@ -561,6 +573,7 @@ fn worded((catalog, beside): (&Catalog, &Beside), held: &Held) -> Result<Leaf> {
     Ok(Leaf {
         shape: Shape::Folder(Box::new(files)),
         less: None,
+        along: 0,
         about,
     })
 }

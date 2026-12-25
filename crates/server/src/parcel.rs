@@ -98,17 +98,20 @@ struct Shears<'a> {
 /* IMPLEMENTATIONS */
 
 impl Parcel {
-    /// The file that `held` of `catalog` leaves in, along with what it links
-    /// to if they are `linked`.
+    /// The file that `held` of `catalog` leaves in, and with it those it
+    /// links to that go `along`.
     pub(crate) fn of(
         catalog: &Catalog,
         held: &Held,
-        linked: bool,
+        along: &dyn Fn(&Held) -> bool,
     ) -> Result<Self> {
-        let all = match linked {
-            true => sources(catalog, held)?,
-            false => vec![held],
-        };
+        let all: Vec<&Held> = iter::once(held)
+            .chain(
+                sources(catalog, held)?
+                    .into_iter()
+                    .filter(|held| along(held)),
+            )
+            .collect();
         let shears = Shears {
             named: RefCell::default(),
             made: RefCell::default(),
@@ -332,7 +335,7 @@ impl Read for Parts {
     }
 }
 
-/// `held`, and then all of `catalog` that it links to, in the order it does.
+/// All of `catalog` that `held` links to, in the order it does.
 fn sources<'a>(catalog: &'a Catalog, held: &'a Held) -> Result<Vec<&'a Held>> {
     let nobody = |_| None;
     let terms = Terms {
@@ -342,13 +345,11 @@ fn sources<'a>(catalog: &'a Catalog, held: &'a Held) -> Result<Vec<&'a Held>> {
     };
     let (_, left) = closed(&catalog.opened(held)?, &terms)?;
     let mut seen = HashSet::from([held.id]);
-    let along = left
+    Ok(left
         .links
         .into_iter()
         .filter(|doc| seen.insert(*doc))
-        .filter_map(|doc| catalog.holds(doc));
-    Ok(iter::once(held)
-        .chain(along)
+        .filter_map(|doc| catalog.holds(doc))
         .collect())
 }
 
@@ -356,6 +357,7 @@ fn sources<'a>(catalog: &'a Catalog, held: &'a Held) -> Result<Vec<&'a Held>> {
 pub(crate) mod test {
     use super::*;
 
+    use std::fs;
     use std::path::Path;
 
     use stepanova_core::bundle::FRONT;
@@ -364,11 +366,13 @@ pub(crate) mod test {
     use stepanova_core::capture::paste;
     use stepanova_core::codec::open;
     use stepanova_core::geom::BP;
+    use stepanova_core::geom::Rect;
     use stepanova_core::geom::Sp;
     use stepanova_core::glyph::Body;
     use stepanova_core::glyph::GlyphID;
     use stepanova_core::glyph::Tree;
     use stepanova_core::hash::DeviceID;
+    use stepanova_core::meta::Card;
     use stepanova_core::meta::Meta;
     use stepanova_core::objects::Objects;
     use stepanova_core::portal::Stamped;
@@ -380,6 +384,8 @@ pub(crate) mod test {
 
     use crate::Service;
     use crate::db::Db;
+    use crate::export::Target;
+    use crate::export::Wanted;
     use crate::folder::OBJECTS;
     use crate::import::filed;
 
@@ -503,7 +509,7 @@ pub(crate) mod test {
         let notes = catalog
             .find("field notes", false)
             .held[0];
-        let mut parcel = Parcel::of(&catalog, notes, true).unwrap();
+        let mut parcel = Parcel::of(&catalog, notes, &|_| true).unwrap();
         let mut bytes = Vec::new();
         parcel
             .from
@@ -525,6 +531,85 @@ pub(crate) mod test {
     }
 
     #[test]
+    fn only_what_a_document_itself_links_to_goes_along_and_nothing_hidden() {
+        let dir = tempdir().unwrap();
+        let ([notes, lakes], png, _) = library(dir.path(), false);
+        let objects = Objects::beside(&dir.path().join(OBJECTS));
+        let by = (&objects, DeviceID::new([1; 16]));
+        let mut db = Db::held(dir.path()).unwrap();
+        let side = Sp(100 * BP);
+        let picture = Raster {
+            height: side,
+            px: (10, 10),
+            width: side,
+            png,
+        };
+        let mut quoting = |inside: DocID, outside: DocID, title: &str| {
+            let [inside, outside] = [inside, outside].map(|doc| {
+                let head = db.head(doc).unwrap().unwrap().0;
+                source(doc, head, "It")
+            });
+            let mut quoted = Doc::new(Body::Canvas);
+            linked(&mut quoted, &inside, picture);
+            let link = quoted.kids(GlyphID::ROOT)[0];
+            let under = (GlyphID::ROOT, None);
+            let all = Shape::Rect(Rect {
+                max: Point::new(side, side),
+                min: Point::default(),
+            });
+            let taken =
+                capture(&quoted, under, (&all, &[link]), &outside, true);
+            let mut doc = Doc::new(Body::Canvas);
+            let edit = paste(
+                &doc,
+                GlyphID::ROOT,
+                0,
+                &taken.unwrap(),
+                Place::IDENTITY,
+            );
+            doc.apply(&edit).unwrap();
+            let card = Card {
+                hidden: title == "Diary",
+                ..Meta::new(title.into(), Stamp(1)).card()
+            };
+            filed(&mut db, by, &doc, card).unwrap()
+        };
+        let diary = quoting(lakes, notes, "Diary");
+        quoting(diary, lakes, "On Rivers");
+        quoting(lakes, diary, "On Weirs");
+        let out = dir.path().join("out");
+        let sent = |words: &str, hidden: bool, all: bool| {
+            let wanted = Wanted {
+                target: Target::Stepanova,
+                words: words.into(),
+                linked: true,
+                out: Some(out.join(format!("{words} {hidden} {all}"))),
+                hidden,
+                all,
+            };
+            let told = wanted
+                .export(dir.path(), &mut Vec::new())
+                .unwrap();
+            told.done[0].clone()
+        };
+        fs::create_dir(&out).unwrap();
+        let rivers = "On Rivers, On Lakes.";
+        assert!(sent("rivers", false, false).ends_with(rivers));
+        assert!(
+            sent("rivers", true, false).ends_with(rivers),
+            "its own"
+        );
+        assert!(sent("rivers", false, true).ends_with(rivers));
+        let weirs = "On Weirs. 1 link left as a copy.";
+        assert!(sent("weirs", false, false).ends_with(weirs));
+        let weirs = "On Weirs, Diary. 1 link left as a copy.";
+        assert!(
+            sent("weirs", true, false).ends_with(weirs),
+            "the diary's"
+        );
+    }
+
+    #[test]
     fn a_file_has_nothing_of_the_library_nor_what_a_picture_hides() {
         let dir = tempdir().unwrap();
         let (docs, png, head) = library(dir.path(), false);
@@ -535,7 +620,8 @@ pub(crate) mod test {
         [false, true]
             .into_iter()
             .for_each(|linked| {
-                let mut parcel = Parcel::of(&catalog, notes, linked).unwrap();
+                let mut parcel =
+                    Parcel::of(&catalog, notes, &|_| linked).unwrap();
                 let said = parcel.less();
                 let mut bytes = Vec::new();
                 parcel

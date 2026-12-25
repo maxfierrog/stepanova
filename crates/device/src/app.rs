@@ -2342,10 +2342,7 @@ impl App {
 
     /// Takes in which libraries the tablet holds.
     fn stock(&mut self) {
-        let inside = self.ports.device();
-        self.settings
-            .rack
-            .fill(self.ports.libraries(), inside);
+        self.settings.rack.libraries = self.ports.libraries();
     }
 
     /// What the library Stepanova is inside is called, if the tablet holds

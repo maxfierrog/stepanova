@@ -102,15 +102,13 @@ enum Act {
 
 /* API STRUCTURES */
 
-/// The libraries as the pane lists them, in order, the one Stepanova is
-/// `inside`, the step to another, if one is under way, what a second tap does
-/// to one, the page that shows, and the steps that pair with the server of a
-/// new one, while one is asked for.
+/// The libraries as the pane lists them, in order, the step to another, if one
+/// is under way, what a second tap does to one, the page that shows, and the
+/// steps that pair with the server of a new one, while one is asked for.
 #[derive(Default)]
 pub(crate) struct Rack {
-    libraries: Vec<Library>,
+    pub(crate) libraries: Vec<Library>,
     pub(crate) steps: Option<Steps>,
-    inside: Option<DeviceID>,
     asked: Option<(DeviceID, Act)>,
     step: Option<Step>,
     page: usize,
@@ -129,16 +127,6 @@ struct Step {
 /* IMPLEMENTATIONS */
 
 impl Rack {
-    /// Takes `libraries` as those there are, Stepanova being `inside` one.
-    pub(crate) fn fill(
-        &mut self,
-        libraries: Vec<Library>,
-        inside: Option<DeviceID>,
-    ) {
-        self.libraries = libraries;
-        self.inside = inside;
-    }
-
     /// Whether there is more than one.
     pub(crate) fn several(&self) -> bool {
         self.libraries.len() > 1
@@ -155,7 +143,7 @@ impl Rack {
                 if asked == Some(going) {
                     return Some(Wish::Remove(library.id));
                 }
-                self.asked = self.goes(library).then_some(going);
+                self.asked = library.goes().then_some(going);
                 return None;
             },
             Id::Page(page) => {
@@ -283,7 +271,7 @@ impl Rack {
             .libraries
             .iter()
             .enumerate()
-            .filter(|(_, library)| self.inside != Some(library.id))
+            .filter(|(_, library)| !library.inside)
             .collect();
         let (shown, at) = list::page(&others, FITS, self.page);
         let y = shown
@@ -310,7 +298,8 @@ impl Rack {
         let taken = self
             .libraries
             .iter()
-            .any(|library| library.address == Some(usb()));
+            .filter_map(|library| library.bond.as_ref())
+            .any(|bond| bond.address == usb());
         (!taken)
             .then(usb)
             .into_iter()
@@ -322,12 +311,6 @@ impl Rack {
         self.step
             .as_ref()
             .map(|step| step.to)
-    }
-
-    /// Whether `library` can be removed: Stepanova is not inside it, and it is
-    /// not the first.
-    fn goes(&self, library: &Library) -> bool {
-        !library.first && self.inside != Some(library.id)
     }
 
     /// Adds the bin of library `n` at the right of its row, at `y`, or the
@@ -347,11 +330,11 @@ impl Rack {
         if !self
             .libraries
             .iter()
-            .any(|library| self.goes(library))
+            .any(Library::goes)
         {
             return right;
         }
-        if self.goes(library) && self.step.is_none() {
+        if library.goes() && self.step.is_none() {
             let side = widget::ITEM as i32;
             let y = y + (ROW - side) / 2;
             let area = Area::sized(right - side, y, side, side);
@@ -392,7 +375,7 @@ impl Rack {
         let says = match (going, library.form, library.waits) {
             (true, ..) => "Opening\u{2026}".into(),
             (_, Form::Other, _) => "Needs a newer Stepanova".into(),
-            _ if library.address.is_none() => "Not paired".into(),
+            _ if library.bond.is_none() => "Not paired".into(),
             (_, _, 0) => String::new(),
             (_, _, waits) => format!("{waits} waiting"),
         };
@@ -438,28 +421,32 @@ mod test {
 
     use crate::settings::pairing::test::asked;
     use crate::settings::pairing::test::typed;
+    use crate::store::backup::Bond;
 
     fn library(id: u8, form: Form) -> Library {
         Library {
             id: DeviceID::new([id; 16]),
             name: format!("Library {id}"),
-            address: None,
             waits: usize::from(id),
+            inside: id == 0,
             first: id == 0,
+            blank: false,
+            bond: None,
             form,
         }
     }
 
     fn rack() -> Rack {
-        let mut rack = Rack::default();
         let libraries = vec![
             library(0, Form::Ours),
             library(1, Form::Ours),
             library(2, Form::Older),
             library(3, Form::Other),
         ];
-        rack.fill(libraries, Some(DeviceID::new([0; 16])));
-        rack
+        Rack {
+            libraries,
+            ..Rack::default()
+        }
     }
 
     fn says(rack: &Rack) -> Vec<String> {
@@ -480,8 +467,8 @@ mod test {
     #[test]
     fn one_library_shows_no_list() {
         let mut rack = Rack::default();
-        let inside = Some(DeviceID::new([0; 16]));
-        rack.fill(vec![library(0, Form::Ours)], inside);
+        rack.libraries
+            .push(library(0, Form::Ours));
         assert_eq!(says(&rack), ["New library"]);
     }
 
@@ -498,7 +485,11 @@ mod test {
         assert_eq!(rack.tap(last.into()), Some(Wish::Pair(ask)));
         rack.tap(Id::Cancel);
         assert!(says(&rack).contains(&"Library 1".to_owned()));
-        rack.libraries[1].address = Some(usb());
+        rack.libraries[1].bond = Some(Bond {
+            address: usb(),
+            token: None,
+            pin: None,
+        });
         rack.tap(Id::New);
         let shown = says(&rack);
         assert!(
@@ -536,7 +527,7 @@ mod test {
             .iter()
             .for_each(|n| assert_eq!(rack.tap(Id::Bin(*n)), None));
         assert!(!says(&rack).contains(&"Remove".to_owned()));
-        rack.inside = Some(DeviceID::new([1; 16]));
+        rack.libraries[1].inside = true;
         [1, 1]
             .iter()
             .for_each(|n| assert_eq!(rack.tap(Id::Bin(*n)), None));

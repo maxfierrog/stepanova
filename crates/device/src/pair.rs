@@ -25,7 +25,7 @@ use crate::os::net::told;
 use crate::store::backup::Bond;
 use crate::store::history::Setup;
 use crate::store::libraries::Libraries;
-use crate::store::libraries::Stand;
+use crate::store::libraries::Library;
 use crate::sync::UNKEPT;
 use crate::sync::greet;
 use crate::sync::versions;
@@ -66,10 +66,11 @@ pub(crate) enum Paired {
     Bare,
 }
 
-/// Which library a server goes with.
+/// Which library a server goes with: one there is, by its name; one to be
+/// made; the one Stepanova is inside; or that one, if the person says so.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Rule {
-    There(DeviceID),
+enum Rule<'a> {
+    There(&'a str),
     Found,
     Here,
     Bare,
@@ -99,9 +100,9 @@ impl Ask {
         let remote = Remote::new(&self.address);
         let hello = greet(&remote, inside, None).map_err(|e| told(&e))?;
         let key = remote.key().ok_or(IMPOSTOR)?;
-        let stands = libraries.stands();
-        match self.rule(&stands, inside, (key, hello.bare)) {
-            Rule::There(id) => Ok(Paired::There(libraries.name(id, inside))),
+        let list = libraries.list(inside);
+        match self.rule(&list, (key, hello.bare)) {
+            Rule::There(name) => Ok(Paired::There(name.to_owned())),
             Rule::Found => self.found(libraries, remote, key),
             Rule::Bare => Ok(Paired::Bare),
             Rule::Here => {
@@ -118,25 +119,25 @@ impl Ask {
 impl Ask {
     /// Which library goes with the server that shows certificate `key`, and
     /// holds nothing if it is `bare`: the one it had before, if that is among
-    /// those that stand as `stands` says; the one Stepanova is `inside`, if
-    /// one of the two is empty; or else one of its own.
-    fn rule(
+    /// `libraries`; the one Stepanova is inside, if one of the two is empty;
+    /// or else one of its own.
+    fn rule<'a>(
         &self,
-        stands: &[Stand],
-        inside: DeviceID,
+        libraries: &'a [Library],
         (key, bare): (Hash, bool),
-    ) -> Rule {
-        let ours = stands
+    ) -> Rule<'a> {
+        let ours = libraries
             .iter()
-            .find(|stand| stand.id == inside);
+            .find(|library| library.inside);
         let known = ours
             .into_iter()
-            .chain(stands)
-            .find(|stand| stand.knows(key, &self.address));
+            .chain(libraries)
+            .find(|library| library.knows(key, &self.address));
         match known {
-            Some(stand) if stand.id != inside => return Rule::There(stand.id),
-            Some(_) if self.door != Door::New => return Rule::Here,
-            Some(_) => return Rule::There(inside),
+            Some(ours) if ours.inside && self.door != Door::New => {
+                return Rule::Here;
+            },
+            Some(library) => return Rule::There(&library.name),
             None if self.door == Door::New => return Rule::Found,
             None => {},
         }
@@ -255,6 +256,7 @@ mod test {
     use stepanova_server::pair::code;
     use tempfile::tempdir;
 
+    use crate::store::docs::Form;
     use crate::store::docs::Task;
     use crate::sync::Command;
     use crate::sync::Mirror;
@@ -266,7 +268,6 @@ mod test {
     use crate::sync::test::written;
 
     const HOME: DeviceID = DeviceID::new([1; 16]);
-    const TRIAL: DeviceID = DeviceID::new([2; 16]);
 
     fn address(host: &str) -> Address {
         Address::parse(host).unwrap()
@@ -276,25 +277,39 @@ mod test {
         Hash::of(name.as_bytes())
     }
 
-    /// The library `id`, whose server `had` it, if one did.
-    fn stand(id: DeviceID, had: Option<&str>, blank: bool) -> Stand {
+    /// The library `named`, whose server `had` it, if one did: Stepanova is
+    /// inside the one named home.
+    fn library(named: &str, had: Option<&str>, blank: bool) -> Library {
         let bond = had.map(|name| Bond {
             address: address(name),
             pin: Some(key(name)),
             token: None,
         });
-        Stand { bond, blank, id }
+        Library {
+            inside: named == "home",
+            name: named.to_owned(),
+            form: Form::Ours,
+            first: false,
+            id: HOME,
+            waits: 0,
+            blank,
+            bond,
+        }
     }
 
-    /// Which library goes with the server `named`, asked for by `door` from
-    /// inside the first of `stands`.
-    fn goes(stands: &[Stand], door: Door, named: &str, bare: bool) -> Rule {
+    /// Which of `libraries` goes with the server `named`, asked for by `door`.
+    fn goes<'a>(
+        libraries: &'a [Library],
+        door: Door,
+        named: &str,
+        bare: bool,
+    ) -> Rule<'a> {
         let ask = Ask {
             address: address("typed.example"),
             code: String::new(),
             door,
         };
-        ask.rule(stands, HOME, (key(named), bare))
+        ask.rule(libraries, (key(named), bare))
     }
 
     #[test]
@@ -302,12 +317,12 @@ mod test {
         use Door::Moved;
         use Door::New;
         use Door::This;
-        let there = Rule::There(TRIAL);
-        let trial = || stand(TRIAL, Some("trial"), false);
-        let home = [stand(HOME, Some("home"), false), trial()];
-        let never = [stand(HOME, None, false), trial()];
-        let blank = [stand(HOME, None, true), trial()];
-        let left = [stand(HOME, Some("home"), true), trial()];
+        let there = Rule::There("trial");
+        let trial = || library("trial", Some("trial"), false);
+        let home = [library("home", Some("home"), false), trial()];
+        let never = [library("home", None, false), trial()];
+        let blank = [library("home", None, true), trial()];
+        let left = [library("home", Some("home"), true), trial()];
         [
             (&home, This, "home", false, Rule::Here),
             (&home, This, "home", true, Rule::Here),
@@ -316,7 +331,7 @@ mod test {
             (&home, This, "other", true, Rule::Bare),
             (&home, Moved, "other", true, Rule::Here),
             (&home, Moved, "other", false, Rule::Found),
-            (&home, New, "home", false, Rule::There(HOME)),
+            (&home, New, "home", false, Rule::There("home")),
             (&home, New, "trial", true, there),
             (&home, New, "other", true, Rule::Found),
             (&home, New, "other", false, Rule::Found),
@@ -330,20 +345,20 @@ mod test {
         ]
         .into_iter()
         .enumerate()
-        .for_each(|(n, (stands, door, named, bare, rule))| {
-            assert_eq!(goes(stands, door, named, bare), rule, "{n}");
+        .for_each(|(n, (libraries, door, named, bare, rule))| {
+            assert_eq!(goes(libraries, door, named, bare), rule, "{n}");
         });
     }
 
     #[test]
     fn a_server_never_pinned_is_known_by_its_address() {
-        let mut home = stand(HOME, Some("typed.example"), false);
-        home.bond.as_mut().unwrap().pin = None;
-        let goes = |home: Stand| goes(&[home], Door::This, "any", false);
-        assert_eq!(goes(home), Rule::Here);
-        let mut other = stand(HOME, Some("other.example"), false);
-        other.bond.as_mut().unwrap().pin = None;
-        assert_eq!(goes(other), Rule::Found);
+        let goes = |had: &str| {
+            let mut home = library("home", Some(had), false);
+            home.bond.as_mut().unwrap().pin = None;
+            goes(&[home], Door::This, "any", false) == Rule::Here
+        };
+        assert!(goes("typed.example"));
+        assert!(!goes("other.example"));
     }
 
     /// A server on the folder `dir` that answers only the devices paired with

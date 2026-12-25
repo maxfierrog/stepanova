@@ -176,9 +176,9 @@ impl Travels {
     /// The ids of the libraries.
     fn ids(&self) -> Vec<DeviceID> {
         self.libraries
-            .stands()
+            .list(self.here().id)
             .into_iter()
-            .map(|stand| stand.id)
+            .map(|library| library.id)
             .collect()
     }
 
@@ -343,10 +343,10 @@ impl Travels {
             .keys()
             .find(|doc| !there.contains(doc) && !self.deleted.contains(doc));
         assert_eq!(lost, None, "{:#?}", self.done);
-        let stands = self.libraries.stands();
-        let pins: Vec<Hash> = stands
+        let list = self.libraries.list(self.here().id);
+        let pins: Vec<Hash> = list
             .iter()
-            .filter_map(|stand| stand.bond.as_ref()?.pin)
+            .filter_map(|library| library.bond.as_ref()?.pin)
             .collect();
         let apart: BTreeSet<Hash> = pins.iter().copied().collect();
         assert_eq!(apart.len(), pins.len(), "{:#?}", self.done);

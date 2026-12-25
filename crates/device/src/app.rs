@@ -1952,10 +1952,15 @@ impl App {
     /// aside.
     fn outfit(&mut self, setup: Profile) -> Damage {
         let was = self.settings.profile.clone();
-        if was != Settings::known(Profile::default().on(&was)) {
+        let bare = Profile::default().on(&was);
+        if !bare.changes(&was).is_empty() {
             return None;
         }
-        self.settings.profile = Settings::known(setup.on(&was));
+        let spent = setup.spent.max(was.spent);
+        self.settings.profile = Settings::known(Profile {
+            spent,
+            ..setup.on(&was)
+        });
         self.keep();
         self.obey(&was)
     }
@@ -5591,6 +5596,10 @@ mod test {
         tap(&mut app, shelf::Id::Add);
         assert_eq!(app.settings.profile.pages.len(), 2);
         tap(&mut app, arrange::Id::Discard);
+        let mut spaces = Spaces::default();
+        spaces.seat(1, "Physics", HOME);
+        app.reset(vec![Piece::Spaces(spaces)]);
+        app.reset(vec![Piece::Spaces(Spaces::default())]);
         act(&mut app, here(&setup));
         assert_eq!(app.chosen().answers, Size::Large);
         assert_eq!(

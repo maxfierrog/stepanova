@@ -20,7 +20,6 @@ use stepanova_core::applet::Part;
 use stepanova_core::applet::State;
 use stepanova_core::applet::UNDO;
 use stepanova_core::applet::Value;
-use stepanova_core::config;
 use stepanova_core::config::Piece;
 use stepanova_core::glyph::Doc;
 use stepanova_core::hash::DeviceID;
@@ -129,26 +128,12 @@ impl Offer {
 }
 
 impl Named {
-    /// All that `profile` has of its own.
+    /// All that `profile` has of its own, in the order History tells it.
     pub(crate) fn all(profile: &Profile) -> Vec<Self> {
-        let presets = profile
-            .presets
-            .iter()
-            .map(|preset| config::Part::Preset(preset.id));
-        let panels = profile
-            .layouts
-            .iter()
-            .map(|layout| config::Part::Layout(layout.root));
-        let pages = (!profile.pages.is_empty()).then_some(config::Part::Pages);
-        let jobs = profile
-            .routines
-            .iter()
-            .map(|routine| config::Part::Routine(routine.id));
-        presets
-            .chain(panels)
-            .chain(pages)
-            .chain(jobs)
-            .filter_map(|part| Self::of(profile.piece(part)))
+        Profile::default()
+            .changes(profile)
+            .into_iter()
+            .filter_map(|change| Self::of(change.after))
             .collect()
     }
 
@@ -476,19 +461,26 @@ mod test {
     #[test]
     fn each_part_has_a_file_that_another_library_can_take() {
         let (from, service, _) = served();
+        let undivided = Profile {
+            pages: vec![Page::default()],
+            ..Profile::default()
+        };
+        set_so(&service, &undivided);
+        let none = list(from.path(), "pages", false).unwrap_err();
+        assert_eq!(none.to_string(), "Nothing matches \"pages\".");
         set_so(&service, &set());
         let lines = list(from.path(), "", false).unwrap();
         let told = [
             (
-                "preset-3    Preset  Field sketching",
-                "field sketching",
-            ),
-            ("panels-pdf  Panels  PDF panels", "panels-pdf"),
-            (
                 "pages       Pages   Library pages",
                 "library pages",
             ),
+            (
+                "preset-3    Preset  Field sketching",
+                "field sketching",
+            ),
             ("job-5       Job     The news", "job-5"),
+            ("panels-pdf  Panels  PDF panels", "panels-pdf"),
         ];
         let last = &lines[lines.len() - told.len()..];
         assert_eq!(last, told.map(|(line, _)| line));

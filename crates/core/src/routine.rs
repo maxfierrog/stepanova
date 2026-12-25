@@ -487,16 +487,19 @@ fn spell(set: u16) -> Option<(usize, usize)> {
         .map(|(first, last)| (first, last % DAYS.len()))
 }
 
+/// The place time zone `zone` is called by: "New York".
+pub fn city(zone: &str) -> String {
+    let (_, city) = zone
+        .rsplit_once('/')
+        .unwrap_or(("", zone));
+    city.replace('_', " ")
+}
+
 /// The clock of time zone `zone`, by its place: "New York time".
 pub fn told(zone: &str) -> String {
-    let place = zone
-        .rsplit('/')
-        .next()
-        .unwrap_or(zone)
-        .replace('_', " ");
-    match &*place {
-        "UTC" | "GMT" => place,
-        _ => format!("{place} time"),
+    match city(zone) {
+        city if ["UTC", "GMT"].contains(&&*city) => city,
+        city => format!("{city} time"),
     }
 }
 

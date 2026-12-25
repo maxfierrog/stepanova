@@ -22,6 +22,7 @@ use stepanova_core::profile::Lamp;
 use stepanova_core::profile::Preset;
 use stepanova_core::profile::Profile;
 use stepanova_core::profile::STEPS;
+use stepanova_core::routine::city;
 use stepanova_core::spaces::HOME;
 use stepanova_core::wire::AgentState;
 use stepanova_ui::geom::Area;
@@ -312,10 +313,7 @@ impl Settings {
 
     /// Whether there is a preset `id`.
     pub(crate) fn has(&self, id: u16) -> bool {
-        self.profile
-            .presets
-            .iter()
-            .any(|preset| preset.id == id)
+        self.profile.preset(id).is_some()
     }
 
     /// Has `doc` wear preset `worn`, or what all of its kind share; whether
@@ -346,10 +344,8 @@ impl Settings {
                 .collect::<Vec<Docked>>()
         };
         let profile = &mut self.profile;
-        let preset = profile
-            .presets
-            .iter()
-            .find(|preset| Some(preset.id) == worn)
+        let preset = worn
+            .and_then(|id| profile.preset(id))
             .cloned();
         let piece = match (change, preset) {
             (Rearrangement::Wear(worn), _) => return worn,
@@ -388,25 +384,21 @@ impl Settings {
     /// what all of its kind share, or, if this build can read neither, what
     /// they have at first.
     pub(crate) fn panels(&self, worn: Option<u16>, root: Root) -> Vec<Panel> {
-        let kept = |panels: &Vec<Docked>| -> Option<Vec<Panel>> {
+        let kept = |panels: &[Docked]| -> Option<Vec<Panel>> {
             let kept: Vec<Panel> = panels
                 .iter()
                 .filter_map(Panel::kept)
                 .collect();
             (!kept.is_empty()).then_some(kept)
         };
-        let Profile {
-            presets, layouts, ..
-        } = &self.profile;
-        let preset = presets
-            .iter()
-            .find(|preset| Some(preset.id) == worn)
+        let preset = worn
+            .and_then(|id| self.profile.preset(id))
             .and_then(|preset| kept(&preset.panels))
             .map(|panels| panels::completed(panels, root));
-        let shared = layouts
-            .iter()
-            .find(|layout| layout.root == root)
-            .and_then(|layout| kept(&layout.panels));
+        let shared = self
+            .profile
+            .panels(root)
+            .and_then(kept);
         preset
             .or(shared)
             .unwrap_or_else(|| panels::arranged(root))
@@ -591,12 +583,7 @@ fn display(
     let y = rule(scene, Id::Pane, (y + 92 + GAP, right)) + GAP;
     let y = setting(scene, (y, right), profile, Part::Clock);
     label(scene, pane, y, CHOICES, "Time zone");
-    let city = profile
-        .zone
-        .rsplit('/')
-        .next()
-        .unwrap_or_default()
-        .replace('_', " ");
+    let city = city(&profile.zone);
     let at = Area::sized(LEFT + 200, y + (CHOICES - 36) / 2, 420, 36);
     widget::text(scene, pane, at, &city, BODY, TEXT_SECONDARY);
     let roams = profile.settings.roams;

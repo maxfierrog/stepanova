@@ -159,27 +159,12 @@ impl Profile {
     pub fn piece(&self, part: Part) -> Piece {
         let settings = &self.settings;
         match part {
-            Part::Layout(root) => Piece::Layout(
-                root,
-                self.layouts
-                    .iter()
-                    .find(|layout| layout.root == root)
-                    .map(|layout| layout.panels.clone()),
-            ),
-            Part::Preset(id) => Piece::Preset(
-                id,
-                self.presets
-                    .iter()
-                    .find(|preset| preset.id == id)
-                    .cloned(),
-            ),
-            Part::Routine(id) => Piece::Routine(
-                id,
-                self.routines
-                    .iter()
-                    .find(|routine| routine.id == id)
-                    .cloned(),
-            ),
+            Part::Layout(root) => {
+                let panels = self.panels(root);
+                Piece::Layout(root, panels.map(<[Docked]>::to_vec))
+            },
+            Part::Preset(id) => Piece::Preset(id, self.preset(id).cloned()),
+            Part::Routine(id) => Piece::Routine(id, self.routine(id).cloned()),
             Part::Zone => {
                 Piece::Zone((!settings.roams).then(|| self.zone.clone()))
             },
@@ -196,6 +181,29 @@ impl Profile {
             Part::Hand => Piece::Hand(settings.hand),
             Part::Idle => Piece::Idle(settings.idle),
         }
+    }
+
+    /// The panels of all documents of kind `root`, if the person arranged
+    /// them.
+    pub fn panels(&self, root: Root) -> Option<&[Docked]> {
+        self.layouts
+            .iter()
+            .find(|layout| layout.root == root)
+            .map(|layout| &layout.panels[..])
+    }
+
+    /// The preset `id`, if there is one.
+    pub fn preset(&self, id: u16) -> Option<&Preset> {
+        self.presets
+            .iter()
+            .find(|preset| preset.id == id)
+    }
+
+    /// The scheduled job `id`, if there is one.
+    pub fn routine(&self, id: u16) -> Option<&Routine> {
+        self.routines
+            .iter()
+            .find(|routine| routine.id == id)
     }
 
     /// Whether it says `piece` of its part.
@@ -309,7 +317,7 @@ impl Profile {
     /// offered to them even, so that nothing that waits for a tap has the id of
     /// something they made meanwhile.
     pub fn vacant(&self) -> Option<u16> {
-        self.last().checked_add(1).map(own)
+        vacant(self.last())
     }
 
     /// The same, for one that is offered to the person.
@@ -951,9 +959,10 @@ fn seat<T>(
     all.splice(place..place + usize::from(taken), thing);
 }
 
-/// The first id from `id` on that something of the person's own may have.
-pub fn own(id: u16) -> u16 {
-    id | 1
+/// The first id after `last` that something of the person's own may have, if
+/// there is one.
+pub fn vacant(last: u16) -> Option<u16> {
+    Some(last.checked_add(1)? | 1)
 }
 
 /// What `ways` say of the one space that they tell otherwise than one another,

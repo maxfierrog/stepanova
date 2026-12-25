@@ -14,6 +14,7 @@ use crate::profile::Clock;
 use crate::profile::Hand;
 use crate::profile::Open;
 use crate::routine::Routine;
+use crate::routine::city;
 use crate::routine::joined;
 use crate::spaces::HOME;
 use crate::spaces::Spaces;
@@ -318,14 +319,11 @@ fn set(piece: &Piece, clock: Clock) -> Verb {
             Some(_) => verb("stay", "s", "sideways, turned over"),
         },
         Piece::Zone(None) => verb("follow", "s", "where you are"),
-        Piece::Zone(Some(zone)) => {
-            let place = zone
-                .rsplit('/')
-                .next()
-                .unwrap_or(zone);
-            let place = place.replace('_', " ");
-            verb("keep", "s", &format!("the time of {place}"))
-        },
+        Piece::Zone(Some(zone)) => verb(
+            "keep",
+            "s",
+            &format!("the time of {}", city(zone)),
+        ),
         Piece::Answers(_) => are(&format!(
             "set in {} text",
             piece.told().to_lowercase()

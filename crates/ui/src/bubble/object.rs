@@ -32,6 +32,7 @@ use stepanova_core::routine::Days;
 use stepanova_core::routine::LAST;
 use stepanova_core::routine::Routine;
 use stepanova_core::routine::begun;
+use stepanova_core::routine::city;
 use stepanova_core::routine::hour;
 use stepanova_core::shelves::Page;
 use stepanova_core::shelves::SCREEN;
@@ -805,9 +806,7 @@ fn drawn(
             Object::time(routine, (lit, Align::Center), (room, kit))
         },
         Piece::Zone(_) => {
-            let place = piece.told();
-            let place = place.rsplit('/').next()?;
-            Object::large(place, lit, (room, LARGE * em))
+            Object::large(&city(&piece.told()), lit, (room, LARGE * em))
         },
         _ => return None,
     })

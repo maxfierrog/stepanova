@@ -1591,6 +1591,8 @@ of their own. Every tag below is a `uint`; any other is `Range`.
 | 20  | `Pose`   | device `raw 16`, then as `Ask`, then a count and   |
 |     |          | the documents not sent, each `raw 16`              |
 | 21  | `Seek`   | as `Pose`                                          |
+| 22  | `Find`   | a count and the documents, each `raw 16`, then the |
+|     |          | query `str`                                        |
 
 In `Commit`, base is a `hash` present only if has base. In `Card`, fields
 holds card field bits.
@@ -1619,7 +1621,9 @@ asks what each
 of the agent's tiers is, and what it cost from day since on, counted in
 days since 1970 (UTC). `Search` asks for the glyphs whose text holds
 every word of the query as a word begins, whatever its case and accents,
-best first, at most 50.
+best first, at most 50. `Find` asks for those of the documents it names alone,
+as a search in a space does. It is protocol 10: a server that speaks none so
+new is asked to `Search`, and the device leaves out what it did not mean.
 
 `Seek` is `Ask` from a device that shows interactive bubbles, and says which
 it is: the answer may leave some, made for how that device was last set, as
@@ -1820,7 +1824,7 @@ A server that holds no document says so (tag 10), to a stranger too: a tablet
 about to pair with it may then give it the library it has. One that does not
 say it counts as holding some.
 
-`wire::PROTOCOL` is (3, 9), and the device speaks none older than 9 (`LEAST` in
+`wire::PROTOCOL` is (3, 10), and the device speaks none older than 9 (`LEAST` in
 `crates/device/src/sync.rs`), the first that answers with the bubbles it shows.
 Its newest protocol is bumped with each new request, response, item or refusal,
 and a side sends one only if the protocol both speak has it. Protocol 6 added

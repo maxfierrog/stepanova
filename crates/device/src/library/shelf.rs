@@ -76,6 +76,7 @@ use crate::library::arrange::Stand;
 use crate::library::arrange::Upshot;
 use crate::library::catalog::Catalog;
 use crate::library::content::Hits;
+use crate::library::content::Sought;
 use crate::library::grid;
 use crate::library::grid::Card;
 use crate::library::grid::Grid;
@@ -90,6 +91,7 @@ use crate::library::pages::sideways;
 use crate::library::picker::Templates;
 use crate::library::plots::Plot;
 use crate::library::plots::plots;
+use crate::library::query::Stock;
 use crate::library::search;
 use crate::library::search::Chosen;
 use crate::library::search::Search;
@@ -221,10 +223,10 @@ impl Shelf {
         self.search.link(online);
     }
 
-    /// Takes what a search of content for `query` found; whether it is the
-    /// one shown.
-    pub(crate) fn found(&mut self, query: &str, hits: Hits) -> bool {
-        self.search.found(query, hits) && self.screen == 0
+    /// Takes what a search of content for what is `sought` found; whether it
+    /// is the one shown.
+    pub(crate) fn found(&mut self, sought: &Sought, hits: Hits) -> bool {
+        self.search.found(sought, hits) && self.screen == 0
     }
 
     /// Every document in the catalog, hidden or not.
@@ -563,11 +565,17 @@ impl Shelf {
                 self.label(id, size);
                 Outcome::Drawn(None)
             },
-            Id::Search(id) => match self.search.tap(id) {
+            Id::Search(id) => match self.search.tap(
+                id,
+                Stock {
+                    spaces: &self.here.spaces,
+                    docs: self.catalog.recent(),
+                },
+            ) {
                 Some(Chosen::Doc(doc)) => Outcome::Open(doc.into(), None),
                 Some(Chosen::Place(path)) => Outcome::Open(path.into(), None),
-                Some(Chosen::Content(query)) => {
-                    ports.query(Query::Search(query));
+                Some(Chosen::Content(sought)) => {
+                    ports.query(Query::Search(sought));
                     Outcome::Drawn(None)
                 },
                 None => Outcome::Drawn(None),
@@ -682,8 +690,11 @@ impl Shelf {
             return Outcome::Drawn(moved.then_some(page(size)));
         }
         if self.screen == 0 {
-            self.search
-                .scroll(dy, self.catalog.recent(), size);
+            let stock = Stock {
+                spaces: &self.here.spaces,
+                docs: self.catalog.recent(),
+            };
+            self.search.scroll(dy, stock, size);
             return Outcome::Drawn(None);
         }
         let area = self.scroll(from, dy, size);
@@ -699,7 +710,7 @@ impl Shelf {
         if moved {
             self.screen = n;
             match n {
-                0 => self.search.focus(),
+                0 => self.search.begin(self.here.id),
                 _ => self.search.rest(),
             }
         }
@@ -1022,9 +1033,12 @@ impl Shelf {
                         .clone()
                 };
                 scene.nest(|scene| {
-                    let recent = self.catalog.recent();
+                    let stock = Stock {
+                        spaces: &self.here.spaces,
+                        docs: self.catalog.recent(),
+                    };
                     self.search
-                        .view(scene, size, recent, minis)
+                        .view(scene, size, stock, minis)
                 });
             },
             n if n > self.pages.count() => blank(scene, size),

@@ -244,6 +244,15 @@ fn added() -> Vec<(&'static str, Vec<u8>)> {
             }),
         ),
         (
+            "request find",
+            changed("request pose", |message| {
+                *message = Message::Request(Request::Find {
+                    docs: vec![DocID::new([5; 16])],
+                    text: "rivers".into(),
+                });
+            }),
+        ),
+        (
             "spaces profile",
             changed("routine profile", |profile: &mut Profile| {
                 profile.spaces = housed();

@@ -264,7 +264,7 @@ impl Tools {
             return Ok(vec![Part::Text(found)]);
         }
         self.job.does(LOOKS);
-        let Response::Hits(hits) = self.service.search(text)? else {
+        let Response::Hits(hits) = self.service.search(text, None)? else {
             bail!("The search failed.");
         };
         let lines: Vec<String> = hits

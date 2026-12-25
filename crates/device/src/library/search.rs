@@ -7,7 +7,8 @@
 //! whose titles match, live as the query is typed, their matching words
 //! underlined. With content chosen, the Search key asks the server for the
 //! text of every document that matches, and its matches show in their
-//! place (see the content module). The keyboard is up while typing. Its
+//! place (see the content module). In a space, a query starts with the token
+//! of that space, which goes as any other does. The keyboard is up while typing. Its
 //! Search key, a tap on a result, or a tap on a recent search keeps the
 //! query as the most recent one.
 
@@ -17,6 +18,8 @@ use std::ops::Range;
 use stepanova_core::hash::DocID;
 use stepanova_core::meta::Meta;
 use stepanova_core::path::Path;
+use stepanova_core::spaces::HOME;
+use stepanova_core::spaces::Spaces;
 use stepanova_ui::geom::Area;
 use stepanova_ui::icon::Icon;
 use stepanova_ui::keyboard::Key;
@@ -46,10 +49,11 @@ use stepanova_ui::widget;
 use crate::library::about;
 use crate::library::content::Content;
 use crate::library::content::Hits;
+use crate::library::content::Sought;
 use crate::library::query::Field;
 use crate::library::query::Hit;
 use crate::library::query::Query;
-use crate::library::query::Token;
+use crate::library::query::Stock;
 
 /* CONSTANTS */
 
@@ -80,8 +84,8 @@ pub(crate) enum Chosen {
     Doc(DocID),
     /// Where to open a document: a match of a search of content.
     Place(Path),
-    /// The query to search the content of every document for.
-    Content(String),
+    /// What to search the content of documents for.
+    Content(Sought),
 }
 
 /// The widgets of the screen.
@@ -117,13 +121,22 @@ pub(crate) struct Search {
     typing: Typing,
     scroll: Scroll,
     online: bool,
+    /// The space it was begun in last.
+    space: u16,
 }
 
 /* IMPLEMENTATIONS */
 
 impl Search {
-    /// Starts typing, as on coming to the screen.
-    pub(crate) fn focus(&mut self) {
+    /// Starts typing, as on coming to the screen in the space `space`: a
+    /// search begins anew in another than it was begun in, and in the same one
+    /// if nothing was asked.
+    pub(crate) fn begin(&mut self, space: u16) {
+        if self.space != space || self.query.is_empty() {
+            self.query = Query::within(space);
+            self.scroll = Scroll::default();
+            self.space = space;
+        }
         self.typing.focus();
     }
 
@@ -143,13 +156,13 @@ impl Search {
         self.online = online;
     }
 
-    /// Takes what a search of content for `query` found, if it is the one
-    /// asked last.
-    pub(crate) fn found(&mut self, query: &str, hits: Hits) -> bool {
+    /// Takes what a search of content for what is `sought` found, if it is
+    /// the one asked last.
+    pub(crate) fn found(&mut self, sought: &Sought, hits: Hits) -> bool {
         let Some(content) = self
             .content
             .as_mut()
-            .filter(|content| content.query == query)
+            .filter(|content| content.sought == *sought)
         else {
             return false;
         };
@@ -158,8 +171,9 @@ impl Search {
         true
     }
 
-    /// Applies a tap on `id`: what it chooses, if anything.
-    pub(crate) fn tap(&mut self, id: Id) -> Option<Chosen> {
+    /// Applies a tap on `id`, in a search of `stock`: what it chooses, if
+    /// anything.
+    pub(crate) fn tap(&mut self, id: Id, stock: Stock<'_>) -> Option<Chosen> {
         let still = matches!(
             id,
             Id::Result(_) | Id::Query | Id::Content | Id::Heading | Id::Hit(_)
@@ -168,7 +182,7 @@ impl Search {
             self.scroll = Scroll::default();
         }
         match id {
-            Id::Key(key) => return self.press(key),
+            Id::Key(key) => return self.press(key, stock),
             Id::Facet(field) => {
                 self.query.start(field);
                 self.typing.focus();
@@ -177,7 +191,7 @@ impl Search {
                 self.query = self.recent.get(n)?.clone();
                 self.keep();
                 self.typing.rest();
-                return self.ask();
+                return self.ask(stock);
             },
             Id::Result(doc) => {
                 self.keep();
@@ -191,7 +205,7 @@ impl Search {
             Id::Content if self.content.is_some() => self.content = None,
             Id::Content if self.online => {
                 self.content = Some(Content::default());
-                return self.ask();
+                return self.ask(stock);
             },
             Id::Clear => {
                 self.query = Query::default();
@@ -204,42 +218,45 @@ impl Search {
     }
 
     /// Scrolls the results after a drag of `dy` pixels down, as far as the
-    /// last document of `catalog` the query finds on a `size` screen.
+    /// last document of `stock` the query finds on a `size` screen.
     /// Returns whether they moved.
     pub(crate) fn scroll(
         &mut self,
         dy: i32,
-        catalog: &[(DocID, Meta)],
+        stock: Stock<'_>,
         size: (i32, i32),
     ) -> bool {
         let list = self.list(size);
-        let query = self.query.text.trim().to_owned();
         let asked = self
             .content
             .as_mut()
-            .filter(|content| !query.is_empty() && content.query == query);
+            .filter(|content| self.query.follows(&content.query));
         if let Some(content) = asked {
-            let kept = self.query.narrowed(catalog);
+            let kept = self.query.narrowed(stock);
             return content.drag((dy, RESULT), &kept, list);
         }
-        let last = last(self.titled(catalog).len(), list);
+        let last = last(self.titled(stock).len(), list);
         self.scroll
             .drag((dy, RESULT), last)
     }
 
-    /// The documents of `catalog` the query finds, closest first and
-    /// otherwise in catalog order, with how each matched.
+    /// The documents of `stock` the query finds, closest first and
+    /// otherwise in its order, with how each matched.
     pub(crate) fn titled<'a>(
         &self,
-        catalog: &'a [(DocID, Meta)],
+        stock: Stock<'a>,
     ) -> Vec<(DocID, &'a Meta, Hit)> {
-        if self.query.is_empty() {
+        if self.query.idle() {
             return Vec::new();
         }
-        let mut found: Vec<(DocID, &Meta, Hit)> = catalog
+        let mut found: Vec<(DocID, &Meta, Hit)> = stock
+            .docs
             .iter()
             .filter_map(|(doc, meta)| {
-                let hit = self.query.matches(meta)?;
+                let about = (*doc, meta);
+                let hit = self
+                    .query
+                    .matches(about, stock.spaces)?;
                 Some((*doc, meta, hit))
             })
             .collect();
@@ -247,35 +264,35 @@ impl Search {
         found
     }
 
-    /// Adds the screen for the documents of `catalog` on a `size` screen,
+    /// Adds the screen for the documents of `stock` on a `size` screen,
     /// each result with its preview from `minis`.
     pub(crate) fn view<M>(
         &self,
         scene: &mut Scene<Id>,
         size: (i32, i32),
-        catalog: &[(DocID, Meta)],
+        stock: Stock<'_>,
         minis: M,
     ) where
         M: Fn(DocID) -> Option<Picture>,
     {
+        let spaces = stock.spaces;
         let width = size.0 - 2 * SIDE - 4;
-        self.query_box(scene, Area::sized(SIDE, TOP, width, QUERY));
+        let query = Area::sized(SIDE, TOP, width, QUERY);
+        self.query_box(scene, query, spaces);
         let content = (self.content.is_some(), self.online);
-        facets_row(scene, (SIDE, FACETS), width, content);
+        let nested = !spaces.within(HOME).is_empty();
+        facets_row(scene, (SIDE, FACETS), width, (content, nested));
         let list = self.list(size);
         let asked = self
             .content
             .as_ref()
-            .filter(|content| {
-                let query = self.query.text.trim();
-                !query.is_empty() && content.query == query
-            });
-        match (self.query.is_empty(), asked) {
-            (true, _) => self.recents(scene, list),
+            .filter(|content| self.query.follows(&content.query));
+        match (self.query.idle(), asked) {
+            (true, _) => self.recents(scene, list, spaces),
             (false, Some(content)) => {
-                content.view(scene, list, &self.query.narrowed(catalog));
+                content.view(scene, list, &self.query.narrowed(stock));
             },
-            (false, None) => self.results(scene, list, catalog, minis),
+            (false, None) => self.results(scene, list, stock, minis),
         }
         self.typing
             .view(scene, size, "Search", Id::Key);
@@ -295,10 +312,10 @@ impl Search {
         Area::new(SIDE, FACETS + HEADER, right, bottom)
     }
 
-    /// Applies `key` to the query: the Search key keeps it, and asks the
-    /// server for its words in every document's content, if content is
-    /// chosen and the server is in reach.
-    fn press(&mut self, key: Key) -> Option<Chosen> {
+    /// Applies `key` to the query, of `stock`: the Search key keeps it, and asks
+    /// the server for its words in what documents say, if content is chosen and
+    /// the server is in reach.
+    fn press(&mut self, key: Key, stock: Stock<'_>) -> Option<Chosen> {
         if key == Key::Back {
             self.query.back();
             return None;
@@ -310,7 +327,7 @@ impl Search {
             Typed::Done => {
                 self.query.close();
                 self.keep();
-                return self.ask();
+                return self.ask(stock);
             },
             Typed::Changed => self.query.settle(),
             Typed::Nothing => {},
@@ -318,24 +335,36 @@ impl Search {
         None
     }
 
-    /// Asks the server for the query's words in every document's content,
-    /// if content is chosen and the server is in reach.
-    fn ask(&mut self) -> Option<Chosen> {
+    /// Asks the server for the query's words in the content of the documents
+    /// of `stock` it narrows to, if content is chosen and the server is in
+    /// reach.
+    fn ask(&mut self, stock: Stock<'_>) -> Option<Chosen> {
         let words = self.query.text.trim().to_owned();
+        let narrowed = || {
+            let kept = self.query.narrowed(stock);
+            kept.into_iter()
+                .map(|(doc, _)| doc)
+                .collect()
+        };
         let content = self
             .content
             .as_mut()
             .filter(|_| self.online && !words.is_empty())?;
+        let sought = Sought {
+            docs: (!self.query.tokens.is_empty()).then(narrowed),
+            words,
+        };
         *content = Content {
-            query: words.clone(),
+            query: self.query.clone(),
+            sought: sought.clone(),
             ..Content::default()
         };
-        Some(Chosen::Content(words))
+        Some(Chosen::Content(sought))
     }
 
     /// Keeps the query as the most recent search.
     fn keep(&mut self) {
-        if self.query.is_empty() {
+        if self.query.idle() {
             return;
         }
         let mut kept = self.query.clone();
@@ -345,7 +374,8 @@ impl Search {
         self.recent.truncate(RECENT);
     }
 
-    fn query_box(&self, scene: &mut Scene<Id>, area: Area) {
+    /// The box holding the query, in `area`.
+    fn query_box(&self, scene: &mut Scene<Id>, area: Area, spaces: &Spaces) {
         let id = Id::Query;
         let empty = self.query.is_empty();
         let clear = (!empty).then_some(Id::Clear);
@@ -356,9 +386,10 @@ impl Search {
             .tokens
             .iter()
             .for_each(|token| {
-                at += chip(scene, id, (at, middle - CHIP / 2), token) + GAP;
+                let shown = (token.field.label(), token.shown(spaces));
+                at += chip(scene, id, (at, middle - CHIP / 2), shown) + GAP;
             });
-        let hint = if empty { "Search" } else { "" };
+        let hint = if self.query.idle() { "Search" } else { "" };
         let line = Area::sized(at, middle - 21, right + 1 - at, 42);
         let words = (self.query.text.as_str(), hint);
         widget::line(scene, id, line, words, HEADING, self.typing.up());
@@ -366,7 +397,7 @@ impl Search {
 
     /// The recent searches, if there are any, under their heading, in
     /// `list`.
-    fn recents(&self, scene: &mut Scene<Id>, list: Area) {
+    fn recents(&self, scene: &mut Scene<Id>, list: Area, spaces: &Spaces) {
         if self.recent.is_empty() {
             return;
         }
@@ -404,9 +435,9 @@ impl Search {
                     .tokens
                     .iter()
                     .for_each(|token| {
-                        left +=
-                            chip(scene, id, (left, middle - CHIP / 2), token)
-                                + GAP;
+                        let at = (left, middle - CHIP / 2);
+                        let shown = (token.field.label(), token.shown(spaces));
+                        left += chip(scene, id, at, shown) + GAP;
                     });
                 let text = Area::sized(left, middle - 18, 900, 36);
                 widget::text(scene, id, text, &query.text, BODY, TEXT_PRIMARY);
@@ -414,20 +445,20 @@ impl Search {
             });
     }
 
-    /// The documents of `catalog` found, under a heading counting them, in
+    /// The documents of `stock` found, under a heading counting them, in
     /// `list`.
     fn results<M>(
         &self,
         scene: &mut Scene<Id>,
         list: Area,
-        catalog: &[(DocID, Meta)],
+        stock: Stock<'_>,
         minis: M,
     ) where
         M: Fn(DocID) -> Option<Picture>,
     {
         let (x, y, right, bottom) = list.bounds().unwrap_or_default();
         let width = right - x;
-        let found = self.titled(catalog);
+        let found = self.titled(stock);
         let count = match found.len() {
             1 => "1 result".to_owned(),
             n => format!("{n} results"),
@@ -483,18 +514,19 @@ fn last(count: usize, list: Area) -> usize {
     count.saturating_sub(fit)
 }
 
-/// The facet chips, and the box choosing content, `on` or not and live
-/// or not, from `at`, `width` wide.
+/// The facet chips, that of spaces if there are any, and the box choosing
+/// content, `on` or not and live or not, from `at`, `width` wide.
 fn facets_row(
     scene: &mut Scene<Id>,
     at: (i32, i32),
     width: i32,
-    (on, live): (bool, bool),
+    ((on, live), nested): ((bool, bool), bool),
 ) {
     let (x, y) = at;
     let mut left = x;
     Field::ALL
         .into_iter()
+        .filter(|field| nested || *field != Field::Space)
         .for_each(|field| {
             let id = Id::Facet(field);
             let wide = widget::measure(field.label(), SMALL) + 40 + 4;
@@ -534,12 +566,17 @@ fn facets_row(
     );
 }
 
-/// A token's chip at `at`, its field then its value. Returns its width.
-fn chip(scene: &mut Scene<Id>, id: Id, at: (i32, i32), token: &Token) -> i32 {
-    let field = token.field.label();
+/// A token's chip at `at`, its field then what it finds there. Returns its
+/// width.
+fn chip(
+    scene: &mut Scene<Id>,
+    id: Id,
+    at: (i32, i32),
+    (field, found): (&str, &str),
+) -> i32 {
     let (a, b) = (
         widget::measure(field, SMALL),
-        widget::measure(&token.value, SMALL_STRONG),
+        widget::measure(found, SMALL_STRONG),
     );
     let wide = 16 + a + 8 + b + 16 + 4;
     let area = Area::sized(at.0, at.1, wide, CHIP);
@@ -551,7 +588,7 @@ fn chip(scene: &mut Scene<Id>, id: Id, at: (i32, i32), token: &Token) -> i32 {
         scene,
         id,
         value,
-        &token.value,
+        found,
         SMALL_STRONG,
         TEXT_PRIMARY,
     );
@@ -609,6 +646,8 @@ mod test {
     use stepanova_core::wire::Hit;
     use stepanova_ui::geom::Point;
 
+    use std::sync::LazyLock;
+
     fn catalog() -> Vec<(DocID, Meta)> {
         let meta = |title: &str| Meta::new(title.into(), Stamp(0));
         let book = Meta {
@@ -625,8 +664,30 @@ mod test {
     /// What `search` shows over `catalog` on a Paper Pro.
     fn drawn(search: &mut Search, catalog: &[(DocID, Meta)]) -> Scene<Id> {
         let mut scene = Scene::new();
-        search.view(&mut scene, (1620, 2160), catalog, |_| None);
+        search.view(&mut scene, (1620, 2160), stock(catalog), |_| None);
         scene
+    }
+
+    /// The library that holds `docs`, all of them at home.
+    fn stock(docs: &[(DocID, Meta)]) -> Stock<'_> {
+        static SPACES: LazyLock<Spaces> = LazyLock::new(Spaces::default);
+        Stock {
+            spaces: &SPACES,
+            docs,
+        }
+    }
+
+    /// What a tap on `id` chooses, in a search of the two documents.
+    fn tap(search: &mut Search, id: Id) -> Option<Chosen> {
+        search.tap(id, stock(&catalog()))
+    }
+
+    /// `words`, sought in every document.
+    fn sought(words: &str) -> Sought {
+        Sought {
+            words: words.into(),
+            docs: None,
+        }
     }
 
     /// A match of "outer" on page 5 of `doc`.
@@ -648,7 +709,7 @@ mod test {
                 ' ' => Key::Space,
                 c => Key::Char(c),
             };
-            search.tap(Id::Key(key));
+            tap(search, Id::Key(key));
         });
     }
 
@@ -656,28 +717,28 @@ mod test {
     fn content_is_searched_on_the_server_and_a_match_opens_its_place() {
         let catalog = catalog();
         let mut search = Search::default();
-        search.tap(Id::Content);
+        tap(&mut search, Id::Content);
         typed(&mut search, "outer");
-        let offline = search.tap(Id::Key(Key::Action));
+        let offline = tap(&mut search, Id::Key(Key::Action));
         assert_eq!(offline, None, "content needs the server");
         search.link(true);
-        search.tap(Id::Content);
-        search.tap(Id::Query);
-        let asked = search.tap(Id::Key(Key::Action));
-        assert_eq!(asked, Some(Chosen::Content("outer".into())));
+        tap(&mut search, Id::Content);
+        tap(&mut search, Id::Query);
+        let asked = tap(&mut search, Id::Key(Key::Action));
+        assert_eq!(asked, Some(Chosen::Content(sought("outer"))));
         let hit = hit(catalog[0].0);
         assert!(
-            !search.found("other", Ok(vec![hit.clone()])),
+            !search.found(&sought("other"), Ok(vec![hit.clone()])),
             "stale"
         );
-        assert!(search.found("outer", Ok(vec![hit.clone()])));
+        assert!(search.found(&sought("outer"), Ok(vec![hit.clone()])));
         let scene = drawn(&mut search, &catalog);
         let at = scene
             .find(Id::Hit(0))
             .expect("the match shows");
         assert_eq!(scene.hit(at), Some(Id::Hit(0)));
         assert_eq!(
-            search.tap(Id::Hit(0)),
+            tap(&mut search, Id::Hit(0)),
             Some(Chosen::Place(hit.path))
         );
     }
@@ -687,12 +748,16 @@ mod test {
         let catalog = catalog();
         let mut search = Search::default();
         search.link(true);
-        search.tap(Id::Content);
+        tap(&mut search, Id::Content);
         typed(&mut search, "title:reading outer");
-        let asked = search.tap(Id::Key(Key::Action));
-        assert_eq!(asked, Some(Chosen::Content("outer".into())));
+        let asked = tap(&mut search, Id::Key(Key::Action));
+        let sought = Sought {
+            docs: Some(vec![catalog[1].0]),
+            words: "outer".into(),
+        };
+        assert_eq!(asked, Some(Chosen::Content(sought.clone())));
         let hits = vec![hit(catalog[0].0), hit(catalog[1].0)];
-        assert!(search.found("outer", Ok(hits)));
+        assert!(search.found(&sought, Ok(hits)));
         let scene = drawn(&mut search, &catalog);
         assert!(
             scene.find(Id::Hit(1)).is_some(),
@@ -709,13 +774,13 @@ mod test {
         let mut search = Search::default();
         search.link(true);
         typed(&mut search, "outer");
-        search.tap(Id::Key(Key::Action));
-        let asked = Some(Chosen::Content("outer".into()));
-        assert_eq!(search.tap(Id::Content), asked);
-        search.tap(Id::Clear);
-        assert_eq!(search.tap(Id::Recent(0)), asked);
+        tap(&mut search, Id::Key(Key::Action));
+        let asked = Some(Chosen::Content(sought("outer")));
+        assert_eq!(tap(&mut search, Id::Content), asked);
+        tap(&mut search, Id::Clear);
+        assert_eq!(tap(&mut search, Id::Recent(0)), asked);
         search.link(false);
-        search.tap(Id::Content);
+        tap(&mut search, Id::Content);
         assert!(
             search.content.is_none(),
             "offline it can be let go of"
@@ -737,8 +802,8 @@ mod test {
         };
         assert!(!headed(&mut search));
         typed(&mut search, "outer");
-        search.tap(Id::Key(Key::Action));
-        search.tap(Id::Clear);
+        tap(&mut search, Id::Key(Key::Action));
+        tap(&mut search, Id::Clear);
         assert!(headed(&mut search));
     }
 
@@ -747,10 +812,10 @@ mod test {
         let catalog = catalog();
         let mut search = Search::default();
         search.link(true);
-        search.tap(Id::Content);
-        search.tap(Id::Facet(Field::Type));
+        tap(&mut search, Id::Content);
+        tap(&mut search, Id::Facet(Field::Type));
         typed(&mut search, "note");
-        assert_eq!(search.tap(Id::Key(Key::Action)), None);
+        assert_eq!(tap(&mut search, Id::Key(Key::Action)), None);
         let scene = drawn(&mut search, &catalog);
         assert!(
             scene
@@ -764,14 +829,14 @@ mod test {
         let catalog = catalog();
         let mut search = Search::default();
         search.link(true);
-        search.tap(Id::Content);
+        tap(&mut search, Id::Content);
         typed(&mut search, "outer");
-        search.tap(Id::Key(Key::Action));
+        tap(&mut search, Id::Key(Key::Action));
         let hit = hit(catalog[0].0);
-        search.found("outer", Ok(vec![hit]));
+        search.found(&sought("outer"), Ok(vec![hit]));
         search.link(false);
-        search.tap(Id::Content);
-        search.tap(Id::Clear);
+        tap(&mut search, Id::Content);
+        tap(&mut search, Id::Clear);
         typed(&mut search, "reading");
         let scene = drawn(&mut search, &catalog);
         assert!(
@@ -789,19 +854,25 @@ mod test {
     fn typing_finds_documents_live_and_search_keeps_the_query() {
         let catalog = catalog();
         let mut search = Search::default();
-        search.focus();
+        search.begin(HOME);
         typed(&mut search, "measure");
-        let found = search.titled(&catalog);
+        let found = search.titled(stock(&catalog));
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].2.marks, vec![16..23]);
-        search.tap(Id::Key(Key::Action));
+        tap(&mut search, Id::Key(Key::Action));
         assert!(!search.typing());
-        search.tap(Id::Clear);
-        assert!(search.titled(&catalog).is_empty());
+        tap(&mut search, Id::Clear);
+        assert!(
+            search
+                .titled(stock(&catalog))
+                .is_empty()
+        );
         assert_eq!(search.recent.len(), 1);
-        search.tap(Id::Recent(0));
+        tap(&mut search, Id::Recent(0));
         assert_eq!(
-            search.titled(&catalog).len(),
+            search
+                .titled(stock(&catalog))
+                .len(),
             1,
             "a recent search runs again"
         );
@@ -811,10 +882,15 @@ mod test {
     fn a_facet_starts_a_token_that_typing_fills() {
         let catalog = catalog();
         let mut search = Search::default();
-        search.tap(Id::Facet(Field::Type));
+        tap(&mut search, Id::Facet(Field::Type));
         typed(&mut search, "note");
-        assert_eq!(search.titled(&catalog).len(), 1);
-        (0..5).for_each(|_| drop(search.tap(Id::Key(Key::Back))));
+        assert_eq!(
+            search
+                .titled(stock(&catalog))
+                .len(),
+            1
+        );
+        (0..5).for_each(|_| drop(tap(&mut search, Id::Key(Key::Back))));
         assert!(
             search.query.is_empty(),
             "backing over the value drops the token"
@@ -834,12 +910,12 @@ mod test {
         let mut search = Search::default();
         typed(&mut search, "measure");
         assert!(
-            !search.scroll(RESULT, &catalog, size),
+            !search.scroll(RESULT, stock(&catalog), size),
             "already at the top"
         );
-        assert!(search.scroll(-100 * RESULT, &catalog, size));
+        assert!(search.scroll(-100 * RESULT, stock(&catalog), size));
         assert!(
-            !search.scroll(-RESULT, &catalog, size),
+            !search.scroll(-RESULT, stock(&catalog), size),
             "no further"
         );
         let scene = drawn(&mut search, &catalog);
@@ -848,9 +924,9 @@ mod test {
             .step_by(8)
             .any(|y| scene.hit(Point::new(400, y)) == Some(last));
         assert!(shown, "the last result is on screen");
-        search.tap(Id::Key(Key::Back));
+        tap(&mut search, Id::Key(Key::Back));
         assert!(
-            search.scroll(-RESULT, &catalog, size),
+            search.scroll(-RESULT, stock(&catalog), size),
             "typing starts at the top"
         );
     }
@@ -859,7 +935,7 @@ mod test {
     fn the_caret_stays_inside_the_query_box() {
         let catalog = catalog();
         let mut search = Search::default();
-        search.focus();
+        search.begin(HOME);
         let long = "probability and measure theory for the working \
                     mathematician second edition revised";
         typed(&mut search, long);
@@ -895,5 +971,37 @@ mod test {
             scene.hit(Point::new(400, TOP + 40)),
             Some(Id::Query)
         );
+    }
+
+    #[test]
+    fn a_search_in_a_space_is_of_it_until_its_token_is_taken_off() {
+        let catalog = catalog();
+        let mut spaces = Spaces::default();
+        spaces.seat(1, "Physics", HOME);
+        spaces.seat(2, "Rivers", 1);
+        spaces.file(catalog[1].0, 2);
+        let stock = Stock {
+            spaces: &spaces,
+            docs: &catalog,
+        };
+        let mut search = Search::default();
+        search.begin(1);
+        assert!(search.query.idle(), "nothing is asked yet");
+        search.query.text = "e".into();
+        let found = |search: &Search| search.titled(stock).len();
+        assert_eq!(found(&search), 0);
+        search.query.text = "reading".into();
+        assert_eq!(found(&search), 1, "it is deeper in it");
+        search.query.text = "measure".into();
+        assert_eq!(found(&search), 0, "it is not in it");
+        search.begin(1);
+        assert_eq!(search.query.text, "measure", "as it was left");
+        search.query.tokens.clear();
+        assert_eq!(found(&search), 1, "it is off");
+        search.begin(2);
+        assert_eq!(search.query, Query::within(2), "another space");
+        search.query = Query::default();
+        typed(&mut search, "in:phys reading");
+        assert_eq!(found(&search), 1, "by its name");
     }
 }

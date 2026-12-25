@@ -523,7 +523,8 @@ impl Service {
             },
             Request::Tiers { since } => self.tiers(&self.tables(), since)?,
             Request::Doing(ticket) => self.doing(&ticket),
-            Request::Search(text) => self.search(&text)?,
+            Request::Find { docs, text } => self.search(&text, Some(&docs))?,
+            Request::Search(text) => self.search(&text, None)?,
             Request::Ask(ask) => self.ask(ask, None)?,
             Request::Agent => self.agent()?,
         })

@@ -67,13 +67,18 @@ type Said = fn(String) -> Fact;
 
 /* IMPLEMENTATIONS */
 
-/// What `args` say of a document, each in a fact.
+/// What `args` say of a document, each in a fact, a year or an edition also
+/// as a number.
 pub(crate) fn facts(args: &Value) -> Vec<Fact> {
     let has = args["to"] != false && args["to"] != "false";
     let texts = SAYS
         .iter()
         .filter_map(|(name, fact)| {
-            let text = flat(args.get(name)?.as_str()?);
+            let text = match args.get(name)? {
+                Value::String(said) => flat(said),
+                Value::Number(said) => said.to_string(),
+                _ => return None,
+            };
             let most = if *name == "about" { LONG } else { SHORT };
             Some(fact(clipped(&text, most)))
         });
@@ -345,6 +350,14 @@ mod test {
         ));
         let known = |(word, _): &(&str, Said)| TAKES.contains(word);
         assert!(SAYS.iter().all(known));
+    }
+
+    #[test]
+    fn a_year_and_an_edition_may_be_said_as_numbers() {
+        let given = json!({ "date": 1895, "edition": 2, "source": null });
+        let work = filled(&given, Work::default());
+        assert_eq!((&work.date[..], &work.edition[..]), ("1895", "2"));
+        assert_eq!(facts(&given).len(), 2);
     }
 
     #[test]

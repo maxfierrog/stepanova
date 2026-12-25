@@ -61,6 +61,7 @@ use stepanova_core::meta::Home;
 use stepanova_core::meta::Meta;
 use stepanova_core::meta::Sent;
 use stepanova_core::objects::Objects;
+use stepanova_core::objects::Stage;
 use stepanova_core::objects::Staged;
 use stepanova_core::session::Answer;
 use stepanova_core::session::Asked;
@@ -218,13 +219,15 @@ struct Left {
 /// who the device is; what was asked for during a pass, for the next, and
 /// `busy` while one is on; what the news being read has yet to say, by
 /// document; when each question is next asked; the documents the link was
-/// last lost in the middle of, `heavy` for it; and whether something else is
-/// seen to `amid` a file on its way.
+/// last lost in the middle of, `heavy` for it, and the `part` that came of
+/// the last file that was on its way then; and whether something else is seen
+/// to `amid` one.
 pub(crate) struct Mirror {
     news: RefCell<BTreeMap<DocID, Latest>>,
     inbox: Option<Receiver<Command>>,
     heavy: RefCell<BTreeSet<DocID>>,
     linked: RefCell<Option<Reach>>,
+    part: RefCell<Option<Stage>>,
     late: Cell<Command>,
     pace: RefCell<Pace>,
     pin: Cell<Option<Hash>>,
@@ -296,6 +299,7 @@ impl Mirror {
             linked: RefCell::new(None),
             late: Cell::new(Command::Sync),
             heavy: RefCell::default(),
+            part: RefCell::default(),
             amid: Cell::new(false),
             news: RefCell::default(),
             pace: RefCell::default(),
@@ -524,6 +528,7 @@ impl Mirror {
             self.tend(true, &mut left)?;
         }
         self.fetches(true, &mut left)?;
+        self.part.take();
         let waits = left.waits || self.owes()? || self.unasked()?;
         self.tell(match left.why.clone() {
             Some((doc, why)) => News::Stuck(doc, why),
@@ -1916,35 +1921,74 @@ impl Mirror {
     /// Streams file `file` from the server into `objects`, staged.
     /// If the disk has no room, it is streamed once more after the
     /// store makes some. Fails as the server lost only if reading it failed.
-    /// In between, what a person waits for is seen to.
     fn staged(&self, file: Hash, objects: &Objects) -> Result<Staged> {
-        let stage = || {
-            let mut coming = Coming {
-                body: self.remote.stream(file)?,
-                seen: Instant::now(),
-                mirror: self,
-            };
-            let staged = objects.stage(file, &mut coming);
-            anyhow::Ok(staged.map_err(|e| (e, coming.body.cut())))
-        };
-        let roomless = |e: &io::Error| e.kind() == ErrorKind::StorageFull;
-        let staged = match stage()? {
-            Err((e, false)) if roomless(&e) => {
+        let staged = match self.come(file, objects)? {
+            Err(e) if e.kind() == ErrorKind::StorageFull => {
                 self.ask(|store| {
                     store.clear();
                     Ok(())
                 })?;
-                stage()?
+                self.come(file, objects)?
             },
             staged => staged,
         };
-        staged.map_err(|(e, cut)| match cut {
-            true => e.into(),
-            false => {
-                say!("sync: {file} cannot be staged: {e}");
-                anyhow!(UNKEPT)
-            },
+        staged.map_err(|e| {
+            say!("sync: {file} cannot be staged: {e}");
+            anyhow!(UNKEPT)
         })
+    }
+
+    /// Streams file `file` from the server into `objects`, or fails to keep
+    /// it: from where it stopped, if part of it came before, and again from
+    /// where the link is lost, as long as more of it comes each time. Fails
+    /// itself if the server is lost, what came being held for the next pass.
+    fn come(
+        &self,
+        file: Hash,
+        objects: &Objects,
+    ) -> Result<io::Result<Staged>> {
+        let part = self
+            .part
+            .take()
+            .filter(|part| part.hash() == file);
+        let mut part = match part.map_or_else(|| objects.begin(file), Ok) {
+            Err(e) => return Ok(Err(e)),
+            Ok(part) => part,
+        };
+        let filled = loop {
+            let from = part.held();
+            match self.more(&mut part) {
+                Err(e) if !lost(&e) || part.held() == from => {
+                    self.part.replace(Some(part));
+                    return Err(e);
+                },
+                Ok(filled) => break filled,
+                Err(_) => {},
+            }
+        };
+        Ok(filled.and_then(|()| part.done()))
+    }
+
+    /// Streams the rest of the file `part` is of into it, or fails to keep
+    /// it, what a person waits for seen to in between. Fails itself if the
+    /// server is lost, or refuses.
+    fn more(&self, part: &mut Stage) -> Result<io::Result<()>> {
+        let body = self
+            .remote
+            .stream(part.hash(), part.held())?;
+        let known = part.held() - body.from();
+        let mut coming = Coming {
+            seen: Instant::now(),
+            mirror: self,
+            body,
+        };
+        let mut again = coming.by_ref().take(known);
+        let filled = io::copy(&mut again, &mut io::sink())
+            .and_then(|_| part.fill(&mut coming));
+        match filled {
+            Err(e) if coming.body.cut() => Err(e.into()),
+            filled => Ok(filled),
+        }
     }
 
     /// What the file of the book whose root is `root` says of it, read from

@@ -103,6 +103,8 @@ const ENVELOPE: u64 = 16 << 20;
 const STRANGE: u64 = 64 << 10;
 /// The largest checkpoint or tree, in bytes: files are streamed instead.
 const OBJECT: u64 = 256 << 20;
+/// The status of an answer that is the rest of an object.
+const PARTIAL: u16 = 206;
 
 /* TYPE ALIASES */
 
@@ -126,10 +128,12 @@ pub(crate) struct Remote {
     key: Key,
 }
 
-/// An object's bytes as the server sends them, read as they arrive, and
-/// whether reading them failed: the server lost, not the device.
+/// An object's bytes as the server sends them, read as they arrive: the
+/// byte they begin at, and whether reading them failed, the server lost, not
+/// the device.
 pub(crate) struct Stream {
     reader: Box<dyn Read + Send>,
+    from: u64,
     cut: bool,
 }
 
@@ -277,18 +281,28 @@ impl Remote {
         }
     }
 
-    /// Object `hash`, as the server sends it, to read as it arrives: the
-    /// reader checks nothing (see `Objects::stage`). It comes over a
-    /// connection of its own, as one kept bounds no step (see [`agent`]).
-    pub(crate) fn stream(&self, hash: Hash) -> Result<Stream> {
+    /// Object `hash`, as the server sends it, to read as it arrives, from
+    /// byte `from` on, or whole, if the server sends no less: the reader
+    /// checks nothing (see `Objects::stage`). It comes over a connection of
+    /// its own, as one kept bounds no step (see [`agent`]).
+    pub(crate) fn stream(&self, hash: Hash, from: u64) -> Result<Stream> {
         let url = format!("{}{OBJECTS}{hash}", self.base);
+        let request = match from {
+            0 => self.fresh().get(&url),
+            _ => self
+                .fresh()
+                .get(&url)
+                .set("range", &format!("bytes={from}-")),
+        };
         let reply = self
-            .bearing(self.fresh().get(&url))
-            .call();
-        let reader = reply
-            .map_err(|e| self.failed(absent(e)))?
-            .into_reader();
-        Ok(Stream { reader, cut: false })
+            .bearing(request)
+            .call()
+            .map_err(|e| self.failed(absent(e)))?;
+        Ok(Stream {
+            from: if reply.status() == PARTIAL { from } else { 0 },
+            reader: reply.into_reader(),
+            cut: false,
+        })
     }
 
     /// Object `hash`, refused unless its bytes are that object. One that
@@ -389,6 +403,11 @@ impl Remote {
 }
 
 impl Stream {
+    /// The byte of the object these begin at.
+    pub(crate) fn from(&self) -> u64 {
+        self.from
+    }
+
     /// Whether reading the bytes failed.
     pub(crate) fn cut(&self) -> bool {
         self.cut
@@ -626,7 +645,7 @@ mod test {
         let put = |remote: &Remote| remote.put(hash, b"hello");
         let get = |remote: &Remote| remote.get(hash).map(drop);
         let stream = |remote: &Remote| -> Result<()> {
-            let mut body = remote.stream(hash)?;
+            let mut body = remote.stream(hash, 0)?;
             Ok(body
                 .read_to_end(&mut Vec::new())
                 .map(drop)?)

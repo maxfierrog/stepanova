@@ -45,6 +45,7 @@ use hyper::body::SizeHint;
 use hyper::header::AUTHORIZATION;
 use hyper::header::HeaderMap;
 use hyper::header::ORIGIN;
+use hyper::header::RANGE;
 use hyper::server::conn::http1::Builder;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
@@ -331,10 +332,15 @@ async fn answer(
         (_, Some(_)) if !known => Err(StatusCode::UNAUTHORIZED),
         (Method::GET, Some(hash)) => {
             let hash = hash?;
-            let bytes = working(move || service.get(hash))
+            let mut bytes = working(move || service.get(hash))
                 .await?
                 .map_err(|e| failed(e.kind()))?;
-            Ok((StatusCode::OK, bytes))
+            Ok(match rest(&head.headers) {
+                Some(from @ 1..) if from < bytes.len() => {
+                    (StatusCode::PARTIAL_CONTENT, bytes.split_off(from))
+                },
+                _ => (StatusCode::OK, bytes),
+            })
         },
         (Method::PUT, Some(hash)) => {
             let hash = hash?;
@@ -395,6 +401,15 @@ async fn taken(
             bytes.extend_from_slice(&data);
         }
     }
+}
+
+/// The byte from which on `headers` ask for the rest of an object, if they do.
+fn rest(headers: &HeaderMap) -> Option<usize> {
+    let value = headers.get(RANGE)?.to_str().ok()?;
+    let from = value.strip_prefix("bytes=")?;
+    from.strip_suffix('-')?
+        .parse()
+        .ok()
 }
 
 /// The bearer token `headers` carry, if any.

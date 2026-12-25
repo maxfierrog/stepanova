@@ -222,6 +222,14 @@ pub fn list(dir: &Path, words: &str, hidden: bool) -> Result<Vec<String>> {
     Ok(catalog.lines(&found))
 }
 
+/// How many documents of the library kept in `dir` have this title, of those
+/// not kept out of it on the tablet.
+pub fn titled(dir: &Path, title: &str) -> Result<usize> {
+    let held = Catalog::of(dir)?.held;
+    let same = |held: &&Held| held.card.told() && alike(&held.title(), title);
+    Ok(held.iter().filter(same).count())
+}
+
 /// What is said of a document whose entry has not come yet.
 fn blank() -> Card {
     Meta::new(UNTITLED.into(), Stamp::default()).card()

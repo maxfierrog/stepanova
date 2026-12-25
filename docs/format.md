@@ -1568,7 +1568,11 @@ A document's `DocID` in a file is its number, from 1, in 16 bytes, the largest
 first. Id 0 stands for a document that stayed behind, and 32 zero bytes for a
 version, a context or a digest that did. `core/src/parcel.rs` says what of a
 document goes along. What is taken in is cut loose once more, as nobody
-vouches for a file.
+vouches for a file, and is refused whole if any of it is damaged, written in a
+later revision, or more than a tablet can show (`server/src/arrival.rs`). Each
+document gets an id of its own, and each link the version there now is of what
+it leads to. Where links lead in a circle, one document has a first version
+without them.
 
 ## Wire
 

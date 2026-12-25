@@ -24,8 +24,10 @@ use stepanova_core::meta::Card;
 use stepanova_core::meta::Meta;
 use stepanova_core::meta::Work;
 use stepanova_draw::drawing::Drawing;
+use stepanova_draw::sheet::POINTS;
 use stepanova_draw::sheet::Printed;
-use stepanova_draw::sheet::SCREEN;
+use stepanova_draw::sheet::SHAPES;
+use stepanova_draw::sheet::times;
 
 use crate::Service;
 use crate::agent::Part;
@@ -35,13 +37,6 @@ use crate::shelf::Edition;
 use crate::sight::Scene;
 use crate::sight::paper;
 use crate::sketch::Script;
-
-/* CONSTANTS */
-
-/// The most shapes on a screen of paper, and the most points their paths go
-/// through in all.
-const SHAPES: usize = 100_000;
-const POINTS: usize = 2_000_000;
 
 /* API STRUCTURES */
 
@@ -59,16 +54,7 @@ impl Paper {
     /// it cannot be.
     pub(crate) fn drawn(source: &str, again: Again) -> Result<Self> {
         let drawing = Script::Svg.drawn(source)?;
-        let times = |screen: f32, size: f32| (screen / size).ceil() as usize;
-        let (across, down) = (
-            times(SCREEN.0, drawing.size.0),
-            times(SCREEN.1, drawing.size.1),
-        );
-        let times = match again {
-            Again::Everywhere => across.saturating_mul(down),
-            Again::Below => down,
-            Again::Never => 1,
-        };
+        let times = times(&drawing, again);
         let shapes = drawing.shapes.len();
         if shapes.saturating_mul(times) > SHAPES {
             bail!(
@@ -77,11 +63,7 @@ impl Paper {
                  fewer shapes, or join shapes of one colour in one path."
             );
         }
-        let points: usize = drawing
-            .shapes
-            .iter()
-            .map(|shape| shape.path.len())
-            .sum();
+        let points = drawing.points();
         if points.saturating_mul(times) > POINTS {
             bail!(
                 "It would take too long to draw: the {points} points of its \

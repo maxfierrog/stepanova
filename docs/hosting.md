@@ -191,6 +191,22 @@ docker compose exec -T stepanova stepanova-server export --to original on rivers
 docker compose exec -T stepanova stepanova-server export --to original --all -o - | tar x
 ```
 
+## Taking documents in
+
+`import` files a PDF, an EPUB or a `.stepanova` file as new documents, whether
+the server is running or not, and tablets get them as they next sync:
+
+```sh
+stepanova-server import --dir ~/Stepanova rivers.pdf "Field notes.stepanova"
+docker compose exec -T stepanova stepanova-server import - < "Field notes.stepanova"
+```
+
+What comes in a `.stepanova` file is yours to go on with: to write in, and, in
+a session, to ask more. All of it is taken in, or nothing, if any of it is
+damaged, or more than a tablet can show. It replaces nothing: what a friend
+sends back is another document. The agent is told that what such a session held
+when it came was not written by you.
+
 ## Moving to another machine
 
 From anywhere to anywhere, whichever system each runs: a Mac at home, a rented

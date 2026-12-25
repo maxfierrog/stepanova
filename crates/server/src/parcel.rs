@@ -347,7 +347,7 @@ fn sources<'a>(catalog: &'a Catalog, held: &'a Held) -> Result<Vec<&'a Held>> {
 }
 
 #[cfg(test)]
-mod test {
+pub(crate) mod test {
     use super::*;
 
     use std::path::Path;
@@ -365,6 +365,7 @@ mod test {
     use stepanova_core::meta::Meta;
     use stepanova_core::objects::Objects;
     use stepanova_core::portal::Stamped;
+    use stepanova_core::version::Head;
     use stepanova_core::version::Semver;
     use stepanova_core::version::Stamp;
     use tempfile::tempdir;
@@ -397,17 +398,53 @@ mod test {
         (bundle.docs, objects)
     }
 
-    /// A library of a note that links to half of what is drawn on another, as
-    /// a lasso cut it from corner to corner; their ids, that picture, and
-    /// what the library keeps of it.
-    fn library(dir: &Path) -> ([DocID; 2], Hash, Hash) {
+    /// The version `head` of `doc`, titled `cite`, to link to.
+    pub(crate) fn source(doc: DocID, head: Hash, cite: &str) -> Source {
+        Source {
+            version: Stamped {
+                number: Semver::default(),
+                head,
+            },
+            cite: cite.into(),
+            when: Stamp(1),
+            doc,
+        }
+    }
+
+    /// Pastes a link to `source` in `notes`, under all that is there,
+    /// quoting `picture` as a lasso cut it from corner to corner.
+    pub(crate) fn linked(notes: &mut Doc, source: &Source, picture: Raster) {
+        let side = picture.width;
+        let half = Shape::Lasso(vec![
+            Point::default(),
+            Point::new(side, Sp(0)),
+            Point::new(Sp(0), side),
+        ]);
+        let blank = Doc::new(Body::Canvas);
+        let under = (GlyphID::ROOT, Some(Body::Raster(picture)));
+        let link = capture(&blank, under, (&half, &[]), source, true);
+        let edit = paste(
+            notes,
+            GlyphID::ROOT,
+            0,
+            &link.unwrap(),
+            Place::IDENTITY,
+        );
+        notes.apply(&edit).unwrap();
+    }
+
+    /// A library of a note that links to half of what is drawn on another,
+    /// and that one, which links back if they are in a `circle`; their ids,
+    /// that picture, and the version the first links to.
+    pub(crate) fn library(
+        dir: &Path,
+        circle: bool,
+    ) -> ([DocID; 2], Hash, Hash) {
         drop(Service::open(dir).unwrap());
         let objects = Objects::beside(&dir.join(OBJECTS));
         let by = (&objects, DeviceID::new([1; 16]));
         let mut db = Db::held(dir).unwrap();
         let card = |title: &str| Meta::new(title.into(), Stamp(1)).card();
-        let blank = Doc::new(Body::Canvas);
-        let lakes = filed(&mut db, by, &blank, card("On Lakes")).unwrap();
         let mut black = Pixmap::new(10, 10).unwrap();
         black.fill(Color::BLACK);
         let png = objects
@@ -420,38 +457,57 @@ mod test {
             width: side,
             png,
         };
+        let mut blank = Doc::new(Body::Canvas);
+        let lakes = filed(&mut db, by, &blank, card("On Lakes")).unwrap();
         let head = db.head(lakes).unwrap().unwrap().0;
-        let source = Source {
-            version: Stamped {
-                number: Semver::default(),
-                head,
-            },
-            cite: "On Lakes".into(),
-            when: Stamp(1),
-            doc: lakes,
-        };
-        let half = Shape::Lasso(vec![
-            Point::default(),
-            Point::new(side, Sp(0)),
-            Point::new(Sp(0), side),
-        ]);
-        let under = (GlyphID::ROOT, Some(Body::Raster(picture)));
-        let link = capture(&blank, under, (&half, &[]), &source, true);
-        let mut notes = Doc::new(Body::Canvas);
-        let edit = paste(
-            &notes,
-            GlyphID::ROOT,
-            0,
-            &link.unwrap(),
-            Place::IDENTITY,
+        let mut doc = Doc::new(Body::Canvas);
+        linked(
+            &mut doc,
+            &source(lakes, head, "On Lakes"),
+            picture,
         );
-        notes.apply(&edit).unwrap();
-        let notes = filed(&mut db, by, &notes, card("Field notes")).unwrap();
+        let notes = filed(&mut db, by, &doc, card("Field notes")).unwrap();
+        if circle {
+            let to = db.head(notes).unwrap().unwrap().0;
+            linked(
+                &mut blank,
+                &source(notes, to, "Field notes"),
+                picture,
+            );
+            let next = Head {
+                tree: objects
+                    .put(&seal(&blank.tree()))
+                    .unwrap(),
+                next: blank.next(),
+                parent: Some(head),
+                device: by.1,
+                time: Stamp(2),
+            };
+            let next = objects.put(&seal(&next)).unwrap();
+            db.set(lakes, next).unwrap();
+        }
         ([notes, lakes], png, head)
     }
 
+    /// The bytes of the file that the note of the library in `dir` leaves in,
+    /// with all it links to.
+    pub(crate) fn packed(dir: &Path) -> Vec<u8> {
+        let catalog = Catalog::of(dir).unwrap();
+        let notes = catalog.find("field notes", false)[0];
+        let mut parcel = Parcel::of(&catalog, notes, true).unwrap();
+        let mut bytes = Vec::new();
+        parcel
+            .from
+            .read_to_end(&mut bytes)
+            .unwrap();
+        bytes
+    }
+
     /// The first glyph of `tree` that `is` one.
-    fn first<T>(tree: &Tree, is: &dyn Fn(&Body) -> Option<T>) -> Option<T> {
+    pub(crate) fn first<T>(
+        tree: &Tree,
+        is: &dyn Fn(&Body) -> Option<T>,
+    ) -> Option<T> {
         is(&tree.body).or_else(|| {
             tree.kids
                 .iter()
@@ -462,7 +518,7 @@ mod test {
     #[test]
     fn a_file_has_nothing_of_the_library_nor_what_a_picture_hides() {
         let dir = tempdir().unwrap();
-        let (docs, png, head) = library(dir.path());
+        let (docs, png, head) = library(dir.path(), false);
         let catalog = Catalog::of(dir.path()).unwrap();
         let notes = catalog.find("field notes", false)[0];
         [false, true]

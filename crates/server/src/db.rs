@@ -141,6 +141,12 @@ const NAMING: &str = "
     UPDATE feed SET name = randomblob(16) WHERE name IS NULL;
 ";
 
+/* TYPE ALIASES */
+
+/// A new document: with its first head, and its entry's first version, which
+/// has a card.
+pub type Fresh = (DocID, Hash, (Hash, Card));
+
 /* API STRUCTURES */
 
 /// The tables.
@@ -415,17 +421,14 @@ impl Db {
             .collect()
     }
 
-    /// Adds `doc`, with its first head and its entry's first version, which
-    /// has a card, both or neither.
-    pub fn add(
-        &mut self,
-        doc: DocID,
-        head: Hash,
-        entry: (Hash, Card),
-    ) -> Result<()> {
+    /// Adds `docs`, all of them or none.
+    pub fn add(&mut self, docs: Vec<Fresh>) -> Result<()> {
         let step = self.sql.transaction()?;
-        headed(&step, doc, head)?;
-        entered(&step, doc, entry)?;
+        docs.into_iter()
+            .try_for_each(|(doc, head, entry)| {
+                headed(&step, doc, head)?;
+                entered(&step, doc, entry).map(drop)
+            })?;
         step.commit()?;
         Ok(())
     }
@@ -971,7 +974,7 @@ mod test {
             print: None,
             head,
         };
-        db.add(doc, head, entry.clone())
+        db.add(vec![(doc, head, entry.clone())])
             .unwrap();
         db.minted(doc, mint.clone())
             .unwrap();

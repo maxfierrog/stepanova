@@ -24,6 +24,10 @@ use crate::drawing::Drawing;
 /// How much of a note shows as it opens, upright: its width and height, in
 /// points.
 pub const SCREEN: (f32, f32) = (509.0, 679.0);
+/// The most shapes on a screen of paper, for a tablet to draw it.
+pub const SHAPES: usize = 100_000;
+/// The most points their paths may go through in all.
+pub const POINTS: usize = 2_000_000;
 /// Scaled points per point.
 const POINT: f64 = 65_536.0;
 
@@ -135,6 +139,21 @@ fn sheet(at: (f32, f32), size: (f32, f32)) -> Rect {
     Rect {
         max: point(at.0 + size.0, at.1 + size.1),
         min: point(at.0, at.1),
+    }
+}
+
+/// How many times `drawing` is on a screen of paper, there again as `again`
+/// says.
+pub fn times(drawing: &Drawing, again: Again) -> usize {
+    let fits = |screen: f32, size: f32| (screen / size).ceil() as usize;
+    let (across, down) = (
+        fits(SCREEN.0, drawing.size.0),
+        fits(SCREEN.1, drawing.size.1),
+    );
+    match again {
+        Again::Everywhere => across.saturating_mul(down),
+        Again::Below => down,
+        Again::Never => 1,
     }
 }
 

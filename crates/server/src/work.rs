@@ -12,6 +12,7 @@ use serde_json::Value;
 use stepanova_core::entry::Fact;
 use stepanova_core::meta::Card;
 use stepanova_core::meta::Work;
+use stepanova_core::version::Stamp;
 use stepanova_core::words::folded;
 
 use crate::shelf::clipped;
@@ -221,6 +222,41 @@ pub(crate) fn unseen(c: char) -> bool {
     steers || c.is_control()
 }
 
+/// `card`, of a document from elsewhere, as this library says things: each on
+/// a line, no longer than is kept, and not of a time after `now`.
+pub(crate) fn tidied(card: Card, now: Stamp) -> Card {
+    let said = |text: &String| clipped(&flat(text), SHORT);
+    let all = |texts: &[String]| {
+        texts
+            .iter()
+            .map(said)
+            .filter(|text| !text.is_empty())
+            .take(MANY)
+            .collect()
+    };
+    let title = match said(&card.title) {
+        title if title.is_empty() => "Untitled".into(),
+        title => title,
+    };
+    let work = Work {
+        about: clipped(&flat(&card.work.about), LONG),
+        publisher: said(&card.work.publisher),
+        language: said(&card.work.language),
+        edition: said(&card.work.edition),
+        authors: all(&card.work.authors),
+        source: said(&card.work.source),
+        tags: all(&card.work.tags),
+        date: said(&card.work.date),
+        id: said(&card.work.id),
+    };
+    Card {
+        created: card.created.clamp(Stamp(0), now),
+        title,
+        work,
+        ..card
+    }
+}
+
 /// `text` on one line, and only what of it is seen: what the library says
 /// of a document stands on lines the server writes, and is not to pass for
 /// one.
@@ -252,7 +288,6 @@ mod test {
 
     use serde_json::json;
     use stepanova_core::meta::Meta;
-    use stepanova_core::version::Stamp;
 
     use crate::tools::test::spells;
     use crate::tools::test::tells;

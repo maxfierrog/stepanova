@@ -43,6 +43,14 @@ pub(crate) struct Naming {
 /* IMPLEMENTATIONS */
 
 impl Naming {
+    /// The naming of what is called something of `most` letters.
+    pub(crate) fn within(most: usize) -> Self {
+        Self {
+            typing: Typing::within(most),
+            ..Self::default()
+        }
+    }
+
     /// Starts typing over `name`, or adding to it if that has begun.
     pub(crate) fn begin(&mut self, name: &str) {
         self.whole = self.typed.is_none();

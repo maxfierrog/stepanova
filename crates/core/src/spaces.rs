@@ -241,18 +241,19 @@ impl Spaces {
     }
 
     /// What a space `id` within `within` can be called, if it is to be called
-    /// `name`: a number after it tells it from others there called the same,
-    /// and nothing in it reads as the way between two.
+    /// `name`: a number after it, which it is cut short for if need be, tells
+    /// it from others there called the same, and nothing in it reads as the
+    /// way between two.
     pub fn called(&self, id: u16, name: &str, within: u16) -> String {
         let words: Vec<&str> = name
             .split_whitespace()
             .filter(|word| *word != "/")
             .collect();
-        let name: String = words
-            .join(" ")
-            .chars()
-            .take(LONG - 4)
-            .collect();
+        let name = words.join(" ");
+        let cut = |most| {
+            let name: String = name.chars().take(most).collect();
+            name.trim_end().to_owned()
+        };
         let taken = |name: &str| {
             self.all.iter().any(|space| {
                 let there = !space.gone && space.id != id;
@@ -260,8 +261,8 @@ impl Spaces {
             })
         };
         let numbered = |n: usize| match n {
-            1 => name.clone(),
-            n => format!("{name} {n}"),
+            1 => cut(LONG),
+            n => format!("{} {n}", cut(LONG - 4)),
         };
         (1..=self.all.len())
             .map(numbered)
@@ -712,6 +713,20 @@ mod test {
         );
         assert_eq!((spaces.around(2), spaces.around(HOME)), (1, HOME));
         assert_eq!(spaces.path(77), [HOME], "unheard of");
+    }
+
+    #[test]
+    fn a_name_is_cut_short_only_for_the_number_it_needs() {
+        let mut spaces = some();
+        let long = "a".repeat(LONG);
+        assert_eq!(spaces.called(7, &long, HOME), long);
+        spaces.seat(7, &long, HOME);
+        let next = spaces.called(8, &long, HOME);
+        assert_eq!(next, format!("{} 2", &long[4..]));
+        assert_eq!(
+            spaces.called(8, " Lab /  notes ", HOME),
+            "Lab notes"
+        );
     }
 
     #[test]

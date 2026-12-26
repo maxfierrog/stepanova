@@ -128,6 +128,8 @@ const GRIP: (f32, f32) = (58.0, 26.0);
 const OUTLINE: f32 = 2.5;
 const CORNER: f32 = 12.0;
 const BELOW: i32 = PREVIEW.1 + 16;
+/// The fewest letters a name is cut to.
+const FEWEST: usize = 3;
 const REACH: i32 = 12;
 /// How tall a meter is.
 const METER: i32 = 30;
@@ -1384,6 +1386,19 @@ pub fn cut(text: &str, most: usize) -> String {
         Some((end, _)) => format!("{}…", text[..end].trim_end()),
         None => text.to_owned(),
     }
+}
+
+/// `text` in `kind`, no wider than `most`: cut, if it takes that, or nothing,
+/// if too little would be left of it to tell it by.
+pub fn fitted(text: &str, kind: Type, most: i32) -> Option<String> {
+    let fits = |text: &str| measure(text, kind) <= most;
+    if fits(text) {
+        return Some(text.to_owned());
+    }
+    let lengths: Vec<usize> = (FEWEST..text.chars().count()).collect();
+    let fit = lengths.partition_point(|length| fits(&cut(text, *length)));
+    let length = lengths[..fit].last()?;
+    Some(cut(text, *length))
 }
 
 /// The width `text` takes in `kind`, in whole pixels.

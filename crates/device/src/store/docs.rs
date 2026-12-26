@@ -317,6 +317,7 @@ pub(crate) struct Minting {
 /// hold all of it; `behind`, those whose journal had more than their latest
 /// checkpoint as the store opened; `shown`, the documents the app has open; and
 /// `room`, the bytes of the disk that new documents of the server leave free.
+/// `unread` is what the first sweep has yet to know of, once that has begun.
 pub(crate) struct Store {
     pub(super) guards: HashMap<Why, HashSet<Sourced>>,
     pub(super) worn: HashMap<DocID, bool>,
@@ -331,6 +332,7 @@ pub(crate) struct Store {
     pub(super) objects: Objects,
     device: DeviceID,
     pub(super) known: Known,
+    unread: Option<Vec<Sourced>>,
     telling: Option<Sender<Report>>,
     pub(super) retrying: Option<(Instant, Duration)>,
     pub(super) settles: Option<Instant>,
@@ -406,6 +408,7 @@ impl Store {
             unkept: HashMap::new(),
             answered: Vec::new(),
             known: Known::default(),
+            unread: None,
             objects,
             device,
         };
@@ -585,8 +588,13 @@ impl Store {
         let settle = self
             .settles
             .map(|due| due.saturating_duration_since(now));
+        let reading = self
+            .unread
+            .as_ref()
+            .is_some_and(|unread| !unread.is_empty());
+        let rest = if reading { Duration::ZERO } else { PAUSE };
         self.untidy
-            .then_some(PAUSE)
+            .then_some(rest)
             .into_iter()
             .chain(settle)
             .chain(retry)
@@ -595,15 +603,34 @@ impl Store {
 
     /// Does what waited for no task to come: saves what could not be saved,
     /// or makes a version of how the tablet is set, if either is due, or else
-    /// sweeps.
+    /// sweeps. The first sweep reads every version there is, which can take
+    /// minutes: those are read one at a time, so that a task never waits for
+    /// more than one.
     pub(super) fn idle(&mut self) {
         let now = Instant::now();
         let retries = self.retrying.map(|(at, _)| at);
         match (retries, self.settles) {
             (Some(at), _) if at <= now => self.retry(),
             (_, Some(at)) if at <= now => self.task(Task::Snapshot),
+            _ if self.untidy && self.reads() => {},
             _ => self.tidy(),
         }
+    }
+
+    /// Reads one more version for the first sweep. Returns whether there may
+    /// be others. One that does not read ends it, for the sweep to tell.
+    fn reads(&mut self) -> bool {
+        let mut unread = match self.unread.take() {
+            None => gc::begun(&self.root).unwrap_or_default(),
+            Some(unread) => unread,
+        };
+        let known = (&self.objects, &mut self.known);
+        if gc::learn(known, &mut unread).is_err() {
+            unread.clear();
+        }
+        let more = !unread.is_empty();
+        self.unread = Some(unread);
+        more
     }
 
     pub(super) fn task(&mut self, task: Task) {
@@ -2975,6 +3002,36 @@ pub(crate) mod test {
                 ..Tree::leaf(GlyphID(1), copy)
             },
         )
+    }
+
+    #[test]
+    fn the_first_sweep_reads_one_version_between_two_tasks() {
+        let (dir, mut store, _doc) = noted();
+        (1..=4).for_each(|n| {
+            let doc = fresh();
+            store.task(created(doc));
+            let mut live = Doc::new(Body::Canvas);
+            let edit = wrote(&mut live, 40 * n);
+            store.task(Task::Journal { edit, doc, seq: 1 });
+            store.task(checkpoint(doc, &live, 1));
+        });
+        let loose = store
+            .objects
+            .put(b"loose")
+            .unwrap();
+        drop(store);
+        let mut store = Store::open(dir.path()).unwrap();
+        assert_eq!(store.pause(), Some(PAUSE));
+        (1..=4).for_each(|read| {
+            store.idle();
+            assert_eq!(store.known.heads.len(), read, "one more");
+            assert!(store.objects.has(&loose), "no sweep yet");
+            assert_eq!(store.pause(), Some(Duration::ZERO));
+        });
+        store.idle();
+        assert!(!store.objects.has(&loose) && !store.untidy);
+        store.untidy = true;
+        assert_eq!(store.pause(), Some(PAUSE), "all is known");
     }
 
     /// Has `store` sweep, with an empty buffer, as after a deletion.

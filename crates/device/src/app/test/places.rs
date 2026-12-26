@@ -73,8 +73,8 @@ fn a_document_new_here_goes_where_it_was_imported_to_and_only_once() {
         }),
         ..new
     };
-    let filed = || Report::News(News::Filed(doc, Box::new(meta.clone())));
-    act(&mut app, filed());
+    let news = theirs(&app, doc, meta.clone());
+    act(&mut app, news);
     let at = place(&app, doc);
     let spaces = &app.settings.profile.spaces;
     assert_eq!(spaces.trail(at), "Physics / Water");
@@ -83,7 +83,8 @@ fn a_document_new_here_goes_where_it_was_imported_to_and_only_once() {
     assert!(shown.is_some(), "it is made");
     app.shelf.lodge(doc, 5);
     app.shelve();
-    act(&mut app, filed());
+    let news = theirs(&app, doc, meta.clone());
+    act(&mut app, news);
     assert_eq!(place(&app, doc), 5, "where it was moved since");
 }
 

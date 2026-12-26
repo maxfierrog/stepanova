@@ -180,8 +180,8 @@ pub(crate) enum News {
     /// An EPUB was set.
     #[from]
     Set(Arc<Edition>),
-    /// The server restored a document, or changed its entry, which is now
-    /// this.
+    /// The server restored a document, or changed its entry, which was this
+    /// then, without what the app changed since.
     Filed(DocID, Box<Meta>),
     /// A document deleted elsewhere is gone from the tablet too.
     Gone(DocID),
@@ -506,6 +506,17 @@ impl Ports {
     /// more, once its answer is saved there.
     pub(crate) fn taken(&self, doc: DocID, ticket: Hash) {
         self.keep(Task::Taken(doc, ticket));
+    }
+
+    /// The catalog entry of `doc` with all that was changed of it so far, if
+    /// it has one.
+    pub(crate) fn entry(&self, doc: DocID) -> Option<Meta> {
+        self.ask(|reply| {
+            Task::Sync(Box::new(move |store| {
+                let _ = reply.send(store.entry(doc));
+                Ok(())
+            }))
+        })
     }
 
     /// Changes the catalog entry of `doc` as `changes` say.

@@ -1240,13 +1240,13 @@ impl Store {
     }
 
     /// The catalog entry of `doc`, as stored.
-    pub(super) fn entry(&self, doc: DocID) -> Result<Meta> {
+    pub(crate) fn entry(&self, doc: DocID) -> Result<Meta> {
         stored(&self.dir(doc).join(META))?
             .with_context(|| format!("Document {doc} has no entry."))
     }
 
     /// Files `meta` as the catalog entry of `doc`, durably.
-    pub(super) fn file(&self, doc: DocID, meta: &Meta) -> Result<()> {
+    pub(crate) fn file(&self, doc: DocID, meta: &Meta) -> Result<()> {
         Ok(replace(
             &self.dir(doc).join(META),
             &sealed(meta)?,
@@ -1424,7 +1424,7 @@ impl Store {
         }
     }
 
-    pub(super) fn dir(&self, doc: DocID) -> PathBuf {
+    pub(crate) fn dir(&self, doc: DocID) -> PathBuf {
         self.root
             .join("docs")
             .join(doc.to_string())

@@ -829,8 +829,16 @@ impl App {
                     .hear(doc, &words, places);
                 shown.filter(|_| self.view == View::Note)
             },
-            News::Filed(doc, meta) => {
-                if self.entry(doc).is_none() {
+            News::Filed(doc, told) => {
+                let known = self.entry(doc).is_some();
+                let meta = match known {
+                    true => Meta {
+                        home: told.home,
+                        ..self.ports.entry(doc)?
+                    },
+                    false => *told,
+                };
+                if !known {
                     self.house(doc, &meta);
                 }
                 self.desk.filed(doc, &meta);
@@ -840,7 +848,7 @@ impl App {
                         .filter(|awaited| awaited.to.path.doc == doc)
                         .for_each(Awaited::again);
                 }
-                self.shelf.file(doc, *meta, None);
+                self.shelf.file(doc, meta, None);
                 let cited = |awaited: &Awaited| awaited.waits(doc);
                 let waits = self
                     .awaited
@@ -2941,6 +2949,7 @@ mod test {
     use std::fs::Permissions;
     use std::hint::black_box;
     use std::os::unix::fs::PermissionsExt;
+    use std::sync::mpsc::Sender;
     use std::sync::mpsc::channel;
     use std::thread;
 
@@ -4058,6 +4067,11 @@ mod test {
 
     /// The library of `count` notes, "Note 0" opened last, framed once.
     fn shelved(count: u8) -> App {
+        listed(count, channel().0)
+    }
+
+    /// As [`shelved`], over the store that takes `tasks`.
+    fn listed(count: u8, tasks: Sender<Task>) -> App {
         let now = stamp();
         let catalog: Vec<(DocID, Meta)> = (0..count)
             .map(|n| {
@@ -4070,11 +4084,23 @@ mod test {
             })
             .collect();
         let (tx, _rx) = channel();
-        let ports = Ports::new(tx, channel().0, channel().0);
+        let ports = Ports::new(tx, tasks, channel().0);
         let mut app =
             App::new(ports, (1620, 2160), catalog, Profile::default());
         app.frame(vec![(app.area(), Class::Page)]);
         app
+    }
+
+    /// The news that `doc` is `meta` on the server, once the store has it so.
+    fn theirs(app: &App, doc: DocID, meta: Meta) -> Report {
+        let entry = meta.clone();
+        let act = move |store: &mut Store| {
+            fs::create_dir_all(store.dir(doc))?;
+            store.file(doc, &entry)
+        };
+        app.ports
+            .hand(Task::Sync(Box::new(act)));
+        Report::News(News::Filed(doc, Box::new(meta)))
     }
 
     #[test]
@@ -4404,15 +4430,13 @@ mod test {
         let doc = app.desk.doc().unwrap();
         act(&mut app, swiped(Side::Left));
         app.follow(Outcome::Open(doc.into(), None));
-        let theirs = Meta {
+        let other = Meta {
             title: "Renamed elsewhere".into(),
             locked: true,
             ..app.shelf.filed(doc).unwrap()
         };
-        act(
-            &mut app,
-            Report::News(News::Filed(doc, Box::new(theirs))),
-        );
+        let news = theirs(&app, doc, other);
+        act(&mut app, news);
         act(&mut app, swiped(Side::Left));
         assert_eq!(app.view, View::Library);
         let after = app.shelf.filed(doc).unwrap();
@@ -4426,14 +4450,12 @@ mod test {
     fn a_note_a_pull_locks_while_open_takes_no_more_ink() {
         let (_dir, mut app) = written();
         let doc = app.desk.doc().unwrap();
-        let theirs = Meta {
+        let other = Meta {
             locked: true,
             ..Meta::new("Note".into(), stamp())
         };
-        act(
-            &mut app,
-            Report::News(News::Filed(doc, Box::new(theirs))),
-        );
+        let news = theirs(&app, doc, other);
+        act(&mut app, news);
         act(&mut app, Report::Pen(Pen::Stroke(2, stroke())));
         let strokes = app.desk.len();
         assert_eq!(strokes, 1);
@@ -6194,10 +6216,8 @@ mod test {
         let before = at(&app);
         let mut meta = app.shelf.filed(note).unwrap();
         meta.work.tags.push("New".into());
-        act(
-            &mut app,
-            Report::News(News::Filed(note, Box::new(meta))),
-        );
+        let news = theirs(&app, note, meta);
+        act(&mut app, news);
         assert!(app.waits());
         assert_eq!(at(&app), before, "not while writing");
         clock::pass(REST);
@@ -6463,10 +6483,8 @@ mod test {
         tap(&mut app, desk::Id::Lead(Goal::Doc(note)));
         assert_eq!(app.desk.doc(), session, "it is not here yet");
         assert!(shows(&app, awaited::Id::Stop));
-        act(
-            &mut app,
-            Report::News(News::Filed(note, Box::new(meta))),
-        );
+        let news = theirs(&app, note, meta);
+        act(&mut app, news);
         assert_eq!(app.desk.doc(), Some(note));
         assert!(!shows(&app, awaited::Id::Stop));
         assert!(shows(&app, desk::Id::Return), "the way back");
@@ -6862,7 +6880,8 @@ mod test {
 
     #[test]
     fn news_of_a_document_just_deleted_does_not_bring_it_back() {
-        let mut app = shelved(3);
+        let (_dir, tasks) = Stocked::new();
+        let mut app = listed(3, tasks);
         let (doc, meta) = chosen(&mut app);
         tap(&mut app, select::Id::Toggle(Action::Delete));
         tap(&mut app, select::Id::Done);
@@ -6870,10 +6889,8 @@ mod test {
             title: "Filled in".into(),
             ..meta
         };
-        act(
-            &mut app,
-            Report::News(News::Filed(doc, Box::new(newer))),
-        );
+        let news = theirs(&app, doc, newer);
+        act(&mut app, news);
         assert!(!shows(&app, grid::Id::Doc(doc)));
         tap(&mut app, select::Id::Undo);
         let back = app.shelf.filed(doc).unwrap();
@@ -6885,7 +6902,8 @@ mod test {
 
     #[test]
     fn undo_takes_back_what_done_did_and_nothing_that_came_since() {
-        let mut app = shelved(3);
+        let (_dir, tasks) = Stocked::new();
+        let mut app = listed(3, tasks);
         let (doc, meta) = chosen(&mut app);
         tap(&mut app, select::Id::Toggle(Action::Lock));
         tap(&mut app, select::Id::Done);
@@ -6894,10 +6912,8 @@ mod test {
             locked: true,
             ..meta
         };
-        act(
-            &mut app,
-            Report::News(News::Filed(doc, Box::new(newer))),
-        );
+        let news = theirs(&app, doc, newer);
+        act(&mut app, news);
         tap(&mut app, select::Id::Undo);
         let now = app.shelf.filed(doc).unwrap();
         assert_eq!((&*now.title, now.locked), ("Filled in", false));
@@ -6905,7 +6921,8 @@ mod test {
 
     #[test]
     fn a_title_only_looked_at_is_not_given_again() {
-        let mut app = shelved(3);
+        let (_dir, tasks) = Stocked::new();
+        let mut app = listed(3, tasks);
         let (doc, meta) = chosen(&mut app);
         tap(&mut app, select::Id::About);
         tap(&mut app, about::Id::Title);
@@ -6913,10 +6930,8 @@ mod test {
             title: "Filled in".into(),
             ..meta
         };
-        act(
-            &mut app,
-            Report::News(News::Filed(doc, Box::new(newer))),
-        );
+        let news = theirs(&app, doc, newer);
+        act(&mut app, news);
         tap(&mut app, about::Id::Close);
         let now = app.shelf.filed(doc).unwrap();
         assert_eq!(now.title, "Filled in");
@@ -6939,6 +6954,22 @@ mod test {
     }
 
     #[test]
+    fn a_session_named_as_it_is_answered_still_says_it_was_answered() {
+        let (_dir, mut app, _, done) = asked();
+        let doc = app.desk.doc().unwrap();
+        act(&mut app, swiped(Side::Left));
+        let named = Meta {
+            title: "Rivers".into(),
+            ..app.shelf.filed(doc).unwrap()
+        };
+        let news = theirs(&app, doc, named);
+        act(&mut app, done);
+        act(&mut app, news);
+        let entry = app.shelf.filed(doc).unwrap();
+        assert_eq!((&*entry.title, entry.news), ("Rivers", true));
+    }
+
+    #[test]
     fn a_panel_in_hand_is_let_go_of_as_another_document_shows() {
         let (_dir, mut app, note) = answered();
         let meta = app.shelf.filed(note).unwrap();
@@ -6946,10 +6977,8 @@ mod test {
         tap(&mut app, desk::Id::Lead(Goal::Doc(note)));
         let from = find(&app, panels::Id::Tool(Tool::Highlighter)).unwrap();
         act(&mut app, Event::Press(from).into());
-        act(
-            &mut app,
-            Report::News(News::Filed(note, Box::new(meta))),
-        );
+        let news = theirs(&app, note, meta);
+        act(&mut app, news);
         assert_ne!(app.desk.doc(), Some(note), "not under a finger");
         clock::pass(HAND);
         app.due();

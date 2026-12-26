@@ -154,9 +154,9 @@ pub(crate) enum Pen {
         wet: Stroke,
         seq: u32,
     },
-    /// The pen came down on the page that was numbered so when it did: what
-    /// it writes, erases or puts there until it lifts is told next.
-    Down(u32),
+    /// The pen came down on the page as this showed it: what it writes,
+    /// erases or puts there until it lifts is told next.
+    Down(Leaf),
     /// The eraser touched the page here, a place on the page as it showed.
     Erase(geom::Point),
     /// The eraser left the page.

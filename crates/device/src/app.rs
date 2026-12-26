@@ -16,6 +16,7 @@ use stepanova_core::applet::Value;
 use stepanova_core::config::Piece;
 use stepanova_core::entry::Fact;
 use stepanova_core::geom;
+use stepanova_core::glyph::Stroke;
 use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
@@ -37,10 +38,12 @@ use stepanova_ui::geom::Facing;
 use stepanova_ui::geom::Point;
 use stepanova_ui::icon::Icon;
 use stepanova_ui::ink::Nib;
+use stepanova_ui::ink::Shape;
 use stepanova_ui::paint;
 use stepanova_ui::paint::Class;
 use stepanova_ui::paint::Strip;
 use stepanova_ui::scene::Scene;
+use stepanova_ui::viewport::Viewport;
 use stepanova_ui::widget;
 use stepanova_ui::widget::Edge;
 
@@ -260,6 +263,7 @@ pub(crate) struct App {
     shelf: Shelf,
     quick: bool,
     online: bool,
+    down: Option<Viewport>,
     strays: bool,
     told: (Leaf, Nib),
     under: View,
@@ -303,6 +307,7 @@ impl App {
             ports,
             felt: Facing::Up,
             strays: false,
+            down: None,
             warned: Vec::new(),
             told: (Leaf::default(), Nib::Rest),
             leaf: 0,
@@ -735,7 +740,8 @@ impl App {
     fn pen(&mut self, pen: Pen) -> Damage {
         match pen {
             Pen::Down(leaf) => {
-                self.strays = leaf != self.leaf;
+                self.strays = leaf.number != self.leaf;
+                self.down = Some(leaf.view);
                 self.awaited = None;
                 None
             },
@@ -749,19 +755,9 @@ impl App {
                 None
             },
             Pen::Snap { shape, wet, seq } => {
-                let stroke = (wet, Some(shape));
-                Some(
-                    self.desk
-                        .retire(seq, stroke, &self.ports, self.size),
-                )
+                Some(self.write(seq, (wet, Some(shape))))
             },
-            Pen::Stroke(seq, wet) => {
-                let stroke = (wet, None);
-                Some(
-                    self.desk
-                        .retire(seq, stroke, &self.ports, self.size),
-                )
-            },
+            Pen::Stroke(seq, wet) => Some(self.write(seq, (wet, None))),
             Pen::Erase(at) => Some(self.desk.erase(at)),
             Pen::Place(at) => self.placing(at),
             Pen::Tap(at) => self.tap(at),
@@ -770,6 +766,39 @@ impl App {
                 self.desk.put(self.size)
             },
             Pen::Erased => Some(self.desk.lift()),
+        }
+    }
+
+    /// Takes stroke `seq`, and the shape it was meant as. If the page moved
+    /// after the pen saw it, the stroke stays with what it was written on,
+    /// or, where that is out of view, as after a page turn, goes on what is
+    /// in view now, where the pen was; and all is shown anew.
+    fn write(
+        &mut self,
+        seq: u32,
+        (wet, shape): (Stroke, Option<Stroke>),
+    ) -> (Area, Class) {
+        let seen = self.desk.seen();
+        let then = self.down.take().unwrap_or(seen);
+        let first = wet
+            .spots()
+            .next()
+            .map(|spot| spot.at);
+        let away = !Shape::of(&wet, &seen)
+            .bounds
+            .meets(self.area());
+        let by = first
+            .filter(|_| then != seen && away)
+            .map(|at| seen.sp(then.px(at)) - at)
+            .unwrap_or_default();
+        let shape = shape.map(|shape| shape.moved(by));
+        let stroke = (wet.moved(by), shape);
+        let damage = self
+            .desk
+            .retire(seq, stroke, &self.ports, self.size);
+        match then == seen {
+            false => (self.area(), Class::Page),
+            true => damage,
         }
     }
 
@@ -3856,7 +3885,7 @@ mod test {
         act(&mut app, swiped(Side::Right));
         act(&mut app, Event::Tap(BLANK).into());
         act(&mut app, Report::Pen(Pen::Stroke(2, line(800))));
-        let here = app.leaf;
+        let here = app.told.0;
         app.shelf
             .house(&[first], Home::Server);
         app.follow(Outcome::Open(first.into(), None));
@@ -3879,7 +3908,7 @@ mod test {
             .try_iter()
             .any(|input| matches!(input, Input::Cmd(Cmd::Retire(3))));
         assert!(retired, "the screen lets go of it");
-        let leaf = app.leaf;
+        let leaf = app.told.0;
         act(&mut app, Report::Pen(Pen::Down(leaf)));
         act(&mut app, Report::Pen(Pen::Stroke(4, line(1200))));
         assert_eq!(app.desk.len(), strokes + 1);
@@ -3897,7 +3926,7 @@ mod test {
         app.shelf
             .house(&[first], Home::Server);
         app.follow(Outcome::Open(first.into(), None));
-        let leaf = app.leaf;
+        let leaf = app.told.0;
         act(&mut app, Report::Pen(Pen::Down(leaf)));
         act(
             &mut app,
@@ -4359,7 +4388,10 @@ mod test {
             (View::Note, Some(doc))
         );
         assert!(app.awaited.is_some(), "it says so");
-        let down = Pen::Down(app.leaf);
+        let down = Pen::Down(Leaf {
+            view: app.desk.seen(),
+            number: app.leaf,
+        });
         act(&mut app, Report::Pen(down));
         assert!(app.awaited.is_none(), "until one goes on");
         act(&mut app, Report::Pen(Pen::Stroke(2, line(900))));
@@ -4964,7 +4996,7 @@ mod test {
         let (from, to) = (Point::new(800, 1200), Point::new(800, 800));
         app.step([
             Event::Drag { from, to }.into(),
-            Report::Pen(Pen::Down(before.number)),
+            Report::Pen(Pen::Down(before)),
             Report::Pen(Pen::Erase(
                 before
                     .view
@@ -5801,7 +5833,7 @@ mod test {
     fn an_answer_moves_the_page_once_the_pen_rests() {
         let (_dir, mut app, _, done) = asked();
         let before = app.told.0.view;
-        let leaf = app.leaf;
+        let leaf = app.told.0;
         act(&mut app, Report::Pen(Pen::Down(leaf)));
         act(&mut app, done);
         app.due();
@@ -6013,7 +6045,7 @@ mod test {
         .for_each(|id| {
             tap(&mut app, id);
         });
-        let down = Pen::Down(app.leaf);
+        let down = Pen::Down(app.told.0);
         act(&mut app, Report::Pen(down));
         [150, 260]
             .into_iter()

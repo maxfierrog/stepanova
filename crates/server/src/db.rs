@@ -284,15 +284,20 @@ impl Db {
         Ok(row.optional()?.unwrap_or(0))
     }
 
-    /// Says that all ids up to `spent` were given to what was offered to
-    /// `device`.
-    pub fn spend(&self, device: DeviceID, spent: u16) -> Result<()> {
-        self.sql.execute(
-            "INSERT INTO offers VALUES (?1, ?2) ON CONFLICT (device)
-             DO UPDATE SET spent = max(spent, excluded.spent)",
-            params![device.bytes(), spent],
+    /// Says that all ids up to `to` were given to what was offered to
+    /// `device`, if those up to `from` were until now: another, in this
+    /// process or not, may have given some since.
+    pub fn spend(
+        &self,
+        device: DeviceID,
+        (from, to): (u16, u16),
+    ) -> Result<bool> {
+        let changed = self.sql.execute(
+            "INSERT INTO offers VALUES (?1, ?3) ON CONFLICT (device)
+             DO UPDATE SET spent = excluded.spent WHERE spent = ?2",
+            params![device.bytes(), from, to.max(from)],
         )?;
-        Ok(())
+        Ok(changed > 0)
     }
 
     /// The version each device's configuration is at.

@@ -48,7 +48,7 @@ fn what_is_unloaded_during_a_pull_is_let_go_of_by_its_end() {
         orders.send(Command::Look).unwrap();
     });
     mirror
-        .pass(Command::Sync, &mut Pace::default())
+        .fresh(Command::Sync)
         .unwrap();
     two.swept();
     assert!(!object(&two.root, file).exists());
@@ -82,7 +82,7 @@ fn a_document_opened_while_much_is_sent_comes_before_the_rest_goes() {
         None
     });
     mirror
-        .pass(Command::Sync, &mut Pace::default())
+        .fresh(Command::Sync)
         .unwrap();
     pair.far.cut(|| None);
     let [there, all] =
@@ -116,9 +116,7 @@ fn a_document_comes_back_as_it_was_last_written_anywhere() {
                 }
                 None
             });
-            mirror
-                .pass(command, &mut Pace::default())
-                .unwrap();
+            mirror.fresh(command).unwrap();
             pair.far.cut(|| None);
             let first = first.lock().unwrap().take();
             let first = first.or_else(|| two.shows(pair.doc));
@@ -203,7 +201,7 @@ fn a_document_wanted_before_a_pass_comes_before_all_it_sends() {
         None
     });
     mirror
-        .pass(Command::Sync, &mut Pace::default())
+        .fresh(Command::Sync)
         .unwrap();
     pair.far.cut(|| None);
     let [there, all] =
@@ -233,7 +231,7 @@ fn what_is_deleted_during_a_pull_comes_back_if_written_elsewhere() {
             orders.send(Command::Sync).unwrap();
         });
         mirror
-            .pass(Command::Sync, &mut Pace::default())
+            .fresh(Command::Sync)
             .unwrap();
         pair.far.cut(|| None);
         assert!(two.synced());

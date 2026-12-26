@@ -8,6 +8,7 @@
 //! all come to agree.
 
 mod apart;
+mod heavy;
 mod life;
 mod upgrade;
 mod waits;
@@ -96,7 +97,6 @@ use crate::store::entries::Names;
 use crate::sync::Command;
 use crate::sync::Latest;
 use crate::sync::Mirror;
-use crate::sync::Pace;
 use crate::sync::latest;
 use crate::sync::test::Keeper;
 use crate::sync::test::ask;
@@ -360,9 +360,7 @@ impl Tablet {
 
     /// The same: all it said.
     fn pass(&self) -> Vec<Report> {
-        let _ = self
-            .mirror
-            .pass(Command::Sync, &mut Pace::default());
+        let _ = self.mirror.fresh(Command::Sync);
         self.heard.try_iter().collect()
     }
 
@@ -384,7 +382,7 @@ impl Tablet {
     fn regain(&self, doc: DocID) {
         self.want(doc);
         self.mirror
-            .pass(Command::Look, &mut Pace::default())
+            .fresh(Command::Look)
             .unwrap();
         self.heard
             .try_iter()
@@ -1430,7 +1428,7 @@ fn a_note_deleted_elsewhere_goes_once_it_is_closed() {
     one.title(pair.doc, "Renamed");
     one.shut(pair.doc);
     one.mirror
-        .pass(Command::Sync, &mut Pace::default())
+        .fresh(Command::Sync)
         .unwrap();
     let gone = one
         .heard
@@ -1877,9 +1875,7 @@ fn settings_that_cannot_be_sent_are_never_told_as_synced() {
         Some(Report::News(News::Stuck(None, _)))
     ));
     one.write(pair.doc, b"second");
-    let _ = one
-        .mirror
-        .pass(Command::Look, &mut Pace::default());
+    let _ = one.mirror.fresh(Command::Look);
     let told: Vec<Report> = one.heard.try_iter().collect();
     assert!(
         matches!(told[..], [.., Report::News(News::Rested)]),

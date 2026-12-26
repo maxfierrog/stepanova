@@ -128,7 +128,7 @@ pub(crate) struct Remote {
 
 /// An object's bytes as the server sends them, read as they arrive, and
 /// whether reading them failed: the server lost, not the device.
-pub(crate) struct Body {
+pub(crate) struct Stream {
     reader: Box<dyn Read + Send>,
     cut: bool,
 }
@@ -280,7 +280,7 @@ impl Remote {
     /// Object `hash`, as the server sends it, to read as it arrives: the
     /// reader checks nothing (see `Objects::stage`). It comes over a
     /// connection of its own, as one kept bounds no step (see [`agent`]).
-    pub(crate) fn stream(&self, hash: Hash) -> Result<Body> {
+    pub(crate) fn stream(&self, hash: Hash) -> Result<Stream> {
         let url = format!("{}{OBJECTS}{hash}", self.base);
         let reply = self
             .bearing(self.fresh().get(&url))
@@ -288,7 +288,7 @@ impl Remote {
         let reader = reply
             .map_err(|e| self.failed(absent(e)))?
             .into_reader();
-        Ok(Body { reader, cut: false })
+        Ok(Stream { reader, cut: false })
     }
 
     /// Object `hash`, refused unless its bytes are that object. One that
@@ -388,14 +388,14 @@ impl Remote {
     }
 }
 
-impl Body {
+impl Stream {
     /// Whether reading the bytes failed.
     pub(crate) fn cut(&self) -> bool {
         self.cut
     }
 }
 
-impl Read for Body {
+impl Read for Stream {
     fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
         let read = self.reader.read(bytes);
         self.cut |= read

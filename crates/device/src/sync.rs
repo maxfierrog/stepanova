@@ -25,6 +25,7 @@ use std::fmt;
 use std::fs::File;
 use std::io;
 use std::io::ErrorKind;
+use std::io::Read;
 use std::iter;
 use std::panic;
 use std::panic::AssertUnwindSafe;
@@ -89,6 +90,7 @@ use crate::os::net::Key;
 use crate::os::net::PARTED;
 use crate::os::net::Refused;
 use crate::os::net::Remote;
+use crate::os::net::Stream;
 use crate::os::net::UNTRUSTED;
 use crate::os::net::again;
 use crate::os::net::lost;
@@ -139,6 +141,8 @@ const OTHER: &str = "(other copy)";
 const LONGEST: Duration = Duration::from_secs(15 * 60);
 const POLL: Duration = Duration::from_secs(15 * 60);
 const RETRY: Duration = Duration::from_secs(5);
+/// How long a file comes before the sync thread looks at what else is due.
+const GLANCE: Duration = Duration::from_secs(1);
 /// The first gap before a question is asked again.
 const ASKING: Duration = Duration::from_secs(3);
 /// The longest gap before a question is asked again, and the longest wait
@@ -210,21 +214,19 @@ struct Left {
     waits: bool,
 }
 
-/// A pass as it goes: what the news it reads has yet to say, by document;
-/// when each question is next asked; and what it leaves behind.
-struct Pass<'a> {
-    news: BTreeMap<DocID, Latest>,
-    pace: &'a mut Pace,
-    left: Left,
-}
-
 /// The sync thread's lines: to the server, to the store, and to the app, and
-/// who the device is; what was asked for during a pass, for the next; and
-/// `busy` while one is on.
+/// who the device is; what was asked for during a pass, for the next, and
+/// `busy` while one is on; what the news being read has yet to say, by
+/// document; when each question is next asked; the documents the link was
+/// last lost in the middle of, `heavy` for it; and whether something else is
+/// seen to `amid` a file on its way.
 pub(crate) struct Mirror {
+    news: RefCell<BTreeMap<DocID, Latest>>,
     inbox: Option<Receiver<Command>>,
-    late: Cell<Command>,
+    heavy: RefCell<BTreeSet<DocID>>,
     linked: RefCell<Option<Reach>>,
+    late: Cell<Command>,
+    pace: RefCell<Pace>,
     pin: Cell<Option<Hash>>,
     current: Arc<AtomicU64>,
     reports: Sender<Report>,
@@ -232,7 +234,16 @@ pub(crate) struct Mirror {
     store: Sender<Task>,
     device: DeviceID,
     remote: Remote,
+    amid: Cell<bool>,
     epoch: u64,
+}
+
+/// A file as it comes from the server, what a person waits for seen to in
+/// between.
+struct Coming<'a> {
+    mirror: &'a Mirror,
+    seen: Instant,
+    body: Stream,
 }
 
 /// When each question the store lists, to ask or to take back, is next
@@ -261,7 +272,7 @@ struct Haul {
 }
 
 /// What the news says of one document, folded to the latest.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Latest {
     mints: Option<Vec<Mint>>,
     entry: Option<Hash>,
@@ -284,6 +295,10 @@ impl Mirror {
             current: Arc::new(AtomicU64::new(0)),
             linked: RefCell::new(None),
             late: Cell::new(Command::Sync),
+            heavy: RefCell::default(),
+            amid: Cell::new(false),
+            news: RefCell::default(),
+            pace: RefCell::default(),
             busy: Arc::default(),
             inbox: None,
             pin: Cell::new(None),
@@ -412,7 +427,6 @@ impl Mirror {
             return;
         };
         let mut pulled = Instant::now();
-        let mut pace = Pace::default();
         let mut backoff = RETRY;
         let mut failed = false;
         while !self.stale() {
@@ -426,7 +440,11 @@ impl Mirror {
                 .unwrap_or(POLL)
                 .min(POLL.saturating_sub(pulled.elapsed()));
             let now = Instant::now();
-            let next = pace.next(&tickets, now).min(pull);
+            let next = self
+                .pace
+                .borrow()
+                .next(&tickets, now)
+                .min(pull);
             let wanted = self
                 .ask(Store::wanted)
                 .ok()
@@ -452,7 +470,7 @@ impl Mirror {
                 .fold(late, Command::max);
             self.busy
                 .store(true, Ordering::SeqCst);
-            let passed = caught(|| self.pass(command, &mut pace));
+            let passed = caught(|| self.pass(command));
             self.busy
                 .store(false, Ordering::SeqCst);
             failed = match passed {
@@ -481,7 +499,8 @@ impl Mirror {
     /// [`Mirror::tend`] says; and, unless `command` is but to look and the
     /// device goes on with the server, all that the server has yet to take,
     /// then all that is news there, one thing at a time, and after each what a
-    /// person waits for by then. What the server refuses for good, and lists
+    /// person waits for by then; what the link was lost in the middle of goes
+    /// after all else, to hold up nothing. What the server refuses for good, and lists
     /// of questions that cannot be read, are logged and passed over; what it
     /// cannot do for now is to be tried again, each document on its own. Once
     /// done, it says what is stuck, or, if the store owes the server nothing
@@ -489,22 +508,23 @@ impl Mirror {
     /// identity; if anything is owed still, or changed meanwhile, it says
     /// neither. Fails, for the whole pass to be tried again, if the server or
     /// the store cannot be reached or understood, or stops answering midway.
-    fn pass(&self, command: Command, pace: &mut Pace) -> Result<Left> {
+    fn pass(&self, command: Command) -> Result<Left> {
+        self.news.take();
         let (theirs, anew) = self.begin()?;
-        let mut pass = Pass::new(pace);
-        self.tend(true, &mut pass)?;
+        let mut left = Left::default();
+        self.tend(true, &mut left)?;
         if anew || command == Command::Sync {
             for owed in self.owed()? {
-                self.settle(owed, &mut pass.left)?;
-                self.tend(self.called().is_some(), &mut pass)?;
+                self.settle(owed, &mut left)?;
+                self.tend(self.called().is_some(), &mut left)?;
             }
-            let pulled = self.pull(&mut pass);
-            pass.left.noted(None, pulled)?;
+            let pulled = self.pull(&mut left);
+            left.noted(None, pulled)?;
             tolerate(self.strays(), "versions linked")?;
-            self.tend(true, &mut pass)?;
+            self.tend(true, &mut left)?;
         }
-        let Pass { left, pace, .. } = pass;
-        let waits = left.waits || self.owes()? || self.unasked(pace)?;
+        self.fetches(true, &mut left)?;
+        let waits = left.waits || self.owes()? || self.unasked()?;
         self.tell(match left.why.clone() {
             Some((doc, why)) => News::Stuck(doc, why),
             None if waits => News::Rested,
@@ -587,14 +607,34 @@ impl Mirror {
         self.need(why, |store| Ok(store.trail()))
     }
 
+    /// Whether the link was last lost in the middle of `doc`.
+    fn heavy(&self, doc: DocID) -> bool {
+        self.heavy.borrow().contains(&doc)
+    }
+
+    /// `done`, of `doc`, noting whether the link was lost in the middle of it.
+    fn carried<T>(&self, doc: DocID, done: Result<T>) -> Result<T> {
+        let mut heavy = self.heavy.borrow_mut();
+        match &done {
+            Err(e) if lost(e) => heavy.insert(doc),
+            _ => heavy.remove(&doc),
+        };
+        done
+    }
+
     /// All that the server has yet to take, with a version of how the tablet
     /// is set now.
     fn owed(&self) -> Result<Vec<Owed>> {
         let why = "The store cannot say what it owes.";
-        self.need(why, |store| {
+        let mut owed = self.need(why, |store| {
             store.recorded();
             Ok(store.owed())
-        })
+        })?;
+        owed.sort_by_key(|owed| {
+            owed.doc()
+                .is_some_and(|doc| self.heavy(doc))
+        });
+        Ok(owed)
     }
 
     /// Whether there is any, or will be once the settings are left alone.
@@ -605,9 +645,10 @@ impl Mirror {
         })
     }
 
-    /// Whether the server has yet to be told of any question, `pace` saying of
-    /// which it was, or of one taken back; or may have, as they do not read.
-    fn unasked(&self, pace: &Pace) -> Result<bool> {
+    /// Whether the server has yet to be told of any question, the pace saying
+    /// of which it was, or of one taken back; or may have, as they do not read.
+    fn unasked(&self) -> Result<bool> {
+        let pace = self.pace.borrow();
         let told = |asked: &Asked| {
             asked.routine() || pace.told.contains(&asked.ticket)
         };
@@ -668,20 +709,28 @@ impl Mirror {
     }
 
     /// Sends the server all it has yet to take, as far as it takes it, in the
-    /// middle of `pass`. What that has yet to take in of a document goes in
+    /// middle of a pass. What that has yet to take in of a document goes in
     /// before it is pushed: after, it would be older than what the server then
-    /// holds, and undo a change just sent. Deletions wait for the next pass:
-    /// what comes back of one is read from the start of the news, which a pull
-    /// that then ends would say was read.
-    fn sent(&self, pass: &mut Pass<'_>) -> Result<()> {
+    /// holds, and undo a change just sent; amid a file on its way, that
+    /// document waits, as one the link was lost in the middle of always does.
+    /// Deletions wait for the next pass: what comes back of one is read from
+    /// the start of the news, which a pull that then ends would say was read.
+    fn sent(&self, left: &mut Left) -> Result<()> {
+        let waits = |doc: DocID| {
+            let unread = self
+                .news
+                .borrow()
+                .contains_key(&doc);
+            self.heavy(doc) || self.amid.get() && unread
+        };
         self.owed()?
             .into_iter()
             .filter(|owed| !matches!(owed, Owed::Deletion(_)))
+            .filter(|owed| !owed.doc().is_some_and(waits))
             .try_for_each(|owed| {
-                let doc = owed.doc();
-                let known = doc.and_then(|doc| pass.news.remove_entry(&doc));
-                known.map_or(Ok(()), |known| self.admit(known, pass))?;
-                self.settle(owed, &mut pass.left)
+                owed.doc()
+                    .map_or(Ok(()), |doc| self.admit(doc, left))?;
+                self.settle(owed, left)
             })
     }
 
@@ -690,7 +739,7 @@ impl Mirror {
     fn settle(&self, owed: Owed, left: &mut Left) -> Result<()> {
         let done = match owed {
             Owed::Deletion(doc) => self.remove(doc),
-            Owed::Doc(doc) => self.push(doc),
+            Owed::Doc(doc) => self.carried(doc, self.push(doc)),
             Owed::Config => self.configure(),
         };
         left.noted(owed.doc(), done)
@@ -699,13 +748,24 @@ impl Mirror {
     /// Does what a person waits for: fetches the documents the store wants
     /// back, and sees to those unloaded, if the app `called` for that; and
     /// asks the questions due, as [`Mirror::questions`] says.
-    fn tend(&self, called: bool, pass: &mut Pass<'_>) -> Result<()> {
+    fn tend(&self, called: bool, left: &mut Left) -> Result<()> {
         if called {
-            self.fetches(&mut pass.left)?;
-            let audited = self.audit(&mut pass.left);
+            self.fetches(false, left)?;
+            let audited = self.audit(left);
             tolerate(audited, "documents unloaded")?;
         }
-        tolerate(self.questions(pass), "questions").map(drop)
+        tolerate(self.questions(left), "questions").map(drop)
+    }
+
+    /// Asks the questions due, as [`Mirror::questions`] says, amid a file on
+    /// its way: what fails of it is seen to when that has come.
+    fn meanwhile(&self) {
+        self.called();
+        if !self.amid.replace(true) {
+            let done = self.questions(&mut Left::default());
+            let _ = tolerate(done, "questions");
+            self.amid.set(false);
+        }
     }
 
     /// Has the store know the version that the server is at of each document
@@ -747,8 +807,9 @@ impl Mirror {
 
     /// Fetches every document the store wants back, and tells the app how
     /// each went. One the server cannot send for now is tried again; one it
-    /// refuses, or does not have, is wanted no longer.
-    fn fetches(&self, left: &mut Left) -> Result<()> {
+    /// refuses, or does not have, is wanted no longer. Those that the link
+    /// was lost in the middle of are fetched only if `all` are.
+    fn fetches(&self, all: bool, left: &mut Left) -> Result<()> {
         let wanted = match self.sought_back(left) {
             Err(e) if fatal(&e) => return Err(e),
             Err(e) => {
@@ -760,9 +821,11 @@ impl Mirror {
         };
         wanted
             .into_iter()
+            .filter(|wanted| all || !self.heavy(wanted.doc))
             .try_for_each(|wanted| {
                 let doc = wanted.doc;
-                let landed = match self.land(wanted, left) {
+                let landed = self.land(wanted, left);
+                let landed = match self.carried(doc, landed) {
                     Ok(true) => Ok(()),
                     Err(e) if fatal(&e) => return Err(e),
                     Ok(false) => return Ok(()),
@@ -824,14 +887,15 @@ impl Mirror {
     /// not asked if it was taken back by then. What fails is logged and tried
     /// again when due; a question the server refuses for good is reported
     /// failed, saying why.
-    fn questions(&self, pass: &mut Pass<'_>) -> Result<()> {
+    fn questions(&self, left: &mut Left) -> Result<()> {
         let list = || {
             let why = "The store cannot list its questions.";
             self.need(why, |store| store.questions())
         };
         let mut listed = list()?;
-        let due = pass
+        let due = self
             .pace
+            .borrow_mut()
             .take(&listed.tickets(), Instant::now());
         listed
             .cancelling
@@ -839,8 +903,11 @@ impl Mirror {
             .filter(|ticket| due.contains(&(**ticket, true)))
             .try_for_each(|ticket| {
                 let cancelled = self.cancel(*ticket);
-                pass.pace
-                    .asked((*ticket, true), Instant::now(), false);
+                self.pace.borrow_mut().asked(
+                    (*ticket, true),
+                    Instant::now(),
+                    false,
+                );
                 tolerate(cancelled, format_args!("cancel {ticket}")).map(drop)
             })?;
         let fresh: Vec<Asked> = listed
@@ -848,7 +915,8 @@ impl Mirror {
             .iter()
             .filter(|asked| !asked.routine())
             .filter(|asked| {
-                pass.pace
+                self.pace
+                    .borrow()
                     .fresh(&(asked.ticket, false))
             })
             .copied()
@@ -857,7 +925,7 @@ impl Mirror {
             fresh
                 .into_iter()
                 .for_each(|asked| self.tell(News::Backing(asked, true)));
-            self.sent(pass)?;
+            self.sent(left)?;
             listed = list()?;
         }
         listed
@@ -870,10 +938,13 @@ impl Mirror {
                     .contains(&asked.ticket)
             })
             .try_for_each(|asked| {
-                let working = self.asked(*asked, pass.pace);
+                let working = self.asked(*asked);
                 let busy = matches!(working, Ok(true));
-                pass.pace
-                    .asked((asked.ticket, false), Instant::now(), busy);
+                self.pace.borrow_mut().asked(
+                    (asked.ticket, false),
+                    Instant::now(),
+                    busy,
+                );
                 let told = working
                     .map(drop)
                     .inspect_err(|e| self.refused(*asked, e));
@@ -901,10 +972,10 @@ impl Mirror {
     /// question waits, asked again when due; so does an answer whose figures
     /// could not be held, which is paid for and fetched again rather than given
     /// up. The server is told what changed here that it could not be sent. Once
-    /// it is answered, what the agent added meanwhile is pulled next. Notes in
-    /// `pace` that it has the question, and returns whether it is working on
+    /// it is answered, what the agent added meanwhile is pulled next. Notes
+    /// that it has the question, and returns whether it is working on
     /// it. What a routine asked was never sent from here.
-    fn asked(&self, asked: Asked, pace: &mut Pace) -> Result<bool> {
+    fn asked(&self, asked: Asked) -> Result<bool> {
         if !asked.routine() && !self.backed(asked)? {
             return Ok(false);
         }
@@ -916,7 +987,10 @@ impl Mirror {
             Response::Job(state) => state,
             other => bail!("Unexpected answer: {other:?}"),
         };
-        pace.told.insert(asked.ticket);
+        self.pace
+            .borrow_mut()
+            .told
+            .insert(asked.ticket);
         if state == JobState::Running {
             self.follow(asked);
             return Ok(true);
@@ -1377,15 +1451,15 @@ impl Mirror {
     /// device took in, as [`Mirror::changed`] does, then records the last
     /// item as taken in; or fails, for all of it to be pulled again, as it
     /// is by the next pull if some of it waits.
-    fn pull(&self, pass: &mut Pass<'_>) -> Result<()> {
+    fn pull(&self, left: &mut Left) -> Result<()> {
         let read = self.trail()?.read;
         let (items, last) = self.news(read)?;
         let Some(last) = last.filter(|last| Some(*last) != read) else {
             return Ok(());
         };
         self.believe(|_| Ok(()))?;
-        self.changed(items, pass)?;
-        if !pass.left.waits {
+        self.changed(items, left)?;
+        if !left.waits {
             self.keep(move |store| store.read(last));
         }
         Ok(())
@@ -1395,35 +1469,53 @@ impl Mirror {
     /// own, noting what cannot be had whole, and why; and after each, does
     /// what a person waits for. An item that does not read waits for a build
     /// that reads it. Fails only if the server or the store is lost.
-    fn changed(&self, items: Items, pass: &mut Pass<'_>) -> Result<()> {
+    fn changed(&self, items: Items, left: &mut Left) -> Result<()> {
         let Items { items, unread } = items;
         let ran = ran(&items, self.device);
-        pass.news = latest(items);
-        while let Some(next) = pass.news.pop_first() {
-            self.admit(next, pass)?;
-            self.aside(pass)?;
-        }
+        self.news.replace(latest(items));
+        self.admits(false, left)?;
         ran.into_iter()
             .try_for_each(|asked| {
                 self.need(UNKEPT, move |store| store.ran(asked))
             })?;
+        self.admits(true, left)?;
         match unread {
             0 => Ok(()),
-            _ => pass
-                .left
-                .waiting(None, anyhow!(NEWER)),
+            _ => left.waiting(None, anyhow!(NEWER)),
         }
     }
 
-    /// Takes in what changed of a document, and sends what the device has
-    /// besides, as it may follow that only now. Fails only if the server or
-    /// the store is lost.
-    fn admit(
-        &self,
-        (doc, latest): (DocID, Latest),
-        pass: &mut Pass<'_>,
-    ) -> Result<()> {
-        let left = &mut pass.left;
+    /// Takes in the news, one document after another, but for those the link
+    /// was lost in the middle of, unless `all` are to go in; and after each,
+    /// does what a person waits for.
+    fn admits(&self, all: bool, left: &mut Left) -> Result<()> {
+        let next = || {
+            self.news
+                .borrow()
+                .keys()
+                .copied()
+                .find(|doc| all || !self.heavy(*doc))
+        };
+        while let Some(doc) = next() {
+            let admitted = self.admit(doc, left);
+            self.carried(doc, admitted)?;
+            self.aside(left)?;
+        }
+        Ok(())
+    }
+
+    /// Takes in what the news says of `doc`, if anything, and sends what the
+    /// device has besides, as it may follow that only now. Fails only if the
+    /// server or the store is lost.
+    fn admit(&self, doc: DocID, left: &mut Left) -> Result<()> {
+        let news = self
+            .news
+            .borrow()
+            .get(&doc)
+            .cloned();
+        let Some(latest) = news else {
+            return Ok(());
+        };
         let before = left
             .why
             .take_if(|(of, _)| *of == Some(doc));
@@ -1432,6 +1524,7 @@ impl Mirror {
             true => self.cede(doc, left).map(|()| None),
             false => self.take(doc, latest, left),
         };
+        self.news.borrow_mut().remove(&doc);
         match taken {
             Ok(None) => {
                 let gone = deleted && self.names(doc)?.is_none();
@@ -1451,12 +1544,12 @@ impl Mirror {
     /// Does, in the middle of a pull, what a person waits for, as
     /// [`Mirror::tend`] says; and first sends what changed, if the app asked
     /// for that since it was last looked.
-    fn aside(&self, pass: &mut Pass<'_>) -> Result<()> {
+    fn aside(&self, left: &mut Left) -> Result<()> {
         let called = self.called();
         if called == Some(Command::Sync) {
-            self.sent(pass)?;
+            self.sent(left)?;
         }
-        self.tend(called.is_some(), pass)
+        self.tend(called.is_some(), left)
     }
 
     /// What the app asked for since it was last looked what it did. If that
@@ -1823,11 +1916,16 @@ impl Mirror {
     /// Streams file `file` from the server into `objects`, staged.
     /// If the disk has no room, it is streamed once more after the
     /// store makes some. Fails as the server lost only if reading it failed.
+    /// In between, what a person waits for is seen to.
     fn staged(&self, file: Hash, objects: &Objects) -> Result<Staged> {
         let stage = || {
-            let mut body = self.remote.stream(file)?;
-            let staged = objects.stage(file, &mut body);
-            anyhow::Ok(staged.map_err(|e| (e, body.cut())))
+            let mut coming = Coming {
+                body: self.remote.stream(file)?,
+                seen: Instant::now(),
+                mirror: self,
+            };
+            let staged = objects.stage(file, &mut coming);
+            anyhow::Ok(staged.map_err(|e| (e, coming.body.cut())))
         };
         let roomless = |e: &io::Error| e.kind() == ErrorKind::StorageFull;
         let staged = match stage()? {
@@ -2016,14 +2114,13 @@ impl Left {
     }
 }
 
-impl<'a> Pass<'a> {
-    /// One that begins, asking questions as `pace` has them.
-    fn new(pace: &'a mut Pace) -> Self {
-        Self {
-            news: BTreeMap::new(),
-            left: Left::default(),
-            pace,
+impl Read for Coming<'_> {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        if self.seen.elapsed() >= GLANCE {
+            self.mirror.meanwhile();
+            self.seen = Instant::now();
         }
+        self.body.read(bytes)
     }
 }
 
@@ -2625,9 +2722,15 @@ pub(crate) mod test {
 
     /// One pass of `mirror`, as `command` says.
     pub(crate) fn passed(mirror: &Mirror, command: Command) -> Result<()> {
-        mirror
-            .pass(command, &mut Pace::default())
-            .map(drop)
+        mirror.fresh(command).map(drop)
+    }
+
+    impl Mirror {
+        /// One pass as `command` says, every question due.
+        pub(super) fn fresh(&self, command: Command) -> Result<Left> {
+            self.pace.take();
+            self.pass(command)
+        }
     }
 
     /// A server in `dir` whose agent answers with `answerer`, drawing each
@@ -3834,10 +3937,7 @@ pub(crate) mod test {
         fs::create_dir_all(&blocked).unwrap();
         mode(0o500).unwrap();
         let (mirror, heard) = hearing(&base, &tasks, device);
-        let pace = &mut Pace::default();
-        let left = mirror
-            .pass(Command::Sync, pace)
-            .unwrap();
+        let left = mirror.pass(Command::Sync).unwrap();
         assert!(
             held(&service, well).is_some(),
             "the other is backed up"
@@ -3854,9 +3954,7 @@ pub(crate) mod test {
         let why = "The server failed (500).".to_owned();
         assert_eq!(stuck, Some((Some(sick), why)));
         mode(0o700).unwrap();
-        let left = mirror
-            .pass(Command::Sync, pace)
-            .unwrap();
+        let left = mirror.pass(Command::Sync).unwrap();
         assert!(!left.again);
         assert!(held(&service, sick).is_some(), "once it can");
     }
@@ -4704,7 +4802,7 @@ pub(crate) mod test {
             .unwrap();
         heard.try_iter().for_each(drop);
         mirror
-            .changed(items.into(), &mut Pass::new(&mut Pace::default()))
+            .changed(items.into(), &mut Left::default())
             .unwrap();
         let card = |doc| carded(&service, doc).map(|card| card.title);
         assert_eq!(card(first).as_deref(), Some("Old"));
@@ -4739,7 +4837,7 @@ pub(crate) mod test {
             heard.try_iter().for_each(drop);
             let news = Items::from(fed(&service));
             mirror
-                .changed(news, &mut Pass::new(&mut Pace::default()))
+                .changed(news, &mut Left::default())
                 .unwrap();
             heard.try_iter().any(
                 |told| matches!(told, Report::News(News::Landed(at, Ok(()))) if at == doc),
@@ -4778,10 +4876,7 @@ pub(crate) mod test {
             .unwrap();
         let _asked = asking(&tasks);
         mirror
-            .changed(
-                fed(&service).into(),
-                &mut Pass::new(&mut Pace::default()),
-            )
+            .changed(fed(&service).into(), &mut Left::default())
             .unwrap();
         let here = made(&tasks, move |store| {
             let mut docs = store.catalog().into_iter();
@@ -4825,12 +4920,11 @@ pub(crate) mod test {
             items: fed(&service),
             unread: 1,
         };
-        let mut pace = Pace::default();
-        let mut pass = Pass::new(&mut pace);
+        let mut left = Left::default();
         mirror
-            .changed(items, &mut pass)
+            .changed(items, &mut left)
             .unwrap();
-        assert!(pass.left.waits, "so the news is read again");
+        assert!(left.waits, "so the news is read again");
         load(&tasks, doc);
     }
 
@@ -5228,14 +5322,14 @@ pub(crate) mod test {
         let (service, base) = served(&dir.path().join("server"));
         let (_keeper, tasks, device) = kept(&dir.path().join("device"));
         let (doc, _) = written(&tasks, "Unsent", letter(1));
-        let mut pace = Pace::default();
-        let cut = mirrored(&leaving(&service), &tasks, device)
-            .pass(Command::Look, &mut pace);
-        assert!(lost(&cut.unwrap_err()), "right after the hello");
+        let cut = mirrored(&leaving(&service), &tasks, device);
+        let end = cut
+            .pass(Command::Look)
+            .unwrap_err();
+        assert!(lost(&end), "right after the hello");
         let (mirror, heard) = hearing(&base, &tasks, device);
-        mirror
-            .pass(Command::Look, &mut pace)
-            .unwrap();
+        mirror.pace.swap(&cut.pace);
+        mirror.pass(Command::Look).unwrap();
         assert!(held(&service, doc).is_some());
         assert_eq!(stuck(&heard), None);
     }
@@ -5383,7 +5477,7 @@ pub(crate) mod test {
         let (_keeper, tasks, device) = kept(&dir.path().join("device"));
         let (mirror, heard) = hearing(&base, &tasks, device);
         (0..2).for_each(|_| {
-            let failed = mirror.pass(Command::Sync, &mut Pace::default());
+            let failed = mirror.fresh(Command::Sync);
             mirror.fell(&failed.unwrap_err());
         });
         let refused = Reach::Refused(NOT_PAIRED.into());

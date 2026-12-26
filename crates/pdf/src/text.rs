@@ -3,8 +3,9 @@
 //! A page's text layer: its characters in the order the page draws them,
 //! each with the box it sits in, in page space (origin at the top left, y
 //! down). A line ends where a character leaves the line before it, and a
-//! gap between words with no space drawn gets one. Highlights cover and
-//! quote this text, so these rules are versioned: [`EXTRACTOR`] changes
+//! gap between words with no space drawn gets one, whichever way the text
+//! runs, as a table's that is set sideways. Highlights cover and quote this
+//! text, so these rules are versioned: [`EXTRACTOR`] changes
 //! whenever they, or the engine, would read a page differently.
 
 use hayro::hayro_interpret::BlendMode;
@@ -50,9 +51,9 @@ use crate::bulk::bulk;
 
 /* CONSTANTS */
 
-/// What reads text here: hayro (engine 1), by these rules (version 3).
+/// What reads text here: hayro (engine 1), by these rules (version 4).
 pub const EXTRACTOR: Extractor = Extractor {
-    version: 3,
+    version: 4,
     engine: 1,
 };
 
@@ -69,6 +70,8 @@ const ADVANCE: f64 = 500.0;
 const DESCENT: f64 = -200.0;
 const ASCENT: f64 = 800.0;
 const SPACE: f64 = 0.15;
+/// How many times as far one way as the other text goes, to run that way.
+const ASLANT: f64 = 8.0;
 /// How many drawings a page may have within one another, each a glyph, the
 /// tile of a pattern or a mask: one that draws itself has no end.
 const DEEP: usize = 8;
@@ -122,17 +125,20 @@ struct Reading {
     drawn: bool,
 }
 
-/// A character as it was drawn.
+/// A character as it was drawn, and what turns the page for its text to run
+/// from left to right.
 struct Drawn {
+    turn: Affine,
     frame: Frame,
     /// Whether only its glyph's code tells it.
     coded: bool,
     c: char,
 }
 
-/// A layer being laid out, with the box of the character last added.
+/// A layer being laid out, with the box of the character last added, and what
+/// turns the page for that, as [`Drawn`] has it.
 struct Lines {
-    last: Option<Frame>,
+    last: Option<(Frame, Affine)>,
     layer: Layer,
 }
 
@@ -160,7 +166,12 @@ pub fn read(page: &Page<'_>) -> Option<Layer> {
         .into_iter()
         .filter(|glyph| spelled || !glyph.coded)
         .filter(|glyph| meets(&glyph.frame))
-        .for_each(|glyph| lines.push(glyph.c, glyph.frame.intersect(frame)));
+        .for_each(|glyph| {
+            lines.push(
+                glyph.c,
+                (glyph.frame.intersect(frame), glyph.turn),
+            );
+        });
     Some(lines.layer)
 }
 
@@ -276,24 +287,31 @@ impl Layer {
 }
 
 impl Lines {
-    /// Adds `c`, drawn in `frame`, after a line break or a space if it
-    /// starts a new line or a new word.
-    fn push(&mut self, c: char, frame: Frame) {
+    /// Adds `c`, drawn in `frame`, the page to be turned by `turn` for it,
+    /// after a line break or a space if it starts a new line or a new word.
+    fn push(&mut self, c: char, (frame, turn): (Frame, Affine)) {
         let after = self.layer.text.last().copied();
-        match self.last {
-            Some(last) if breaks(last, frame) => {
+        let next = turn.transform_rect_bbox(frame);
+        let last = self
+            .last
+            .map(|(last, was)| (turn.transform_rect_bbox(last), was == turn));
+        match last {
+            Some((last, same)) if !same || breaks(last, next) => {
                 self.add('\n', Rect::default());
             },
-            Some(last)
-                if spaced(last, frame) && c != ' ' && after != Some(' ') =>
+            Some((last, _))
+                if spaced(last, next) && c != ' ' && after != Some(' ') =>
             {
-                let gap = Frame::new(last.x1, last.y0, frame.x0, last.y1);
+                let gap = Frame::new(last.x1, last.y0, next.x0, last.y1);
+                let gap = turn
+                    .inverse()
+                    .transform_rect_bbox(gap);
                 self.add(' ', rect(gap));
             },
             _ => {},
         }
         self.add(c, rect(frame));
-        self.last = Some(frame);
+        self.last = Some((frame, turn));
     }
 
     fn add(&mut self, c: char, at: Rect) {
@@ -334,6 +352,7 @@ impl<'a> Device<'a> for Reading {
                 let em = Frame::new(0.0, DESCENT, width, ASCENT);
                 let place = props.transform * glyph.transform();
                 let frame = place.transform_rect_bbox(em);
+                let place = (frame, turned(place));
                 let code = bare(glyph);
                 let letter = |code| {
                     char::from_u32(code)
@@ -342,7 +361,7 @@ impl<'a> Device<'a> for Reading {
                 self.codes.0 += usize::from(code.is_some());
                 self.codes.1 += usize::from(code.is_some_and(letter));
                 let text = code.map_or_else(|| named(glyph), coded);
-                self.take((&text, code.is_some()), frame);
+                self.take((&text, code.is_some()), place);
             });
     }
 
@@ -467,8 +486,14 @@ impl Reading {
 
     /// Takes the characters of one glyph drawn in `frame`, and whether only
     /// its code tells them, sharing its width between them, up to the page's
-    /// limit.
-    fn take(&mut self, (text, coded): (&str, bool), frame: Frame) {
+    /// limit; `turn` turns the page for its text.
+    fn take(
+        &mut self,
+        (text, coded): (&str, bool),
+        (frame, turn): (Frame, Affine),
+    ) {
+        let frame = turn.transform_rect_bbox(frame);
+        let back = turn.inverse();
         let count = text.chars().count();
         let room = CHARS.saturating_sub(self.glyphs.len());
         let share = frame.width() / count.max(1) as f64;
@@ -479,10 +504,30 @@ impl Reading {
             .map(|(n, c)| {
                 let x = frame.x0 + share * n as f64;
                 let frame = Frame::new(x, frame.y0, x + share, frame.y1);
-                Drawn { frame, coded, c }
+                Drawn {
+                    frame: back.transform_rect_bbox(frame),
+                    coded,
+                    turn,
+                    c,
+                }
             });
         self.glyphs.extend(glyphs);
     }
+}
+
+/// What turns the page, by quarters, for text that `place` puts on it to run
+/// from left to right: nothing, if it runs aslant, or is mirrored.
+fn turned(place: Affine) -> Affine {
+    let [right, down, over, up, ..] = place.as_coeffs();
+    let along = right.abs() > ASLANT * down.abs();
+    let across = down.abs() > ASLANT * right.abs();
+    let turn = match (right > 0.0, down > 0.0) {
+        (false, _) if along && up > 0.0 => [-1.0, 0.0, 0.0, -1.0, 0.0, 0.0],
+        (_, false) if across && over < 0.0 => [0.0, 1.0, -1.0, 0.0, 0.0, 0.0],
+        (_, true) if across && over > 0.0 => [0.0, -1.0, 1.0, 0.0, 0.0, 0.0],
+        _ => return Affine::IDENTITY,
+    };
+    Affine::new(turn)
 }
 
 /// The characters that the font of `glyph` says it stands for, if any.
@@ -644,7 +689,7 @@ mod test {
     /// it renumbers stored spans, so it must come with a new version.
     const READ: (Extractor, &str) = (
         Extractor {
-            version: 3,
+            version: 4,
             engine: 1,
         },
         "82b7db64045ca7ec8edaf24ee3a49f157fda22effbf3d9c3b41ff0b063146690",
@@ -667,6 +712,39 @@ mod test {
             .for_each(|b| w.put(b));
         let read = Hash::of(&w.finish()).to_string();
         assert_eq!((EXTRACTOR, read.as_str()), READ);
+    }
+
+    #[test]
+    fn words_set_sideways_read_as_they_do_upright() {
+        let read = |[a, b, c, d]: [i32; 4]| {
+            let line = |(words, down): (&str, i32)| {
+                let (x, y) = (300 + c * down, 400 + d * down);
+                format!("{a} {b} {c} {d} {x} {y} Tm {words} ")
+            };
+            let lines = [
+                ("(Mean yield per plot) Tj", 0),
+                ("[(second) -600 (row) -600 (12.5)] TJ", -20),
+            ];
+            let lines = lines.map(line).concat();
+            let layer = layer(&format!("BT /F1 12 Tf {lines}ET"));
+            let span = layer.span(0, 0, 4).unwrap();
+            let (_, Rect { min, max }) = span.quads[0];
+            assert_eq!(span.quads.len(), 1);
+            let tall = max.y.0 - min.y.0 > max.x.0 - min.x.0;
+            assert_eq!(tall, a == 0, "it lies as it is drawn");
+            text(&layer)
+        };
+        let ways = [
+            [1, 0, 0, 1],
+            [0, 1, -1, 0],
+            [0, -1, 1, 0],
+            [-1, 0, 0, -1],
+        ];
+        ways.map(read)
+            .iter()
+            .for_each(|said| {
+                assert_eq!(said, "Mean yield per plot\nsecond row 12.5");
+            });
     }
 
     /// The text of a page that shows `words`, by the codes of a font that

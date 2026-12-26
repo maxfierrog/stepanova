@@ -3,8 +3,9 @@
 //! A document drawn as a file for other programs, by a program apart: what is
 //! in one, a book above all, is nobody's word, and is given that program and
 //! nothing else of the library. It makes the file whole, and then tells it
-//! part by part.
+//! part by part, or draws any page of it as a picture.
 
+use std::cell::LazyCell;
 use std::collections::BTreeMap;
 use std::io;
 use std::io::Cursor;
@@ -48,6 +49,7 @@ use stepanova_pdf::book::Bytes;
 use stepanova_ui::bubble::applet::Things;
 use stepanova_ui::leaf::Known;
 use stepanova_ui::leaf::Leaves;
+use stepanova_ui::print::PIXEL;
 
 use crate::apart::Aide;
 use crate::apart::Limits;
@@ -69,6 +71,8 @@ const PART: usize = 3 << 20;
 /// How far apart the pages of a book are laid, in points, for what is written
 /// past the edge of one to show on no other.
 const APART: i64 = 10_000;
+/// Why there is no picture of a page.
+const UNSEEN: &str = "It cannot be read.";
 
 /* API STRUCTURES */
 
@@ -119,14 +123,25 @@ impl Drawn {
         })
     }
 
+    /// Page `n`, from 0, as a PNG as fine as the panel.
+    pub(crate) fn picture(&mut self, n: usize) -> Result<Vec<u8>> {
+        let page = json!({ "ask": "page", "page": n });
+        self.told(&page)
+    }
+
+    /// The bytes `question` asks for.
+    fn told(&mut self, question: &Json) -> Result<Vec<u8>> {
+        let told = self.aide.ask(question)?;
+        let told = told
+            .as_str()
+            .context("It says nothing.")?;
+        Ok(STANDARD.decode(told)?)
+    }
+
     /// The part of the file that starts at byte `from`.
     fn part(&mut self) -> Result<Vec<u8>> {
         let part = json!({ "ask": "part", "from": self.from });
-        let part = self.aide.ask(&part)?;
-        let part = part
-            .as_str()
-            .context("It says nothing.")?;
-        Ok(STANDARD.decode(part)?)
+        self.told(&part)
     }
 }
 
@@ -202,19 +217,24 @@ impl Order {
         }
     }
 
-    /// The PDF, and how many pages it has.
+    /// The PDF, and how many pages it has: a book nobody wrote on is its own.
     fn drawn(&self) -> Result<(Vec<u8>, usize)> {
         let file = |name| self.files.get(&name).cloned();
         let media = match self.doc.body(GlyphID::ROOT) {
             Some(Body::Pdf(pdf)) => Some(pdf.media),
             _ => None,
         };
+        let bare = self
+            .doc
+            .kids(GlyphID::ROOT)
+            .is_empty();
         let book = media
-            .map(|media| {
-                let bytes = file(media).context("It has no file.")?;
-                opened(bytes, media)
-            })
+            .map(|media| file(media).context("It has no file."))
             .transpose()?;
+        if let Some(book) = book.as_ref().filter(|_| bare) {
+            return Ok((book.clone(), read(book)?.count()));
+        }
+        let book = book.map(opened).transpose()?;
         let (book, pages) = book.unzip();
         let things = Things {
             values: self.values.clone(),
@@ -254,15 +274,17 @@ pub(crate) fn applets(doc: &Doc) -> Vec<&Applet> {
         .collect()
 }
 
-/// The PDF in `bytes`, stored as `media`, to print pages of, and where each of
-/// them is laid, one under another.
-fn opened(
-    bytes: Vec<u8>,
-    media: Hash,
-) -> Result<(Paper, Vec<(GlyphID, Rect)>)> {
-    let bytes = Bytes::new(bytes);
-    let book = Book::open(Arc::clone(&bytes), media)
-        .context("Its PDF cannot be read.")?;
+/// The PDF in `bytes`, to look at.
+fn read(bytes: &[u8]) -> Result<Book> {
+    let media = Hash::of(bytes);
+    Book::open(Bytes::new(bytes.to_vec()), media)
+        .context("Its PDF cannot be read.")
+}
+
+/// The PDF in `bytes`, to print pages of, and where each of them is laid, one
+/// under another.
+fn opened(bytes: Vec<u8>) -> Result<(Paper, Vec<(GlyphID, Rect)>)> {
+    let book = read(&bytes)?;
     let tops = iter::successors(Some(Sp(0)), |top| Some(*top + Sp(APART * BP)));
     let pages = book
         .sizes()
@@ -275,7 +297,7 @@ fn opened(
             (GlyphID::page(n), Rect { min, max })
         })
         .collect();
-    let pdf = Pdf::new(bytes)
+    let pdf = Pdf::new(book.bytes())
         .map_err(|why| anyhow!("Its PDF cannot be copied: {why:?}"))?;
     let paper = Paper {
         pdf: PdfDocument::new(Arc::new(pdf)),
@@ -295,6 +317,7 @@ fn opened(
 pub(crate) fn attend() -> Result<()> {
     let order: Order = whole(&given()?)?;
     let drawn = order.drawn();
+    let book = LazyCell::new(|| read(&drawn.as_ref().ok()?.0).ok());
     answer(|question| {
         let (pdf, pages) = drawn
             .as_ref()
@@ -302,9 +325,25 @@ pub(crate) fn attend() -> Result<()> {
         match question["ask"].as_str() {
             Some("about") => Ok(json!({ "len": pdf.len(), "pages": pages })),
             Some("part") => Ok(part(pdf, question)),
+            Some("page") => {
+                let page = question["page"].as_u64();
+                let page = page.context("Which page?")? as usize;
+                let book = book.as_ref().context(UNSEEN)?;
+                Ok(json!(STANDARD.encode(seen(book, page)?)))
+            },
             _ => Err(anyhow!("There is no such thing to ask.")),
         }
     })
+}
+
+/// Page `n` of `book` as a PNG as fine as the panel.
+fn seen(book: &Book, n: usize) -> Result<Vec<u8>> {
+    let area = book.area(n).context(UNSEEN)?;
+    let scale = 1.0 / PIXEL;
+    book.picture(n, area, scale)
+        .context(UNSEEN)?
+        .encode_png()
+        .map_err(|_| anyhow!(UNSEEN))
 }
 
 /// The part of `file` that `question` asks for, in base 64.

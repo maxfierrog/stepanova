@@ -503,8 +503,22 @@ pub fn thumbnail<I>(
     I: Copy + Eq + Hash,
 {
     let frame = Area::sized(at.0, at.1, PREVIEW.0, PREVIEW.1);
+    sheet(scene, id, frame, preview);
+    caption(scene, id, at, words);
+    scene.target(id, Area::sized(at.0, at.1, THUMB.0, THUMB.1));
+}
+
+/// A page in `frame`: `picture`, or blank without one.
+pub fn sheet<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    frame: Area,
+    picture: Option<Picture>,
+) where
+    I: Copy + Eq + Hash,
+{
     page(scene, id, frame);
-    if let Some(picture) = preview {
+    if let Some(picture) = picture {
         scene.push(id, frame, Look::Image(picture));
         scene.push(
             id,
@@ -512,12 +526,10 @@ pub fn thumbnail<I>(
             ring(LINE_DEFAULT, STROKE_DEFAULT, RADIUS_M),
         );
     }
-    caption(scene, id, at, words);
 }
 
 /// What is written under a thumbnail at `at`: a title on two lines at most,
-/// what is `told` of it, and the lines `under` that. All of the thumbnail
-/// answers taps.
+/// what is `told` of it, and the lines `under` that.
 pub fn caption<I>(
     scene: &mut Scene<I>,
     id: I,
@@ -551,7 +563,6 @@ pub fn caption<I>(
                 Look::label(line, kind, color, Align::Start),
             );
         });
-    scene.target(id, Area::sized(at.0, at.1, THUMB.0, THUMB.1));
 }
 
 /// Picker tile: a blank page with a plus, and its label under it.

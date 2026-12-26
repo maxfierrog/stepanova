@@ -389,7 +389,7 @@ impl Desk {
             });
     }
 
-    /// Lets go of the buffer entries taken from `docs`, which are gone.
+    /// Lets go of the links to `docs` in the buffer, as those are gone.
     pub(crate) fn forget(&mut self, docs: &[DocID], ports: &Ports) {
         if self.buffer.forget(docs) {
             ports.buffer(self.buffer.kept());

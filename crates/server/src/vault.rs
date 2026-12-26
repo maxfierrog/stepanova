@@ -116,8 +116,9 @@ const HOURLY: Duration = Duration::from_secs(60 * 60);
 const DAILY: Duration = Duration::from_secs(24 * 60 * 60);
 /// How soon it is looked again until the vault first says whose turn it is.
 const AGAIN: Duration = Duration::from_secs(20);
-/// How long a look may take, a copy of what the agent left, which goes on
-/// from there the next time, and anything else.
+/// How long a look may take; the first of a new machine, which has nothing of
+/// the vault at hand yet, or a copy of what the agent left, which goes on from
+/// there the next time; and anything else.
 const SOON: Duration = Duration::from_secs(30);
 const SPELL: Duration = Duration::from_secs(4 * 60);
 const LONG: Duration = Duration::from_secs(6 * 60 * 60);
@@ -716,11 +717,12 @@ impl Vault {
     /// there is no vault. A lock left by a restic that was cut short is lifted.
     fn copies(&self, kind: &str) -> Result<Option<Vec<Copy>>> {
         let line = ["snapshots", "--json"];
-        let mut ran = self.run(&line, SOON)?;
+        let most = patience(&self.dir);
+        let mut ran = self.run(&line, most)?;
         if ran.code == BUSY {
             self.run(&["unlock"], SOON)?
                 .well()?;
-            ran = self.run(&line, SOON)?;
+            ran = self.run(&line, most)?;
         }
         if ran.code == NOWHERE {
             return Ok(None);
@@ -953,6 +955,15 @@ fn heard(mut pipe: impl Read + Send + 'static) -> Receiver<String> {
         told.send(String::from_utf8_lossy(&raw).into_owned())
     });
     said
+}
+
+/// How long the vault may take to say what copies it has, asked by a server
+/// that keeps its library in `dir`.
+fn patience(dir: &Path) -> Duration {
+    match dir.join(TABLES).is_file() {
+        true => SOON,
+        false => SPELL,
+    }
 }
 
 /// A key made at random, in letters and digits that read apart.
@@ -1467,6 +1478,17 @@ mod test {
             other.is_err(),
             "or one would take the other's place"
         );
+    }
+
+    #[test]
+    fn a_new_machine_is_given_longer_to_list_the_copies() {
+        if !ready() {
+            return;
+        }
+        let trial = Trial::new();
+        let new = patience(&trial.at("new"));
+        trial.server("server", None);
+        assert!(new > patience(&trial.at("server")));
     }
 
     #[test]

@@ -1,0 +1,105 @@
+use super::*;
+use crate::library::tree;
+
+/// "Physics", 1, with "Papers", 3, in it, and "Cooking", 5, and a note begun
+/// in each of the last two.
+fn housed() -> (Stocked, App, DocID, DocID) {
+    let (dir, mut app) = stored();
+    let mut spaces = Spaces::default();
+    spaces.seat(1, "Physics", HOME);
+    spaces.seat(3, "Papers", 1);
+    spaces.seat(5, "Cooking", HOME);
+    app.change(&[Value::Config(Piece::Spaces(spaces))]);
+    app.go(View::Library);
+    app.frame(Vec::new());
+    visit(&mut app, &[1, 3]);
+    let paper = begun(&mut app, 1);
+    act(&mut app, swiped(Side::Left));
+    act(&mut app, swiped(Side::Left));
+    visit(&mut app, &[5]);
+    let soup = begun(&mut app, 2);
+    act(&mut app, swiped(Side::Left));
+    assert_eq!(
+        (app.view, app.shelf.here()),
+        (View::Library, HOME)
+    );
+    assert_eq!([place(&app, paper), place(&app, soup)], [3, 5]);
+    (dir, app, paper, soup)
+}
+
+/// Goes into each of `spaces`, one after another.
+fn visit(app: &mut App, spaces: &[u16]) {
+    spaces.iter().for_each(|id| {
+        tap(app, grid::Id::Space(*id));
+    });
+}
+
+/// Begins a note where the library is, writes in it and goes back.
+fn begun(app: &mut App, seq: u32) -> DocID {
+    act(app, swiped(Side::Right));
+    tap(app, picker::Id::Blank(Band::Note));
+    act(app, Report::Pen(Pen::Stroke(seq, line(500))));
+    let doc = app.desk.doc().unwrap();
+    act(app, swiped(Side::Left));
+    assert_eq!(app.view, View::Library);
+    doc
+}
+
+fn place(app: &App, doc: DocID) -> u16 {
+    app.settings
+        .profile
+        .spaces
+        .at(&doc)
+}
+
+#[test]
+fn a_blank_left_unwritten_in_a_space_moves_no_other_document_there() {
+    let (_dir, mut app, _, soup) = housed();
+    visit(&mut app, &[1]);
+    act(&mut app, swiped(Side::Right));
+    tap(&mut app, picker::Id::Blank(Band::Note));
+    act(&mut app, swiped(Side::Left));
+    act(&mut app, swiped(Side::Left));
+    visit(&mut app, &[5]);
+    tap(&mut app, grid::Id::Doc(soup));
+    assert_eq!(app.desk.doc(), Some(soup));
+    act(&mut app, swiped(Side::Left));
+    assert_eq!(place(&app, soup), 5, "only read");
+}
+
+#[test]
+fn a_fork_is_beside_what_it_was_made_of() {
+    let (_dir, mut app, paper, _) = housed();
+    visit(&mut app, &[1, 3]);
+    tap(&mut app, grid::Id::Doc(paper));
+    tap(&mut app, panels::Id::Version);
+    tap(&mut app, versions::Id::Bump(Bump::Minor));
+    tap(&mut app, versions::Id::Fork);
+    let fork = app.desk.doc().unwrap();
+    assert_ne!(fork, paper);
+    act(&mut app, swiped(Side::Left));
+    assert!(shows(&app, grid::Id::Doc(paper)));
+    assert!(shows(&app, grid::Id::Doc(fork)));
+    assert_eq!(place(&app, fork), 3);
+}
+
+#[test]
+fn what_is_selected_moves_and_nothing_that_changed_since() {
+    let (_dir, mut app, _, soup) = housed();
+    visit(&mut app, &[5]);
+    let at = find(&app, grid::Id::Doc(soup)).unwrap();
+    act(&mut app, Event::Press(at).into());
+    tap(&mut app, select::Id::Space);
+    tap(&mut app, shelf::Id::Tree(tree::Id::Space(1)));
+    let new = begun(&mut app, 3);
+    let mut spaces = app.settings.profile.spaces.clone();
+    spaces.seat(8, "Travel", HOME);
+    app.change(&[Value::Config(Piece::Spaces(spaces))]);
+    if !shows(&app, select::Id::Done) {
+        tap(&mut app, shelf::Id::Tree(tree::Id::Close));
+    }
+    tap(&mut app, select::Id::Done);
+    assert_eq!([place(&app, soup), place(&app, new)], [1, 5]);
+    let spaces = &app.settings.profile.spaces;
+    assert!(spaces.get(8).is_some(), "made meanwhile");
+}

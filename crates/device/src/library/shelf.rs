@@ -1511,13 +1511,14 @@ impl Shelf {
 
     /// Has the documents of `selection` be in the space staged for them, and
     /// there be those typed for that: how the spaces were, if they are now
-    /// otherwise.
+    /// otherwise. What has changed since it was staged stays as it is.
     fn sort(&mut self, selection: &Selection) -> Option<Spaces> {
-        let (to, spaces) = selection.space.clone()?;
-        let before = mem::replace(&mut self.here.spaces, spaces);
+        let (to, staged) = selection.space.as_ref()?;
+        let before = self.here.spaces.clone();
+        self.here.spaces.join(staged);
         selection
             .docs()
-            .for_each(|doc| self.lodge(doc, to));
+            .for_each(|doc| self.lodge(doc, *to));
         (before != self.here.spaces).then_some(before)
     }
 

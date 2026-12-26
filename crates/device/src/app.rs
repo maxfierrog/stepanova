@@ -1387,11 +1387,9 @@ impl App {
     /// Does what an area asked after a tap.
     fn follow(&mut self, outcome: Outcome) -> Damage {
         match outcome {
-            Outcome::Open(to, entry) => {
-                if let Some(meta) = entry {
-                    self.shelf
-                        .file(to.path.doc, *meta, None);
-                }
+            Outcome::Open(to, None) => self.open(to),
+            Outcome::Open(to, Some(meta)) => {
+                self.forked(to.path.doc, *meta);
                 self.open(to)
             },
             Outcome::Cited(doc, title) => self.cited(doc, &title),
@@ -1415,6 +1413,15 @@ impl App {
             Outcome::Drawn(damage) => damage,
             Outcome::Change(values) => self.change(&values),
         }
+    }
+
+    /// Files `doc`, forked from the document on view, beside it.
+    fn forked(&mut self, doc: DocID, meta: Meta) {
+        self.shelf.file(doc, meta, None);
+        let of = self.desk.doc();
+        let spaces = &self.settings.profile.spaces;
+        self.begun = of.map(|of| spaces.at(&of));
+        self.lodge(doc);
     }
 
     /// Has things be as `values` say, as a control of an interactive bubble
@@ -2623,7 +2630,8 @@ impl App {
         None
     }
 
-    /// Leaves the open note, if any, filing it, with a preview if `drawn`.
+    /// Leaves the open note, if any, filing it, with a preview if `drawn`:
+    /// one that was begun and has nothing in it is nowhere.
     fn leave(&mut self, drawn: bool) {
         let doc = self.desk.doc();
         let spared = doc.is_some_and(|doc| self.shelf.spares(doc));
@@ -2649,6 +2657,7 @@ impl App {
             self.ports.shut(doc);
             self.ports.change(doc, changes);
         }
+        self.begun = None;
     }
 }
 
@@ -2856,6 +2865,7 @@ mod test {
     mod leads;
     mod pages;
     mod person;
+    mod places;
     mod twice;
 
     use super::*;

@@ -12,6 +12,7 @@ pub mod icon;
 pub mod ink;
 pub mod keyboard;
 pub mod layout;
+pub mod leaf;
 pub mod list;
 pub mod paint;
 pub mod pixels;

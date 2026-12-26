@@ -13,6 +13,7 @@ use derive_more::From;
 use memmap2::Mmap;
 use stepanova_core::applet::Value;
 use stepanova_core::edit::Edit;
+use stepanova_core::entry::Fact;
 use stepanova_core::geom;
 use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::Stroke;
@@ -526,6 +527,7 @@ impl Ports {
                     | Change::Count(_)
                     | Change::Links(_)
                     | Change::News(_)
+                    | Change::Fact(Fact::Last(_))
             )
         });
         self.keep(Task::Entry { doc, changes });

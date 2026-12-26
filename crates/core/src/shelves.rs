@@ -1,6 +1,7 @@
 //! # Shelves Module
 //!
-//! How the person divided the library: into pages, and each of these into
+//! How the person divided the library: into pages, which can have a name, and
+//! each of these into
 //! a section, or two parts beside or above each other, each divided again
 //! or not. A page may be divided one way with the screen upright and
 //! another with it sideways. A section shows the documents of a kind, or
@@ -30,6 +31,9 @@ pub const WHOLE: u32 = 1;
 pub const SHARES: (u16, u16) = (100, 900);
 /// The most pages the library may have, for the indicator to show them all.
 pub const PAGES: usize = 9;
+/// How many letters the name of a page has at most, for it to go where the
+/// pages are listed.
+pub const NAME: usize = 24;
 /// How wide and how tall the screen is while it is upright, in pixels.
 pub const SCREEN: (i32, i32) = (1620, 2160);
 /// The least a section may measure across and down once divided.
@@ -38,12 +42,15 @@ pub const LEAST: (i32, i32) = (700, 730);
 pub const THICK: i32 = 2;
 /// How deep a spot may be: past what any screen has room for.
 const DEPTH: u32 = 8;
+/// The tag before the name of a page that has one, among those of the ways it
+/// can be divided.
+const NAMED: u64 = 3;
 
 /* ENUMERATIONS */
 
-/// A page of the library, by the ways the person divided it.
+/// The ways the person divided a page.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Page {
+pub enum Division {
     /// Upright only: sideways, it follows that.
     Upright(Shelves),
     /// Sideways only: upright, it follows that.
@@ -90,6 +97,15 @@ pub enum Order {
 }
 
 /* API STRUCTURES */
+
+/// A page of the library.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Page {
+    /// How it is divided.
+    pub division: Division,
+    /// What the person called it, blank if nothing.
+    pub name: String,
+}
 
 /// A section of the library.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -163,9 +179,18 @@ impl Default for Section {
     }
 }
 
-impl Default for Page {
+impl Default for Division {
     fn default() -> Self {
         Self::Upright(Shelves::default())
+    }
+}
+
+impl From<Division> for Page {
+    fn from(division: Division) -> Self {
+        Self {
+            name: String::new(),
+            division,
+        }
     }
 }
 
@@ -176,16 +201,43 @@ impl Default for Shelves {
 }
 
 impl Page {
+    /// One without a name, divided as `shelves` with the screen upright.
+    pub fn upright(shelves: Shelves) -> Self {
+        Division::Upright(shelves).into()
+    }
+
+    /// The page called `name`, without what is blank around that, or nothing.
+    pub fn called(self, name: &str) -> Self {
+        Self {
+            name: name
+                .trim()
+                .chars()
+                .take(NAME)
+                .collect(),
+            ..self
+        }
+    }
+
+    /// What it is called as page `number`.
+    pub fn title(&self, number: usize) -> String {
+        match self.name.as_str() {
+            "" => format!("Page {number}"),
+            name => name.to_owned(),
+        }
+    }
+
     /// How the person divided it with the screen `sideways`, or upright;
     /// none if it follows the other there.
     pub fn own(&self, sideways: bool) -> Option<&Shelves> {
-        match (self, sideways) {
-            (Page::Upright(shelves) | Page::Each(shelves, _), false) => {
-                Some(shelves)
-            },
-            (Page::Sideways(shelves) | Page::Each(_, shelves), true) => {
-                Some(shelves)
-            },
+        match (&self.division, sideways) {
+            (
+                Division::Upright(shelves) | Division::Each(shelves, _),
+                false,
+            ) => Some(shelves),
+            (
+                Division::Sideways(shelves) | Division::Each(_, shelves),
+                true,
+            ) => Some(shelves),
             _ => None,
         }
     }
@@ -193,12 +245,12 @@ impl Page {
     /// How it is divided with the screen `sideways`, or upright, or else
     /// what it follows there.
     pub fn base(&self, sideways: bool) -> &Shelves {
-        match (self, sideways) {
-            (Page::Each(_, shelves), true) => shelves,
+        match (&self.division, sideways) {
+            (Division::Each(_, shelves), true) => shelves,
             (
-                Page::Sideways(shelves)
-                | Page::Upright(shelves)
-                | Page::Each(shelves, _),
+                Division::Sideways(shelves)
+                | Division::Upright(shelves)
+                | Division::Each(shelves, _),
                 _,
             ) => shelves,
         }
@@ -218,39 +270,41 @@ impl Page {
         shown(self) == shown(other)
     }
 
-    /// Whether a section of it is of spaces alone, which no build before
-    /// revision 33 can read.
-    pub fn housing(&self) -> bool {
-        [false, true]
+    /// Whether it has a name, or a section of spaces alone: what no build
+    /// before revision 33 can read.
+    pub fn late(&self) -> bool {
+        let mut own = [false, true]
             .into_iter()
             .filter_map(|sideways| self.own(sideways))
-            .flat_map(Shelves::filters)
-            .any(|filter| *filter == Filter::Spaces)
+            .flat_map(Shelves::filters);
+        !self.name.is_empty() || own.any(|filter| *filter == Filter::Spaces)
     }
 
     /// The page divided as `shelves` with the screen `sideways`, or
     /// upright, and the other way as it was.
     pub fn with(self, sideways: bool, shelves: Shelves) -> Self {
-        match (self, sideways) {
-            (Page::Sideways(other) | Page::Each(_, other), false) => {
-                Page::Each(shelves, other)
+        let division = match (self.division, sideways) {
+            (Division::Sideways(other) | Division::Each(_, other), false) => {
+                Division::Each(shelves, other)
             },
-            (Page::Upright(other) | Page::Each(other, _), true) => {
-                Page::Each(other, shelves)
+            (Division::Upright(other) | Division::Each(other, _), true) => {
+                Division::Each(other, shelves)
             },
-            (Page::Upright(_), false) => Page::Upright(shelves),
-            (Page::Sideways(_), true) => Page::Sideways(shelves),
-        }
+            (Division::Upright(_), false) => Division::Upright(shelves),
+            (Division::Sideways(_), true) => Division::Sideways(shelves),
+        };
+        Self { division, ..self }
     }
 
     /// The page following with the screen `sideways`, or upright, how it
     /// is divided the other way, if it is.
     pub fn follow(self, sideways: bool) -> Self {
-        match (self, sideways) {
-            (Page::Each(_, other), false) => Page::Sideways(other),
-            (Page::Each(other, _), true) => Page::Upright(other),
-            (page, _) => page,
-        }
+        let division = match (self.division, sideways) {
+            (Division::Each(_, other), false) => Division::Sideways(other),
+            (Division::Each(other, _), true) => Division::Upright(other),
+            (division, _) => division,
+        };
+        Self { division, ..self }
     }
 }
 
@@ -472,7 +526,33 @@ impl Decode for Shelves {
     }
 }
 
-tagged!(Page {
+impl Encode for Page {
+    fn encode(&self, w: &mut Writer) {
+        if !self.name.is_empty() {
+            w.uint(NAMED);
+            w.put(&self.name);
+        }
+        w.put(&self.division);
+    }
+}
+
+impl Decode for Page {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let mut ahead = r.clone();
+        let mut name = String::new();
+        if ahead.uint()? == NAMED {
+            name = ahead.get()?;
+            *r = ahead;
+            if name.is_empty() {
+                return Err(Error::Range);
+            }
+        }
+        let division = r.get()?;
+        Ok(Self { division, name })
+    }
+}
+
+tagged!(Division {
     0 => Upright(shelves),
     1 => Sideways(shelves),
     2 => Each(upright, sideways),
@@ -499,6 +579,9 @@ tagged!(Order { 0 => Opened, 1 => Created, 2 => Title });
 mod test {
     use super::*;
 
+    use crate::codec::bytes;
+    use crate::codec::whole;
+
     fn named(title: &str) -> Shelves {
         Shelves::Section(Section {
             title: title.into(),
@@ -509,19 +592,19 @@ mod test {
     #[test]
     fn a_page_follows_itself_until_divided_the_other_way_too() {
         let [one, two, three] = ["One", "Two", "Three"].map(named);
-        let page = Page::Upright(one.clone());
+        let page = Page::upright(one.clone());
         assert_eq!(
             (page.own(false), page.own(true)),
             (Some(&one), None)
         );
         assert_eq!(page.base(true), &one, "sideways follows upright");
         let page = page.with(false, two.clone());
-        assert_eq!(page, Page::Upright(two.clone()));
+        assert_eq!(page, Page::upright(two.clone()));
         let page = page.with(true, three.clone());
         assert_eq!(page.own(false), Some(&two), "upright stays");
         assert_eq!(page.base(true), &three);
         let turned = page.clone().follow(false);
-        assert_eq!(turned, Page::Sideways(three.clone()));
+        assert_eq!(turned, Division::Sideways(three.clone()).into());
         assert_eq!(
             turned.base(false),
             &three,
@@ -534,9 +617,43 @@ mod test {
         );
         assert_eq!(
             turned.with(false, one.clone()),
-            Page::Each(one, three)
+            Division::Each(one, three).into()
         );
-        assert_eq!(page.follow(true), Page::Upright(two));
+        assert_eq!(page.follow(true), Page::upright(two));
+    }
+
+    #[test]
+    fn a_page_keeps_its_name_however_it_is_divided() {
+        let plain = Page::upright(named("One"));
+        let page = plain.clone().called("  To read ");
+        assert_eq!(
+            (&*page.name, &*page.title(2)),
+            ("To read", "To read")
+        );
+        assert_eq!(plain.title(2), "Page 2");
+        assert!(page.late() && !plain.late() && page.kin(&plain));
+        let both = page
+            .clone()
+            .with(true, named("Two"));
+        assert_eq!(both.name, "To read");
+        assert_eq!(both.clone().follow(true), page);
+        assert_eq!(
+            page.clone().called(" "),
+            plain,
+            "it has none again"
+        );
+        [&plain, &page, &both]
+            .into_iter()
+            .for_each(|page| {
+                assert_eq!(whole::<Page>(&bytes(page)).as_ref(), Ok(page));
+            });
+        assert_eq!(
+            bytes(&plain),
+            bytes(&plain.division),
+            "without one it is as it was before there were any"
+        );
+        let blank = [&[3, 0][..], &bytes(&plain)].concat();
+        assert_eq!(whole::<Page>(&blank), Err(Error::Range));
     }
 
     #[test]

@@ -387,7 +387,7 @@ impl Decode for Profile {
             .into_iter()
             .map(|routine| routine.settled(&zone))
             .collect();
-        let lone = lone.map(|shelves| vec![Page::Upright(shelves)]);
+        let lone = lone.map(|shelves| vec![Page::upright(shelves)]);
         Ok(Profile {
             pages: ext
                 .take(PAGES)

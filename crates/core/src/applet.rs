@@ -1340,7 +1340,7 @@ pub(crate) mod test {
 
     /// A page of the library that shows the documents tagged `tag`.
     fn page(tag: &str) -> Page {
-        Page::Upright(Shelves::Section(Section {
+        Page::upright(Shelves::Section(Section {
             filter: Filter::Tag(tag.into()),
             title: tag.into(),
             ..Section::default()
@@ -1422,7 +1422,7 @@ pub(crate) mod test {
             [Page::default(), page("Mine")]
         );
         world.choose(0, 1);
-        let named = Page::Upright(Shelves::Section(Section {
+        let named = Page::upright(Shelves::Section(Section {
             filter: Filter::Tag("Rivers".into()),
             title: "Streams".into(),
             ..Section::default()

@@ -1595,7 +1595,7 @@ pub(crate) mod test {
 
     #[test]
     fn a_picture_before_the_title_leaves_it_where_it_is() {
-        let page = |name: &str| Page::Upright(section(name, true));
+        let page = |name: &str| Page::upright(section(name, true));
         let states = [
             vec![page("All")],
             vec![page("Rivers"), page("Lakes")],

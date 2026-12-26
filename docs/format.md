@@ -274,7 +274,8 @@ keep. The store's `FORMAT` line carries it.
 |          | (`Profile` `ROUTINES`); how a bubble is composed (`Part` 4  |
 |          | to 9); the library's spaces (`Profile` `SPACES`, `Piece`    |
 |          | 16)                                                         |
-| 33       | a section of the library's spaces (`Profile` `PAGES`)       |
+| 33       | a section of the library's spaces, and the names of pages   |
+|          | (`Profile` `PAGES`)                                         |
 
 The device store opens revisions 1 to 32 unchanged (`READS` in
 `crates/device/src/store/docs.rs`).
@@ -1079,7 +1080,9 @@ more goes by the clock of `ZONE`, which it keeps from then on.
 library as it was, one section, "All documents": a `uint` count, then for
 each page how it is divided (`core::shelves`), `uint` 0 and that upright, 1
 and that sideways, or 2 and both, upright first; the way not given follows
-the one that is. `SHELVES`, last written at revision 23, held one page's
+the one that is. If the page has a name, that comes first, as `uint` 3 and a
+`str` that is never blank; the tablet and the agent keep it to 24 letters, and
+one without goes by its number. `SHELVES`, last written at revision 23, held one page's
 division and is read as an upright page if there is no `PAGES`. A page's
 division is a part, and a part is a `bool`: false, then a section,
 its title `str`, which documents it shows `uint` (0 all but the hidden, 1 one

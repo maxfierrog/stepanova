@@ -327,7 +327,7 @@ mod test {
 
     /// How a tablet is set that has one of each part that a file may have.
     pub(crate) fn set() -> Profile {
-        let page = Page::Upright(Shelves::Section(Section {
+        let page = Page::upright(Shelves::Section(Section {
             filter: Filter::Tag("rivers".into()),
             title: "Rivers".into(),
             ..Section::default()

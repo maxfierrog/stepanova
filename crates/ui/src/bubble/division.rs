@@ -1,9 +1,9 @@
 //! # Division Module
 //!
 //! How the pages of a space are divided and would be, side by side: each page
-//! that changes as it is and as a tap has it, small and with its number below,
-//! one that is divided another way with the screen sideways both ways, if both
-//! change. A page there is not yet, or no more, stands by itself.
+//! that changes as it is and as a tap has it, small and with its name or its
+//! number below, one that is divided another way with the screen sideways both
+//! ways, if both change. A page there is not yet, or no more, stands by itself.
 
 use stepanova_core::shelves::Page;
 use stepanova_core::shelves::Shelves;
@@ -12,6 +12,7 @@ use crate::bubble::laid::FINE;
 use crate::bubble::laid::LINE;
 use crate::bubble::laid::Lit;
 use crate::bubble::laid::REGULAR;
+use crate::bubble::laid::span;
 use crate::bubble::object::Object;
 use crate::bubble::object::size;
 use crate::scene::Align;
@@ -25,17 +26,19 @@ use crate::token::Type;
 /// How large pages are drawn, next to those of the library itself.
 const SMALL: f32 = 0.72;
 /// The gap between what a page is and would be, between two pages, and between
-/// a page and its number.
+/// a page and what it is called; and how much wider than a page that may be.
 const CLOSE: f32 = 0.8;
 const APART: f32 = 2.4;
 const UNDER: f32 = 0.3;
+const PAST: f32 = 1.8;
 
 /* STRUCTURES */
 
-/// Page `number` before and after, with the screen `aslant` or not.
+/// A page before and after, with the screen `aslant` or not, and what it is
+/// called: before, and after.
 struct Change<'a> {
     sides: [Option<&'a Shelves>; 2],
-    number: usize,
+    called: [Option<String>; 2],
     aslant: bool,
 }
 
@@ -88,37 +91,51 @@ impl Change<'_> {
         lits: [Option<Lit>; 2],
         (room, em): (f32, f32),
     ) -> Option<(Object, Vec<f32>)> {
-        let sides: Vec<(&Shelves, Lit)> = self
+        let (sides, mut said): (Vec<(&Shelves, Lit)>, Vec<&str>) = self
             .sides
             .into_iter()
             .zip(lits)
-            .filter_map(|(side, lit)| side.zip(lit))
-            .collect();
+            .zip(&self.called)
+            .filter_map(|((side, lit), name)| {
+                Some((side.zip(lit)?, name.as_deref()?))
+            })
+            .unzip();
+        said.dedup();
         let count = sides.len().checked_sub(1)? as f32;
         let (wide, tall) = size(self.aslant);
         let whole = SMALL * wide * (count + 1.0) + CLOSE * count;
         let scale = (room / (whole * em)).min(1.0) * em;
         let (wide, tall) = (SMALL * wide * scale, SMALL * tall * scale);
-        let mut object = Object::sized(whole * scale, tall);
+        let kind = Type::new(FINE * em, REGULAR);
+        let own = whole * scale;
+        let most = match &said[..] {
+            [name] => (span(name, kind) + 1.0).min(own + PAST * em),
+            _ => own,
+        };
+        let mut object = Object::sized(own.max(most).min(room), tall);
+        let left = (object.wide - own) / 2.0;
         let middles = sides
             .into_iter()
             .zip(0..)
             .map(|((shelves, lit), n)| {
-                let x = n as f32 * (wide + CLOSE * scale);
+                let x = left + n as f32 * (wide + CLOSE * scale);
                 let frame = (x, 0.0, wide, tall);
                 object.leaf(shelves, frame, (lit, SMALL * scale));
                 x + wide / 2.0
             })
             .collect();
-        let kind = Type::new(FINE * em, REGULAR);
         let hand = (kind, TEXT_SECONDARY, Align::Center);
         let foot = tall + UNDER * em;
-        let frame = (0.0, foot, object.wide, LINE * kind.size);
-        let says = format!("Page {}", self.number);
-        object
-            .laid
-            .line(&says, hand, frame);
-        object.laid.height = foot + frame.3;
+        let each = object.wide / said.len() as f32;
+        said.iter()
+            .zip(0..)
+            .for_each(|(name, n)| {
+                let at = (n as f32 * each, foot, each);
+                object
+                    .laid
+                    .say(name, (hand, 1), at);
+            });
+        object.laid.height = foot + LINE * kind.size;
         Some((object, middles))
     }
 }
@@ -134,15 +151,25 @@ fn changes<'a>(was: &'a [Page], is: &'a [Page]) -> Vec<Change<'a>> {
     (0..old.len().max(new.len()))
         .flat_map(|n| {
             let pair = [old.get(n), new.get(n)];
-            let number = pair[1].or(pair[0]);
-            let number = number.map_or(0, |(_, number)| *number);
-            [false, true].map(|aslant| Change {
-                sides: pair.map(|side| side?.0.own(aslant)),
-                number,
-                aslant,
-            })
+            let [was, is] = pair.map(|side| side.map(|(page, _)| *page));
+            let renamed = was
+                .zip(is)
+                .is_some_and(|(was, is)| was.division == is.division);
+            let lain = is.is_some_and(|page| page.own(false).is_none());
+            [false, true]
+                .map(|aslant| Change {
+                    called: pair.map(|side| {
+                        side.map(|(page, number)| page.title(*number))
+                    }),
+                    sides: pair.map(|side| side?.0.own(aslant)),
+                    aslant,
+                })
+                .into_iter()
+                .filter(move |change| match renamed {
+                    false => change.sides[0] != change.sides[1],
+                    true => change.aslant == lain,
+                })
         })
-        .filter(|change| change.sides[0] != change.sides[1])
         .collect()
 }
 
@@ -167,7 +194,11 @@ fn only<'a>(pages: &'a [Page], others: &[Page]) -> Vec<(&'a Page, usize)> {
 mod test {
     use super::*;
 
+    use stepanova_core::shelves::Division;
     use stepanova_core::shelves::Section;
+
+    use crate::bubble::laid::Item;
+    use crate::scene::Look;
 
     fn named(title: &str) -> Shelves {
         Shelves::Section(Section {
@@ -181,31 +212,62 @@ mod test {
         let [one, two, three, four] =
             ["One", "Two", "Three", "Four"].map(named);
         let was = [
-            Page::Upright(one.clone()),
-            Page::Upright(two.clone()),
+            Page::upright(one.clone()),
+            Page::upright(two.clone()),
         ];
         let is = [
-            Page::Upright(one.clone()),
-            Page::Each(three.clone(), four),
-            Page::Upright(three),
+            Page::upright(one.clone()),
+            Division::Each(three.clone(), four).into(),
+            Page::upright(three),
         ];
-        let told: Vec<(usize, [bool; 2], bool)> = changes(&was, &is)
-            .iter()
-            .map(|change| {
-                let there = change
-                    .sides
-                    .map(|side| side.is_some());
-                (change.number, there, change.aslant)
-            })
-            .collect();
+        let told = |was: &[Page], is: &[Page]| -> Vec<_> {
+            changes(was, is)
+                .iter()
+                .map(|change| {
+                    let there = change
+                        .sides
+                        .map(|side| side.is_some());
+                    let name = change.called[1].clone();
+                    (name.unwrap(), there, change.aslant)
+                })
+                .collect()
+        };
         assert_eq!(
-            told,
+            told(&was, &is),
             [
-                (2, [true, true], false),
-                (2, [false, true], true),
-                (3, [false, true], false)
+                ("Page 2".to_owned(), [true, true], false),
+                ("Page 2".to_owned(), [false, true], true),
+                ("Page 3".to_owned(), [false, true], false)
             ]
         );
+        let named = is
+            .clone()
+            .map(|page| match page.own(true) {
+                Some(_) => page.called("To read"),
+                None => page,
+            });
+        assert_eq!(
+            told(&is, &named),
+            [("To read".to_owned(), [true, true], false)],
+            "one only called something else, once"
+        );
+        let ways = [
+            (&is[..], Some(Lit::Not)),
+            (&named[..], Some(Lit::Ghost)),
+        ];
+        let (drawn, _) = Object::divided(ways, (1000.0, 20.0));
+        let words: Vec<String> = drawn
+            .laid
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Look(Look::Label { text, .. }, _) => {
+                    Some(text.to_string())
+                },
+                _ => None,
+            })
+            .collect();
+        assert!(words.ends_with(&["Page 2".into(), "To read".into()]));
         let turned = [was[1].clone(), was[0].clone()];
         assert_eq!(
             changes(&was, &turned).len(),

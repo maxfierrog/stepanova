@@ -1201,7 +1201,7 @@ mod test {
     fn the_pages_of_what_is_looked_into_are_below_all_of_it() {
         let [was, mut is] = water();
         let named = |title: &str| {
-            Page::Upright(Shelves::Section(Section {
+            Page::upright(Shelves::Section(Section {
                 title: title.into(),
                 ..Section::default()
             }))

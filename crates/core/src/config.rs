@@ -1059,14 +1059,17 @@ fn whole(pieces: &[&Piece]) -> Option<Vec<Vec<Page>>> {
     )
 }
 
-/// `pages` by the titles of their sections, a middle dot between pages.
+/// `pages` by their names, or the titles of the sections of one that has none,
+/// a middle dot between pages.
 fn titled(pages: Vec<&Page>) -> String {
     let told: Vec<String> = pages
         .into_iter()
-        .map(|page| {
-            page.base(false)
+        .map(|page| match page.name.as_str() {
+            "" => page
+                .base(false)
                 .titles()
-                .join(", ")
+                .join(", "),
+            name => name.to_owned(),
         })
         .collect();
     told.join(" · ")
@@ -1120,7 +1123,7 @@ mod test {
         let mut profile = Profile {
             pages: vec![
                 Page::default(),
-                Page::Upright(Shelves::Section(section)),
+                Page::upright(Shelves::Section(section)),
             ],
             presets: vec![preset(1, "Reading"), preset(4, "Drawing")],
             routines: vec![routine(2, "News"), routine(3, "Rivers")],
@@ -1414,7 +1417,7 @@ mod test {
     #[test]
     fn pages_divided_since_stay_when_others_are_put_back() {
         let page = |name: &str| {
-            Page::Upright(Shelves::Section(Section {
+            Page::upright(Shelves::Section(Section {
                 title: name.into(),
                 ..Section::default()
             }))

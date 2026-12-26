@@ -164,6 +164,19 @@ impl Pages {
         self.revise(n, |page| page.follow(sideways(size)));
     }
 
+    /// What page `n` is called, blank if nothing.
+    pub(crate) fn name(&self, n: usize) -> &str {
+        self.leaf(n)
+            .map_or("", |leaf| &leaf.page.name)
+    }
+
+    /// Calls page `n` `name`, where it was scrolled to staying so.
+    pub(crate) fn rename(&mut self, n: usize, name: String) {
+        if let Some(leaf) = self.leaf_mut(n) {
+            leaf.page.name = name;
+        }
+    }
+
     /// Adds a page of all documents after the others.
     pub(crate) fn add(&mut self) {
         self.leaves.push(Leaf::default());

@@ -1082,9 +1082,12 @@ impl World {
             && profile
                 .pages
                 .iter()
-                .any(Page::housing)
+                .any(Page::late)
         {
-            bail!("cannot be: the tablet is too old a build to have spaces.");
+            bail!(
+                "cannot be: the tablet is too old a build to have spaces, or \
+                 pages with names."
+            );
         }
         Ok(part.map(|part| Value::Config(profile.piece(part))))
     }

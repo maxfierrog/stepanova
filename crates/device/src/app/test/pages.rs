@@ -32,7 +32,7 @@ fn count(app: &App) -> usize {
 fn two_controls_tapped_at_once_each_add_their_page() {
     let (_dir, mut app, _, bubble) = bubbled(|_| {
         ["Rivers", "Lakes"]
-            .map(|name| adding(Page::Upright(tagged(name))))
+            .map(|name| adding(Page::upright(tagged(name))))
             .into()
     });
     let taps = [(0, 1), (1, 1)].map(|to| {
@@ -46,13 +46,13 @@ fn two_controls_tapped_at_once_each_add_their_page() {
 #[test]
 fn a_page_there_is_no_room_for_is_not_offered() {
     let (_dir, mut app, _, bubble) =
-        bubbled(|_| vec![adding(Page::Upright(tagged("Rivers")))]);
+        bubbled(|_| vec![adding(Page::upright(tagged("Rivers")))]);
     let state = desk::Id::State(bubble, (0, 1));
     [(PAGES - 1, true), (PAGES, false)]
         .into_iter()
         .for_each(|(many, offered)| {
             let others =
-                (1..many).map(|n| Page::Upright(tagged(&format!("Tag {n}"))));
+                (1..many).map(|n| Page::upright(tagged(&format!("Tag {n}"))));
             let pages = iter::once(Page::default())
                 .chain(others)
                 .collect();
@@ -65,7 +65,7 @@ fn a_page_there_is_no_room_for_is_not_offered() {
 #[test]
 fn a_page_resized_since_is_let_be_and_not_added_again() {
     let halves = |share| {
-        Page::Upright(Shelves::Split(Box::new(Split {
+        Page::upright(Shelves::Split(Box::new(Split {
             second: tagged("Lakes"),
             first: tagged("Rivers"),
             below: true,

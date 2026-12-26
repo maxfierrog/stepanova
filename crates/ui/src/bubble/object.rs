@@ -47,6 +47,7 @@ use crate::bubble::laid::LINE;
 use crate::bubble::laid::Laid;
 use crate::bubble::laid::Lit;
 use crate::bubble::laid::REGULAR;
+use crate::bubble::laid::Room;
 use crate::bubble::laid::inner;
 use crate::bubble::laid::span;
 use crate::bubble::map::state;
@@ -149,7 +150,10 @@ type Name = (usize, bool, String);
 
 /// A line of drawings of pages: how wide it is, how tall, and each of them,
 /// how far along it and how large.
-type Line<'a> = (f32, f32, Vec<(f32, &'a Shelves, (f32, f32))>);
+type Line<'a> = (f32, f32, Vec<(f32, Leaf<'a>, (f32, f32))>);
+
+/// How a page is divided one way, and what it is called.
+type Leaf<'a> = (&'a Shelves, &'a str);
 
 /// What something is of, and the pages each of its states shows, if it is of
 /// those.
@@ -204,15 +208,23 @@ impl Object {
 
     /// `pages` of the library as they are divided, one that is divided
     /// another way with the screen sideways both ways, in lines of as many as
-    /// a room `room` wide has.
+    /// a room `room` wide has; each with its name below, if any has one.
     pub fn pages(pages: &[Page], lit: Lit, (room, em): (f32, f32)) -> Object {
-        let leaves: Vec<(&Shelves, (f32, f32))> = pages
+        let below = match pages
+            .iter()
+            .any(|page| !page.name.is_empty())
+        {
+            true => (NAMED + LINE * FINE) * em,
+            false => 0.0,
+        };
+        let leaves: Vec<(Leaf, (f32, f32))> = pages
             .iter()
             .flat_map(|page| {
                 [false, true]
                     .into_iter()
                     .filter_map(move |aslant| {
-                        Some((page.own(aslant)?, size(aslant)))
+                        let shelves = page.own(aslant)?;
+                        Some(((shelves, page.name.as_str()), size(aslant)))
                     })
             })
             .collect();
@@ -240,11 +252,16 @@ impl Object {
             .fold(0.0, |top, (across, tall, line)| {
                 let left = (wide - across) / 2.0;
                 line.into_iter()
-                    .for_each(|(x, shelves, (w, h))| {
+                    .for_each(|(x, (shelves, name), (w, h))| {
                         let frame = (left + x, top + (tall - h) / 2.0, w, h);
                         object.leaf(shelves, frame, (lit, em));
+                        object.named(
+                            name,
+                            (left + x, top + tall, w),
+                            (lit, em),
+                        );
                     });
-                top + tall + gap
+                top + tall + below + gap
             });
         object.laid.height = (foot - gap).max(0.0);
         object
@@ -264,6 +281,16 @@ impl Object {
         both.laid
             .add(below.laid, ((wide - below.wide) / 2.0, top));
         both
+    }
+
+    /// Says what the page that ends at `y` is called, below it, `em` pixels to
+    /// the em: in the middle, and hardly wider than it is.
+    fn named(&mut self, name: &str, (x, y, wide): Room, (lit, em): (Lit, f32)) {
+        let hand = lit.hand(FINE * em, Align::Center);
+        let more = AMONG / 2.0 * em;
+        let room = (x - more, y + NAMED * em, wide + 2.0 * more);
+        self.laid
+            .say(name, (hand, 1), room);
     }
 
     /// Draws a page of the library divided as `shelves` in `frame`.
@@ -725,7 +752,7 @@ fn fitted(
 /// All pages of the library in one row in a room `room` wide, if `told` is of
 /// some that a tap adds or takes away: those among the others where they
 /// belong, dashed while they are not there. The others are pale, and are so
-/// either way.
+/// either way. If any has a name, each has below it what it is listed as.
 pub fn shelf(told: &Told, (room, em): (f32, f32)) -> Option<Object> {
     let own = told.pages()?;
     let [was, is] = &own[..] else {
@@ -750,13 +777,27 @@ pub fn shelf(told: &Told, (room, em): (f32, f32)) -> Option<Object> {
     let (wide, tall) = (wide * em * scale, tall * em * scale);
     let step = wide + AMONG * em;
     let mut object = Object::sized(count * step - AMONG * em, tall);
+    let named = all
+        .iter()
+        .any(|page| !page.name.is_empty());
     (0..)
         .zip(all)
-        .for_each(|(n, page)| {
+        .for_each(|(n, page): (usize, &Page)| {
             let lit = if new.contains(page) { lit } else { Lit::Not };
             let frame = (n as f32 * step, 0.0, wide, tall);
             object.leaf(page.base(false), frame, (lit, em * scale));
+            let number = (n + 1).to_string();
+            let name = match page.name.as_str() {
+                "" => &number,
+                name => name,
+            };
+            if named {
+                object.named(name, (frame.0, tall, wide), (lit, em));
+            }
         });
+    if named {
+        object.laid.height += (NAMED + LINE * FINE) * em;
+    }
     Some(object)
 }
 
@@ -936,6 +977,7 @@ mod test {
     use stepanova_core::profile::Hand;
     use stepanova_core::routine::Hours;
     use stepanova_core::routine::WORK;
+    use stepanova_core::shelves::Division;
     use stepanova_core::shelves::Split;
 
     use crate::bubble::applet::lay;
@@ -1032,8 +1074,8 @@ mod test {
                 states[0].clone(),
             )
         };
-        let all = Page::Upright(section("All", false));
-        let both = Page::Each(split(true), split(false));
+        let all = Page::upright(section("All", false));
+        let both = Page::from(Division::Each(split(true), split(false)));
         let added = shown([vec![all.clone()], vec![all.clone(), both.clone()]]);
         let told = joined(&added);
         assert!(!told.contains("All"), "only what is new: {told}");
@@ -1051,10 +1093,10 @@ mod test {
             (0.25..0.32).contains(&part),
             "a quarter down: {part}"
         );
-        let turned = shown([vec![both], vec![Page::Upright(split(true))]]);
+        let turned = shown([vec![both], vec![Page::upright(split(true))]]);
         assert_eq!(boxes(&turned, 5.0).len(), 1, "alike both ways");
         let many: Vec<Page> = (0..PAGES)
-            .map(|n| Page::Upright(section(&format!("Page {n}"), true)))
+            .map(|n| Page::upright(section(&format!("Page {n}"), true)))
             .collect();
         let many = shown([vec![all], many]);
         inside(&many);
@@ -1064,7 +1106,7 @@ mod test {
     fn what_each_option_makes_is_drawn_at_one_scale() {
         let states = [1, 2, 3].map(|count| {
             let pages = (0..count)
-                .map(|n| Page::Upright(section(&format!("{count}.{n}"), true)))
+                .map(|n| Page::upright(section(&format!("{count}.{n}"), true)))
                 .collect();
             vec![Value::Config(Piece::Pages(pages))]
         });
@@ -1085,7 +1127,7 @@ mod test {
 
     #[test]
     fn a_new_page_stands_in_its_place_among_the_others() {
-        let page = |name: &str| Page::Upright(section(name, true));
+        let page = |name: &str| Page::upright(section(name, true));
         let row = |names: &[&str]| {
             let pages = names.iter().map(|name| page(name));
             vec![Value::Config(Piece::Pages(pages.collect()))]

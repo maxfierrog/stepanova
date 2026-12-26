@@ -667,7 +667,7 @@ mod test {
 
     #[test]
     fn what_a_tap_brings_is_never_a_blank_before_it() {
-        let page = |title: &str| Page::Upright(section(title, true));
+        let page = |title: &str| Page::upright(section(title, true));
         let pages = |all: Vec<Page>| Value::Config(Piece::Pages(all));
         let preset = Preset {
             panels: standard(Root::Pdf),

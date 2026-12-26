@@ -296,11 +296,20 @@ fn added() -> Vec<(&'static str, Vec<u8>)> {
             "spaces shelved",
             changed("spaces profile", |profile: &mut Profile| {
                 profile.pages =
-                    vec![Page::Upright(Shelves::Section(Section {
+                    vec![Page::upright(Shelves::Section(Section {
                         title: "Spaces".into(),
                         filter: Filter::Spaces,
                         ..Section::default()
                     }))];
+            }),
+        ),
+        (
+            "named profile",
+            changed("spaces shelved", |profile: &mut Profile| {
+                let [page] = &mut profile.pages[..] else {
+                    panic!("one page");
+                };
+                page.name = "Places".into();
             }),
         ),
         (

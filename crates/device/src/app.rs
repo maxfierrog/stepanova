@@ -5740,7 +5740,7 @@ mod test {
             title: "On rivers".into(),
             ..Section::default()
         });
-        let pages = vec![Page::default(), Page::Upright(rivers)];
+        let pages = vec![Page::default(), Page::upright(rivers)];
         let after = [
             Value::Entry(here, Fact::Tag("rivers".into(), true)),
             Value::Config(Piece::Pages(pages.clone())),

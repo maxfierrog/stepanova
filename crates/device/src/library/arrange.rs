@@ -6,8 +6,9 @@
 //! another section beside or below it, and to remove it, or, if it is alone,
 //! the page; its title is typed over once tapped; and each separator has a grip
 //! at its middle, to drag it by. Every change is made at once, for the way
-//! round the screen is. Done, at the bottom, shows the documents again, beside
-//! word of the other way.
+//! round the screen is. At the bottom are what the page is called, to be typed
+//! over too, and Done, which shows the documents again, beside word of the
+//! other way.
 
 use std::hash::Hash;
 use std::iter;
@@ -40,6 +41,7 @@ use stepanova_ui::token::TEXT_PRIMARY;
 use stepanova_ui::token::TEXT_SECONDARY;
 use stepanova_ui::widget;
 
+use crate::library::naming::field;
 use crate::library::plots::Bar;
 use crate::library::plots::Plot;
 use crate::library::plots::plots;
@@ -77,6 +79,8 @@ const CAPTION: i32 = 116;
 const FOOT: i32 = 28;
 /// How far apart buttons are.
 const APART: i32 = 16;
+/// How wide the name of the page is, at the foot.
+const NAMED: i32 = 440;
 /// How far inside its room a section is outlined while it is resized.
 const GHOST: i32 = 14;
 
@@ -97,6 +101,8 @@ pub(crate) enum Id {
     Tags(u32),
     #[from]
     Tag(tags::Id),
+    /// Has the name of the page typed.
+    Name,
     /// Removes the page.
     Discard,
     /// Has the page follow how it is divided the other way round.
@@ -136,7 +142,9 @@ pub(crate) struct Arranging {
 
 /// How the page being arranged stands to the rest of the library.
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Stand {
+pub(crate) struct Stand<'a> {
+    /// What it is called, and what it goes by while that is blank.
+    pub(crate) name: (&'a str, &'a str),
     /// What to say of how it is divided the other way round, if anything.
     pub(crate) says: Option<&'static str>,
     /// What the button is called that has it follow that, if it can.
@@ -147,7 +155,7 @@ pub(crate) struct Stand {
 
 /* IMPLEMENTATIONS */
 
-impl Stand {
+impl Stand<'_> {
     /// How a page stands that the person divided the way round the screen
     /// is or not, `here`, and the other or not, `there`, on a `wide` screen
     /// or an upright one; it can be removed if `goes`.
@@ -169,6 +177,7 @@ impl Stand {
             goes: goes && !(here && there),
             follows,
             says,
+            name: ("", ""),
         }
     }
 }
@@ -242,7 +251,7 @@ impl Arranging {
             Id::Discard => return Upshot::Discarded,
             Id::Follow => return Upshot::Followed,
             Id::Done => return Upshot::Done,
-            Id::Blank => false,
+            Id::Name | Id::Blank => false,
         };
         match changed {
             true => Upshot::Changed,
@@ -310,7 +319,7 @@ impl Arranging {
     pub(crate) fn view(
         &self,
         scene: &mut Scene<Id>,
-        (shelves, stand): (&Shelves, Stand),
+        (shelves, stand): (&Shelves, Stand<'_>),
         size: (i32, i32),
     ) {
         let (plots, bars) = plots(shelves, size);
@@ -325,23 +334,19 @@ impl Arranging {
         });
         bars.iter()
             .for_each(|bar| separator(scene, bar));
-        let blank = Id::Blank;
         let naming = plots
             .iter()
             .find(|plot| Some(plot.spot) == self.naming);
         match naming.filter(|_| self.typing.up()) {
             Some(plot) => {
-                let foot = self.typing.bottom(size, size.1);
-                let field = Area::sized(60, foot - 131, size.0 - 120, 91);
-                let around = field.grow(20);
-                scene.push(blank, around, Look::fill(255, 0.0));
-                widget::boxed(scene, blank, field, LINE_STRONG);
-                let at = Area::sized(84, foot - 104, size.0 - 168, 36);
                 let words = (plot.section.title.as_str(), "Title");
-                widget::line(scene, blank, at, words, BODY, true);
-                let key = |key| Id::Key(key);
-                self.typing
-                    .view(scene, size, "Done", key);
+                let typed = (&self.typing, size);
+                field(
+                    scene,
+                    typed,
+                    words,
+                    (Id::Blank, |key| Id::Key(key)),
+                );
             },
             None => foot(scene, stand, size),
         }
@@ -409,9 +414,9 @@ fn show(shelves: &mut Shelves, spot: u32, filter: Filter) -> bool {
         .is_some()
 }
 
-/// Done, at the foot of a `size` screen, after what `stand` says of the
-/// other way round, and the button to follow that.
-fn foot(scene: &mut Scene<Id>, stand: Stand, size: (i32, i32)) {
+/// What the page is called and Done, at the foot of a `size` screen, after
+/// what `stand` says of the other way round, and the button to follow that.
+fn foot(scene: &mut Scene<Id>, stand: Stand<'_>, size: (i32, i32)) {
     let buttons = [
         (Id::Follow, stand.follows),
         (Id::Done, Some("Done")),
@@ -428,18 +433,26 @@ fn foot(scene: &mut Scene<Id>, stand: Stand, size: (i32, i32)) {
         .says
         .map(|says| (says, widget::measure(says, BODY) + 2 * APART));
     let words = said.map_or(0, |(_, wide)| wide);
-    let x = (size.0 - words - across + APART) / 2;
+    let named = NAMED + APART;
+    let x = (size.0 - words - named - across + APART) / 2;
     if let Some((says, wide)) = said {
         let id = Id::Blank;
-        let card = Area::sized(x, y, wide + across - APART, widget::BUTTON)
-            .grow(APART);
+        let wide = wide + named + across - APART;
+        let card = Area::sized(x, y, wide, widget::BUTTON).grow(APART);
         scene.push(id, card, Look::fill(PAPER, RADIUS_L));
         let ring = Look::ring(LINE_STRONG, STROKE_DEFAULT, RADIUS_L);
         scene.push(id, card, ring);
         let at = Area::sized(x + APART, y + 17, wide, 36);
         widget::text(scene, id, at, says, BODY, TEXT_PRIMARY);
     }
-    buttons.fold(x + words, |x, (id, name)| {
+    let field = Area::sized(x + words, y, NAMED, widget::BUTTON);
+    let (id, (name, number)) = (Id::Name, stand.name);
+    widget::boxed(scene, id, field, LINE_DEFAULT);
+    let at = Area::sized(x + words + 20, y + 17, NAMED - 40, 36);
+    widget::line(scene, id, at, (name, number), BODY, false);
+    scene.target(id, field);
+    scene.run(id);
+    buttons.fold(x + words + named, |x, (id, name)| {
         x + widget::button(scene, id, (x, y), name) + APART
     });
 }

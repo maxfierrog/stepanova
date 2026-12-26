@@ -40,6 +40,7 @@ mod canvas {
 mod library {
     pub(crate) mod about;
     pub(crate) mod arrange;
+    pub(crate) mod bar;
     pub(crate) mod catalog;
     pub(crate) mod content;
     pub(crate) mod foot;

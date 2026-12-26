@@ -21,6 +21,7 @@ pub mod catalog;
 pub mod claude;
 pub mod confine;
 mod db;
+pub mod export;
 mod eye;
 mod family;
 mod fetch;

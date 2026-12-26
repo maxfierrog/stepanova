@@ -6,6 +6,8 @@
 //! of its title, its authors and its tags, as the agent finds them. One kept
 //! out of the library on the tablet is found by its id, or if it is asked for.
 
+use std::fs::File;
+use std::io;
 use std::path::Path;
 
 use anyhow::Result;
@@ -131,6 +133,11 @@ impl Catalog {
         version::doc(&self.objects, &held.head)
     }
 
+    /// The file stored as `media`, to be read.
+    pub(crate) fn file(&self, media: &Hash) -> io::Result<File> {
+        self.objects.file(media)
+    }
+
     /// `found`, a line each: the start of its id, what it is, its title, the
     /// day it was made, and its tags.
     pub(crate) fn lines(&self, found: &[&Held]) -> Vec<String> {
@@ -162,7 +169,7 @@ impl Catalog {
     }
 
     /// What kind of document `held` is, if it reads.
-    fn root(&self, held: &Held) -> Option<Root> {
+    pub(crate) fn root(&self, held: &Held) -> Option<Root> {
         let doc = self.opened(held).ok()?;
         doc.body(GlyphID::ROOT)
             .and_then(Root::of)
@@ -203,7 +210,7 @@ fn blank() -> Card {
 }
 
 #[cfg(test)]
-mod test {
+pub(crate) mod test {
     use super::*;
 
     use std::fs;
@@ -222,7 +229,10 @@ mod test {
 
     /// Files a note that `card` says this of: its title, a tag, and whether
     /// it is kept out.
-    fn file(dir: &Path, (title, tag, hidden): (&str, &str, bool)) -> DocID {
+    pub(crate) fn file(
+        dir: &Path,
+        (title, tag, hidden): (&str, &str, bool),
+    ) -> DocID {
         let work = Work {
             tags: vec![tag.into()],
             ..Work::default()

@@ -1,0 +1,552 @@
+//! # Export Module
+//!
+//! Documents taken out of the library, for other programs to open, by a
+//! command on the server's own computer: into the folder it is run in, or
+//! another, or through a pipe, as from a container. A document leaves as one
+//! file or as a folder of its own, by what it leaves as; several leave in one
+//! folder, and through a pipe a folder leaves as a tar. Nothing there is
+//! written over, unless it is one file, named to be.
+
+use std::collections::HashSet;
+use std::fs;
+use std::fs::File;
+use std::io;
+use std::io::ErrorKind;
+use std::io::Read;
+use std::io::Write;
+use std::path::Path;
+use std::path::PathBuf;
+
+use anyhow::Context;
+use anyhow::Error;
+use anyhow::Result;
+use anyhow::anyhow;
+use anyhow::bail;
+use anyhow::ensure;
+use clap::ValueEnum;
+use stepanova_core::glyph::Body;
+use stepanova_core::glyph::GlyphID;
+use stepanova_core::meta::Root;
+use tar::Builder;
+use tar::Header;
+
+use crate::catalog::Catalog;
+use crate::catalog::Held;
+use crate::shelf::before;
+use crate::work::flat;
+
+/* CONSTANTS */
+
+/// What is given in place of a file's name for it to go through the pipe.
+const PIPE: &str = "-";
+/// What a folder of several documents is called, if nothing says.
+const FOLDER: &str = "Stepanova";
+/// Why nothing is exported, if nothing there may leave so.
+const NOTHING: &str = "There is nothing to export so.";
+/// The most bytes of a title in the name of a file.
+const LONG: usize = 120;
+/// What parts the names of folders, on one system or another.
+const APART: [char; 3] = ['/', '\\', ':'];
+
+/* ENUMERATIONS */
+
+/// What a document leaves as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum Target {
+    /// A PDF or an EPUB as its file came, with nothing written on it.
+    Original,
+}
+
+/// The files a document leaves as.
+enum Files {
+    /// One, and what its name ends in.
+    One(&'static str, Data),
+}
+
+/// Where what is exported goes.
+enum Place<'a> {
+    /// Through the pipe, as a tar.
+    Tar(Box<Builder<&'a mut dyn Write>>),
+    /// Through the pipe, being one file.
+    Pipe(&'a mut dyn Write),
+    /// Into this folder.
+    Folder(PathBuf),
+    /// To this file, in place of what is there.
+    File(PathBuf),
+}
+
+/* API STRUCTURES */
+
+/// What to export, as what, and where to.
+#[derive(Debug)]
+pub struct Wanted {
+    /// Where to: the folder it is run in, if this does not say.
+    pub out: Option<PathBuf>,
+    /// What it leaves as.
+    pub target: Target,
+    /// The document, as [`list`](crate::catalog::list) finds it.
+    pub words: String,
+    /// Whether those kept out of the library are meant too.
+    pub hidden: bool,
+    /// Whether every document the words mean is, or all there are.
+    pub all: bool,
+}
+
+/// What an export came to, a line for each thing.
+#[derive(Debug, Default)]
+pub struct Told {
+    /// What was not exported, and why.
+    pub missed: Vec<String>,
+    /// What was.
+    pub done: Vec<String>,
+}
+
+/* STRUCTURES */
+
+/// What a file holds, and how many bytes that is.
+struct Data {
+    from: Box<dyn Read>,
+    len: u64,
+}
+
+/// Where files go, and the names that are taken there.
+struct Outlet<'a> {
+    taken: HashSet<String>,
+    place: Place<'a>,
+}
+
+/* IMPLEMENTATIONS */
+
+impl Wanted {
+    /// Whether it goes through the pipe.
+    pub fn piped(&self) -> bool {
+        self.out.as_deref() == Some(Path::new(PIPE))
+    }
+
+    /// Takes what it asks for out of the library kept in `dir`, through `pipe`
+    /// if that is where it goes.
+    pub fn export(&self, dir: &Path, pipe: &mut dyn Write) -> Result<Told> {
+        let catalog = Catalog::of(dir)?;
+        let found = self.among(&catalog)?;
+        let mut made = found
+            .iter()
+            .map(|held| (*held, self.target.files(&catalog, held)));
+        if self.all {
+            return self.outlet(pipe)?.fill(made);
+        }
+        let (held, files) = made.next().context(NOTHING)?;
+        let files = files?;
+        let mut outlet = self.outlet(pipe)?;
+        let done = vec![outlet.put(&held.title(), files)?];
+        outlet.end()?;
+        Ok(Told {
+            missed: Vec::new(),
+            done,
+        })
+    }
+
+    /// The documents of `catalog` it asks for: one, or, if it is all that its
+    /// words mean, those that may leave as it says.
+    fn among<'a>(&self, catalog: &'a Catalog) -> Result<Vec<&'a Held>> {
+        let found = catalog.find(&self.words, self.hidden);
+        let words = &self.words;
+        match &found[..] {
+            [] => bail!("Nothing matches {words:?}."),
+            _ if self.all => {
+                let mut found = found;
+                found.retain(|held| self.target.takes(catalog, held));
+                ensure!(!found.is_empty(), NOTHING);
+                Ok(found)
+            },
+            [_] => Ok(found),
+            several => bail!(
+                "{} match {words:?}:\n{}",
+                several.len(),
+                catalog.lines(several).join("\n")
+            ),
+        }
+    }
+
+    /// Where it goes: a folder of several that is named must be empty, and one
+    /// that is not gets a name that is free.
+    fn outlet<'a>(&self, pipe: &'a mut dyn Write) -> Result<Outlet<'a>> {
+        let place = match (&self.out, self.all) {
+            _ if self.piped() && self.all => {
+                Place::Tar(Box::new(Builder::new(pipe)))
+            },
+            _ if self.piped() => Place::Pipe(pipe),
+            (Some(path), true) => Place::Folder(emptied(path)?),
+            (None, true) => {
+                Place::Folder(emptied(Path::new(&free(FOLDER, "", |name| {
+                    !Path::new(name).exists()
+                })))?)
+            },
+            (Some(path), false) if path.is_dir() => Place::Folder(path.clone()),
+            (Some(path), false) => Place::File(path.clone()),
+            (None, false) => Place::Folder(PathBuf::new()),
+        };
+        Ok(Outlet {
+            taken: HashSet::new(),
+            place,
+        })
+    }
+}
+
+impl Target {
+    /// Whether `held` of `catalog` may leave as it.
+    fn takes(self, catalog: &Catalog, held: &Held) -> bool {
+        match self {
+            Target::Original => catalog
+                .root(held)
+                .is_none_or(|root| matches!(root, Root::Epub | Root::Pdf)),
+        }
+    }
+
+    /// The files `held` of `catalog` leaves as.
+    fn files(self, catalog: &Catalog, held: &Held) -> Result<Files> {
+        match self {
+            Target::Original => original(catalog, held),
+        }
+    }
+}
+
+impl Data {
+    /// All of `file`.
+    fn of(file: File) -> io::Result<Self> {
+        Ok(Self {
+            len: file.metadata()?.len(),
+            from: Box::new(file),
+        })
+    }
+}
+
+impl Outlet<'_> {
+    /// Puts there all that is `made`, each of a document, and ends it. What
+    /// could not be made is told of, and left out.
+    fn fill<'a>(
+        mut self,
+        made: impl Iterator<Item = (&'a Held, Result<Files>)>,
+    ) -> Result<Told> {
+        let mut missed = Vec::new();
+        let mut count = 0;
+        for (held, files) in made {
+            match files {
+                Err(why) => missed.push(format!("{}: {why:#}", held.title())),
+                Ok(files) => {
+                    self.put(&held.title(), files)?;
+                    count += 1;
+                },
+            }
+        }
+        let named = self.end()?;
+        let done = vec![match count {
+            1 => format!("{named}, 1 document"),
+            _ => format!("{named}, {count} documents"),
+        }];
+        Ok(Told { missed, done })
+    }
+
+    /// Puts `files`, of a document titled `title`, there. Returns where.
+    fn put(&mut self, title: &str, files: Files) -> Result<String> {
+        let Files::One(end, mut data) = files;
+        let (name, end) = (called(title), format!(".{end}"));
+        let name = match &self.place {
+            Place::Pipe(_) | Place::File(_) => format!("{name}{end}"),
+            Place::Folder(folder) => free(&name, &end, |name| {
+                self.untaken(name) && !folder.join(name).exists()
+            }),
+            Place::Tar(_) => free(&name, &end, |name| self.untaken(name)),
+        };
+        self.taken
+            .insert(name.to_lowercase());
+        match &mut self.place {
+            Place::Pipe(pipe) => {
+                io::copy(&mut data.from, pipe)?;
+            },
+            Place::File(path) => {
+                written(path, data)?;
+                return Ok(path.display().to_string());
+            },
+            Place::Folder(folder) => {
+                let path = folder.join(name);
+                written(&path, data)?;
+                return Ok(path.display().to_string());
+            },
+            Place::Tar(tar) => {
+                let mut header = Header::new_gnu();
+                header.set_size(data.len);
+                header.set_mode(0o644);
+                let path = Path::new(FOLDER).join(&name);
+                tar.append_data(&mut header, path, data.from)?;
+            },
+        }
+        Ok(name)
+    }
+
+    /// Whether nothing was put there under `name`, however large its letters.
+    fn untaken(&self, name: &str) -> bool {
+        !self
+            .taken
+            .contains(&name.to_lowercase())
+    }
+
+    /// Ends what goes through the pipe. Returns where all of it is.
+    fn end(self) -> Result<String> {
+        match self.place {
+            Place::Tar(mut tar) => {
+                tar.finish()?;
+                tar.into_inner()?.flush()?;
+                Ok(FOLDER.into())
+            },
+            Place::Pipe(pipe) => {
+                pipe.flush()?;
+                Ok(String::new())
+            },
+            Place::Folder(path) | Place::File(path) => {
+                Ok(path.display().to_string())
+            },
+        }
+    }
+}
+
+/// The file `held` of `catalog` came as.
+fn original(catalog: &Catalog, held: &Held) -> Result<Files> {
+    let doc = catalog.opened(held)?;
+    let (end, media) = match doc.body(GlyphID::ROOT) {
+        Some(Body::Epub(epub)) => ("epub", epub.media),
+        Some(Body::Pdf(pdf)) => ("pdf", pdf.media),
+        _ => bail!(
+            "{:?} has no original: it was written here.",
+            held.title()
+        ),
+    };
+    let file = catalog
+        .file(&media)
+        .context("The server lacks its file")?;
+    Ok(Files::One(end, Data::of(file)?))
+}
+
+/// What a file holding a document titled `title` is called, on any system: on
+/// one line, with nothing that parts folders, seen by whoever lists it, and
+/// not too long.
+fn called(title: &str) -> String {
+    let title = flat(&title.replace(APART, " "));
+    let title = title.trim_start_matches(['.', ' ']);
+    let title = &title[..before(title, LONG)];
+    match title.trim_end_matches(['.', ' ']) {
+        "" => "Untitled".into(),
+        title => title.to_owned(),
+    }
+}
+
+/// `name` with `end` after it, or, if that is not `untaken`, the first of
+/// those with a number that is: "Field notes (2).pdf".
+fn free(name: &str, end: &str, untaken: impl Fn(&str) -> bool) -> String {
+    let plain = format!("{name}{end}");
+    if untaken(&plain) {
+        return plain;
+    }
+    (2..)
+        .map(|n: u32| format!("{name} ({n}){end}"))
+        .find(|name| untaken(name))
+        .unwrap_or(plain)
+}
+
+/// The folder `path`, made if it is not there; an error if it holds something.
+fn emptied(path: &Path) -> Result<PathBuf> {
+    if path.is_file()
+        || path.is_dir()
+            && fs::read_dir(path)?
+                .next()
+                .is_some()
+    {
+        bail!("{} holds something already.", path.display());
+    }
+    fs::create_dir_all(path).map_err(|e| unwritten(path, e))?;
+    Ok(path.to_owned())
+}
+
+/// Writes `data` to `path`, all of it or nothing, in place of any file there.
+fn written(path: &Path, mut data: Data) -> Result<()> {
+    let name = path
+        .file_name()
+        .context("That is no name for a file.")?;
+    let part = path.with_file_name(format!(".{}.part", name.display()));
+    let done = File::create(&part)
+        .and_then(|mut file| io::copy(&mut data.from, &mut file))
+        .and_then(|_| fs::rename(&part, path));
+    done.map_err(|e| {
+        let _ = fs::remove_file(&part);
+        unwritten(path, e)
+    })
+}
+
+/// Why nothing can be written to `path`, from `why`.
+fn unwritten(path: &Path, why: io::Error) -> Error {
+    match why.kind() {
+        ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => {
+            anyhow!("Cannot write here: add -o - and redirect it.")
+        },
+        _ => anyhow!("Cannot write {}: {why}", path.display()),
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use stepanova_core::hash::DeviceID;
+    use stepanova_core::meta::Work;
+    use stepanova_core::objects::Objects;
+    use stepanova_pdf::pack::printed;
+    use tar::Archive;
+    use tempfile::TempDir;
+    use tempfile::tempdir;
+
+    use crate::Service;
+    use crate::catalog::test::file;
+    use crate::db::Db;
+    use crate::folder::OBJECTS;
+    use crate::import;
+
+    /// A library of a note and three books, and what each book came as. One is
+    /// called as no file may be, and two alike but for their capitals.
+    fn library() -> (TempDir, Vec<Vec<u8>>) {
+        let dir = tempdir().unwrap();
+        drop(Service::open(dir.path()).unwrap());
+        file(dir.path(), ("On Ponds", "note", false));
+        let objects = Objects::beside(&dir.path().join(OBJECTS));
+        let by = (&objects, DeviceID::new([1; 16]));
+        let mut db = Db::held(dir.path()).unwrap();
+        let titles = ["../../On: Rivers", "On Lakes", "On lakes"];
+        let books = titles.map(|title| {
+            let bytes = printed(&[title]);
+            let known = (title, Work::default());
+            import::file(&mut db, by, &bytes, known).unwrap();
+            bytes
+        });
+        (dir, books.into())
+    }
+
+    /// The originals `words` mean, or all if there are none, to go to `out`.
+    fn wanted(words: &str, out: Option<PathBuf>) -> Wanted {
+        Wanted {
+            target: Target::Original,
+            all: words.is_empty(),
+            words: words.into(),
+            hidden: false,
+            out,
+        }
+    }
+
+    #[test]
+    fn a_book_leaves_as_it_came_and_writes_over_nothing() {
+        let (dir, books) = library();
+        let to = tempdir().unwrap();
+        let rivers = |out: &Path| {
+            let wanted = wanted("rivers", Some(out.to_owned()));
+            let told = wanted.export(dir.path(), &mut Vec::new())?;
+            Ok::<_, Error>(told.done.concat())
+        };
+        let within = rivers(to.path()).unwrap();
+        assert_eq!(
+            Path::new(&within),
+            to.path().join("On Rivers.pdf")
+        );
+        assert_eq!(fs::read(&within).unwrap(), books[0]);
+        let again = rivers(to.path()).unwrap();
+        assert_eq!(
+            Path::new(&again),
+            to.path().join("On Rivers (2).pdf")
+        );
+        let named = to.path().join("mine.pdf");
+        fs::write(&named, "old").unwrap();
+        rivers(&named).unwrap();
+        assert_eq!(
+            fs::read(&named).unwrap(),
+            books[0],
+            "but one it is told"
+        );
+        let lost = rivers(&to.path().join("none/mine.pdf"));
+        assert!(
+            lost.is_err()
+                && fs::read_dir(to.path())
+                    .unwrap()
+                    .count()
+                    == 3
+        );
+    }
+
+    #[test]
+    fn what_is_not_one_book_is_told_of() {
+        let (dir, _) = library();
+        let why = |words| {
+            let wanted = wanted(words, Some(PIPE.into()));
+            let refused = wanted.export(dir.path(), &mut Vec::new());
+            refused.unwrap_err().to_string()
+        };
+        assert!(why("ponds").contains("no original"));
+        assert_eq!(why("seas"), "Nothing matches \"seas\".");
+        let several = why("on lake");
+        assert!(
+            several.starts_with("2 match \"on lake\":\n"),
+            "{several}"
+        );
+        assert_eq!(several.lines().count(), 3, "each on a line");
+    }
+
+    #[test]
+    fn all_books_leave_in_one_folder_or_through_a_pipe() {
+        let (dir, books) = library();
+        let to = tempdir().unwrap();
+        let folder = to.path().join("books");
+        let all = wanted("", Some(folder.clone()));
+        let told = all
+            .export(dir.path(), &mut Vec::new())
+            .unwrap();
+        assert!(told.missed.is_empty(), "{told:?}");
+        let told = told.done.concat();
+        assert_eq!(told, format!("{}, 3 documents", folder.display()));
+        let names = [
+            "On Rivers.pdf",
+            "On Lakes (2).pdf",
+            "On lakes.pdf",
+        ];
+        let same = |name: &str, bytes: &[u8]| {
+            let at = names
+                .iter()
+                .position(|held| *held == name)
+                .unwrap();
+            assert_eq!(bytes, books[at], "{name}");
+        };
+        names.iter().for_each(|name| {
+            same(name, &fs::read(folder.join(name)).unwrap());
+        });
+        assert!(
+            all.export(dir.path(), &mut Vec::new())
+                .is_err(),
+            "it is full"
+        );
+        let mut pipe = Vec::new();
+        wanted("", Some(PIPE.into()))
+            .export(dir.path(), &mut pipe)
+            .unwrap();
+        let mut tar = Archive::new(&pipe[..]);
+        let count = tar
+            .entries()
+            .unwrap()
+            .map(|entry| {
+                let mut entry = entry.unwrap();
+                let path = entry.path().unwrap().into_owned();
+                let name = path.strip_prefix(FOLDER).unwrap();
+                let name = name.to_str().unwrap().to_owned();
+                let mut bytes = Vec::new();
+                entry
+                    .read_to_end(&mut bytes)
+                    .unwrap();
+                same(&name, &bytes);
+            })
+            .count();
+        assert_eq!(count, 3);
+    }
+}

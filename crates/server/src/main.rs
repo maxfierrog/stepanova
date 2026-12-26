@@ -8,13 +8,14 @@
 //! spending API credit, answers each with the same canned Markdown. `pair`,
 //! run on the server's own computer, asks the running server for a code to
 //! pair a device with, `import` files PDFs and EPUBs for the devices to pull,
-//! and `list` tells what the library holds.
+//! `list` tells what the library holds, and `export` takes it out as files.
 
 #![forbid(unsafe_code)]
 
 use std::env;
 use std::fs;
 use std::future::pending;
+use std::io::stdout;
 use std::net::IpAddr;
 use std::net::SocketAddr;
 use std::path::Path;
@@ -52,6 +53,9 @@ use stepanova_server::claude::Completion;
 use stepanova_server::claude::Models;
 use stepanova_server::confine::able;
 use stepanova_server::devices;
+use stepanova_server::export::Target;
+use stepanova_server::export::Told;
+use stepanova_server::export::Wanted;
 use stepanova_server::harness::Harness;
 use stepanova_server::harness::Limits;
 use stepanova_server::http;
@@ -120,6 +124,9 @@ enum Command {
         #[arg(required = true)]
         files: Vec<PathBuf>,
     },
+    /// Takes a document out of the library as a file, or several as a folder,
+    /// into the folder this is run in: as it was when it last synced.
+    Export(Export),
     /// Lists what the library holds: the start of each document's id, what
     /// it is, its title, the day it was made, and its tags.
     List {
@@ -255,6 +262,31 @@ struct Serve {
     unconfined: bool,
 }
 
+/// What to export, and where to.
+#[derive(Args)]
+struct Export {
+    /// Where the library is kept.
+    #[arg(long, env = DIR)]
+    dir: PathBuf,
+    /// Where to: a file, in place of any there; a folder; or "-", for it to
+    /// be redirected or piped, a folder as a tar.
+    #[arg(long, short)]
+    out: Option<PathBuf>,
+    /// What it leaves as.
+    #[arg(long, value_enum)]
+    to: Target,
+    /// Those kept out of the library on the tablet too.
+    #[arg(long)]
+    hidden: bool,
+    /// Every document that matches, or all there are.
+    #[arg(long)]
+    all: bool,
+    /// The document's title, words of its title, its authors or its tags,
+    /// or the start of its id, as `list` has it.
+    #[arg(required_unless_present = "all")]
+    words: Vec<String>,
+}
+
 /// The most each question may take of Claude Code.
 #[derive(Args)]
 struct Question {
@@ -293,6 +325,35 @@ impl Question {
             turns: self.turns,
             ..Limits::USUAL
         }
+    }
+}
+
+impl Export {
+    /// Exports, and says what: beside the pipe, if that is in use.
+    fn export(self) -> Result<()> {
+        let wanted = Wanted {
+            words: self.words.join(" "),
+            hidden: self.hidden,
+            target: self.to,
+            out: self.out,
+            all: self.all,
+        };
+        let Told { missed, done } =
+            wanted.export(&self.dir, &mut stdout().lock())?;
+        done.iter()
+            .for_each(|line| match wanted.piped() {
+                false => println!("{line}"),
+                true => eprintln!("{line}"),
+            });
+        missed
+            .iter()
+            .for_each(|line| eprintln!("{line}"));
+        ensure!(
+            missed.is_empty(),
+            "{} not exported.",
+            missed.len()
+        );
+        Ok(())
     }
 }
 
@@ -452,6 +513,7 @@ async fn main() -> Result<()> {
                 _ => bail!("{missed} of {} not imported.", files.len()),
             }
         },
+        Command::Export(export) => export.export(),
         Command::List { dir, hidden, words } => {
             list(&dir, &words.join(" "), hidden)?
                 .iter()

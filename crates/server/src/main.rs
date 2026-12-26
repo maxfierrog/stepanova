@@ -132,7 +132,8 @@ enum Command {
     /// into the folder this is run in: as it was when it last synced.
     Export(Export),
     /// Lists what the library holds: the start of each document's id, what
-    /// it is, its title, the day it was made, and its tags.
+    /// it is, its title, the day it was made, and its tags; and what of how
+    /// the tablet is set can leave with `--to stepanova`.
     List {
         /// Where the library is kept.
         #[arg(long, env = DIR)]

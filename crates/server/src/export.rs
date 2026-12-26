@@ -40,6 +40,7 @@ use tar::Builder;
 use tar::Header;
 
 use crate::catalog::Catalog;
+use crate::catalog::Found;
 use crate::catalog::Held;
 use crate::copier::Drawn;
 use crate::copier::Order;
@@ -181,16 +182,22 @@ impl Wanted {
         let catalog = Catalog::of(dir)?;
         let found = self.among(&catalog)?;
         let beside = match self.all {
-            true => beside(&found),
+            true => beside(&found.held),
             false => Beside::new(),
         };
+        let parts = found.parts.iter().map(|part| {
+            let leaf = Parcel::part(&catalog, part).map(Leaf::from);
+            (part.name.clone(), leaf)
+        });
         let mut made = found
+            .held
             .iter()
-            .map(|held| (*held, self.made((&catalog, &beside), held)));
+            .map(|held| (held.title(), self.made((&catalog, &beside), held)))
+            .chain(parts);
         if self.all {
             return self.outlet(pipe)?.fill(made);
         }
-        let (held, leaf) = made.next().context(NOTHING)?;
+        let (title, leaf) = made.next().context(NOTHING)?;
         let leaf = leaf?;
         let mut outlet = self.outlet(pipe)?;
         let about = leaf.about.clone();
@@ -199,7 +206,7 @@ impl Wanted {
             .as_ref()
             .map(|less| format!(" {less}"))
             .unwrap_or_default();
-        let name = outlet.put(&held.title(), leaf)?;
+        let name = outlet.put(&title, leaf)?;
         outlet.end()?;
         Ok(Told {
             done: vec![format!("{name}{about}{less}")],
@@ -222,24 +229,31 @@ impl Wanted {
         }
     }
 
-    /// The documents of `catalog` it asks for: one, or, if it is all that its
-    /// words mean, those that may leave as it says.
-    fn among<'a>(&self, catalog: &'a Catalog) -> Result<Vec<&'a Held>> {
-        let found = catalog.find(&self.words, self.hidden);
+    /// What of `catalog` it asks for: one thing, or, if it is all that its
+    /// words mean, the documents that may leave as it says.
+    fn among<'a>(&self, catalog: &'a Catalog) -> Result<Found<'a>> {
+        let mut found = catalog.find(&self.words, self.hidden);
         let words = &self.words;
-        match &found[..] {
-            [] => bail!("Nothing matches {words:?}."),
-            _ if self.all => {
-                let mut found = found;
-                found.retain(|held| self.target.takes(catalog, held));
-                ensure!(!found.is_empty(), NOTHING);
-                Ok(found)
+        ensure!(found.count() > 0, "Nothing matches {words:?}.");
+        if self.all {
+            found.parts.clear();
+            found
+                .held
+                .retain(|held| self.target.takes(catalog, held));
+            ensure!(!found.held.is_empty(), NOTHING);
+            return Ok(found);
+        }
+        if self.target != Target::Stepanova && !found.held.is_empty() {
+            found.parts.clear();
+        }
+        match (found.count(), &found.parts[..]) {
+            (1, [part]) if self.target != Target::Stepanova => {
+                bail!("{:?} leaves only with --to stepanova.", part.name)
             },
-            [_] => Ok(found),
-            several => bail!(
-                "{} match {words:?}:\n{}",
-                several.len(),
-                catalog.lines(several).join("\n")
+            (1, _) => Ok(found),
+            (count, _) => bail!(
+                "{count} match {words:?}:\n{}",
+                catalog.lines(&found).join("\n")
             ),
         }
     }
@@ -292,6 +306,21 @@ impl Display for Unmade {
     }
 }
 
+impl From<Parcel> for Leaf {
+    fn from(parcel: Parcel) -> Self {
+        let less = parcel.less();
+        let data = Data {
+            len: parcel.len,
+            from: Box::new(parcel.from),
+        };
+        Self {
+            about: format!(": {}.", parcel.titles.join(", ")),
+            shape: Shape::File("stepanova", data),
+            less,
+        }
+    }
+}
+
 impl From<Vec<u8>> for Data {
     fn from(bytes: Vec<u8>) -> Self {
         Self {
@@ -314,14 +343,13 @@ impl Data {
 impl Outlet<'_> {
     /// Puts there all that is `made`, each of a document, and ends it. What
     /// could not be made is told of, and left out.
-    fn fill<'a>(
+    fn fill(
         mut self,
-        made: impl Iterator<Item = (&'a Held, Result<Leaf>)>,
+        made: impl Iterator<Item = (String, Result<Leaf>)>,
     ) -> Result<Told> {
         let (mut missed, mut done) = (Vec::new(), Vec::new());
         let mut count = 0;
-        for (held, leaf) in made {
-            let title = held.title();
+        for (title, leaf) in made {
             match leaf {
                 Err(why) => {
                     named((&title, ""), &mut self.taken, |_| false);
@@ -458,18 +486,7 @@ fn original(catalog: &Catalog, held: &Held) -> Result<Leaf> {
 /// The file `held` of `catalog` goes on in elsewhere, with what it links to
 /// if they are `linked`.
 fn native(catalog: &Catalog, held: &Held, linked: bool) -> Result<Leaf> {
-    let parcel = Parcel::of(catalog, held, linked)?;
-    Ok(Leaf {
-        about: format!(": {}.", parcel.titles.join(", ")),
-        less: parcel.less(),
-        shape: Shape::File(
-            "stepanova",
-            Data {
-                from: Box::new(parcel.from),
-                len: parcel.len,
-            },
-        ),
-    })
+    Ok(Parcel::of(catalog, held, linked)?.into())
 }
 
 /// The file `held` of `catalog` is drawn as, page by page: a PDF nobody wrote
@@ -890,7 +907,7 @@ mod test {
         all.export(dir.path(), &mut Vec::new())
             .unwrap();
         let catalog = Catalog::of(dir.path()).unwrap();
-        let there = beside(&all.among(&catalog).unwrap());
+        let there = beside(&all.among(&catalog).unwrap().held);
         assert_eq!(there.len(), 4);
         there
             .iter()

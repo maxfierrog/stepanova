@@ -22,6 +22,10 @@ use hayro::kurbo::Affine;
 use hayro::kurbo::Rect;
 use hayro::kurbo::Shape;
 
+use crate::bare::bare;
+use crate::bare::line;
+use crate::bare::told;
+
 /* CONSTANTS */
 
 /// The number of the first object added, more than any file has.
@@ -51,7 +55,7 @@ impl More {
         let (n, age) = (id.obj_number, id.gen_number);
         let at = self.bytes.len();
         self.table
-            .push_str(&format!("{n} 1\n{at:010} {age:05} n \n"));
+            .push_str(&line((n, age), at));
         self.bytes
             .extend(format!("{n} {age} obj\n").as_bytes());
         parts
@@ -61,8 +65,7 @@ impl More {
     }
 
     /// Adds `page`, the `n`th that there are `marks` on, drawing them too: a
-    /// page of its own within what it was, which holds what it names. No file
-    /// is so locked that its content were taken for locked too.
+    /// page of its own within what it was, which holds what it names.
     fn page(&mut self, page: &Page<'_>, n: u32, marks: &[Mark]) -> Option<()> {
         let was = page.raw();
         let [new, drawn] =
@@ -107,7 +110,7 @@ impl More {
             .unwrap_or_default();
         let after = format!("{}{}", "\nQ".repeat(1 + open(page)), over(marks));
         let size = b"q\n".len() + own.len() + after.len();
-        let head = format!("<< /Type /XRef /Length {size} >>\nstream\nq\n");
+        let head = format!("<< /Length {size} >>\nstream\nq\n");
         let parts = [
             head.as_bytes(),
             own,
@@ -120,17 +123,31 @@ impl More {
 }
 
 /// The file `bytes`, which is `pdf`, with what the annotations on its pages
-/// look like drawn by those; none if there are none, or it cannot be done.
+/// look like drawn by those; none if there are none, or it cannot be done. If
+/// the file is locked, what comes of it is not.
 pub fn flat(bytes: &[u8], pdf: &Pdf) -> Option<Vec<u8>> {
+    let marks = |page| !marks(page).is_empty();
+    if !pdf.pages().iter().any(marks) {
+        return None;
+    }
+    if last(bytes, b"/Encrypt").is_none() {
+        return drawn(bytes, pdf);
+    }
+    let bytes = bare(pdf);
+    let pdf = Pdf::new(bytes.clone()).ok()?;
+    drawn(&bytes, &pdf)
+}
+
+/* Utilities for flat */
+
+/// As [`flat`], of a file that has no lock.
+fn drawn(bytes: &[u8], pdf: &Pdf) -> Option<Vec<u8>> {
     let marked: Vec<(&Page<'_>, Vec<Mark>)> = pdf
         .pages()
         .iter()
         .map(|page| (page, marks(page)))
         .filter(|(_, marks)| !marks.is_empty())
         .collect();
-    if marked.is_empty() {
-        return None;
-    }
     let mut more = More {
         bytes: [bytes, b"\n"].concat(),
         table: "xref\n".into(),
@@ -142,13 +159,12 @@ pub fn flat(bytes: &[u8], pdf: &Pdf) -> Option<Vec<u8>> {
     let More { mut bytes, table } = more;
     let at = bytes.len();
     let trailer = format!(
-        "trailer\n<< /Size {} /Root {} /Prev {} {} >>\nstartxref\n{at}\n",
+        "trailer\n<< /Size {} /Root {} /Prev {} >>\nstartxref\n{at}\n",
         FIRST + 2 * marked.len() as u32,
         told(pdf.xref().root_id().into()),
         last(&bytes, b"startxref")?
             .split_ascii_whitespace()
             .next()?,
-        locked(&bytes)?,
     );
     bytes.extend(table.as_bytes());
     bytes.extend(trailer.as_bytes());
@@ -156,8 +172,6 @@ pub fn flat(bytes: &[u8], pdf: &Pdf) -> Option<Vec<u8>> {
     let there = Pdf::new(bytes.clone()).ok()?;
     (there.pages().len() == pdf.pages().len()).then_some(bytes)
 }
-
-/* Utilities for flat */
 
 /// What the annotations on `page` look like, those that show.
 fn marks(page: &Page<'_>) -> Vec<Mark> {
@@ -244,21 +258,6 @@ fn open(page: &Page<'_>) -> usize {
     open
 }
 
-/// What the end of the file `bytes` says of its lock, if it has one, though it
-/// opens without a password.
-fn locked(bytes: &[u8]) -> Option<String> {
-    let Some(lock) = last(bytes, b"/Encrypt") else {
-        return Some(String::new());
-    };
-    let lock: Vec<&str> = lock
-        .split_ascii_whitespace()
-        .take(3)
-        .collect();
-    let name = last(bytes, b"/ID")?;
-    let name = &name[..=name.find(']')?];
-    Some(format!("/Encrypt {} /ID {name}", lock.join(" ")))
-}
-
 /// What follows the last `word` in `bytes`, as far as it is text.
 fn last<'a>(bytes: &'a [u8], word: &[u8]) -> Option<&'a str> {
     let at = bytes
@@ -270,11 +269,6 @@ fn last<'a>(bytes: &'a [u8], word: &[u8]) -> Option<&'a str> {
         Err(e) => str::from_utf8(&after[..e.valid_up_to()]).ok(),
         Ok(after) => Some(after),
     }
-}
-
-/// `at`, as a file names an object.
-fn told(at: ObjRef) -> String {
-    format!("{} {} R", at.obj_number, at.gen_number)
 }
 
 /// `area`, as a file tells it.

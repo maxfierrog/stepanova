@@ -32,7 +32,7 @@ use stepanova_core::meta::unnamed;
 use stepanova_core::path::Path;
 use stepanova_core::path::Selector;
 use stepanova_core::path::Span;
-use stepanova_core::portal::Portal;
+use stepanova_core::portal::Origin;
 use stepanova_core::session::Turn;
 use stepanova_core::spaces::HOME;
 use stepanova_core::spaces::Spaces;
@@ -41,14 +41,16 @@ use stepanova_core::words::found;
 use stepanova_draw::sheet::Printed;
 
 use crate::Service;
+use crate::agent::LINKS;
 use crate::agent::Lookups;
 use crate::agent::Part;
+use crate::agent::Tie;
 use crate::agent::above;
 use crate::agent::asked;
 use crate::agent::highlighted;
+use crate::agent::listed;
 use crate::agent::marks;
-use crate::agent::snapped;
-use crate::agent::words;
+use crate::agent::ties;
 use crate::locked;
 use crate::opener::Reader;
 use crate::opener::UNREAD;
@@ -69,8 +71,6 @@ use crate::work::missing;
 const TEXT: usize = 40_000;
 /// The most pictures given at once.
 pub(crate) const PICTURES: usize = 6;
-/// The most links told of at once.
-const LINKS: usize = 150;
 /// How deep a question's own links are told of.
 const DEPTH: usize = 3;
 /// The most characters given around what a question's link quotes.
@@ -115,16 +115,6 @@ pub(crate) struct Volume {
 pub(crate) struct Range {
     pub(crate) from: usize,
     pub(crate) to: Option<usize>,
-}
-
-/* STRUCTURES */
-
-/// Something a document links to: the portal, how deep in others' copies
-/// it lies, and what it quotes.
-struct Tie<'a> {
-    words: Option<String>,
-    portal: &'a Portal,
-    depth: usize,
 }
 
 /* IMPLEMENTATIONS */
@@ -539,30 +529,15 @@ impl Service {
 
     /// What is marked in part `n` of `volume`, from 0, and what it links to.
     fn after(&self, volume: &Volume, n: usize) -> String {
-        let links = self.told(&volume.ties(volume.part(n)));
-        format!("{}{links}", volume.lit(n))
-    }
-
-    /// `ties`, a line each, under a heading, if there are any.
-    fn told(&self, ties: &[Tie]) -> String {
-        if ties.is_empty() {
-            return String::new();
-        }
-        let lines: Vec<String> = ties
-            .iter()
-            .take(LINKS)
-            .map(|tie| {
-                let indent = "  ".repeat(tie.depth);
-                format!("{indent}- {}", self.tell(tie))
-            })
-            .collect();
-        format!("\nLinks here:\n{}", lines.join("\n"))
+        let ties = volume.ties(volume.part(n));
+        let links = listed(&ties, "\nLinks here:", &|tie| self.tell(tie));
+        volume.lit(n) + &links.unwrap_or_default()
     }
 
     /// What `tie` leads to: a title that links there, what it is, where in
     /// it, down to the area to look at, the version linked, what became of
     /// it since, and the words it quotes.
-    fn tell(&self, tie: &Tie) -> String {
+    pub(crate) fn tell(&self, tie: &Tie) -> String {
         let (origin, doc) = (&tie.portal.origin, tie.portal.origin.path.doc);
         let source = self
             .glanced(doc, Edition::Latest)
@@ -587,7 +562,7 @@ impl Service {
             .and_then(|source| source.spot(&origin.path))
             .map(|spot| format!(", area {}", told(spot)))
             .unwrap_or_default();
-        let standing = self.standing(origin).told();
+        let standing = self.standing(origin);
         let words = tie
             .words
             .as_ref()
@@ -595,12 +570,28 @@ impl Service {
             .unwrap_or_default();
         let (name, kind) = match &source {
             Some(source) => (linked(&source.title, doc), source.kind()),
-            None => (format!("\"{}\"", origin.cite), "document"),
+            None => (format!("\"{}\"", flat(&origin.cite)), "document"),
         };
         let number = origin.version.number;
         format!(
             "{name}, {kind}{place}{spot}, version {number}.{standing}{words}"
         )
+    }
+
+    /// What became of the source `origin` quotes since, for the model, after
+    /// what tells of it: of one deleted the server keeps the card, and not the
+    /// head.
+    fn standing(&self, origin: &Origin) -> &'static str {
+        let db = self.tables();
+        let doc = origin.path.doc;
+        match (db.head(doc), db.card(doc)) {
+            (Ok(Some((head, _))), _) if head != origin.version.head => {
+                " It has changed since."
+            },
+            (Ok(Some(_)), _) => "",
+            (_, Ok(Some(_))) => " It has been deleted.",
+            _ => " It is not on the server.",
+        }
     }
 
     /// What `volume` links to, and what those documents link to in turn,
@@ -966,28 +957,6 @@ fn tagged<'a>(cards: impl Iterator<Item = &'a Card>) -> String {
         false => format!("\n\nTags in use: {}.", told.join(", ")),
         true => String::new(),
     }
-}
-
-/// What `kids` of `doc` link to, in reading order, with what the copies
-/// they hold link to in turn, `depth` deep.
-fn ties<'a>(doc: &'a Doc, kids: &[GlyphID], depth: usize) -> Vec<Tie<'a>> {
-    kids.iter()
-        .flat_map(|kid| match doc.body(*kid) {
-            Some(Body::Portal(portal)) => {
-                let snap = snapped(doc, *kid);
-                let tie = Tie {
-                    words: words(doc, &snap),
-                    portal,
-                    depth,
-                };
-                [tie]
-                    .into_iter()
-                    .chain(ties(doc, &snap, depth + 1))
-                    .collect()
-            },
-            _ => ties(doc, doc.kids(*kid), depth),
-        })
-        .collect()
 }
 
 /// `title`, linking to `doc` as an answer names it.

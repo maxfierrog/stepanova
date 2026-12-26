@@ -20,9 +20,10 @@ use stepanova_core::geom::Rect;
 use stepanova_core::geom::Sp;
 use stepanova_core::meta::Root;
 use stepanova_draw::sheet::Printed;
+use stepanova_ui::text::Line;
 use tiny_skia::Color;
+use tiny_skia::FillRule;
 use tiny_skia::Paint;
-use tiny_skia::Path;
 use tiny_skia::PathBuilder;
 use tiny_skia::Pixmap;
 use tiny_skia::PixmapPaint;
@@ -55,26 +56,8 @@ const SHEETS: usize = 3;
 /// The room above a frame on a sheet, for its number, and beside it, in
 /// pixels.
 const ROOM: (f64, f64) = (28.0, 12.0);
-/// How wide and high a digit is, and how far apart they are, in pixels.
-const DIGIT: (f32, f32) = (9.0, 16.0);
-const APART: f32 = 15.0;
-/// The bars of each digit, a bit each: the top one, those at the right,
-/// from above, the bottom one, those at the left, from below, and the
-/// middle one.
-const BARS: [u8; 10] = [
-    0b011_1111, 0b000_0110, 0b101_1011, 0b100_1111, 0b110_0110, 0b110_1101,
-    0b111_1101, 0b000_0111, 0b111_1111, 0b110_1111,
-];
-/// Where each bar goes from and to, in widths and halves of the height.
-const ENDS: [[(f32, f32); 2]; 7] = [
-    [(0.0, 0.0), (1.0, 0.0)],
-    [(1.0, 0.0), (1.0, 1.0)],
-    [(1.0, 1.0), (1.0, 2.0)],
-    [(0.0, 2.0), (1.0, 2.0)],
-    [(0.0, 1.0), (0.0, 2.0)],
-    [(0.0, 0.0), (0.0, 1.0)],
-    [(0.0, 1.0), (1.0, 1.0)],
-];
+/// How large and how heavy a number is set, in pixels to the em.
+const NUMBER: (f32, f32) = (22.0, 600.0);
 
 /* API STRUCTURES */
 
@@ -383,7 +366,16 @@ fn sheet(shots: &[(usize, Pixmap)], wide: bool) -> Option<Pixmap> {
             let x = ((at % row) as f64 * width).round() + 1.0;
             let y = ((at / row) as f64 * height).round();
             let top = y + ROOM.0;
-            number(&mut out, *n, (x as f32 + 2.0, y as f32 + 6.0));
+            let number = Line::new(&n.to_string(), NUMBER.0, NUMBER.1);
+            if let Some(path) = &number.path {
+                out.fill_path(
+                    path,
+                    &Paint::default(),
+                    FillRule::Winding,
+                    Transform::from_translate(x as f32 + 2.0, y as f32 + 22.0),
+                    None,
+                );
+            }
             out.draw_pixmap(
                 x as i32,
                 top as i32,
@@ -402,47 +394,14 @@ fn edged(out: &mut Pixmap, shot: &Pixmap, (x, y): (f32, f32)) {
     let (wide, high) = (shot.width() as f32, shot.height() as f32);
     let edge = Frame::from_xywh(x, y, wide, high);
     if let Some(edge) = edge {
-        let path = PathBuilder::from_rect(edge);
-        line(out, &path, 1.0);
+        out.stroke_path(
+            &PathBuilder::from_rect(edge),
+            &Paint::default(),
+            &Stroke::default(),
+            Transform::identity(),
+            None,
+        );
     }
-}
-
-/// Writes `n` on `out`, its top left at (`x`, `y`), in bars, as a clock
-/// does: no font is at hand here.
-fn number(out: &mut Pixmap, n: usize, (x, y): (f32, f32)) {
-    let digits = n.to_string();
-    let mut path = PathBuilder::new();
-    digits
-        .bytes()
-        .enumerate()
-        .for_each(|(at, digit)| {
-            let bars = BARS[usize::from(digit - b'0')];
-            let left = x + at as f32 * APART;
-            let place = |(across, down): (f32, f32)| {
-                (left + across * DIGIT.0, y + down * DIGIT.1 / 2.0)
-            };
-            ENDS.iter()
-                .enumerate()
-                .filter(|(bar, _)| bars >> bar & 1 == 1)
-                .map(|(_, ends)| ends.map(place))
-                .for_each(|[(x0, y0), (x1, y1)]| {
-                    path.move_to(x0, y0);
-                    path.line_to(x1, y1);
-                });
-        });
-    if let Some(path) = path.finish() {
-        line(out, &path, 2.0);
-    }
-}
-
-/// Draws `path` on `out` in black, `width` pixels wide.
-fn line(out: &mut Pixmap, path: &Path, width: f32) {
-    let stroke = Stroke {
-        width,
-        ..Stroke::default()
-    };
-    let ink = Paint::default();
-    out.stroke_path(path, &ink, &stroke, Transform::identity(), None);
 }
 
 /// What is `printed` on the paper `marks` lie on: as much of it as shows on

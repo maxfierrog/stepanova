@@ -1527,8 +1527,9 @@ object, `{"parts": [...]}`, listing the parts in order, each
 context is that object's hash. Later questions in the session give the
 model each answered question as stored under its context, and draw it
 again only if the context is not stored or does not read, so the model's
-view of the history stays as it was. What a question links to, which
-Claude Code is told beside it, is not kept: it is read anew each time.
+view of the history stays as it was. Each link is kept as a line, telling
+what it led to then; the text around what it quotes, which Claude Code is
+given beside the question, is not kept: it is read anew each time.
 
 ## Files between libraries (kind 10)
 

@@ -38,7 +38,6 @@ use stepanova_core::version::Stamp;
 use stepanova_ui::geom::Area;
 use stepanova_ui::geom::Point;
 use stepanova_ui::icon::Icon;
-use stepanova_ui::list;
 use stepanova_ui::paint::Class;
 use stepanova_ui::scene::Align;
 use stepanova_ui::scene::Look;
@@ -81,7 +80,6 @@ use crate::library::grid;
 use crate::library::grid::Card;
 use crate::library::grid::Grid;
 use crate::library::grid::Nest;
-use crate::library::grid::QUARTER;
 use crate::library::grid::Tile;
 use crate::library::here;
 use crate::library::here::Here;
@@ -177,10 +175,8 @@ pub(crate) struct Shelf {
 
 /* STRUCTURES */
 
-/// A document's preview, at the grid's size, at a search result's, and as it
-/// is among others in the thumbnail of a space, once one shows it.
+/// A document's preview, at the grid's size and at a search result's.
 struct Preview {
-    quarter: Option<Picture>,
     mini: Option<Picture>,
     full: Picture,
 }
@@ -205,11 +201,7 @@ impl Preview {
     fn of(full: Picture) -> Self {
         let (w, h) = search::MINI;
         let mini = full.shrunk(w as u32, h as u32);
-        Self {
-            quarter: None,
-            mini,
-            full,
-        }
+        Self { mini, full }
     }
 }
 
@@ -470,22 +462,16 @@ impl Shelf {
             .pages
             .layout(self.screen, size);
         let (plots, _) = plots(&shelves, size);
-        let tiles = plots
+        let docs: Vec<DocID> = plots
             .iter()
-            .flat_map(|plot| self.tiles(plot, size));
-        let (docs, nested): (Vec<Vec<DocID>>, Vec<Vec<DocID>>) = tiles
-            .map(|tile| match tile {
-                Tile::Space(nest) => (Vec::new(), nest.docs),
-                Tile::Doc(card) => (vec![card.doc], Vec::new()),
+            .flat_map(|plot| self.tiles(plot, size))
+            .filter_map(|(tile, _)| match tile {
+                Tile::Doc(card) => Some(card.doc),
+                Tile::Space(_) => None,
             })
-            .unzip();
-        docs.concat()
-            .into_iter()
+            .collect();
+        docs.into_iter()
             .for_each(|doc| self.develop(doc, ports, size.0, chosen));
-        nested
-            .concat()
-            .into_iter()
-            .for_each(|doc| self.quarter(doc));
     }
 
     /// The templates there are, by title: those of sessions apart from all
@@ -511,22 +497,16 @@ impl Shelf {
     }
 
     /// The document whose preview to draw next while there is nothing else
-    /// to do, ready for when it comes on view, those the spaces show first;
-    /// none if none is missing.
+    /// to do, ready for when it comes on view; none if none is missing.
     pub(crate) fn owed(&self) -> Option<DocID> {
         let hidden = self.pages.unhides();
-        let nested = self
-            .nested()
-            .into_iter()
-            .flat_map(|within| within.docs);
         let all = self.catalog.recent().iter().chain(
             self.catalog
                 .hidden()
                 .iter()
                 .filter(|_| hidden),
         );
-        nested
-            .chain(all.map(|(doc, _)| *doc))
+        all.map(|(doc, _)| *doc)
             .find(|doc| self.lacks(*doc))
     }
 
@@ -800,18 +780,13 @@ impl Shelf {
         let plot = plots
             .iter()
             .find(|plot| plot.area.contains(from))?;
-        let grid = Grid::of(plot);
-        let count = self.count(plot, size);
-        let (columns, _) = grid.fits;
-        let before = self.first(plot, count);
-        let rows = list::rows(dy, grid.step);
-        let top = before / columns;
-        let skip = top.saturating_add_signed(rows as isize) * columns;
+        let (grid, count) = self.laid(plot, size);
+        let before = self.first(plot, (&grid, count));
+        let row = grid.dragged(before, dy, count);
         let (spot, area) = (plot.spot, plot.area);
-        let skip = skip.min(last(&grid, count));
         self.pages
-            .scroll(self.screen, spot, skip);
-        (skip != before).then_some(area)
+            .scroll(self.screen, spot, grid.start(row));
+        (row != before).then_some(area)
     }
 
     /// Forgets every preview, to draw them afresh.
@@ -1305,8 +1280,8 @@ impl Shelf {
             .find(|plot| plot.spot == spot)
             .zip(at)
             .map(|(plot, at)| {
-                let (columns, _) = Grid::of(plot).fits;
-                at / columns * columns
+                let grid = Grid::of(plot, at + 1);
+                grid.start(grid.row(at))
             });
         self.pages
             .scroll(n, spot, first.unwrap_or_default());
@@ -1807,22 +1782,26 @@ impl Shelf {
         self.pages.lead(sideways(size)) == (self.screen, plot.spot)
     }
 
-    /// How many spaces and documents the section of `plot` has, on a `size`
-    /// screen.
-    fn count(&self, plot: &Plot<'_>, size: (i32, i32)) -> usize {
+    /// How the section of `plot` is laid out on a `size` screen, and how many
+    /// spaces and documents it has.
+    fn laid(&self, plot: &Plot<'_>, size: (i32, i32)) -> (Grid, usize) {
         let nested = match self.leads(plot, size) {
             true => self.nested().len(),
             false => 0,
         };
-        nested + self.stock(plot.section).len()
+        let count = nested + self.stock(plot.section).len();
+        (Grid::of(plot, nested), count)
     }
 
-    /// The first of `count` tiles the section of `plot` shows: its scroll,
-    /// held within the last screenful as documents come and go.
-    fn first(&self, plot: &Plot<'_>, count: usize) -> usize {
-        self.pages
-            .skip(self.screen, plot.spot)
-            .min(last(&Grid::of(plot), count))
+    /// The first row the section of `plot` shows of `count` tiles laid out as
+    /// `grid` says: its scroll, held within the last screenful as documents
+    /// come and go.
+    fn first(&self, plot: &Plot<'_>, (grid, count): (&Grid, usize)) -> usize {
+        let skip = self
+            .pages
+            .skip(self.screen, plot.spot);
+        grid.row(skip)
+            .min(grid.last(count))
     }
 
     /// The documents `section` shows, in its order.
@@ -1889,29 +1868,34 @@ impl Shelf {
     }
 
     /// The spaces and documents the section of `plot` shows on a `size`
-    /// screen.
-    fn tiles(&self, plot: &Plot<'_>, size: (i32, i32)) -> Vec<Tile<'_>> {
-        let stock = self.stock(plot.section);
+    /// screen, each where it goes.
+    fn tiles(
+        &self,
+        plot: &Plot<'_>,
+        size: (i32, i32),
+    ) -> Vec<(Tile<'_>, Area)> {
+        let (grid, count) = self.laid(plot, size);
         let nested = match self.leads(plot, size) {
             true => self.nested(),
             false => Vec::new(),
         };
-        let first = self.first(plot, nested.len() + stock.len());
-        let (across, down) = Grid::of(plot).fits;
-        let docs = stock
+        let stock = self.stock(plot.section);
+        let first = self.first(plot, (&grid, count));
+        grid.shown(first, count)
             .into_iter()
-            .map(|(doc, meta)| {
-                Tile::Doc(Card {
-                    chosen: self.picked(Thing::Doc(doc)),
-                    ..self.card(doc, meta)
-                })
-            });
-        nested
-            .into_iter()
-            .map(|within| Tile::Space(self.nest(within)))
-            .chain(docs)
-            .skip(first)
-            .take(across * down)
+            .filter_map(|(n, area)| {
+                let tile = match n.checked_sub(nested.len()) {
+                    None => Tile::Space(self.nest(nested.get(n)?)),
+                    Some(n) => {
+                        let (doc, meta) = stock.get(n)?;
+                        Tile::Doc(Card {
+                            chosen: self.picked(Thing::Doc(*doc)),
+                            ..self.card(*doc, meta)
+                        })
+                    },
+                };
+                Some((tile, area))
+            })
             .collect()
     }
 
@@ -1923,35 +1907,12 @@ impl Shelf {
     }
 
     /// The space of `within`, as it is shown.
-    fn nest<'a>(&self, within: Within<'a>) -> Nest<'a> {
-        let mini = |doc: &DocID| {
-            self.previews
-                .get(doc)?
-                .quarter
-                .clone()
-        };
+    fn nest<'a>(&self, within: &Within<'a>) -> Nest<'a> {
         Nest {
-            minis: within
-                .docs
-                .iter()
-                .map(mini)
-                .collect(),
             chosen: self.picked(Thing::Space(within.space.id)),
             name: &within.space.name,
             count: within.count,
             id: within.space.id,
-            docs: within.docs,
-        }
-    }
-
-    /// Has there be a preview of `doc` for the thumbnail of a space, if it is
-    /// drawn.
-    fn quarter(&mut self, doc: DocID) {
-        let (width, height) = (QUARTER.0 as u32, QUARTER.1 as u32);
-        if let Some(preview) = self.previews.get_mut(&doc)
-            && preview.quarter.is_none()
-        {
-            preview.quarter = preview.full.shrunk(width, height);
         }
     }
 
@@ -1966,13 +1927,6 @@ impl Shelf {
             doc,
         }
     }
-}
-
-/// The first document of the last screenful of `count` in `grid`.
-fn last(grid: &Grid, count: usize) -> usize {
-    let (columns, shown) = grid.fits;
-    let rows = count.div_ceil(columns);
-    rows.saturating_sub(shown) * columns
 }
 
 /// All of a `size` screen, redrawn as a page.

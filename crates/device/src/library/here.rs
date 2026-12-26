@@ -39,8 +39,6 @@ const REACH: i32 = 60;
 const APART: i32 = 12;
 /// How far it stays from the right edge, for the status to be there.
 const RIGHT: i32 = 160;
-/// How many documents show in a space seen from the one around it.
-const FEW: usize = 4;
 /// What is between two spaces, and what stands for those left out.
 const BETWEEN: &str = "\u{203a}";
 const REST: &str = "\u{2026}";
@@ -77,10 +75,8 @@ pub(crate) struct Here {
     pub(crate) id: u16,
 }
 
-/// A space right within the one on view: how many documents are in it, and
-/// those opened last.
+/// A space right within the one on view, and how many documents are in it.
 pub(crate) struct Within<'a> {
-    pub(crate) docs: Vec<DocID>,
     pub(crate) space: &'a Space,
     pub(crate) count: usize,
 }
@@ -247,31 +243,26 @@ impl Here {
         [HOME, at].contains(&self.id) || self.under.contains_key(&at)
     }
 
-    /// The spaces right within this one, by name, and what of `docs` is in
-    /// each, the last opened first.
+    /// The spaces right within this one, by name, and how many of `docs` are
+    /// in each.
     pub(crate) fn within(
         &self,
         docs: impl Iterator<Item = DocID>,
     ) -> Vec<Within<'_>> {
-        let mut held: HashMap<u16, (usize, Vec<DocID>)> = HashMap::new();
+        let mut held: HashMap<u16, usize> = HashMap::new();
         docs.filter_map(|doc| {
-            let space = self
-                .under
-                .get(&self.spaces.at(&doc))?;
-            Some((doc, *space))
+            self.under
+                .get(&self.spaces.at(&doc))
         })
-        .for_each(|(doc, space)| {
-            let (count, docs) = held.entry(space).or_default();
-            *count += 1;
-            docs.extend((*count <= FEW).then_some(doc));
-        });
+        .for_each(|space| *held.entry(*space).or_default() += 1);
         self.spaces
             .within(self.id)
             .into_iter()
-            .map(|space| {
-                let held = held.remove(&space.id);
-                let (count, docs) = held.unwrap_or_default();
-                Within { docs, space, count }
+            .map(|space| Within {
+                count: held
+                    .remove(&space.id)
+                    .unwrap_or_default(),
+                space,
             })
             .collect()
     }

@@ -132,23 +132,26 @@ fn shelve(
     let (wide, tall) = area.size();
     let (x, y) = (left + MARGIN, top + TOP);
     let room = Area::sized(x, y, wide - 2 * MARGIN, tall - TOP);
-    let grid = Grid::within(room, false);
+    let grid = Grid::within(room, false, 0);
     let heading = Area::sized(x, y + HEAD, room.size().0 / 2, 41);
     let id = Id::Page;
     widget::text(scene, id, heading, name, HEADING, TEXT_PRIMARY);
-    if let Some((x, y, _, _)) = grid
-        .place(0)
+    let (across, down) = grid.fits;
+    let some = (across * down).max(2) - 1;
+    let (shown, turned) = list::page(templates, some, page);
+    let mut places = grid
+        .shown(0, shown.len() + 1)
+        .into_iter()
+        .map(|(_, area)| area);
+    if let Some((x, y, _, _)) = places
+        .next()
         .and_then(|at| at.bounds())
     {
         widget::tile(scene, Id::Blank(band), (x, y), "Blank");
     }
-    let (across, down) = grid.fits;
-    let some = (across * down).max(2) - 1;
-    let (shown, turned) = list::page(templates, some, page);
     shown
         .iter()
-        .zip(1..)
-        .filter_map(|(card, n)| Some((card, grid.place(n)?)))
+        .zip(places)
         .for_each(|(card, area)| {
             let id = Id::Template(card.doc);
             thumbnail(scene, id, (card, &[]), area);

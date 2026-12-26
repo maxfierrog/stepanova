@@ -1,12 +1,13 @@
 //! # Branch Module
 //!
 //! How the spaces of a library are drawn one within another, wherever that
-//! shows: each a small card that holds some of what is in it, joined by a line
-//! to the one it is in.
+//! shows: each a folder, joined by a line to the one it is in; all of them in
+//! the library itself, which has its own icon.
 
 use crate::bubble::laid::Frame;
 use crate::bubble::laid::Laid;
 use crate::bubble::laid::Lit;
+use crate::icon::Icon;
 use crate::scene::Look;
 use crate::token::LINE_DEFAULT;
 use crate::token::STROKE_DEFAULT;
@@ -15,15 +16,18 @@ use crate::token::STROKE_DEFAULT;
 
 /// All sizes are in ems.
 ///
-/// The card of a space, across and down.
-pub const CARD: (f32, f32) = (1.2, 1.55);
-/// The gap between the card of a space and its name.
+/// How tall the line of a space is.
+pub const TALL: f32 = 1.55;
+/// How large its folder is, with the room around it, and the icon of the
+/// library, which has none.
+const FOLDER: f32 = 1.45;
+const LIBRARY: f32 = 1.1;
+/// The gap between the folder of a space and its name.
 pub const BESIDE: f32 = 0.6;
 /// How far a space is to the right of the one it is in.
 pub const STEP: f32 = 2.2;
-/// The gap between a card and the documents in it, and how many it shows.
-const EDGE: f32 = 0.2;
-const HELD: usize = 4;
+/// How far below its middle a folder ends, as a part of its size.
+const FOOT: f32 = 0.38;
 
 /* API STRUCTURES */
 
@@ -45,34 +49,43 @@ impl Branches {
         }
     }
 
-    /// Adds to `laid` the card of a space `depth` spaces deep, its top at `y`,
-    /// that stands out as `lit` does and holds `count` documents, and the line
-    /// to it from the one it is in, if that was drawn: where its name goes.
+    /// Adds to `laid` the folder of a space `depth` spaces deep, the top of
+    /// its line at `y`, that stands out as `lit` does, and the line to it from
+    /// the one it is in, if that was drawn: where its name goes.
     pub fn add(
         &mut self,
         laid: &mut Laid,
         (depth, y): (usize, f32),
-        (count, lit): (usize, Lit),
+        lit: Lit,
     ) -> f32 {
         let x = depth as f32 * STEP * self.em;
-        let (wide, tall) = (CARD.0 * self.em, CARD.1 * self.em);
+        let wide = FOLDER * self.em;
+        let middle = y + TALL * self.em / 2.0;
         let around = depth
             .checked_sub(1)
             .and_then(|around| *self.ends.get(around)?);
         if let Some(from) = around {
-            join(laid, from, (x, y + tall / 2.0));
+            join(laid, from, (x, middle));
         }
         self.ends.resize(depth, None);
         self.ends
-            .push(Some((x + wide / 2.0, y + tall)));
-        card(laid, (x, y, wide, tall), (count, lit));
+            .push(Some((x + wide / 2.0, middle + FOOT * wide)));
+        let (icon, size) = match (depth, lit) {
+            (0, _) => (Icon::Library, LIBRARY * self.em),
+            (_, Lit::Ghost) => (Icon::Unmade, wide),
+            _ => (Icon::Folder, wide),
+        };
+        let aside = (wide - size) / 2.0;
+        let frame: Frame = (x + aside, middle - size / 2.0, size, size);
+        let color = lit.line();
+        laid.put(Look::Icon { icon, color }, frame);
         x + wide + BESIDE * self.em
     }
 }
 
 /* Utilities for Branches */
 
-/// The line from a space whose card ends at `from` down to one whose card
+/// The line from a space whose folder ends at `from` down to one whose folder
 /// begins at `to`.
 fn join(laid: &mut Laid, from: (f32, f32), to: (f32, f32)) {
     let line = Look::fill(LINE_DEFAULT, 0.0);
@@ -80,24 +93,4 @@ fn join(laid: &mut Laid, from: (f32, f32), to: (f32, f32)) {
     let across = (from.0, to.1, to.0 - from.0, STROKE_DEFAULT);
     laid.put(line.clone(), down);
     laid.put(line, across);
-}
-
-/// The card in `frame` of a space that stands out as `lit` does, with some of
-/// the `count` documents in it.
-fn card(laid: &mut Laid, frame: Frame, (count, lit): (usize, Lit)) {
-    let (x, y, wide, tall) = frame;
-    laid.put(lit.frame(), frame);
-    let edge = EDGE / CARD.0 * wide;
-    let own = (
-        (wide - 3.0 * edge) / 2.0,
-        (tall - 3.0 * edge) / 2.0,
-    );
-    (0..count.min(HELD))
-        .map(|n| ((n % 2) as f32, (n / 2) as f32))
-        .for_each(|(across, down)| {
-            let left = x + edge + across * (own.0 + edge);
-            let top = y + edge + down * (own.1 + edge);
-            let look = Look::fill(LINE_DEFAULT, 0.0);
-            laid.put(look, (left, top, own.0, own.1));
-        });
 }

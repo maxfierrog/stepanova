@@ -22,7 +22,7 @@ use stepanova_core::spaces::HOME;
 use stepanova_core::spaces::Spaces;
 
 use crate::bubble::branch::Branches;
-use crate::bubble::branch::CARD;
+use crate::bubble::branch::TALL;
 use crate::bubble::exhibit::others;
 use crate::bubble::fold::Load;
 use crate::bubble::fold::Peek;
@@ -385,8 +385,8 @@ impl<'a> Map<'a> {
         rows.iter().for_each(|row| {
             let gap = if row.id == HOME { 0.0 } else { APART * em };
             let y = object.laid.height + gap;
-            let own = (row.count, row.lit);
-            let x = branches.add(&mut object.laid, (row.depth, y), own);
+            let place = (row.depth, y);
+            let x = branches.add(&mut object.laid, place, row.lit);
             object.told(row, (x, y, room), (most, em));
         });
         object.rest(left, (room, em));
@@ -417,15 +417,16 @@ impl<'a> Map<'a> {
             let gap = if row.id == HOME { 0.0 } else { APART * em };
             let y = object.laid.height + gap;
             let count = held.get(&row.id).copied();
-            let own = (count.unwrap_or_default(), row.lit);
-            let x = branches.add(&mut object.laid, (row.depth, y), own);
+            let count = count.unwrap_or_default();
+            let place = (row.depth, y);
+            let x = branches.add(&mut object.laid, place, row.lit);
             let load = loads
                 .iter()
                 .find(|load| load.id == row.id);
             let side = load.map_or(0.0, |load| load.wide(em) + COUNT * em);
             let foot =
-                object.name((row, own.0), (x, y, room - side), em) + COUNT * em;
-            let tall = CARD.1 * em;
+                object.name((row, count), (x, y, room - side), em) + COUNT * em;
+            let tall = TALL * em;
             object.laid.height = y + tall;
             let Some(load) = load else {
                 return;
@@ -433,7 +434,7 @@ impl<'a> Map<'a> {
             let seen = load.id == loads[at].id;
             load.mark(&mut object.laid, (foot, y, tall), (seen, em));
             let near = APART / 2.0 * em;
-            let from = x - CARD.0 * em;
+            let from = x - TALL * em;
             let wide = foot + load.wide(em) - from;
             let frame = (from, y - near, wide, tall + 2.0 * near);
             let peek = (!seen).then_some((frame, load.peek(0)));
@@ -480,7 +481,7 @@ impl Object {
         let free = room - left - side - COUNT * em;
         let hand = row.lit.hand(em, Align::Start);
         let wide = (span(row.name, hand.0) + 2.0).min(free);
-        let top = y + (CARD.1 - LINE) / 2.0 * em;
+        let top = y + (TALL - LINE) / 2.0 * em;
         self.laid
             .say(row.name, (hand, 1), (left, top, wide));
         let at = (left + wide + COUNT * em, top, side, LINE * em);
@@ -502,7 +503,7 @@ impl Object {
     ) {
         self.name((row, row.count), (left, y, room), em);
         let kind = Type::new(FINE * em, REGULAR);
-        self.laid.height = y + CARD.1 * em;
+        self.laid.height = y + TALL * em;
         let shown = match row.titles.len() {
             count if count <= most.max(1) => count,
             _ => most,

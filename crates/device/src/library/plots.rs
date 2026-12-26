@@ -23,12 +23,13 @@ const HOLD: i32 = 40;
 
 /* API STRUCTURES */
 
-/// The room of a section: its spot, all of it, and what is left between
-/// its margins.
+/// The room of a section: its spot, all of it, what is left between its
+/// margins, and whether it goes down to the end of the screen.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Plot<'a> {
     pub(crate) section: &'a Section,
     pub(crate) inner: Area,
+    pub(crate) lowest: bool,
     pub(crate) area: Area,
     pub(crate) spot: u32,
 }
@@ -65,7 +66,7 @@ pub(crate) fn plots(
                 bars.push(bar);
             },
             Shelves::Section(section) => {
-                plots.push(Plot::new(section, (spot, room)));
+                plots.push(Plot::new(section, (spot, room), size.1));
             },
         }
     }
@@ -73,10 +74,11 @@ pub(crate) fn plots(
 }
 
 impl<'a> Plot<'a> {
-    fn new(section: &'a Section, (spot, area): (u32, Area)) -> Self {
+    fn new(section: &'a Section, (spot, area): (u32, Area), tall: i32) -> Self {
         let (x0, y0, x1, y1) = area.bounds().unwrap_or_default();
         Self {
             inner: Area::new(x0 + SIDE, y0, x1 - SIDE, y1),
+            lowest: y1 + 1 >= tall,
             section,
             area,
             spot,

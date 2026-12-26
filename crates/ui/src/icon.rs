@@ -421,6 +421,11 @@ const SHUTDOWN: &[&str] = &[
      12.9868C23.3009 11.2443 22.396 9.65928 21.0938 8.4375",
 ];
 
+/// A folder, wider than it is tall.
+const FOLDER: &str = "\
+     M2 14a6 6 0 0 1 6-6h13.5a6 6 0 0 1 4.6 2.2l3.8 4.6a6 6 0 0 0 4.6 \
+     2.2H54a6 6 0 0 1 6 6v25a6 6 0 0 1-6 6H8a6 6 0 0 1-6-6z";
+
 /* TYPE ALIASES */
 
 /// One path of an icon and how it is drawn.
@@ -458,8 +463,12 @@ const PANEL: [Option<Icon>; ITEMS.len()] = [
 pub enum Part {
     /// Filled with paper, then stroked.
     Blank,
+    /// Stroked in dashes.
+    Dashes,
     /// Filled with the icon's colour, then stroked.
     Solid,
+    /// Filled with the grey of the ground, then stroked.
+    Shade,
     /// Stroked.
     Line,
 }
@@ -477,6 +486,10 @@ pub enum Icon {
     Library,
     Restart,
     Storage,
+    /// A space of the library.
+    Folder,
+    /// The same, in dashes: one there is not.
+    Unmade,
     LampOff,
     BoostOn,
     Network,
@@ -621,6 +634,7 @@ impl Icon {
             Icon::Backlink | Icon::Forward => 26.0,
             Icon::Linked => 15.0,
             Icon::Raise | Icon::Lower | Icon::Top | Icon::Bottom => 64.0,
+            Icon::Folder | Icon::Unmade => 62.0,
             _ => VIEW,
         }
     }
@@ -656,6 +670,8 @@ impl Icon {
             self,
             Icon::Highlighter
                 | Icon::Chevron
+                | Icon::Folder
+                | Icon::Unmade
                 | Icon::Wave(_)
                 | Icon::Eraser
                 | Icon::Close
@@ -685,6 +701,8 @@ impl Icon {
             Icon::Airplane => AIRPLANE,
             Icon::LampOff => LAMP_OFF,
             Icon::BoostOn => BOOST_ON,
+            Icon::Folder => &[(FOLDER, Part::Shade)],
+            Icon::Unmade => &[(FOLDER, Part::Dashes)],
             Icon::Network => NETWORK,
             Icon::Offline => OFFLINE,
             Icon::Refresh => REFRESH,
@@ -818,6 +836,8 @@ mod test {
             Icon::Library,
             Icon::Restart,
             Icon::Storage,
+            Icon::Folder,
+            Icon::Unmade,
             Icon::Server,
             Icon::Input,
             Icon::Agent,

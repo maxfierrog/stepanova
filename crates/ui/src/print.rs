@@ -35,6 +35,7 @@ use crate::scene::Look;
 use crate::scene::Picture;
 use crate::text::Line;
 use crate::text::Run;
+use crate::token::GROUND;
 use crate::token::PAPER;
 use crate::token::Type;
 use crate::widget::measure;
@@ -46,6 +47,8 @@ use crate::widget::wrap;
 pub const PIXEL: f32 = 72.0 / 229.0;
 /// How long the dashes of a dashed ring are, and the gaps between.
 const DASH: [f32; 2] = [10.0, 10.0];
+/// The same of an icon.
+const FINE: [f32; 2] = [5.0, 5.0];
 const KAPPA: f32 = 0.447_715;
 const ELLIPSIS: char = '…';
 /// A line this long has no length to see, and is drawn all the same.
@@ -613,13 +616,16 @@ fn drawn(icon: Icon, color: u8, wide: f32, at: Transform) -> Vec<Printed> {
         .flat_map(|(path, part)| {
             let under = match part {
                 Part::Solid => Some(color),
+                Part::Shade => Some(GROUND),
                 Part::Blank => Some(PAPER),
-                Part::Line => None,
+                Part::Dashes | Part::Line => None,
             };
+            let dash = matches!(part, Part::Dashes)
+                .then_some(FINE.map(|long| long / scale));
             let ground = under.and_then(|grey| {
                 Printed::fill(path.clone(), Ink::grey(grey), at)
             });
-            let line = Printed::line(path, (width, None), Ink::grey(color), at);
+            let line = Printed::line(path, (width, dash), Ink::grey(color), at);
             iter::once(ground).chain([line])
         })
         .flatten()

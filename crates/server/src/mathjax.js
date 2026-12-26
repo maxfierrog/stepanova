@@ -40,6 +40,19 @@ const RULES =
   ".mjx-dashed{stroke-dasharray:140}" +
   ".mjx-dotted{stroke-linecap:round;stroke-dasharray:0,140}</style>";
 const ex = (value) => parseFloat(String(value || "0").replace("ex", ""));
+// The pixels in an ex, as MathJax counts them.
+const EX = 8;
+// Has `picture`, of a formula with a number at its side, be as wide as the
+// two need, which its `style` tells, and not as the page it would stand on.
+const narrow = (picture, style) => {
+  const least = /min-width:\s*([\d.]+)ex/.exec(style);
+  if (!least) return;
+  const height = ex(adaptor.getAttribute(picture, "height"));
+  const width = parseFloat(least[1]);
+  const box = [0, 0, width * EX, height * EX].join(" ");
+  adaptor.setAttribute(picture, "width", width + "ex");
+  adaptor.setAttribute(picture, "viewBox", box);
+};
 
 let text = page();
 readline.createInterface({ input: process.stdin }).on("line", (line) => {
@@ -50,6 +63,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     const node = text.convert(request.tex, { display: request.display });
     const picture = adaptor.firstChild(node);
     const style = adaptor.getAttribute(picture, "style") || "";
+    narrow(picture, style);
     const align = /vertical-align:\s*(-?[\d.]+)ex/.exec(style);
     answer = {
       svg: adaptor.outerHTML(picture).replace("<g ", RULES + "<g "),

@@ -945,6 +945,13 @@ impl App {
                 }
                 None
             },
+            News::Read => {
+                let shown = self.view == View::Settings;
+                if shown && self.settings.group == Group::Storage {
+                    self.pane();
+                }
+                None
+            },
             News::Older(from, told) => {
                 self.settings
                     .history
@@ -986,6 +993,7 @@ impl App {
             | News::Saving(..)
             | News::Versioned
             | News::Shown
+            | News::Read
             | News::Doing(..)
             | News::Stuck(..)
             | News::Filed(..)

@@ -418,6 +418,10 @@ impl Tablet {
     fn swept(&self) {
         let emptied = Task::Buffer(Buffer::default());
         self.tasks.send(emptied).unwrap();
+        made(&self.tasks, |store| {
+            while store.reads() {}
+            Ok(())
+        });
         ask(&self.tasks, Task::Footprint).unwrap();
     }
 

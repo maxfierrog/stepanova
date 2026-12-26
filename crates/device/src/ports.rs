@@ -220,6 +220,9 @@ pub(crate) enum News {
     Wifi(Option<Air>, Option<(u32, Result<(), Refusal>)>),
     /// A version was made of how the tablet is set.
     Versioned,
+    /// The store has read every version there is, and can tell what each
+    /// document takes.
+    Read,
     /// The screen shows the first page.
     Shown,
     /// Older versions of how the tablet was set, from the one with a name
@@ -554,12 +557,13 @@ impl Ports {
         self.ask(tell(|store| Ok(store.owed().len())))
     }
 
-    /// Those of `docs`, or of all documents, that may be unloaded, and the
-    /// bytes each would free, if the store could tell.
+    /// Those of `docs`, or of all documents, that may be unloaded, if the
+    /// store could tell, and the bytes each would free: it can tell those
+    /// once it has read all there is, as [`News::Read`] says.
     pub(crate) fn spare(
         &self,
         docs: Option<Vec<DocID>>,
-    ) -> Option<HashMap<DocID, u64>> {
+    ) -> Option<HashMap<DocID, Option<u64>>> {
         self.ask(|reply| Task::Spare { reply, docs })
             .map(HashMap::from_iter)
     }

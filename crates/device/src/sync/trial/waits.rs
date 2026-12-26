@@ -1,6 +1,8 @@
 //! What a person waits for while a pass is on, or what they did just before
 //! one: it is done then, not once the next one is due.
 
+use std::mem;
+
 use super::*;
 
 /// Has `act` done, by the app, before exchange `at` with the server.
@@ -236,4 +238,57 @@ fn what_is_deleted_during_a_pull_comes_back_if_written_elsewhere() {
             "deleted at exchange {at}"
         );
     });
+}
+
+/// Has a tablet with four notes of four versions each start again, one of
+/// them linked to a note that is gone, if `gone`, or wanted back, if not, and
+/// has it do a pass: the most versions its store read in one task.
+fn read_at_once(gone: bool) -> usize {
+    let (dir, home) = (tempdir().unwrap(), tempdir().unwrap());
+    let far = Far::new(home.path());
+    let one = Tablet::new(dir.path(), &far.address);
+    let notes = [1, 2, 3, 4u8].map(|n| {
+        let doc = one.note(&format!("Note {n}"), &[n; 9]);
+        (1..=4u8).for_each(|version| {
+            one.write(doc, &[10 * n + version; 9]);
+            one.mint(doc, "Linked");
+        });
+        doc
+    });
+    let source = one.note("Source", b"source");
+    assert!(one.synced());
+    one.link(notes[0], (source, far.head(source).unwrap()));
+    match gone {
+        false => one.unload(notes[1]),
+        true => one.delete(source),
+    }
+    assert!(one.synced());
+    let mut one = one.stopped(|_| ());
+    if !gone {
+        one.want(notes[1]);
+    }
+    let (tasks, inbox) = channel();
+    let store = mem::replace(&mut one.mirror.store, tasks);
+    let counting = thread::spawn(move || {
+        let read = || made(&store, |store| Ok(store.learned())).unwrap();
+        let mut before = read();
+        inbox
+            .iter()
+            .map(|task| {
+                store.send(task).unwrap();
+                let now = read();
+                now - mem::replace(&mut before, now)
+            })
+            .max()
+    });
+    assert!(one.synced());
+    let (tasks, _) = channel();
+    one.mirror.store = tasks;
+    counting.join().unwrap().unwrap()
+}
+
+#[test]
+fn no_task_of_the_first_pass_reads_more_than_one_note() {
+    let most = [true, false].map(read_at_once);
+    assert!(most.iter().all(|read| *read <= 4), "{most:?}");
 }

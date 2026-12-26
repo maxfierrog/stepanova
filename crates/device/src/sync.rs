@@ -443,11 +443,11 @@ impl Mirror {
                 .borrow()
                 .next(&tickets, now)
                 .min(pull);
-            let wanted = self
-                .ask(Store::wanted)
+            let awaited = self
+                .ask(Store::awaits)
                 .ok()
-                .flatten();
-            let awaited = wanted.is_some_and(|wanted| !wanted.is_empty());
+                .flatten()
+                .unwrap_or(false);
             let urgent = awaited || !tickets.is_empty();
             let late = self.late.take();
             let pause = match late {
@@ -518,10 +518,13 @@ impl Mirror {
             }
             let pulled = self.pull(&mut left);
             left.noted(None, pulled)?;
-            tolerate(self.strays(), "versions linked")?;
             self.tend(true, &mut left)?;
         }
         self.fetches(true, &mut left)?;
+        if anew || command == Command::Sync {
+            tolerate(self.strays(), "versions linked")?;
+            self.tend(true, &mut left)?;
+        }
         self.part.take();
         let waits = left.waits || self.owes()? || self.unasked()?;
         self.tell(match left.why.clone() {
@@ -767,10 +770,28 @@ impl Mirror {
         }
     }
 
+    /// Has the store read every version there is, if what it is asked next
+    /// depends on that: one at a time, so that nothing the app asks of it
+    /// waits for more, and with what else is due seen to as it goes on.
+    fn ready(&self) -> Result<()> {
+        if self.ask(Store::seeks)? != Some(true) {
+            return Ok(());
+        }
+        let mut seen = Instant::now();
+        while self.ask(|store| Ok(store.reads()))? == Some(true) {
+            if seen.elapsed() >= GLANCE {
+                self.meanwhile();
+                seen = Instant::now();
+            }
+        }
+        Ok(())
+    }
+
     /// Has the store know the version that the server is at of each document
     /// it wants back, as another tablet may have written in it since the news
     /// was last read. Returns those documents.
     fn sought_back(&self, left: &mut Left) -> Result<Vec<Wanted>> {
+        self.ready()?;
         let list = || self.ask(Store::wanted);
         let wanted = list()?.unwrap_or_default();
         let mut newer = false;
@@ -1766,6 +1787,7 @@ impl Mirror {
     /// it no longer has, as far as the server holds them: links go on
     /// opening at them.
     fn strays(&self) -> Result<()> {
+        self.ready()?;
         let strays = self
             .ask(Store::strays)?
             .unwrap_or_default();

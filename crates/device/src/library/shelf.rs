@@ -988,12 +988,13 @@ impl Shelf {
     /// left out.
     pub(crate) fn idle(
         &self,
-        spare: &HashMap<DocID, u64>,
+        spare: &HashMap<DocID, Option<u64>>,
         but: Option<DocID>,
         now: Stamp,
     ) -> Vec<(DocID, u64)> {
         let mut idle: Vec<(i128, DocID, u64)> = spare
             .iter()
+            .filter_map(|(doc, freed)| Some((doc, freed.as_ref()?)))
             .filter(|(doc, freed)| **freed >= LEAST && Some(**doc) != but)
             .filter_map(|(doc, freed)| {
                 let meta = self.catalog.get(*doc)?;
@@ -1691,13 +1692,19 @@ impl Shelf {
             .into_iter()
             .partition(|doc| spare.contains_key(doc));
         self.house(&ready, Home::Server);
-        let freed: u64 = ready
+        let freed: Option<u64> = ready
             .iter()
             .filter_map(|doc| spare.get(doc))
+            .copied()
             .sum();
         let done = (!ready.is_empty()).then(|| {
             let count = select::counted(ready.len());
-            format!("{count} unloaded, {} freed", volume(freed))
+            match freed {
+                Some(freed) => {
+                    format!("{count} unloaded, {} freed", volume(freed))
+                },
+                None => format!("{count} unloaded"),
+            }
         });
         let left = (coming > 0)
             .then(|| format!("{} left on the server", select::counted(coming)));
@@ -2280,7 +2287,7 @@ mod test {
     /// names: what is unloaded, and what is wanted or not.
     fn stocked(
         tasks: Receiver<Task>,
-        spare: Vec<(DocID, u64)>,
+        spare: Vec<(DocID, Option<u64>)>,
     ) -> Receiver<(DocID, Option<bool>)> {
         let (told, heard) = channel();
         thread::spawn(move || {
@@ -2373,7 +2380,7 @@ mod test {
     #[test]
     fn unloading_waits_until_undo_is_gone_and_is_taken_back_by_it() {
         let (mut shelf, ports, tasks) = shelf();
-        let heard = stocked(tasks, vec![(DOC, 14_000_000)]);
+        let heard = stocked(tasks, vec![(DOC, Some(14_000_000))]);
         chose(&mut shelf, Action::Unload, &ports);
         assert!(shelf.away(DOC), "shown as unloaded at once");
         assert_eq!(shelf.shown(), 1, "and still in the library");
@@ -2472,7 +2479,11 @@ mod test {
         .map(|(n, freed)| (DocID::new([n; 16]), freed));
         let open = Some(DocID::new([5; 16]));
         let now = Stamp(day * 100);
-        let idle = shelf.idle(&HashMap::from(spare), open, now);
+        let idle = shelf.idle(
+            &HashMap::from(spare.map(|(doc, freed)| (doc, Some(freed)))),
+            open,
+            now,
+        );
         let idle = shelf.freeing(&idle);
         let titles: Vec<&str> = idle
             .iter()

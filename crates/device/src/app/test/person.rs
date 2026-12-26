@@ -819,8 +819,7 @@ fn hasty(first: impl FnOnce(&App) -> Report, y: i32) -> Person {
 fn rubs(person: &mut Person, at: Point) -> bool {
     let desk = &mut person.app.desk;
     let before = desk.len();
-    let at = desk.seen().sp(at);
-    desk.erase(at);
+    desk.erase(at, desk.seen());
     desk.len() < before
 }
 
@@ -891,6 +890,64 @@ fn undo_and_redo_go_where_they_change_something() {
             person.shows();
         });
     });
+}
+
+#[test]
+fn the_eraser_held_as_a_page_turns_rubs_out_nothing_between() {
+    let mut person = reader();
+    let write = |person: &mut Person| {
+        (300..1_900)
+            .step_by(200)
+            .for_each(|y| {
+                across(person, y);
+                person.act([]);
+                person.rest(REST);
+            });
+    };
+    write(&mut person);
+    person.touch(panels::Id::Paging(Paging::Next));
+    person.rest(REST);
+    write(&mut person);
+    [
+        panels::Id::Paging(Paging::Previous),
+        panels::Id::Tool(panels::Tool::Eraser),
+        panels::Id::Tool(panels::Tool::Eraser),
+        panels::Id::Param(panels::Param::Free(true)),
+    ]
+    .into_iter()
+    .for_each(|id| {
+        person.touch(id);
+        person.rest(REST);
+    });
+    let count = person.app.desk.len();
+    let next = panels::Id::Paging(Paging::Next);
+    let next = person
+        .app
+        .scene
+        .find(Id::Canvas(next.into()));
+    let next = Report::Pen(Pen::Tap(next.unwrap()));
+    person.app.step([next]);
+    let rub = |person: &mut Person, xs: [i32; 2], down| {
+        xs.into_iter().for_each(|x| {
+            let time = Duration::from_millis(5);
+            person
+                .slate
+                .touch(Point::new(x, 1_100), (down, false), time);
+        });
+    };
+    rub(&mut person, [600, 603], true);
+    person
+        .inputs
+        .try_iter()
+        .for_each(|input| match input {
+            Input::Cmd(cmd) => person.slate.told(cmd),
+            Input::Pen(_) => {},
+        });
+    rub(&mut person, [606, 609], true);
+    rub(&mut person, [609, 609], false);
+    person.act([]);
+    let cut = person.app.desk.len() - count;
+    assert!((1..=2).contains(&cut), "{cut} lines cut in two");
 }
 
 /// Has someone made of `seed` do `turns` things.

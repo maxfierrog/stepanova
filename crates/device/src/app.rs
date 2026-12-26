@@ -750,7 +750,7 @@ impl App {
                 self.ports.show(Cmd::Retire(seq));
                 Some((self.area(), Class::Page))
             },
-            Pen::Erase(_) | Pen::Erased | Pen::Place(_) | Pen::Placed
+            Pen::Erase(..) | Pen::Erased | Pen::Place(_) | Pen::Placed
                 if self.strays =>
             {
                 None
@@ -759,7 +759,7 @@ impl App {
                 Some(self.write(seq, (wet, Some(shape))))
             },
             Pen::Stroke(seq, wet) => Some(self.write(seq, (wet, None))),
-            Pen::Erase(at) => Some(self.desk.erase(at)),
+            Pen::Erase(at, seen) => Some(self.desk.erase(at, seen)),
             Pen::Place(at) => self.placing(at),
             Pen::Tap(at) => self.tap(at),
             Pen::Placed => {
@@ -3817,8 +3817,8 @@ mod test {
             ((), tasks)
         };
         act(&mut app, Report::Pen(Pen::Stroke(2, stroke())));
-        let at = spot(&app, (600, 510));
-        act(&mut app, Report::Pen(Pen::Erase(at)));
+        let erase = Pen::Erase(Point::new(600, 510), app.desk.seen());
+        act(&mut app, Report::Pen(erase));
         act(&mut app, swiped(Side::Right));
         assert!(
             tasks
@@ -3925,8 +3925,8 @@ mod test {
         let strokes = app.desk.len();
         let _ = rx.try_iter().count();
         act(&mut app, Report::Pen(Pen::Down(here)));
-        let at = spot(&app, (550, 500));
-        act(&mut app, Report::Pen(Pen::Erase(at)));
+        let erase = Pen::Erase(Point::new(550, 500), app.desk.seen());
+        act(&mut app, Report::Pen(erase));
         act(&mut app, Report::Pen(Pen::Erased));
         act(&mut app, Report::Pen(Pen::Stroke(3, line(1200))));
         assert_eq!(app.desk.len(), strokes, "nothing came or went");
@@ -5036,11 +5036,7 @@ mod test {
         app.step([
             Event::Drag { from, to }.into(),
             Report::Pen(Pen::Down(before)),
-            Report::Pen(Pen::Erase(
-                before
-                    .view
-                    .sp(Point::new(600, 510)),
-            )),
+            Report::Pen(Pen::Erase(Point::new(600, 510), before.view)),
             Report::Pen(Pen::Erased),
         ]);
         assert_ne!(app.told.0.view, before.view, "the page has moved");
@@ -6136,8 +6132,8 @@ mod test {
         [150, 260]
             .into_iter()
             .for_each(|y| {
-                let at = view.sp(Point::new(600, y));
-                act(&mut app, Report::Pen(Pen::Erase(at)));
+                let erase = Pen::Erase(Point::new(600, y), view);
+                act(&mut app, Report::Pen(erase));
             });
         let report = ran(&app, doc, b"sunday");
         act(&mut app, report);

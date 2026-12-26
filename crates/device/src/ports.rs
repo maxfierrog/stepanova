@@ -157,8 +157,8 @@ pub(crate) enum Pen {
     /// The pen came down on the page as this showed it: what it writes,
     /// erases or puts there until it lifts is told next.
     Down(Leaf),
-    /// The eraser touched the page here, a place on the page as it showed.
-    Erase(geom::Point),
+    /// The eraser touched the panel here, as this showed the page there.
+    Erase(Point, Viewport),
     /// The eraser left the page.
     Erased,
     /// The pen, down to put something on the page, is here, a place on it

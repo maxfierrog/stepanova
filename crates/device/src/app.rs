@@ -756,17 +756,18 @@ impl App {
             {
                 None
             },
-            Pen::Stroke(seq, stroke) => {
-                self.awaited = None;
+            Pen::Snap { shape, wet, seq } => {
+                let stroke = (wet, Some(shape));
                 Some(
                     self.desk
                         .retire(seq, stroke, &self.ports, self.size),
                 )
             },
-            Pen::Snap { shape, wet, seq } => {
+            Pen::Stroke(seq, wet) => {
+                let stroke = (wet, None);
                 Some(
                     self.desk
-                        .snap(seq, (wet, shape), &self.ports, self.size),
+                        .retire(seq, stroke, &self.ports, self.size),
                 )
             },
             Pen::Erase(at) => Some(self.desk.erase(at)),
@@ -4394,8 +4395,10 @@ mod test {
             (View::Note, Some(doc))
         );
         assert!(app.awaited.is_some(), "it says so");
-        act(&mut app, Report::Pen(Pen::Stroke(2, line(900))));
+        let down = Pen::Down(app.leaf);
+        act(&mut app, Report::Pen(down));
         assert!(app.awaited.is_none(), "until one goes on");
+        act(&mut app, Report::Pen(Pen::Stroke(2, line(900))));
         assert_eq!(app.desk.len(), 2, "and it can be written on");
     }
 

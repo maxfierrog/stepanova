@@ -388,6 +388,25 @@ impl Spaces {
             .collect()
     }
 
+    /// Whether `now` can be had as each of `ways`: every space that these say
+    /// otherwise what is in is there, or they make it.
+    pub fn open(ways: &[&Spaces], now: &Spaces) -> bool {
+        let made = Spaces::seated(ways);
+        let there =
+            |id: u16| id == HOME || made.contains(&id) || now.get(id).is_some();
+        let has = |way: &Spaces, key: &Key| match key {
+            Key::Seat(id) => way.get(*id).is_none() || there(way.around(*id)),
+            Key::Filed(doc) => there(way.at(doc)),
+            Key::Pages(id) => there(*id),
+            Key::Home => true,
+        };
+        let told = Spaces::told(ways);
+        ways.iter().all(|way| {
+            told.iter()
+                .all(|key| has(way, key))
+        })
+    }
+
     /// `now` as way `to` of `ways` is, in all that these do not say alike, and
     /// as it is in the rest: a space they only have other traces of stays, if
     /// it is there again.
@@ -819,6 +838,32 @@ mod test {
         now.remove(1);
         let without = Spaces::stands(&ways, &now);
         assert_eq!(without, [true, false], "at home again");
+    }
+
+    #[test]
+    fn a_way_into_a_space_removed_since_cannot_be_had() {
+        let was = some();
+        let mut is = was.clone();
+        is.file(doc(1), 4);
+        is.seat(5, "Tides", 2);
+        is.file(doc(3), 5);
+        let ways = [&was, &is];
+        assert!(Spaces::open(&ways, &was) && Spaces::open(&ways, &is));
+        [
+            (4, "it went to"),
+            (3, "it was in"),
+            (2, "one is made in"),
+        ]
+        .into_iter()
+        .for_each(|(id, why)| {
+            let mut now = was.clone();
+            now.remove(id);
+            assert!(!Spaces::open(&ways, &now), "{why}");
+        });
+        let mut now = was.clone();
+        now.seat(7, "Letters", HOME);
+        now.remove(7);
+        assert!(Spaces::open(&ways, &now), "it has none of that");
     }
 
     #[test]

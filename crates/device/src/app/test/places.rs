@@ -136,6 +136,37 @@ fn looking_into_a_space_of_a_bubble_changes_only_what_it_shows() {
 }
 
 #[test]
+fn a_bubble_files_nothing_where_its_space_was_removed() {
+    let start = |doc: DocID| {
+        let mut spaces = Spaces::default();
+        spaces.seat(1, "Inbox", HOME);
+        spaces.seat(3, "Physics", HOME);
+        spaces.file(doc, 1);
+        spaces
+    };
+    let (_dir, mut app, doc, bubble) = bubbled(|doc| {
+        let was = start(doc);
+        let mut then = was.clone();
+        then.file(doc, 3);
+        let says = [was, then]
+            .map(|spaces| vec![Value::Config(Piece::Spaces(spaces))]);
+        vec![control(applet::Look::Button, says.into())]
+    });
+    app.change(&[Value::Config(Piece::Spaces(start(doc)))]);
+    app.step([]);
+    let offered = |app: &App| shows(app, desk::Id::State(bubble, (0, 1)));
+    assert!(offered(&app));
+    let mut spaces = start(doc);
+    spaces.remove(3);
+    app.change(&[Value::Config(Piece::Spaces(spaces))]);
+    app.step([]);
+    assert!(!offered(&app), "it would land at home");
+    app.change(&[Value::Config(Piece::Spaces(start(doc)))]);
+    app.step([]);
+    assert!(offered(&app), "Physics is back");
+}
+
+#[test]
 fn a_blank_left_unwritten_in_a_space_moves_no_other_document_there() {
     let (_dir, mut app, _, soup) = housed();
     visit(&mut app, &[1]);

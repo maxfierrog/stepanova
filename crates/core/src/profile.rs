@@ -1,8 +1,9 @@
 //! # Profile Module
 //!
-//! The device's own state, kept apart from every document: for now, its
-//! settings, among them the model parameters new questions start with. A
-//! profile is replaced whole and never merged. Fields added after the first
+//! The device's own state, kept apart from every document: its settings, how
+//! panels are arranged, the library's pages and spaces, and the scheduled
+//! jobs. A profile is written whole; [`config`](crate::config) has the pieces
+//! it is changed and brought back in. Fields added after the first
 //! schema travel as non-critical extension tags, read with their defaults when
 //! absent, and tags written by a newer build are kept when an older one
 //! rewrites the profile. A setting whose value this build does not know, which

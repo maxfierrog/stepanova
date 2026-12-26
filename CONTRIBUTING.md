@@ -78,8 +78,10 @@ semantic versioning.
 
 - **API documentation** lives in rustdoc comments. Every `pub` item is
   documented; the workspace warns on missing docs.
-- **Guides** (building, toolchain, architecture) live as Markdown in
-  [`docs`](docs), versioned with the code. There is no wiki.
+- **Guides** (the toolchain, hosting, the storage and wire format) live as
+  Markdown in [`docs`](docs), versioned with the code. There is no wiki.
+- **Where things are** is in the table of the [README](README.md#layout), and
+  in the first lines of each module.
 
 Documentation is for people working on the code: how to build, run, test, and
 change it. Design rationale is not kept in the repository.

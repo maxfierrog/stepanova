@@ -272,7 +272,8 @@ keep. The store's `FORMAT` line carries it.
 |          | of its own in a bubble (`Piece` 14, 15, in place of 6)      |
 | 32       | scheduled jobs at any interval, by the clock of a place     |
 |          | (`Profile` `ROUTINES`); how a bubble is composed (`Part` 4  |
-|          | to 9)                                                       |
+|          | to 9); the library's spaces (`Profile` `SPACES`, `Piece`    |
+|          | 16)                                                         |
 
 The device store opens revisions 1 to 31 unchanged (`READS` in
 `crates/device/src/store/docs.rs`).
@@ -1161,6 +1162,8 @@ The store's directory is `/home/root/.local/share/stepanova` (`STORE` in
 | `passcode`                     | the passcode asked for on waking         |
 | `inside`                       | the library Stepanova was last inside    |
 | `libraries/<id>/`              | another library: all of this once more   |
+| `libraries/new/`               | one being made, removed on starting      |
+| `libraries/gone-<id>/`         | one removed, whose files are to go       |
 | `waits`                        | how much waited as the library was left  |
 | `promise`                      | what a tap in a bubble is having be so   |
 | `deleting`                     | documents the server has yet to delete   |
@@ -1245,9 +1248,9 @@ The store's directory is `/home/root/.local/share/stepanova` (`STORE` in
 ### Writes
 
 `FORMAT`, `device`, `refs`, `meta`, `buffer`, `profile`, `config`, `cursor`,
-`bond`, `promise`, `passcode`, `deleting`, `asking`, `cancelling`,
-`coverless`, `suspect` and `cover` are replaced whole: written to
-`<name>.tmp`, synced, renamed over the file, and the directory synced. The
+`bond`, `promise`, `passcode`, `inside`, `waits`, `deleting`, `asking`,
+`cancelling`, `coverless`, `suspect` and `cover` are replaced whole: written
+to `<name>.tmp`, synced, renamed over the file, and the directory synced. The
 app writes `covering` in place and deletes it when done.
 
 An object is written to `objects/tmp/<hash>.<p>.<n>`, `<p>` the process and

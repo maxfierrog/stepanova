@@ -88,18 +88,9 @@ impl Fact {
     /// title nobody gave says nothing.
     pub fn blank(&self) -> bool {
         match self {
-            Fact::Publisher(text)
-            | Fact::Language(text)
-            | Fact::Edition(text)
-            | Fact::Source(text)
-            | Fact::About(text)
-            | Fact::Date(text)
-            | Fact::Id(text) => text.is_empty(),
-            Fact::Created(_) | Fact::Hidden(_) | Fact::Locked(_) => false,
-            Fact::Authors(authors) => authors.is_empty(),
+            Fact::Hidden(_) | Fact::Locked(_) => false,
             Fact::Title(title) => unnamed(title),
-            Fact::Last(last) => last.is_none(),
-            Fact::Tag(_, has) => !has,
+            _ => self.says().is_none(),
         }
     }
 
@@ -192,28 +183,55 @@ impl Card {
         !self.hidden || self.work.template()
     }
 
+    /// All it says, a fact of each thing and of each tag it has. The way to
+    /// where it is to be is none (see [`Card::place`]).
+    fn facts(&self) -> Vec<Fact> {
+        let Card {
+            created,
+            place: _,
+            hidden,
+            locked,
+            title,
+            work,
+            last,
+        } = self.clone();
+        let Work {
+            publisher,
+            language,
+            authors,
+            edition,
+            source,
+            about,
+            date,
+            tags,
+            id,
+        } = work;
+        let tags = tags
+            .into_iter()
+            .map(|tag| Fact::Tag(tag, true));
+        [
+            Fact::Title(title),
+            Fact::Authors(authors),
+            Fact::Date(date),
+            Fact::Publisher(publisher),
+            Fact::Edition(edition),
+            Fact::Language(language),
+            Fact::Id(id),
+            Fact::Source(source),
+            Fact::About(about),
+            Fact::Created(created),
+            Fact::Hidden(hidden),
+            Fact::Locked(locked),
+            Fact::Last(last),
+        ]
+        .into_iter()
+        .chain(tags)
+        .collect()
+    }
+
     /// What it says of what `fact` is of.
     pub fn fact(&self, fact: &Fact) -> Fact {
-        let work = &self.work;
-        match fact {
-            Fact::Tag(tag, _) => {
-                let has = work.tagged(tag);
-                Fact::Tag(has.unwrap_or(tag).clone(), has.is_some())
-            },
-            Fact::Publisher(_) => Fact::Publisher(work.publisher.clone()),
-            Fact::Language(_) => Fact::Language(work.language.clone()),
-            Fact::Edition(_) => Fact::Edition(work.edition.clone()),
-            Fact::Authors(_) => Fact::Authors(work.authors.clone()),
-            Fact::Source(_) => Fact::Source(work.source.clone()),
-            Fact::About(_) => Fact::About(work.about.clone()),
-            Fact::Title(_) => Fact::Title(self.title.clone()),
-            Fact::Date(_) => Fact::Date(work.date.clone()),
-            Fact::Created(_) => Fact::Created(self.created),
-            Fact::Hidden(_) => Fact::Hidden(self.hidden),
-            Fact::Locked(_) => Fact::Locked(self.locked),
-            Fact::Id(_) => Fact::Id(work.id.clone()),
-            Fact::Last(_) => Fact::Last(self.last),
-        }
+        among(&self.facts(), fact)
     }
 
     /// Whether it says `fact`.
@@ -251,41 +269,18 @@ impl Card {
 
     /// The changes that make it say what `then` does.
     pub fn changes(&self, then: &Card) -> Vec<Change<Fact>> {
-        let tag = |tag: &String| Fact::Tag(tag.clone(), true);
+        let (is, then) = (self.facts(), then.facts());
         let added = then
-            .work
-            .tags
             .iter()
-            .filter(|tag| self.work.tagged(tag).is_none());
-        [
-            Fact::Title(String::new()),
-            Fact::Authors(Vec::new()),
-            Fact::Date(String::new()),
-            Fact::Publisher(String::new()),
-            Fact::Edition(String::new()),
-            Fact::Language(String::new()),
-            Fact::Id(String::new()),
-            Fact::Source(String::new()),
-            Fact::About(String::new()),
-            Fact::Created(self.created),
-            Fact::Hidden(true),
-            Fact::Locked(true),
-            Fact::Last(None),
-        ]
-        .into_iter()
-        .chain(
-            self.work
-                .tags
-                .iter()
-                .chain(added)
-                .map(tag),
-        )
-        .map(|fact| Change {
-            before: self.fact(&fact),
-            after: then.fact(&fact),
-        })
-        .filter(|change| change.before != change.after)
-        .collect()
+            .filter(|fact| !is.iter().any(|own| own.of(fact)));
+        is.iter()
+            .chain(added)
+            .map(|fact| Change {
+                before: among(&is, fact),
+                after: among(&then, fact),
+            })
+            .filter(|change| change.before != change.after)
+            .collect()
     }
 
     /// It and `theirs`, both made of `base`, as one: what it changed since,
@@ -331,6 +326,18 @@ tagged!(Fact {
     12 => Locked(locked),
     13 => Last(last),
 });
+
+/// What `facts`, all that an entry says, say of what `fact` is of: of a tag
+/// that is not among them, that the entry does not have it.
+fn among(facts: &[Fact], fact: &Fact) -> Fact {
+    let said = facts
+        .iter()
+        .find(|said| said.of(fact));
+    match (said, fact) {
+        (None, Fact::Tag(tag, _)) => Fact::Tag(tag.clone(), false),
+        (said, _) => said.unwrap_or(fact).clone(),
+    }
+}
 
 /// Each of `tags` once, whatever its capitals, spelled as the first is, with
 /// how many there are of it: those there are most of first, then in order.

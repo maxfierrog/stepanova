@@ -229,9 +229,8 @@ fn setup(remote: &Remote, device: DeviceID) -> Result<Option<Setup>> {
         .iter_mut()
         .for_each(|routine| routine.on = None);
     Ok(Some(Setup {
+        follows: Some((latest, objects)),
         profile,
-        objects,
-        latest,
     }))
 }
 
@@ -449,6 +448,7 @@ mod test {
         assert_eq!(store.device(), made);
         assert_eq!(store.bond().unwrap().unwrap().pin, bond.pin);
         profile.routines[0].on = None;
+        profile.spaces.home = again.address.shown();
         assert_eq!(store.profile().unwrap(), profile, "jobs off");
         assert!(store.catalog().is_empty(), "nothing merges");
     }

@@ -220,6 +220,8 @@ pub(crate) enum News {
     Wifi(Option<Air>, Option<(u32, Result<(), Refusal>)>),
     /// A version was made of how the tablet is set.
     Versioned,
+    /// The screen shows the first page.
+    Shown,
     /// Older versions of how the tablet was set, from the one with a name
     /// on, as the server holds them, or why there are none.
     Older(Hash, Result<Vec<Past>, String>),
@@ -284,6 +286,8 @@ pub(crate) enum Cmd {
     Outline(Outline),
     /// Refreshes the whole panel with a flash, clearing ghosts.
     Clean,
+    /// Tells the app that it came this far ([`News::Shown`]).
+    Tell,
     /// Ends the loop.
     Quit,
 }
@@ -811,6 +815,30 @@ impl Ports {
             .zip(self.device())
             .map(|(libraries, inside)| libraries.list(inside))
             .unwrap_or_default()
+    }
+
+    /// Removes `library`, which Stepanova is not inside, from the tablet.
+    pub(crate) fn remove(&self, library: DeviceID) {
+        let Some(libraries) = &self.libraries else {
+            return;
+        };
+        if let Err(e) = libraries.remove(library) {
+            say!("libraries: {e:#}");
+        }
+        self.sweep();
+    }
+
+    /// Has the files of the libraries removed be deleted, off the app's
+    /// thread.
+    pub(crate) fn sweep(&self) {
+        let Some(libraries) = self.libraries.clone() else {
+            return;
+        };
+        thread::spawn(move || {
+            if let Err(e) = libraries.swept() {
+                say!("libraries: {e:#}");
+            }
+        });
     }
 
     /// Records that the library they are of is the one Stepanova is inside.

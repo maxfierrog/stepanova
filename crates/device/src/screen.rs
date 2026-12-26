@@ -46,6 +46,7 @@ use crate::ports::Cmd;
 use crate::ports::Cue;
 use crate::ports::Input;
 use crate::ports::Leaf;
+use crate::ports::News;
 use crate::ports::Outline;
 use crate::ports::Pen;
 use crate::ports::Report;
@@ -332,6 +333,9 @@ impl Screen {
                 let (mode, content) = wave(Class::Page, palette);
                 self.display
                     .refresh(screen, mode, content, true);
+            },
+            Cmd::Tell => {
+                let _ = self.app.send(News::Shown.into());
             },
             Cmd::Quit => return false,
         }

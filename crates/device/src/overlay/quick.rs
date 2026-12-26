@@ -7,7 +7,9 @@
 //! Airplane, Rotation lock, Refresh, Sync, and Settings. Filled means on: for
 //! the rotation lock, that the screen keeps its orientation. Wi-Fi's is wide,
 //! as it says which network the tablet is on and how it stands, and it leads
-//! to the others; Sync's says how the tablet stands with the server.
+//! to the others; Sync's says how the tablet stands with the server. If the
+//! tablet holds several libraries, a row of its own says which this is, and
+//! leads to the others too.
 //! While it is open the whole screen is chrome; a tap outside closes it.
 
 use std::hash::Hash;
@@ -58,9 +60,10 @@ const TILES: [(Tile, i32, i32); 5] = [
     (Tile::Settings, 3, 1),
 ];
 const CARD: (i32, i32) = (800, 637);
-/// How big a tile is, and how far apart the columns are.
+/// How big a tile is, and how far apart the columns and the rows are.
 const TILE: (i32, i32) = (173, 160);
 const COLUMN: i32 = 189;
+const ROW: i32 = 176;
 /// How far apart the light row's steps are.
 const STRIDE: f32 = 58.4;
 /// How wide a tile's name may be.
@@ -89,6 +92,7 @@ pub(crate) enum Tile {
     Airplane,
     Rotation,
     Refresh,
+    Library,
     Wifi,
     Sync,
 }
@@ -137,16 +141,18 @@ pub(crate) fn lit(lamp: Lamp, id: Id) -> Lamp {
 }
 
 /// Adds quick settings over everything else on a `size` screen, `wifi` the
-/// network the tablet is on, or Wi-Fi itself, and how it stands.
+/// network the tablet is on, or Wi-Fi itself, and how it stands, and `library`
+/// the one Stepanova is inside, if the tablet holds others.
 pub(crate) fn view(
     scene: &mut Scene<Id>,
     size: (i32, i32),
     facts: &Facts,
-    wifi: (&str, &str),
+    (wifi, library): ((&str, &str), Option<&str>),
 ) {
+    let tall = CARD.1 + library.map_or(0, |_| ROW);
     let x = (size.0 - CARD.0) / 2;
-    let y = (size.1 - CARD.1) / 2;
-    let card = Area::sized(x, y, CARD.0, CARD.1);
+    let y = (size.1 - tall) / 2;
+    let card = Area::sized(x, y, CARD.0, tall);
     let id = Id::Card;
     widget::modal(scene, size, (Id::Outside, id), card);
     let at =
@@ -155,9 +161,16 @@ pub(crate) fn view(
     clock(scene, facts.now, facts.clock, &at);
     fill(scene, id, at(30, 157, 740, 2), LINE_SUBTLE, 0.0);
     light(scene, facts.lamp, &at);
-    let place = |col, row| (30 + col * COLUMN, 267 + row * 176);
+    let place = |col, row| (30 + col * COLUMN, 267 + row * ROW);
     let (x, y) = place(0, 0);
-    network(scene, at(x, y, 2 * COLUMN + TILE.0, TILE.1), wifi);
+    let area = at(x, y, 2 * COLUMN + TILE.0, TILE.1);
+    wide(scene, Tile::Wifi, area, wifi);
+    if let Some(library) = library {
+        let (x, y) = place(0, 2);
+        let area = at(x, y, 3 * COLUMN + TILE.0, TILE.1);
+        let says = (library, Tile::Library.label());
+        wide(scene, Tile::Library, area, says);
+    }
     TILES
         .iter()
         .for_each(|(tile, col, row)| {
@@ -185,6 +198,7 @@ impl Tile {
             Tile::Airplane => Icon::Airplane,
             Tile::Rotation => Icon::Lock,
             Tile::Refresh => Icon::Refresh,
+            Tile::Library => Icon::Library,
             Tile::Wifi => Icon::Network,
             Tile::Sync => Icon::Sync,
         }
@@ -196,6 +210,7 @@ impl Tile {
             Tile::Airplane => "Airplane",
             Tile::Rotation => "Rotation lock",
             Tile::Refresh => "Refresh",
+            Tile::Library => "Library",
             Tile::Wifi => "Wi-Fi",
             Tile::Sync => "Sync",
         }
@@ -332,16 +347,22 @@ where
     widget::switch(scene, Id::Boost, (x, y), lamp.boost, boosts);
 }
 
-/// The Wi-Fi tile filling `area`: the network it is on, and how it stands.
-fn network(scene: &mut Scene<Id>, area: Area, (name, says): (&str, &str)) {
-    let id = Id::Tile(Tile::Wifi);
+/// A wide tile filling `area`: the `name` of what the tablet is on, or in, and
+/// what is said of that.
+fn wide(
+    scene: &mut Scene<Id>,
+    tile: Tile,
+    area: Area,
+    (name, says): (&str, &str),
+) {
+    let id = Id::Tile(tile);
     let (x, y, _, _) = area.bounds().unwrap_or_default();
     let wide = area.size().0 - 44;
     fill(scene, id, area, PAPER, RADIUS_L);
     ring(scene, id, area, LINE_SUBTLE, STROKE_DEFAULT);
     let icon = Look::Icon {
         color: ICON_DEFAULT,
-        icon: Tile::Wifi.icon(),
+        icon: tile.icon(),
     };
     scene.push(id, Area::sized(x + 22, y + 22, 40, 40), icon);
     let at = Area::sized(x + 22, y + 70, wide, 41);
@@ -457,8 +478,8 @@ mod test {
     #[test]
     fn the_card_floats_centred_and_closes_from_outside() {
         let mut scene: Scene<Id> = Scene::new();
-        let wifi = ("Home", "Connected");
-        view(&mut scene, (1620, 2160), &facts(), wifi);
+        let named = (("Home", "Connected"), None);
+        view(&mut scene, (1620, 2160), &facts(), named);
         assert_eq!(scene.hit(Point::new(100, 100)), Some(Id::Outside));
         assert_eq!(scene.hit(Point::new(800, 900)), Some(Id::Card));
         assert_eq!(scene.hit(Point::new(470, 975)), Some(Id::Lamp));
@@ -473,6 +494,12 @@ mod test {
         );
         assert_eq!(tile(1020, 1110), Some(Id::Tile(Tile::Airplane)));
         assert_eq!(scene.holes(), &[Area::sized(0, 0, 1620, 2160)]);
+        assert_eq!(tile(800, 1420), Some(Id::Outside));
+        let mut scene: Scene<Id> = Scene::new();
+        let named = (("Home", "Connected"), Some("Work"));
+        view(&mut scene, (1620, 2160), &facts(), named);
+        let library = scene.hit(Point::new(800, 1380));
+        assert_eq!(library, Some(Id::Tile(Tile::Library)));
     }
 
     #[test]

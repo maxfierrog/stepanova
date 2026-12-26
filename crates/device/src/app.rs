@@ -6358,7 +6358,7 @@ mod test {
         };
         let act = move |store: &mut Store| store.ran(asked);
         app.ports
-            .hand(Task::Sync(0, Box::new(act)));
+            .hand(Task::Sync(Box::new(act)));
         let answer = Answer {
             reply: session::Reply {
                 blocks: vec![Block::Para(vec![Inline::Text(

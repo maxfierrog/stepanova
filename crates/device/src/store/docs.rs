@@ -221,12 +221,9 @@ pub(crate) enum Task {
     Footprint(Reply<Footprint>),
     /// Makes everything durable, answering on the sender when done.
     Flush(Sender<()>),
-    /// A sync thread starts at this epoch: the tasks of those started
-    /// before are dropped from now on.
-    Epoch(u64),
-    /// Does what the sync thread started at an epoch asks, only if none has
-    /// started since; else drops it, unanswered.
-    Sync(u64, Act),
+    /// Does what the sync thread asks, which has that do nothing, unanswered,
+    /// once the thread is over.
+    Sync(Act),
     /// Keeps `buffer` as the selection buffer, and what it names through
     /// sweeps, in place of what was kept before.
     Buffer(Buffer),
@@ -344,7 +341,6 @@ pub(crate) struct Store {
     pub(super) retrying: Option<(Instant, Duration)>,
     pub(super) settles: Option<Instant>,
     pub(super) untidy: bool,
-    epoch: u64,
     pub(super) room: u64,
     loose: u32,
     pub(super) root: PathBuf,
@@ -408,7 +404,6 @@ impl Store {
             retrying: None,
             settles: None,
             untidy: true,
-            epoch: 0,
             loose: 0,
             room: 0,
             guards: HashMap::new(),
@@ -741,7 +736,7 @@ impl Store {
             },
             Task::Pair(bond) => self.roomy(|store| store.bind(&bond)),
             Task::Unpair => self.unpair(),
-            Task::Tell(act) => act(self),
+            Task::Tell(act) | Task::Sync(act) => act(self),
             Task::Footprint(reply) => reply.send(self.footprint()),
             Task::Entry { doc, changes } => {
                 self.roomy(|store| store.change(doc, &changes))
@@ -792,12 +787,6 @@ impl Store {
             },
             Task::Taken(doc, ticket) => {
                 self.answered.push((doc, ticket));
-                Ok(())
-            },
-            Task::Sync(epoch, act) if epoch == self.epoch => act(self),
-            Task::Sync(..) => Ok(()),
-            Task::Epoch(epoch) => {
-                self.epoch = epoch;
                 Ok(())
             },
         };
@@ -2654,7 +2643,7 @@ pub(crate) mod test {
             "kept by the checkpoint"
         );
         let answer = ask(&tasks, |reply| {
-            Task::Sync(0, Box::new(move |s| reply.send(s.outbox(note))))
+            Task::Sync(Box::new(move |s| reply.send(s.outbox(note))))
         });
         let outbox = answer.unwrap().flatten().unwrap();
         assert!(
@@ -3391,29 +3380,6 @@ pub(crate) mod test {
                 fs::write(dir.path().join("FORMAT"), &line).unwrap();
                 assert!(Store::open(dir.path()).is_err(), "{line}");
             });
-    }
-
-    #[test]
-    fn a_pull_from_a_replaced_sync_thread_leaves_nothing_staged() {
-        let dir = tempdir().unwrap();
-        let mut store = Store::open(dir.path()).unwrap();
-        store.task(Task::Epoch(1));
-        let bytes = b"a book";
-        let hash = Hash::of(bytes);
-        let staged = store
-            .objects
-            .stage(hash, &mut &bytes[..])
-            .unwrap();
-        let path = staged.path().to_owned();
-        let pulled = Pulled {
-            objects: vec![(hash, Kept::Staged(staged))],
-            ..Pulled::default()
-        };
-        let doc = fresh();
-        let pull = move |store: &mut Store| store.pull(doc, &pulled).map(drop);
-        store.task(Task::Sync(0, Box::new(pull)));
-        assert!(!path.exists(), "dropped with the pull");
-        assert!(!store.objects.has(&hash), "and not adopted");
     }
 
     #[test]

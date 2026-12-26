@@ -362,6 +362,7 @@ mod test {
     fn book(tags: &[&str]) -> Card {
         Card {
             title: "The Antichrist".into(),
+            place: String::new(),
             created: Stamp(1),
             hidden: false,
             locked: false,
@@ -383,6 +384,7 @@ mod test {
         let some = |text: &str| text.to_owned();
         Card {
             title: some("Der Antichrist"),
+            place: String::new(),
             created: Stamp(2),
             hidden: true,
             locked: true,

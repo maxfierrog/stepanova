@@ -36,6 +36,7 @@ use stepanova_core::entry::Fact;
 use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
+use stepanova_core::meta::Card;
 use stepanova_core::meta::Meta;
 use stepanova_core::meta::Root;
 use stepanova_core::meta::Work;
@@ -60,6 +61,7 @@ use crate::fetch::Web;
 use crate::fetch::all;
 use crate::import::file;
 use crate::import::rooted;
+use crate::import::stamp;
 use crate::jobs::Job;
 use crate::jobs::today;
 use crate::layout;
@@ -808,11 +810,15 @@ impl Service {
     pub(crate) fn file(
         &self,
         bytes: &[u8],
-        known: (&str, Work),
+        (title, work): (&str, Work),
     ) -> Result<DocID> {
         let mut db = self.tables();
         let from = (&self.objects, self.id);
-        file(&mut db, from, bytes, known)
+        let card = Card {
+            work,
+            ..Meta::new(title.to_owned(), stamp()).card()
+        };
+        file(&mut db, from, bytes, card)
     }
 }
 

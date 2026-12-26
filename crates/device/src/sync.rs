@@ -4911,8 +4911,8 @@ pub(crate) mod test {
         };
         service.handle(Request::Card {
             fields: Card::TITLE,
+            card: card.into(),
             doc: last,
-            card,
         });
         let changes = vec![Change::Fact(Fact::Hidden(true))];
         tasks

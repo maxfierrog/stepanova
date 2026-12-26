@@ -233,6 +233,29 @@ impl Spaces {
         names.join(" / ")
     }
 
+    /// How far `way` leads from `id`: names with "/" between them, whatever
+    /// their capitals, that may begin with that of home. Returns the space it
+    /// gets to, and the rest of it, for which there is none.
+    pub fn reach<'a>(&self, id: u16, way: &'a str) -> (u16, &'a str) {
+        let way = way.trim();
+        let (name, rest) = way
+            .split_once('/')
+            .unwrap_or((way, ""));
+        let named = |name: &str| {
+            self.within(id)
+                .iter()
+                .find(|space| alike(&space.name, name.trim()))
+                .map(|space| space.id)
+        };
+        let home = id == HOME && alike(name.trim(), self.name(HOME));
+        match (named(way), named(name)) {
+            (Some(id), _) => (id, ""),
+            (None, Some(id)) => self.reach(id, rest),
+            (None, None) if home => self.reach(HOME, rest),
+            (None, None) => (id, way),
+        }
+    }
+
     /// The highest id a space ever had that there is a trace of.
     pub fn highest(&self) -> u16 {
         self.all

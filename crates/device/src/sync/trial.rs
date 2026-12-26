@@ -742,7 +742,10 @@ fn same(tablet: &Tablet, far: &Far) {
             assert_eq!((base, head), (far.head(doc), far.head(doc)));
             let mints = far.mints(doc);
             assert_eq!(meta.mints, mints, "{doc} has the versions there");
-            let card = far.card(doc).expect("an entry");
+            let card = Card {
+                place: String::new(),
+                ..far.card(doc).expect("an entry")
+            };
             assert_eq!(meta.card(), card, "{doc} is entered as there");
         });
 }
@@ -2027,10 +2030,15 @@ fn what_another_library_exported_is_a_tablets_to_go_on_with() {
         .unwrap();
     let far = Far::new(&root);
     let tablet = Tablet::new(&own, &far.address);
-    let came = import(&root, &file).unwrap();
+    let came = import(&root, &file, "Math/algebra").unwrap();
     assert!(tablet.synced());
     let [holder, source] = [0, 1].map(|n: usize| came[n].doc);
     let docs = tablet.docs();
+    let synced = docs[&holder]
+        .synced
+        .as_ref()
+        .unwrap();
+    assert_eq!(synced.card.place, "Math/algebra");
     assert_eq!(docs[&holder].links[0].path.doc, source);
     assert!(
         docs[&source].links.is_empty(),

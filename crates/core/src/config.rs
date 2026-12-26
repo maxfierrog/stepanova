@@ -294,6 +294,35 @@ impl Profile {
         next.checked_add(next % 2)
     }
 
+    /// Files `doc` in the space that `way` leads to, as [`Spaces::reach`] has
+    /// it, making each on it that is not there, unless it is in one already.
+    /// Returns whether that changed anything.
+    pub fn lodge(&mut self, doc: DocID, way: &str) -> bool {
+        if self
+            .spaces
+            .filed
+            .contains_key(&doc)
+        {
+            return false;
+        }
+        let (from, rest) = self.spaces.reach(HOME, way);
+        let to = rest
+            .split('/')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .try_fold(from, |within, name| {
+                let id = self.vacant()?;
+                let name = self
+                    .spaces
+                    .called(id, name, within);
+                self.spaces.seat(id, &name, within);
+                Some(id)
+            });
+        let to = to.unwrap_or(from);
+        self.spaces.file(doc, to);
+        to != HOME
+    }
+
     /// The highest id there ever was.
     fn last(&self) -> u16 {
         self.presets
@@ -1149,6 +1178,40 @@ mod test {
         .into_iter()
         .for_each(|(to, says)| assert_eq!(told(&mut profile, to), says));
         assert_eq!(profile, full(), "where it was, as it was");
+    }
+
+    #[test]
+    fn a_document_is_lodged_where_its_way_leads_which_is_made_as_need_be() {
+        let mut profile = Profile::default();
+        profile
+            .spaces
+            .seat(1, "Math", HOME);
+        profile.spaces.seat(3, "AC/DC", 1);
+        let at = |profile: &Profile, n: u8| {
+            let id = profile
+                .spaces
+                .at(&DocID::new([n; 16]));
+            profile.spaces.trail(id)
+        };
+        [
+            ("math", "Math"),
+            ("Home / Math/ac/dc", "Math / AC/DC"),
+            ("math/algebra/ Groups", "Math / algebra / Groups"),
+            ("Math/Algebra", "Math / algebra"),
+            ("Physics/", "Physics"),
+            (" / ", "Home"),
+            ("", "Home"),
+        ]
+        .into_iter()
+        .zip(1..)
+        .for_each(|((way, trail), n)| {
+            let new = profile.lodge(DocID::new([n; 16]), way);
+            assert_eq!(new, trail != "Home", "{way}");
+            assert_eq!(at(&profile, n), trail, "{way}");
+        });
+        assert_eq!(profile.spaces.all.len(), 5, "none twice");
+        assert!(!profile.lodge(DocID::new([1; 16]), "Physics"));
+        assert_eq!(at(&profile, 1), "Math", "it is somewhere already");
     }
 
     #[test]

@@ -523,7 +523,7 @@ impl Service {
                 seq: self.tables().delete(doc)?,
             },
             Request::Card { fields, card, doc } => {
-                self.card(&mut self.tables(), doc, (card, fields))?
+                self.card(&mut self.tables(), doc, (*card, fields))?
             },
             Request::Mint { mint, doc } => {
                 self.mint(&mut self.tables(), doc, mint)?
@@ -1186,7 +1186,7 @@ mod test {
         refused(shift(Some(first), Some(head)), Again::Never);
         refused(shift(Some(first), None), Again::Never);
         let set = Request::Card {
-            card: title("Older"),
+            card: Box::new(title("Older")),
             fields: Card::TITLE,
             doc,
         };
@@ -1357,6 +1357,7 @@ mod test {
         let named = || {
             let fields = Card::ALL;
             let card = Meta::new("Title".into(), Stamp(1)).card();
+            let card = Box::new(card);
             let set = Request::Card { fields, card, doc };
             matches!(service.handle(set), Response::Ack { .. })
         };
@@ -1374,7 +1375,7 @@ mod test {
         let doc = DocID::new([2; 16]);
         let card = Meta::new("Title".into(), Stamp(1)).card();
         let set = |card: &Card, fields| {
-            let card = card.clone();
+            let card = Box::new(card.clone());
             service.handle(Request::Card { fields, card, doc })
         };
         assert!(

@@ -125,6 +125,10 @@ enum Command {
         /// Where the library is kept.
         #[arg(long, env = DIR)]
         dir: PathBuf,
+        /// The space they go into, as "Math" or "Math/algebra"; it is made if
+        /// it is not there. Without this they are in the library's home.
+        #[arg(long, default_value = "", hide_default_value = true)]
+        space: String,
         /// The PDFs, EPUBs and Stepanova files, or "-" for one piped in.
         #[arg(required = true)]
         files: Vec<PathBuf>,
@@ -521,10 +525,10 @@ async fn main() -> Result<()> {
             println!("Type it on the tablet within {holds} minutes.");
             Ok(())
         },
-        Command::Import { dir, files } => {
+        Command::Import { dir, space, files } => {
             let missed = files
                 .iter()
-                .filter_map(|file| filed(&dir, file).err())
+                .filter_map(|file| filed(&dir, file, &space).err())
                 .inspect(|e| eprintln!("{e:#}"))
                 .count();
             match missed {
@@ -610,10 +614,10 @@ fn near(ip: IpAddr) -> bool {
     }
 }
 
-/// Files `file` into the library in `dir`, and says as what, and which of it
-/// has the title of another there.
-fn filed(dir: &Path, file: &Path) -> Result<()> {
-    let filed = import(dir, file)?;
+/// Files `file` into the library in `dir`, to go into the space `space`, and
+/// says as what, and which of it has the title of another there.
+fn filed(dir: &Path, file: &Path, space: &str) -> Result<()> {
+    let filed = import(dir, file, space)?;
     filed.iter().for_each(
         |Filed {
              offers,

@@ -212,6 +212,10 @@ pub struct Last {
 pub struct Card {
     /// The screen it was last left at.
     pub last: Option<Last>,
+    /// The way to the space it is to be in where it is new, if whoever filed
+    /// it said: names with "/" between them. It is no field, and what a device
+    /// changes leaves it out: where a document is, each device says itself.
+    pub place: String,
     /// Its title.
     pub title: String,
     /// When it was created.
@@ -250,6 +254,8 @@ impl Card {
     pub const ALL: u16 = 63;
     /// The tag of its extension that holds the work.
     const KNOWN: u16 = 2;
+    /// The tag of its extension that holds the way to its space.
+    const PLACE: u16 = 4;
 
     /// The fields in which it and `other` differ.
     pub fn differs(&self, other: &Card) -> u16 {
@@ -276,6 +282,7 @@ impl Card {
             title: pick(take(Card::TITLE), self.title, other.title.clone()),
             work: pick(take(Card::WORK), self.work, other.work.clone()),
             last: pick(take(Card::LAST), self.last, other.last),
+            place: self.place,
         }
     }
 }
@@ -392,6 +399,7 @@ impl Meta {
             title: self.title.clone(),
             work: self.work.clone(),
             created: self.created,
+            place: String::new(),
             hidden: self.hidden,
             locked: self.locked,
             last: self.last,
@@ -590,22 +598,31 @@ impl Encode for Card {
         w.put(&self.hidden);
         w.put(&self.locked);
         w.put(&self.last);
-        w.put(&Ext::default().own(Card::KNOWN, &self.work));
+        let ext = Ext::default()
+            .own(Card::KNOWN, &self.work)
+            .own(Card::PLACE, &self.place);
+        w.put(&ext);
     }
 }
 
 impl Decode for Card {
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let (title, created) = (r.get()?, r.get()?);
+        let (hidden, locked) = (r.get()?, r.get()?);
+        let last = r.get()?;
+        let mut ext: Ext = r.get()?;
         Ok(Card {
-            title: r.get()?,
-            created: r.get()?,
-            hidden: r.get()?,
-            locked: r.get()?,
-            last: r.get()?,
-            work: r
-                .get::<Ext>()?
+            work: ext
                 .start(Card::KNOWN)
                 .unwrap_or_default(),
+            place: ext
+                .start(Card::PLACE)
+                .unwrap_or_default(),
+            created,
+            hidden,
+            locked,
+            title,
+            last,
         })
     }
 }
@@ -626,6 +643,25 @@ mod test {
     use crate::codec::open;
     use crate::codec::seal;
     use crate::codec::whole;
+
+    #[test]
+    fn a_card_says_where_a_new_document_goes_until_a_device_changes_it() {
+        let meta = Meta::new("Ours".into(), Stamp(1));
+        let card = Card {
+            place: "Math/algebra".into(),
+            ..meta.card()
+        };
+        let read: Card = open(&seal(&card)).unwrap();
+        assert_eq!(read, card);
+        assert_eq!(card.differs(&meta.card()), 0, "no field");
+        assert_eq!(
+            meta.card()
+                .with(&card, Card::ALL)
+                .place,
+            ""
+        );
+        assert_eq!(meta.carded(card).card().place, "");
+    }
 
     #[test]
     fn a_card_takes_only_the_fields_it_is_told_to() {

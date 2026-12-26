@@ -124,6 +124,7 @@ pub fn carried(card: &Card) -> Card {
         created: card.created,
         title: card.title.clone(),
         work: card.work.clone(),
+        place: String::new(),
         locked: false,
         last: None,
     }

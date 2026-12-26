@@ -31,7 +31,6 @@ use stepanova_core::spaces::HOME;
 use stepanova_core::version::Stamp;
 use stepanova_core::wire::JobState;
 use stepanova_core::wire::Response;
-use stepanova_ui::bubble::applet::MANNERS;
 use stepanova_ui::bubble::applet::Things;
 use stepanova_ui::geom::Area;
 use stepanova_ui::geom::Facing;
@@ -1531,32 +1530,16 @@ impl App {
 
     /// How what `asked` are of is, and, if there is any, what it is told by.
     fn things_of(&self, asked: &[&Value]) -> Things {
-        let profile = &self.settings.profile;
-        let manners = asked
-            .first()
-            .map_or(&[][..], |_| &MANNERS);
-        let values: Vec<Value> = asked
-            .iter()
-            .copied()
-            .chain(manners)
-            .filter(|value| value.settable())
-            .filter_map(|value| {
-                let card = |doc| Some(self.entry(doc)?.card());
-                value.now(card, |part| Some(profile.piece(part)))
-            })
-            .collect();
-        let titles = asked
-            .iter()
-            .copied()
-            .chain(&values)
-            .flat_map(Value::docs)
-            .filter_map(|doc| Some((doc, self.entry(doc)?.title)))
-            .collect();
-        Things {
-            titles,
-            values,
-            ..Things::default()
+        if asked.is_empty() {
+            return Things::default();
         }
+        let profile = &self.settings.profile;
+        let now = |value: &Value| {
+            let card = |doc| Some(self.entry(doc)?.card());
+            value.now(card, |part| Some(profile.piece(part)))
+        };
+        let title = |doc| Some(self.entry(doc)?.title);
+        Things::known(asked, (&now, &title))
     }
 
     /// Lets the person arrange the panels of the note on view.

@@ -42,7 +42,6 @@ use crate::agenda;
 use crate::bubble::given;
 use crate::catalog::last;
 use crate::db::Db;
-use crate::eye::things;
 use crate::form::formed;
 use crate::layout;
 
@@ -225,7 +224,7 @@ fn bubble(profile: &Profile, piece: &Piece) -> Result<Applet> {
         |value: &Value| value.now(|_| None, |part| Some(profile.piece(part)));
     let things = Things {
         alone: true,
-        ..things(&[&applet], (&now, &|_| None))
+        ..Things::known(&applet.values(), (&now, &|_| None))
     };
     let applet = Applet {
         parts: formed(control, None, &things),

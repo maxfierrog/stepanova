@@ -7,7 +7,6 @@
 //! has eyes: all that is said here is what no bubble may be, whatever it is
 //! for, such as wider than its room.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use anyhow::Context;
@@ -16,14 +15,14 @@ use anyhow::bail;
 use anyhow::ensure;
 use stepanova_core::applet::Applet;
 use stepanova_core::applet::Value;
+use stepanova_core::config::Part as Of;
 use stepanova_core::config::Piece;
 use stepanova_core::hash::DeviceID;
-use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::profile::Size;
 use stepanova_draw::drawing::Drawing;
-use stepanova_ui::bubble::applet::MANNERS;
 use stepanova_ui::bubble::applet::Things;
+use stepanova_ui::bubble::applet::VIEWS;
 use stepanova_ui::bubble::applet::lay;
 use stepanova_ui::bubble::applet::tapped;
 use stepanova_ui::bubble::card::ROOM;
@@ -52,14 +51,6 @@ const SLIGHT: f32 = 1.2;
 const SEEN: f32 = 2_500.0;
 /// How far, in ems, something may reach out of its room unnoticed.
 const SPARE: f32 = 0.5;
-
-/* TYPE ALIASES */
-
-/// How the thing a value is of is, and what a document is called.
-pub(crate) type Sayings<'a> = (
-    &'a dyn Fn(&Value) -> Option<Value>,
-    &'a dyn Fn(DocID) -> Option<String>,
-);
 
 /* STRUCTURES */
 
@@ -92,7 +83,7 @@ impl Service {
         };
         Things {
             alone: true,
-            ..things(&[applet], (&now, &title))
+            ..Things::known(&applet.values(), (&now, &title))
         }
     }
 
@@ -138,9 +129,8 @@ impl Service {
         applet: &Applet,
         things: &Things,
     ) -> Result<Sheet> {
-        let sized = Value::Config(Piece::Answers(Size::Medium));
-        let em = match things.now(&sized) {
-            Some(Value::Config(Piece::Answers(size))) => em(size),
+        let em = match things.piece(Of::Answers) {
+            Some(Piece::Answers(size)) => em(*size),
             _ => em(Size::Medium),
         };
         let laid = lay(applet, things, (ROOM, em));
@@ -153,8 +143,9 @@ impl Service {
             .pieces
             .iter()
             .find(|((_, _, wide, tall), name)| {
-                (name.starts_with("the view of")
-                    || name.starts_with("the sentence on"))
+                VIEWS
+                    .iter()
+                    .any(|view| name.starts_with(view))
                     && *tall > 0.0
                     && *wide < SLIGHT * em
             });
@@ -257,43 +248,6 @@ fn large(sheets: &[Sheet]) -> Option<String> {
         })
 }
 
-/* Utilities for Things */
-
-/// How the things are that `applets` are of and are told by, by how `now` says
-/// each is, and what `title` says a document is called.
-pub(crate) fn things(applets: &[&Applet], (now, title): Sayings<'_>) -> Things {
-    let sized = Value::Config(Piece::Answers(Size::Medium));
-    let asked: Vec<&Value> = applets
-        .iter()
-        .flat_map(|applet| applet.values())
-        .collect();
-    let mut values: Vec<Value> = Vec::new();
-    asked
-        .iter()
-        .copied()
-        .chain(&MANNERS)
-        .chain([&sized])
-        .for_each(|value| {
-            if !values
-                .iter()
-                .any(|known| known.of(value))
-            {
-                values.extend(now(value));
-            }
-        });
-    let titles: BTreeMap<DocID, String> = values
-        .iter()
-        .chain(asked)
-        .flat_map(Value::docs)
-        .filter_map(|doc| Some((doc, title(doc)?)))
-        .collect();
-    Things {
-        titles,
-        values,
-        ..Things::default()
-    }
-}
-
 #[cfg(test)]
 mod test {
     use super::*;
@@ -301,10 +255,12 @@ mod test {
     use serde_json::json;
     use stepanova_core::applet::Label;
     use stepanova_core::applet::Part;
+    use stepanova_core::hash::DocID;
     use stepanova_core::profile::Profile;
 
     use crate::bubble::test::DEVICE;
     use crate::bubble::test::served;
+    use crate::bubble::test::set_so;
     use crate::jobs::Job;
 
     /// What is wrong with the bubble `args` describe, and its pictures.
@@ -363,6 +319,33 @@ mod test {
     }
 
     #[test]
+    fn a_view_too_narrow_to_be_seen_is_refused() {
+        let (_dir, service, _) = served();
+        ["picture", "words"]
+            .into_iter()
+            .for_each(|kind| {
+                let view = json!({ "view": "time zone", "in": kind });
+                let args = json!({
+                    "title": "On Paris time", "button": "Keep",
+                    "set": [{ "setting": "time zone", "to": "Europe/Paris" }],
+                    "parts": [{ "row": [view, "Words."],
+                                "widths": [0.1, 20] }],
+                });
+                let asker = (DEVICE, DocID::new([6; 16]));
+                let applet = service
+                    .composed(&args, asker, &Job::begun(None))
+                    .unwrap();
+                let things = service.things(&applet, DEVICE);
+                let refused = service
+                    .sheets(&applet, &things)
+                    .err()
+                    .unwrap();
+                let why = refused.to_string();
+                assert!(why.contains("is too narrow"), "{why}");
+            });
+    }
+
+    #[test]
     fn a_long_bubble_is_shown_smaller_and_one_too_long_refused() {
         let (_dir, service, _) = served();
         let long = |words: usize| Applet {
@@ -417,5 +400,30 @@ mod test {
             .collect();
         let answers = Profile::default().settings.answers;
         assert_eq!(sizes, [em(answers), em(Size::Large)]);
+    }
+
+    #[test]
+    fn a_bubble_that_only_shows_and_hides_is_as_large_as_the_answers() {
+        let (_dir, service, _) = served();
+        let mut profile = Profile::default();
+        profile.settings.answers = Size::Large;
+        set_so(&service, &profile);
+        let args = json!({
+            "title": "A hint", "button": "Show",
+            "parts": [{ "when": { "after": "Try 2." } }],
+        });
+        let asker = (DEVICE, DocID::new([6; 16]));
+        let applet = service
+            .composed(&args, asker, &Job::begun(None))
+            .unwrap();
+        let things = service.things(&applet, DEVICE);
+        let sheets = service
+            .sheets(&applet, &things)
+            .unwrap();
+        let sizes: Vec<f32> = sheets
+            .iter()
+            .map(|sheet| sheet.em)
+            .collect();
+        assert_eq!(sizes, [em(Size::Large); 2]);
     }
 }

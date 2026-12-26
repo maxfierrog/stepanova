@@ -49,6 +49,7 @@ use crate::meta::Card;
 use crate::profile::Clock;
 use crate::profile::Docked;
 use crate::richtext::Block;
+use crate::routine::Routine;
 use crate::shelves::Page;
 use crate::spaces::Spaces;
 
@@ -764,6 +765,14 @@ impl Value {
         match self {
             Value::Config(_) | Value::Own(..) => None,
             Value::Entry(doc, _) => Some(*doc),
+        }
+    }
+
+    /// The job it says there is, if it is of one.
+    pub fn job(&self) -> Option<&Routine> {
+        match self {
+            Value::Config(Piece::Routine(_, routine)) => routine.as_ref(),
+            _ => None,
         }
     }
 

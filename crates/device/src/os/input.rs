@@ -98,7 +98,7 @@ const TRAVEL: i32 = 160;
 /// slipped.
 pub(crate) const SLIP: f64 = 48.0;
 const SLOP: f64 = 24.0;
-/// How near a side of the screen a finger that comes in from it starts.
+/// How near an edge of the screen a finger that comes in from it starts.
 pub(crate) const EDGE: i32 = 48;
 const ESCAPE: Duration = Duration::from_secs(5);
 /// How long the power button is held to leave.
@@ -117,8 +117,8 @@ pub(crate) enum Event {
     /// Two fingers are moving together, from where they were when the
     /// second landed to where they are now.
     Pinching { from: [Point; 2], to: [Point; 2] },
-    /// One finger came in from a side edge of the screen, from one point
-    /// to another.
+    /// One finger came in from an edge of the screen, from one point to
+    /// another.
     Swipe(Side, [Point; 2]),
     /// One finger travelled from one point to another, not as an edge
     /// swipe.
@@ -148,11 +148,12 @@ pub(crate) enum Event {
     Turn(Facing),
 }
 
-/// A side edge of the screen.
+/// An edge of the screen a finger can come in from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Side {
     Right,
     Left,
+    Top,
 }
 
 /// Which physical device a reader serves.
@@ -303,7 +304,7 @@ pub(crate) fn fingers(size: (i32, i32), keys: Sender<Report>) -> Result<()> {
 impl Event {
     /// The event as it is on a screen turned by `turn` on a panel `panel`
     /// wide and high, where it happened: its points are the screen's, and a
-    /// drag that comes in far enough from the side of the screen is a swipe.
+    /// drag that comes in far enough from an edge of the screen is a swipe.
     pub(crate) fn seen(self, turn: Facing, panel: (i32, i32)) -> Self {
         let on = |at: Point| turn.screen(at, panel);
         let far = turn.size(panel).0 - 1 - EDGE;
@@ -323,7 +324,12 @@ impl Event {
             Event::Drag { from, to } => {
                 let (from, to) = (on(from), on(to));
                 match (from.x, to.x - from.x) {
-                    _ if !across(from, to) => Event::Drag { from, to },
+                    _ if !across(from, to) => match to.y - from.y {
+                        travel if from.y < EDGE && travel >= TRAVEL => {
+                            Event::Swipe(Side::Top, [from, to])
+                        },
+                        _ => Event::Drag { from, to },
+                    },
                     (x, travel) if x > far && -travel >= TRAVEL => {
                         Event::Swipe(Side::Right, [from, to])
                     },
@@ -1080,7 +1086,7 @@ mod test {
     }
 
     #[test]
-    fn a_swipe_comes_in_from_the_sides_of_the_screen_as_it_is_turned() {
+    fn a_swipe_comes_in_from_the_edges_of_the_screen_as_it_is_turned() {
         let panel = (1620, 2160);
         let drag = |from: (i32, i32), to: (i32, i32)| Event::Drag {
             from: Point::new(from.0, from.1),
@@ -1093,9 +1099,11 @@ mod test {
         let across = drag((5, 1000), (400, 1000));
         assert_eq!(side(across, Facing::Up), Some(Side::Left));
         assert_eq!(side(across, Facing::Down), Some(Side::Right));
-        assert_eq!(side(across, Facing::Left), None, "from the top");
+        assert_eq!(side(across, Facing::Left), Some(Side::Top));
+        assert_eq!(side(across, Facing::Right), None, "from below");
         let down = drag((800, 5), (800, 400));
-        assert_eq!(side(down, Facing::Up), None);
+        assert_eq!(side(down, Facing::Up), Some(Side::Top));
+        assert_eq!(side(down, Facing::Down), None);
         assert_eq!(side(down, Facing::Right), Some(Side::Left));
         assert_eq!(side(down, Facing::Left), Some(Side::Right));
         let short = drag((5, 1000), (100, 1000));

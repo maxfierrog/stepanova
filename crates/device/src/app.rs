@@ -1199,7 +1199,7 @@ impl App {
 
     /// A finger moving from `from`, now at `to`: it drags the panel it
     /// holds, or whose grip it started on, or the separator of the library's
-    /// sections, or else the page on view, unless it is coming in from a side
+    /// sections, or else the page on view, unless it is coming in from an edge
     /// of the screen.
     fn dragging(&mut self, from: Point, to: Point) -> Damage {
         let held = self
@@ -1231,11 +1231,14 @@ impl App {
         None
     }
 
-    /// Whether a finger moving from `from` to `to` comes in from a side of
-    /// the screen, to go to another one.
+    /// Whether a finger moving from `from` to `to` comes in from an edge of
+    /// the screen, to go somewhere else.
     fn enters(&self, from: Point, to: Point) -> bool {
         let beside = from.x < EDGE || from.x >= self.size.0 - EDGE;
-        beside && across(from, to)
+        match across(from, to) {
+            false => from.y < EDGE && to.y > from.y,
+            true => beside,
+        }
     }
 
     /// Holds the panel on `edge`, which the finger, now at `at`, took hold
@@ -1326,12 +1329,14 @@ impl App {
     }
 
     /// A swipe in from the edge on `side`, from `from` to `to`: between
-    /// screens, unless it starts on a panel's grip, which it docks.
+    /// screens, or, from the top, to the map of the spaces, unless it starts on
+    /// a panel's grip, which it docks.
     fn swipe(&mut self, side: Side, from: Point, to: Point) -> Damage {
         if let Some(damage) = self.dock(from, to) {
             return damage;
         }
         match (self.view, side) {
+            (_, Side::Top) => self.chart(),
             (View::Library | View::Note, Side::Right) => {
                 self.under = self.view;
                 self.go(View::Picker)
@@ -1342,6 +1347,24 @@ impl App {
             (View::Picker, Side::Left) => self.go(self.under),
             _ => None,
         }
+    }
+
+    /// Opens the map of the spaces over what is on view, or closes it: the
+    /// document on view shows where it is on it.
+    fn chart(&mut self) -> Damage {
+        self.quick = false;
+        let spaces = &self.settings.profile.spaces;
+        let at = match self.view {
+            View::Note => {
+                let doc = self.desk.doc();
+                let at = doc.map(|doc| spaces.at(&doc));
+                self.begun.or(at)
+            },
+            View::Settings | View::Library | View::Picker => None,
+        };
+        let at = at.unwrap_or(self.shelf.here());
+        self.shelf.chart(at, self.size);
+        None
     }
 
     /// Goes to the space `id` of the library, from wherever the person is.
@@ -3123,6 +3146,7 @@ mod test {
         let path = match side {
             Side::Left => [Point::new(10, 1000), Point::new(600, 1000)],
             Side::Right => [Point::new(1610, 1000), Point::new(1000, 1000)],
+            Side::Top => [Point::new(800, 10), Point::new(800, 600)],
         };
         Event::Swipe(side, path).into()
     }

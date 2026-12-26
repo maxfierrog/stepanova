@@ -28,9 +28,9 @@ use stepanova_core::applet::View;
 use stepanova_core::config::Piece;
 use stepanova_core::profile::Clock;
 use stepanova_core::routine::Routine;
-use stepanova_ui::bubble::applet::Things;
-use stepanova_ui::bubble::applet::pictured;
-use stepanova_ui::bubble::applet::unshown;
+use stepanova_ui::bubble::shown::pictured;
+use stepanova_ui::bubble::shown::unshown;
+use stepanova_ui::bubble::things::Things;
 
 /* CONSTANTS */
 

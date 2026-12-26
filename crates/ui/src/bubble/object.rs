@@ -919,3 +919,276 @@ fn cell(code: u16) -> f32 {
         None => 0.0,
     }
 }
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use stepanova_core::applet::Facet;
+    use stepanova_core::applet::Look as Shown;
+    use stepanova_core::applet::Part;
+    use stepanova_core::applet::Sight;
+    use stepanova_core::applet::View;
+    use stepanova_core::profile::Hand;
+    use stepanova_core::routine::Hours;
+    use stepanova_core::routine::WORK;
+    use stepanova_core::shelves::Split;
+
+    use crate::bubble::applet::lay;
+    use crate::bubble::applet::test::EM;
+    use crate::bubble::applet::test::WIDE;
+    use crate::bubble::applet::test::asks;
+    use crate::bubble::applet::test::being;
+    use crate::bubble::applet::test::boxes;
+    use crate::bubble::applet::test::button;
+    use crate::bubble::applet::test::control;
+    use crate::bubble::applet::test::holding;
+    use crate::bubble::applet::test::inside;
+    use crate::bubble::applet::test::joined;
+    use crate::bubble::applet::test::place;
+    use crate::bubble::applet::test::routine;
+    use crate::bubble::applet::test::section;
+    use crate::bubble::applet::test::view;
+    use crate::bubble::laid::Item;
+    use crate::bubble::things::Things;
+    use crate::token::LINE_STRONG;
+
+    #[test]
+    fn a_job_is_drawn_as_it_repeats() {
+        let shown = |facet: Facet, hours: Hours, days: Days| {
+            let job = asks(Routine {
+                hours,
+                days,
+                ..routine("News?")
+            });
+            let none = Value::Config(Piece::Routine(1, None));
+            let states = [vec![none], vec![job]];
+            let own = Part::Shows(View {
+                facet: Some(facet),
+                which: vec![0],
+                ..View::default()
+            });
+            let parts = vec![button(states.clone()), own];
+            let shown = being(parts, states[1].clone());
+            inside(&shown);
+            let dark = shown
+                .items
+                .iter()
+                .filter(|item| match item {
+                    Item::Look(Look::Fill { color, .. }, _)
+                    | Item::Look(Look::Disc { color }, _) => {
+                        *color == LINE_STRONG
+                    },
+                    _ => false,
+                })
+                .count();
+            (dark, joined(&shown))
+        };
+        let seven = || Hours::At(vec![420]);
+        let hours = |hours: Hours| shown(Facet::Hours, hours, Days::Week(WORK));
+        let days = |days: Days| shown(Facet::Days, seven(), days);
+        let (dark, told) = hours(Hours::Every(20, 540, 1020));
+        assert_eq!(dark, 9, "from nine to five: {told}");
+        assert!(!told.contains("Every"), "a picture only: {told}");
+        let (dark, told) = hours(Hours::Every(360, 60, 1439));
+        assert_eq!(dark, 4, "{told}");
+        let (dark, told) = days(Days::Week(WORK));
+        assert_eq!(dark, 5, "{told}");
+        let (dark, told) = days(Days::Month(LAST | 0b100_0000_0000_0001));
+        assert_eq!(dark, 3, "{told}");
+        assert!(told.ends_with("1 15 last 8 22 29"), "{told}");
+        let (dark, told) = days(Days::Every(3, 20_521));
+        assert_eq!(dark, 5, "every third of fifteen: {told}");
+        let (dark, told) = days(Days::Every(14, 20_521));
+        assert_eq!(dark, 0, "{told}");
+        assert!(told.ends_with("Every other Monday"), "{told}");
+        let round = Hours::Every(45, 585, 1020);
+        let (dark, told) = shown(Facet::Time, round, Days::Week(WORK));
+        assert_eq!(dark, 0, "no picture");
+        let says = "Every 45 minutes Weekdays, 09:45 to 17:00, Oslo time";
+        assert!(told.ends_with(says), "{told}");
+    }
+
+    #[test]
+    fn pages_of_the_library_are_drawn_as_they_are_divided() {
+        let split = |below: bool| {
+            Shelves::Split(Box::new(Split {
+                second: section("Lakes", true),
+                first: section("Rivers", false),
+                share: 250,
+                below,
+            }))
+        };
+        let shown = |pages: [Vec<Page>; 2]| {
+            let states =
+                pages.map(|pages| vec![Value::Config(Piece::Pages(pages))]);
+            let after = view(&[0], Sight::State(1), false);
+            being(
+                vec![button(states.clone()), after],
+                states[0].clone(),
+            )
+        };
+        let all = Page::Upright(section("All", false));
+        let both = Page::Each(split(true), split(false));
+        let added = shown([vec![all.clone()], vec![all.clone(), both.clone()]]);
+        let told = joined(&added);
+        assert!(!told.contains("All"), "only what is new: {told}");
+        let large: Vec<Frame> = boxes(&added, 5.0)
+            .into_iter()
+            .map(|(frame, _)| frame)
+            .collect();
+        let [upright, aslant] = large[..] else {
+            panic!("a page each way: {large:?}");
+        };
+        assert!(upright.2 < upright.3 && aslant.2 > aslant.3);
+        let (lakes, _) = place(&added, "Lakes");
+        let part = (lakes.1 - upright.1) / upright.3;
+        assert!(
+            (0.25..0.32).contains(&part),
+            "a quarter down: {part}"
+        );
+        let turned = shown([vec![both], vec![Page::Upright(split(true))]]);
+        assert_eq!(boxes(&turned, 5.0).len(), 1, "alike both ways");
+        let many: Vec<Page> = (0..PAGES)
+            .map(|n| Page::Upright(section(&format!("Page {n}"), true)))
+            .collect();
+        let many = shown([vec![all], many]);
+        inside(&many);
+    }
+
+    #[test]
+    fn what_each_option_makes_is_drawn_at_one_scale() {
+        let states = [1, 2, 3].map(|count| {
+            let pages = (0..count)
+                .map(|n| Page::Upright(section(&format!("{count}.{n}"), true)))
+                .collect();
+            vec![Value::Config(Piece::Pages(pages))]
+        });
+        let choice = control(Shown::Choice, states.to_vec());
+        let shown = being(vec![Part::Control(choice)], states[0].clone());
+        let wide: Vec<f32> = boxes(&shown, 5.0)
+            .iter()
+            .map(|(frame, _)| frame.2)
+            .collect();
+        assert!(wide.len() > 3, "{wide:?}");
+        assert!(
+            wide.iter()
+                .all(|one| (one - wide[0]).abs() < 0.1),
+            "{wide:?}"
+        );
+        inside(&shown);
+    }
+
+    #[test]
+    fn a_new_page_stands_in_its_place_among_the_others() {
+        let page = |name: &str| Page::Upright(section(name, true));
+        let row = |names: &[&str]| {
+            let pages = names.iter().map(|name| page(name));
+            vec![Value::Config(Piece::Pages(pages.collect()))]
+        };
+        let states = [
+            row(&["All", "Notes"]),
+            row(&["All", "Rivers", "Notes"]),
+        ];
+        let shown = |now: usize| {
+            let of = view(&[0], Sight::Now, false);
+            let parts = vec![button(states.clone()), of];
+            being(parts, states[now].clone())
+        };
+        let there = |laid: &Laid| -> Vec<bool> {
+            boxes(laid, 5.0)
+                .into_iter()
+                .filter(|(frame, _)| frame.3 > 5.0 * EM)
+                .map(|(_, there)| there)
+                .collect()
+        };
+        let [before, after] = [0, 1].map(shown);
+        assert!(joined(&before).contains("All Rivers Notes"));
+        assert_eq!(
+            joined(&before),
+            joined(&after).replace("Undo", "Do")
+        );
+        assert_eq!(there(&before), [false; 3]);
+        assert_eq!(there(&after), [false, true, false]);
+        let picks = Part::Control(control(Shown::Choice, states.to_vec()));
+        let picked = being(vec![picks], states[0].clone());
+        assert_eq!(
+            there(&picked),
+            [true, true, false, false, false],
+            "all of them, as the first has none of its own"
+        );
+        inside(&picked);
+        inside(&after);
+    }
+
+    #[test]
+    fn panels_are_drawn_on_a_screen_where_they_are() {
+        let panel = |items: &[u16], edge: u8| Docked {
+            items: items.into(),
+            place: None,
+            edge,
+        };
+        let shown = |panels: Vec<Docked>| {
+            let states = [None, Some(panels)].map(|panels| {
+                vec![Value::Config(Piece::Layout(Root::Pdf, panels))]
+            });
+            let own = view(&[0], Sight::State(1), false);
+            let parts = vec![button(states.clone()), own];
+            being(parts, states[0].clone())
+        };
+        let icons = |shown: &Laid| {
+            let icons = shown
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    Item::Look(Look::Icon { .. }, frame) => Some(*frame),
+                    _ => None,
+                });
+            icons.collect::<Vec<Frame>>()
+        };
+        let one = shown(vec![panel(&[1, 14, 2], 0)]);
+        let two = shown(vec![panel(&[1, 14, 2], 0), panel(&[8, 9], 1)]);
+        assert_eq!((icons(&one).len(), icons(&two).len()), (2, 4));
+        let (screen, _) = boxes(&two, 10.0)[0];
+        let middle = screen.0 + screen.2 / 2.0;
+        let sides: Vec<bool> = icons(&two)
+            .iter()
+            .map(|frame| frame.0 < middle)
+            .collect();
+        assert_eq!(sides, [true, true, false, false]);
+        inside(&two);
+    }
+
+    #[test]
+    fn the_writing_hand_is_shown_with_the_panels_the_person_has() {
+        let own = [Docked {
+            items: vec![1, 3],
+            edge: RIGHT,
+            place: None,
+        }];
+        let icons = |notes: Option<&[Docked]>| {
+            let layout = Piece::Layout(Root::Canvas, notes.map(<[_]>::to_vec));
+            let hand = Value::Config(Piece::Hand(Hand::Right));
+            let states = [Hand::Right, Hand::Left]
+                .map(|hand| vec![Value::Config(Piece::Hand(hand))]);
+            let shows = view(&[0], Sight::State(0), false);
+            let shown = holding(vec![button(states), shows]);
+            let things = Things {
+                values: vec![Value::Config(layout), hand],
+                ..Things::default()
+            };
+            let laid = lay(&shown, &things.of(&shown), (WIDE, EM));
+            laid.items
+                .iter()
+                .filter_map(|item| match item {
+                    Item::Look(Look::Icon { .. }, (x, ..)) => Some(*x),
+                    _ => None,
+                })
+                .collect::<Vec<f32>>()
+        };
+        let (kept, usual) = (icons(Some(&own)), icons(None));
+        assert_eq!(kept.len(), 2, "their own two tools");
+        assert!(usual.len() > kept.len());
+        assert!(kept[0] > usual[0], "and where they have them");
+    }
+}

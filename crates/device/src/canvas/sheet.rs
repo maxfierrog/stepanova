@@ -55,8 +55,8 @@ use stepanova_core::version;
 use stepanova_core::version::Bump;
 use stepanova_core::wire::JobState;
 use stepanova_ui::bubble::applet::Choice;
-use stepanova_ui::bubble::applet::Things;
 use stepanova_ui::bubble::fold::Peek;
+use stepanova_ui::bubble::things::Things;
 use stepanova_ui::geom::Area;
 use stepanova_ui::geom::Point;
 use stepanova_ui::ink::Shape;
@@ -1141,8 +1141,7 @@ impl Sheet {
         let Some(Body::Applet(applet)) = self.note.doc().body(id) else {
             return Vec::new();
         };
-        let now =
-            |value: &Value| applet.now(value, &|value| self.things.now(value));
+        let now = |value: &Value| self.things.on(applet, value);
         let moves = applet
             .controls()
             .get(usize::from(at))

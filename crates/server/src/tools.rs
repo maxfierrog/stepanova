@@ -48,7 +48,7 @@ use stepanova_core::wire::HITS;
 use stepanova_core::wire::Hit;
 use stepanova_core::wire::Response;
 use stepanova_core::wire::Spent;
-use stepanova_ui::bubble::applet::Things;
+use stepanova_ui::bubble::things::Things;
 
 use crate::Service;
 use crate::agent::Part;

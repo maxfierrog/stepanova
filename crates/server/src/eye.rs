@@ -21,14 +21,14 @@ use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::Hash;
 use stepanova_core::profile::Size;
 use stepanova_draw::drawing::Drawing;
-use stepanova_ui::bubble::applet::Things;
 use stepanova_ui::bubble::applet::VIEWS;
 use stepanova_ui::bubble::applet::lay;
-use stepanova_ui::bubble::applet::tapped;
 use stepanova_ui::bubble::card::ROOM;
 use stepanova_ui::bubble::card::picture;
 use stepanova_ui::bubble::laid::Laid;
 use stepanova_ui::bubble::laid::Piece as Placed;
+use stepanova_ui::bubble::things::Things;
+use stepanova_ui::bubble::things::tapped;
 use stepanova_ui::flow::em;
 use tiny_skia::FilterQuality;
 use tiny_skia::Pixmap;
@@ -94,7 +94,7 @@ impl Service {
         applet: &Applet,
         things: &Things,
     ) -> Result<Vec<Sheet>> {
-        let now = |value: &Value| applet.now(value, &|value| things.now(value));
+        let now = |value: &Value| things.on(applet, value);
         let controls = applet.controls();
         let control = controls
             .first()

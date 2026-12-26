@@ -581,3 +581,349 @@ fn split(text: &str) -> Vec<&str> {
         false => words,
     }
 }
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use std::iter;
+
+    use stepanova_core::applet::Part;
+    use stepanova_core::applet::UNDO;
+    use stepanova_core::config::Piece;
+    use stepanova_core::meta::Root;
+    use stepanova_core::panels::standard;
+    use stepanova_core::profile::Clock;
+    use stepanova_core::profile::Preset;
+    use stepanova_core::session::Effort;
+    use stepanova_core::session::Tier;
+    use stepanova_core::shelves::Page;
+
+    use crate::bubble::applet::lay;
+    use crate::bubble::applet::test::EM;
+    use crate::bubble::applet::test::WIDE;
+    use crate::bubble::applet::test::asks;
+    use crate::bubble::applet::test::being;
+    use crate::bubble::applet::test::button;
+    use crate::bubble::applet::test::doc;
+    use crate::bubble::applet::test::holding;
+    use crate::bubble::applet::test::job;
+    use crate::bubble::applet::test::joined;
+    use crate::bubble::applet::test::laid;
+    use crate::bubble::applet::test::place;
+    use crate::bubble::applet::test::read;
+    use crate::bubble::applet::test::routine;
+    use crate::bubble::applet::test::row;
+    use crate::bubble::applet::test::said;
+    use crate::bubble::applet::test::section;
+    use crate::bubble::applet::test::tag;
+    use crate::bubble::applet::test::view;
+    use crate::bubble::laid::Item;
+    use crate::bubble::things::Things;
+    use crate::scene::Look;
+    use crate::token::TEXT_PRIMARY;
+
+    #[test]
+    fn a_new_thing_is_dashed_until_it_is_there() {
+        let shown = |states: &[Vec<Value>; 2], n: usize| {
+            let both = view(&[0], Sight::Both, false);
+            let days = Part::Shows(View {
+                facet: Some(Facet::Days),
+                sight: Sight::Both,
+                which: vec![0],
+                ..View::default()
+            });
+            being(
+                vec![button(states.clone()), both, days],
+                states[n].clone(),
+            )
+        };
+        let dashed = |shown: &Laid| {
+            shown
+                .items
+                .iter()
+                .filter(|item| {
+                    matches!(item, Item::Look(Look::Dashes { .. }, _))
+                })
+                .count()
+        };
+        let none = Value::Config(Piece::Routine(1, None));
+        let states = [&none, &job("News?")].map(|value| vec![value.clone()]);
+        let [before, after] = [0, 1].map(|n| shown(&states, n));
+        assert_eq!(
+            (dashed(&before), dashed(&after)),
+            (0, 0),
+            "marks and words, pale before"
+        );
+        assert_eq!(before.height, after.height, "nothing moves");
+        [&before, &after]
+            .into_iter()
+            .for_each(|shown| {
+                let told = joined(shown);
+                assert!(told.contains("07:00 Oslo time"), "{told}");
+                assert_eq!(shown.texts().count(), 1, "what it asks");
+            });
+    }
+
+    #[test]
+    fn what_a_tap_brings_is_never_a_blank_before_it() {
+        let page = |title: &str| Page::Upright(section(title, true));
+        let pages = |all: Vec<Page>| Value::Config(Piece::Pages(all));
+        let preset = Preset {
+            panels: standard(Root::Pdf),
+            name: "Reading".into(),
+            id: 3,
+        };
+        let made = [
+            [
+                Value::Config(Piece::Routine(1, None)),
+                job("News?"),
+            ],
+            [
+                Value::Config(Piece::Preset(3, None)),
+                Value::Config(Piece::Preset(3, Some(preset))),
+            ],
+            [
+                pages(vec![page("All")]),
+                pages(vec![page("All"), page("Rivers")]),
+            ],
+        ];
+        let shown = |[none, there]: [&Value; 2], is: &Value| {
+            let states = [none, there].map(|value| vec![value.clone()]);
+            let now = view(&[0], Sight::Now, false);
+            being(vec![button(states), now], vec![is.clone()])
+        };
+        let what = |laid: &Laid| {
+            let texts: Vec<String> = laid
+                .texts()
+                .map(|(_, said, _)| said.to_owned())
+                .collect();
+            let icons = laid
+                .items
+                .iter()
+                .filter(|item| matches!(item, Item::Look(Look::Icon { .. }, _)))
+                .count();
+            let named = read(laid)
+                .into_iter()
+                .map(|(text, _)| text)
+                .filter(|text| ![UNDO, "Do"].contains(&&**text))
+                .collect::<Vec<String>>();
+            (texts, icons, named)
+        };
+        let dark = |laid: &Laid| {
+            read(laid)
+                .into_iter()
+                .filter(|(_, color)| *color == TEXT_PRIMARY)
+                .count()
+        };
+        made.iter()
+            .for_each(|[none, there]| {
+                let [gone, whole] =
+                    [none, there].map(|is| shown([none, there], is));
+                assert_eq!(what(&gone), what(&whole), "{there:?}");
+                assert_eq!(gone.height, whole.height, "{there:?}");
+                assert!(dark(&gone) <= dark(&whole), "{there:?}");
+                let left = shown([there, none], none);
+                assert_eq!(what(&left), what(&whole), "what went");
+            });
+    }
+
+    #[test]
+    fn a_document_shows_as_the_library_would_have_it() {
+        let facts = |title: &str, authors: &[&str], has: bool| {
+            let authors = authors
+                .iter()
+                .map(|name| (*name).into());
+            vec![
+                Value::Entry(doc(1), Fact::Title(title.into())),
+                Value::Entry(doc(1), Fact::Authors(authors.collect())),
+                tag(2, has),
+            ]
+        };
+        let states = [
+            facts("rivers_final", &[], false),
+            facts("On Rivers", &["Ann Writer"], true),
+        ];
+        let sides = [0, 1].map(|n| {
+            Part::Group(row(vec![view(
+                &[0, 1, 2],
+                Sight::State(n),
+                false,
+            )]))
+        });
+        let parts = vec![
+            button(states.clone()),
+            Part::Group(row(sides.to_vec())),
+        ];
+        let shown = being(parts, states[0].clone());
+        let told = joined(&shown);
+        let (one, old) = place(&shown, "rivers_final");
+        let (two, new) = place(&shown, "Ann Writer");
+        assert_eq!([old, new], [Lit::Is, Lit::Not].map(Lit::tone));
+        assert!(two.0 > one.0 + one.2, "side by side");
+        assert!(told.contains("No authors"), "{told}");
+        let tagged = format!("{told} {}", said(&shown));
+        assert!(
+            tagged.contains("would be tagged \u{201c}Rivers\u{201d}"),
+            "its tag: {tagged}"
+        );
+    }
+
+    #[test]
+    fn of_many_documents_some_show_and_the_rest_are_counted() {
+        let states = [false, true].map(|has| {
+            (1..=11)
+                .map(|n| tag(n, has))
+                .collect::<Vec<Value>>()
+        });
+        let things = Things {
+            titles: (1..=11)
+                .map(|n| (doc(n), format!("Part {n}")))
+                .collect(),
+            values: states[0].clone(),
+            ..Things::default()
+        };
+        let both: Vec<u16> = (0..11).collect();
+        let parts = vec![button(states), view(&both, Sight::Both, false)];
+        let shown = laid(parts, &things);
+        let told = format!("{} {}", joined(&shown), said(&shown));
+        assert_eq!(told.matches("Part").count(), 0, "{told}");
+        assert!(
+            told.contains("11 documents are not tagged"),
+            "{told}"
+        );
+        let states = ["Water", "Letters"].map(|name| {
+            (1..=11)
+                .map(|n| Value::Entry(doc(n), Fact::Publisher(name.into())))
+                .collect::<Vec<Value>>()
+        });
+        let things = Things {
+            values: states[0].clone(),
+            ..things
+        };
+        let parts = vec![button(states), view(&both, Sight::Now, false)];
+        let shown = laid(parts, &things);
+        let told = format!("{} {}", joined(&shown), said(&shown));
+        assert_eq!(told.matches("Part").count(), 4, "{told}");
+        assert!(told.contains("and 7 more"), "{told}");
+    }
+
+    #[test]
+    fn of_what_a_job_asks_a_bubble_shows_the_lines_it_says_and_what_is_new() {
+        let lined = |[was, is]: [Option<&str>; 2], lines: u16| {
+            let states = [was, is].map(|asks| {
+                let none = Value::Config(Piece::Routine(1, None));
+                vec![asks.map_or(none, job)]
+            });
+            let of = |n: u16| {
+                Part::Shows(View {
+                    sight: Sight::State(n),
+                    which: vec![0],
+                    lines,
+                    ..View::default()
+                })
+            };
+            let sides = [0, 1]
+                .into_iter()
+                .filter(|n| [was, is][*n].is_some())
+                .map(|n| of(n as u16));
+            let parts = iter::once(button(states.clone()))
+                .chain(sides)
+                .collect();
+            being(parts, states[0].clone())
+                .texts()
+                .map(|(flow, plain, _)| {
+                    (plain.trim_end().to_owned(), flow.height)
+                })
+                .collect::<Vec<(String, f32)>>()
+        };
+        let shown = |sides: [Option<&str>; 2]| lined(sides, 3);
+        let long = "What is new in the study of rivers? ".repeat(3_000);
+        let (_, line) = shown([None, Some("?")])[0];
+        let (words, tall) = &shown([None, Some(&long)])[0];
+        assert_eq!((tall / line).round(), 3.0, "{words}");
+        let some = "What is new in the study of rivers? ".repeat(30);
+        let whole = &lined([None, Some(&some)], 0)[0];
+        assert_eq!(whole.0, some.trim_end(), "all of it");
+        let (most, tall) = &lined([None, Some(&long)], 0)[0];
+        assert_eq!((tall / line).round(), 60.0);
+        assert!(most.ends_with('…'));
+        let head = words.trim_end_matches('…');
+        assert!(
+            head.len() < words.len() && head.len() > 60,
+            "{words}"
+        );
+        assert!(long.starts_with(head), "{words}");
+        let (one, _) = &shown([None, Some(&"a".repeat(3_000))])[0];
+        assert!(one.contains('…') && one.len() < 1_000, "{one}");
+        assert_eq!(
+            shown([None, Some("News?\n\nNow.")])[0].0,
+            "News? Now."
+        );
+        let harder = Routine {
+            params: Params {
+                tier: Tier::Strongest,
+                ..Params::default()
+            },
+            ..routine(&some)
+        };
+        let states = [vec![job(&some)], vec![asks(harder)]];
+        let asked = Part::Shows(View {
+            facet: Some(Facet::Words),
+            sight: Sight::State(1),
+            which: vec![0],
+            lines: 3,
+            ..View::default()
+        });
+        let same = being(
+            vec![button(states.clone()), asked],
+            states[0].clone(),
+        );
+        let (_, says, _) = same.texts().next().unwrap();
+        let says = says
+            .trim_end()
+            .trim_end_matches('…');
+        assert!(
+            some.starts_with(says) && says.len() > 60,
+            "from where it begins, as none of it is new: {says}"
+        );
+        let other = format!("{long}And of lakes? {long}");
+        let twice = format!("{long}{long}");
+        let both = shown([Some(&twice), Some(&other)]);
+        assert_eq!(both.len(), 2, "as it is and as it would be");
+        assert!(both[1].0.starts_with("… "), "{}", both[1].0);
+        assert!(
+            both[1].0.contains("And of lakes?"),
+            "{}",
+            both[1].0
+        );
+    }
+
+    #[test]
+    fn a_job_is_told_by_the_tablet_s_clock_and_its_usual_model() {
+        let told = |clock: Clock, tier: Tier| {
+            let none = Value::Config(Piece::Routine(1, None));
+            let button = button([vec![none.clone()], vec![job("News?")]]);
+            let both = view(&[0], Sight::Both, false);
+            let applet = holding(vec![button, both]);
+            let all = Things {
+                values: vec![
+                    Value::Config(Piece::Effort(Effort::Medium)),
+                    Value::Config(Piece::Clock(clock)),
+                    Value::Config(Piece::Tier(tier)),
+                    none,
+                ],
+                ..Things::default()
+            };
+            joined(&lay(&applet, &all.of(&applet), (WIDE, EM)))
+        };
+        let usual = told(Clock::Half, Tier::Balanced);
+        assert!(usual.contains("7:00 AM Oslo time"), "{usual}");
+        assert!(!usual.contains("balanced"), "{usual}");
+        let other = told(Clock::Full, Tier::Fast);
+        assert!(
+            other.ends_with("07:00 Oslo time balanced · medium"),
+            "{other}"
+        );
+    }
+}

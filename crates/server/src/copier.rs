@@ -47,7 +47,7 @@ use stepanova_pdf::book::Book;
 use stepanova_pdf::book::Bytes;
 use stepanova_ui::book::edition::Spec;
 use stepanova_ui::book::tome::Tome;
-use stepanova_ui::bubble::applet::Things;
+use stepanova_ui::bubble::things::Things;
 use stepanova_ui::geom::PANEL;
 use stepanova_ui::leaf::Known;
 use stepanova_ui::leaf::Leaves;

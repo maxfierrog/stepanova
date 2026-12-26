@@ -37,7 +37,6 @@ use stepanova_core::session::Stage;
 use stepanova_core::session::Turn;
 
 use crate::bubble::applet;
-use crate::bubble::applet::Things;
 use crate::bubble::card;
 use crate::bubble::card::ABOVE;
 use crate::bubble::card::FOOT;
@@ -45,6 +44,7 @@ use crate::bubble::card::INSET;
 use crate::bubble::fold::Peek;
 use crate::bubble::laid;
 use crate::bubble::laid::Item;
+use crate::bubble::things::Things;
 use crate::flow::Flow;
 use crate::flow::Lead;
 use crate::flow::Mark;

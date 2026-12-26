@@ -48,4 +48,6 @@ pub mod bubble {
     pub mod laid;
     pub mod map;
     pub mod object;
+    pub mod shown;
+    pub mod things;
 }

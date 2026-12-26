@@ -167,6 +167,39 @@ fn a_bubble_files_nothing_where_its_space_was_removed() {
 }
 
 #[test]
+fn what_is_in_a_space_a_bubble_takes_away_is_in_the_one_around() {
+    let was = |doc: DocID| {
+        let mut spaces = Spaces::default();
+        spaces.seat(1, "Physics", HOME);
+        spaces.seat(3, "Papers", 1);
+        spaces.seat(4, "Old", 3);
+        spaces.file(doc, 3);
+        spaces
+    };
+    let (_dir, mut app, doc, bubble) = bubbled(|doc| {
+        let mut then = was(doc);
+        then.remove(3);
+        let says = [was(doc), then]
+            .map(|spaces| vec![Value::Config(Piece::Spaces(spaces))]);
+        vec![control(applet::Look::Button, says.into())]
+    });
+    app.change(&[Value::Config(Piece::Spaces(was(doc)))]);
+    app.step([]);
+    choose(&mut app, bubble, 1);
+    let trail = |app: &App| {
+        app.settings
+            .profile
+            .spaces
+            .trail(4)
+    };
+    assert_eq!(place(&app, doc), 1);
+    assert_eq!(trail(&app), "Physics / Old");
+    choose(&mut app, bubble, 0);
+    assert_eq!(place(&app, doc), 3, "put back");
+    assert_eq!(trail(&app), "Physics / Papers / Old");
+}
+
+#[test]
 fn two_bubbles_that_make_the_same_space_file_into_one() {
     let into = |id: u16| {
         move |doc: DocID| {

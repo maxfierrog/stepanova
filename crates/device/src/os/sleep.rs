@@ -1,18 +1,18 @@
 //! # Sleep Module
 //!
-//! The tablet asleep, as when its power button is pressed or its cover
-//! closed: suspended by systemd, as the stock interface has it, so that
-//! the tablet's own scripts put its radios away and choose what may wake
-//! it. The button that wakes it is one of those things, but the press
-//! itself is swallowed by those scripts: that the tablet was asleep is told
-//! by the time of day having gone further than the clock that stands still
-//! meanwhile. Closing the cover over a tablet that sleeps wakes it too, which
-//! nobody wants: it is put back to sleep. While it is plugged in the tablet stays up behind its sleep
-//! screen, still backing up, and is suspended once it no longer is. What is
-//! being backed up as it goes to sleep is waited for, but not for ever. Nor can
-//! it be suspended while the display still holds its voltage, as it does
-//! for half a minute after it last drew: trying to would only turn its
-//! radios off and on again.
+//! The tablet asleep, as when its power button is pressed or its cover closed:
+//! suspended by systemd, as the stock interface has it, so that the tablet's
+//! own scripts put its radios away and choose what may wake it. The button that
+//! wakes it is one of those things, but the press itself is swallowed by those
+//! scripts: that the tablet was asleep is told by the time of day having gone
+//! further than the clock that stands still meanwhile. Closing the cover over a
+//! tablet that sleeps wakes it too, which nobody wants: it is put back to
+//! sleep. While it is plugged in the tablet stays up behind its sleep screen,
+//! still backing up, and is suspended once it no longer is. What is being
+//! backed up as it goes to sleep is waited for, but not for ever. Nor can it be
+//! suspended while the display still holds its voltage, as it does for half a
+//! minute after it last drew: trying to would only turn its radios off and on
+//! again.
 
 use std::path::Path;
 use std::sync::Arc;

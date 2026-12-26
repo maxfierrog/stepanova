@@ -385,11 +385,11 @@ impl<T> Reply<T> {
 }
 
 impl Store {
-    /// Opens the store in `root`, creating it if needed; whoever does holds
-    /// the lock on it ([`Libraries`]). A store written by another layout or
-    /// codec revision is refused, never overwritten. A deletion that was recorded, but cut
-    /// short, is finished. It sweeps once its first batch of tasks is done,
-    /// off the way to the first screen.
+    /// Opens the store in `root`, creating it if needed; whoever does holds the
+    /// lock on it ([`Libraries`]). A store written by another layout or codec
+    /// revision is refused, never overwritten. A deletion that was recorded,
+    /// but cut short, is finished. It sweeps once its first batch of tasks is
+    /// done, off the way to the first screen.
     pub(crate) fn open(root: &Path) -> Result<Self> {
         fs::create_dir_all(root.join("docs"))?;
         format(root)?;

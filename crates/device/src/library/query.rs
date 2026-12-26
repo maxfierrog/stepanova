@@ -290,9 +290,10 @@ impl Query {
             .collect()
     }
 
-    /// How `doc`, that `meta` tells of, in a library with `spaces`,
-    /// matches, if it does: every token narrows to it, and every word of the title tokens matches a word of its title, and of
-    /// the text, one of its title, its authors or its subjects.
+    /// How `doc`, that `meta` tells of, in a library with `spaces`, matches, if
+    /// it does: every token narrows to it, and every word of the title tokens
+    /// matches a word of its title, and of the text, one of its title, its
+    /// authors or its subjects.
     pub(crate) fn matches(
         &self,
         (doc, meta): (DocID, &Meta),

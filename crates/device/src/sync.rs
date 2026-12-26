@@ -504,14 +504,14 @@ impl Mirror {
     /// device goes on with the server, all that the server has yet to take,
     /// then all that is news there, one thing at a time, and after each what a
     /// person waits for by then; what the link was lost in the middle of goes
-    /// after all else, to hold up nothing. What the server refuses for good, and lists
-    /// of questions that cannot be read, are logged and passed over; what it
-    /// cannot do for now is to be tried again, each document on its own. Once
-    /// done, it says what is stuck, or, if the store owes the server nothing
-    /// and that has every question, that all is synced, with the server's
-    /// identity; if anything is owed still, or changed meanwhile, it says
-    /// neither. Fails, for the whole pass to be tried again, if the server or
-    /// the store cannot be reached or understood, or stops answering midway.
+    /// after all else, to hold up nothing. What the server refuses for good,
+    /// and lists of questions that cannot be read, are logged and passed over;
+    /// what it cannot do for now is to be tried again, each document on its
+    /// own. Once done, it says what is stuck, or, if the store owes the server
+    /// nothing and that has every question, that all is synced, with the
+    /// server's identity; if anything is owed still, or changed meanwhile, it
+    /// says neither. Fails, for the whole pass to be tried again, if the server
+    /// or the store cannot be reached or understood, or stops answering midway.
     fn pass(&self, command: Command) -> Result<Left> {
         self.news.take();
         let (theirs, anew) = self.begin()?;

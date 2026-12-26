@@ -646,9 +646,9 @@ impl Shelf {
         }
     }
 
-    /// Applies a touch held on the library's widgets: on a document or a
-    /// space, it starts a multiselect; on the name of a space in the way to
-    /// the one on view, it opens its About card; on blank space or a title, arranging the
+    /// Applies a touch held on the library's widgets: on a document or a space,
+    /// it starts a multiselect; on the name of a space in the way to the one on
+    /// view, it opens its About card; on blank space or a title, arranging the
     /// sections; on a page's number, moving the page, if there are others;
     /// anywhere else it is a tap.
     pub(crate) fn hold(

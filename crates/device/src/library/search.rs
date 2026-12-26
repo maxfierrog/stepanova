@@ -1,16 +1,15 @@
 //! # Search Module
 //!
-//! The search screen, library screen 0: a query box over facet chips that
-//! start tokens, and the box choosing whether to search content too, which
-//! needs the server, and so is greyed while it is out of reach. While the
-//! query is empty it lists the recent searches; otherwise the documents
-//! whose titles match, live as the query is typed, their matching words
-//! underlined. With content chosen, the Search key asks the server for the
-//! text of every document that matches, and its matches show in their
-//! place (see the content module). In a space, a query starts with the token
-//! of that space, which goes as any other does. The keyboard is up while typing. Its
-//! Search key, a tap on a result, or a tap on a recent search keeps the
-//! query as the most recent one.
+//! The search screen, library screen 0: a query box over facet chips that start
+//! tokens, and the box choosing whether to search content too, which needs the
+//! server, and so is greyed while it is out of reach. While the query is empty
+//! it lists the recent searches; otherwise the documents whose titles match,
+//! live as the query is typed, their matching words underlined. With content
+//! chosen, the Search key asks the server for the text of every document that
+//! matches, and its matches show in their place (see the content module). In a
+//! space, a query starts with the token of that space, which goes as any other
+//! does. The keyboard is up while typing. Its Search key, a tap on a result, or
+//! a tap on a recent search keeps the query as the most recent one.
 
 use std::hash::Hash;
 use std::ops::Range;
@@ -312,9 +311,9 @@ impl Search {
         Area::new(SIDE, FACETS + HEADER, right, bottom)
     }
 
-    /// Applies `key` to the query, of `stock`: the Search key keeps it, and asks
-    /// the server for its words in what documents say, if content is chosen and
-    /// the server is in reach.
+    /// Applies `key` to the query, of `stock`: the Search key keeps it, and
+    /// asks the server for its words in what documents say, if content is
+    /// chosen and the server is in reach.
     fn press(&mut self, key: Key, stock: Stock<'_>) -> Option<Chosen> {
         if key == Key::Back {
             self.query.back();

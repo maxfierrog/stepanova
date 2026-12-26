@@ -5927,6 +5927,29 @@ mod test {
     }
 
     #[test]
+    fn a_question_that_failed_is_asked_again_of_the_model_set_since() {
+        let (_dir, mut app, _, done) = asked();
+        let Report::News(News::Answered(asked, _)) = done else {
+            panic!("an answer");
+        };
+        let doc = asked.doc;
+        let why = JobState::Failed("The tokens are spent.".into());
+        clock::pass(REST);
+        act(&mut app, Report::News(News::Answered(asked, why)));
+        app.go(View::Library);
+        app.blank();
+        app.go(View::Settings);
+        app.reset(vec![Piece::Tier(Tier::Strongest)]);
+        app.go(View::Library);
+        app.open(doc.into());
+        app.step([]);
+        let whole = app.area();
+        app.frame(vec![(whole, Class::Page)]);
+        tap(&mut app, desk::Id::Again);
+        assert_eq!(waiting(&app)[0].0, Tier::Strongest);
+    }
+
+    #[test]
     fn a_question_that_failed_is_asked_of_the_same_model_again() {
         let again = |left: bool| {
             let (dir, mut app) = stored();

@@ -388,6 +388,18 @@ impl Spaces {
             .collect()
     }
 
+    /// `ways`, if `now` has another space for one that not all of them have,
+    /// called the same and in the same one, with that in its place, which all
+    /// of them have then: whatever makes a space means one made meanwhile.
+    pub fn met(ways: &[&Spaces], now: &Spaces) -> Option<Vec<Spaces>> {
+        let twins: BTreeMap<u16, u16> = ways
+            .iter()
+            .flat_map(|way| way.twins(ways, now))
+            .collect();
+        let met = |way: &&Spaces| way.joined(&twins, now);
+        (!twins.is_empty()).then(|| ways.iter().map(met).collect())
+    }
+
     /// Whether `now` can be had as each of `ways`: every space that these say
     /// otherwise what is in is there, or they make it.
     pub fn open(ways: &[&Spaces], now: &Spaces) -> bool {
@@ -652,6 +664,68 @@ impl Spaces {
             .sort_by_key(|space| space.id);
     }
 
+    /// The spaces of this, one of `ways`, that not all of these have, and
+    /// what `now` has for each, as [`Spaces::met`] says.
+    fn twins(&self, ways: &[&Spaces], now: &Spaces) -> BTreeMap<u16, u16> {
+        let mut twins = BTreeMap::new();
+        let new = |space: &Space| !space.gone && now.get(space.id).is_none();
+        if !self.all.iter().any(new) {
+            return twins;
+        }
+        let lacks = |id| move |way: &&Spaces| way.get(id).is_none();
+        self.below(HOME)
+            .into_iter()
+            .skip(1)
+            .filter(|id| now.get(*id).is_none())
+            .filter(|id| ways.iter().any(lacks(*id)))
+            .for_each(|id| {
+                let around = self.around(id);
+                let around = twins
+                    .get(&around)
+                    .unwrap_or(&around);
+                let twin = now
+                    .within(*around)
+                    .into_iter()
+                    .filter(|space| ways.iter().all(lacks(space.id)))
+                    .find(|space| alike(&space.name, self.name(id)));
+                twins.extend(twin.map(|space| (id, space.id)));
+            });
+        twins
+    }
+
+    /// The same, with what `now` has for each of `twins` in its place.
+    fn joined(&self, twins: &BTreeMap<u16, u16>, now: &Spaces) -> Spaces {
+        let of = |id: u16| {
+            let twin = twins
+                .get(&id)
+                .filter(|_| self.get(id).is_some());
+            *twin.unwrap_or(&id)
+        };
+        let mut joined = self.clone();
+        joined
+            .filed
+            .values_mut()
+            .for_each(|id| *id = of(*id));
+        joined
+            .all
+            .retain(|space| of(space.id) == space.id);
+        joined
+            .all
+            .iter_mut()
+            .for_each(|space| space.within = of(space.within));
+        twins
+            .iter()
+            .for_each(|(id, twin)| {
+                let pages = match self.pages(*id) {
+                    [] => now.pages(*twin),
+                    pages => pages,
+                };
+                joined.seat(*twin, now.name(*twin), now.around(*twin));
+                joined.divide(*twin, pages.to_vec());
+            });
+        joined
+    }
+
     /// What each of `ways` calls the spaces that not all of them have, where
     /// they do, and by that name: by the way to them, if all call them the
     /// same.
@@ -838,6 +912,55 @@ mod test {
         now.remove(1);
         let without = Spaces::stands(&ways, &now);
         assert_eq!(without, [true, false], "at home again");
+    }
+
+    #[test]
+    fn two_offers_of_the_same_new_space_make_one() {
+        let was = some();
+        let offer = |[unit, course]: [u16; 2], name: &str, n: u8| {
+            let mut is = was.clone();
+            is.seat(unit, "University", HOME);
+            is.seat(course, name, unit);
+            is.file(doc(n), course);
+            [was.clone(), is]
+        };
+        let maths = offer([6, 8], "Maths", 1);
+        let physics = offer([10, 12], "Physics", 3);
+        let had = |ways: &[Spaces; 2], now: &Spaces| {
+            let ways = ways.each_ref();
+            let met = Spaces::met(&ways, now);
+            met.unwrap_or(ways.map(Spaces::clone).into())
+        };
+        let to = |ways: &[Spaces; 2], to: usize, now: &Spaces| {
+            let ways = had(ways, now);
+            let ways: Vec<&Spaces> = ways.iter().collect();
+            assert!(Spaces::open(&ways, now));
+            assert!(Spaces::stands(&ways, now)[1 - to], "it can");
+            Spaces::moved(&ways, to, now)
+        };
+        let one = to(&maths, 1, &was);
+        assert_eq!(one, maths[1], "the first makes both");
+        let both = to(&physics, 1, &one);
+        let names = |now: &Spaces| -> Vec<String> {
+            now.below(HOME)
+                .into_iter()
+                .map(|id| now.trail(id))
+                .filter(|way| way.starts_with("University"))
+                .collect()
+        };
+        assert_eq!(
+            names(&both),
+            [
+                "University",
+                "University / Maths",
+                "University / Physics"
+            ]
+        );
+        assert_eq!(
+            both.trail(both.at(&doc(3))),
+            "University / Physics"
+        );
+        assert_eq!(to(&physics, 0, &both), one, "and back");
     }
 
     #[test]

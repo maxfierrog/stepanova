@@ -32,6 +32,7 @@ use std::sync::Arc;
 
 use crate::bubble::laid::Frame;
 use crate::case::Word;
+use crate::geom::Area;
 use crate::scene::Look;
 use crate::scene::Plate;
 use crate::text::Face;
@@ -225,6 +226,25 @@ impl Flow {
             .fold(0.0, f32::max)
     }
 
+    /// What it shows `scale` times as large, and where: each mark's corner
+    /// where `at` puts that of the flow, its drawing being what `figure` has
+    /// of it.
+    pub fn looks(
+        &self,
+        scale: f32,
+        at: impl Fn((f32, f32)) -> (i32, i32),
+        figure: impl Fn(Hash) -> Option<Arc<Drawing>>,
+    ) -> impl Iterator<Item = (Area, Look)> {
+        let long = move |long: f32| (long * scale).ceil() as i32 + 1;
+        self.marks
+            .iter()
+            .filter_map(move |mark| mark.look(scale, &figure))
+            .map(move |(look, (x, y, wide, tall))| {
+                let (x, y) = at((x, y));
+                (Area::sized(x, y, long(wide), long(tall)), look)
+            })
+    }
+
     /// The runs of words that lead to documents, line by line.
     pub fn leads(&self) -> Vec<Lead> {
         self.marks
@@ -259,7 +279,7 @@ impl Mark {
     /// How it is drawn `scale` times as large, its drawing being what
     /// `figure` has of it, and where that stands in the flow: nothing if there
     /// is no drawing.
-    pub fn look(
+    pub(crate) fn look(
         &self,
         scale: f32,
         figure: impl Fn(Hash) -> Option<Arc<Drawing>>,

@@ -16,7 +16,6 @@
 
 use std::collections::HashMap;
 use std::iter;
-use std::slice;
 use std::sync::Arc;
 
 use stepanova_core::applet::Applet;
@@ -52,8 +51,11 @@ use crate::flow::Mark;
 use crate::flow::em;
 use crate::flow::flow;
 use crate::geom::PANEL;
+use crate::scene::Align;
 use crate::scene::Look;
 use crate::token::CAPTION;
+use crate::token::TEXT_PRIMARY;
+use crate::token::TEXT_SECONDARY;
 use crate::widget::wrap;
 
 /* CONSTANTS */
@@ -83,9 +85,9 @@ pub const SPACE: i64 = 24;
 /// The height of a grey line.
 pub const LINE: i64 = 27;
 /// Where a waiting sheet's grey line sits below its top.
-pub const LABEL: i64 = INSET - 6;
+const LABEL: i64 = INSET - 6;
 /// How far apart the lines saying why a question failed are.
-pub const STEP: i64 = 36;
+const STEP: i64 = 36;
 /// The room beside them, for the button that sends it again.
 const BUTTON: i64 = 260;
 /// How many of them there are at most.
@@ -495,31 +497,42 @@ impl Bubble {
         }
     }
 
-    /// The parts of its controls, if it is an interactive bubble.
-    pub fn looks(&self) -> impl Iterator<Item = (&Look, &laid::Frame)> {
-        let items = match &self.inside {
-            Inside::Applet(posed) => &posed.laid.items[..],
-            _ => &[],
+    /// What it shows but its texts, each part where it would be among them:
+    /// its grey lines, the step it is on, and the parts of its controls.
+    pub fn looks(&self) -> Vec<(Look, laid::Frame)> {
+        let line = |text: &str, color: u8, (x, y): (i64, i64)| {
+            let wide = DESIGN - 2 * INSET - x;
+            let frame = (x as f32, y as f32, wide as f32, LINE as f32);
+            (
+                Look::label(text, CAPTION, color, Align::Start),
+                frame,
+            )
         };
-        items
-            .iter()
-            .filter_map(|item| match item {
-                Item::Look(look, frame) => Some((look, frame)),
-                Item::Text(..) => None,
-            })
-    }
-
-    /// Its grey lines, each [`STEP`] below the one before, and how far below
-    /// its top the first is.
-    pub fn lines(&self) -> (&[String], i64) {
+        let grey = |text: &str, y: i64| line(text, TEXT_SECONDARY, (0, y));
+        let first = LABEL - ABOVE;
         match &self.inside {
             Inside::Answer { label, flow, .. } => {
-                let text = flow.0.height.ceil() as i64;
-                (slice::from_ref(label), ABOVE + text + SPACE)
+                vec![grey(label, flow.0.height.ceil() as i64 + SPACE)]
             },
-            Inside::Waiting { label, .. } => (slice::from_ref(label), LABEL),
-            Inside::Question | Inside::Applet(_) => (&[], 0),
-            Inside::Failed { why } => (why, LABEL),
+            Inside::Applet(posed) => posed
+                .laid
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    Item::Look(look, frame) => Some((look.clone(), *frame)),
+                    Item::Text(..) => None,
+                })
+                .collect(),
+            Inside::Waiting { label, step } => {
+                let at = (BESIDE, DONE + 6 - LINE / 2 - ABOVE);
+                vec![grey(label, first), line(step, TEXT_PRIMARY, at)]
+            },
+            Inside::Failed { why } => why
+                .iter()
+                .zip(0..)
+                .map(|(line, n)| grey(line, first + n * STEP))
+                .collect(),
+            Inside::Question => Vec::new(),
         }
     }
 

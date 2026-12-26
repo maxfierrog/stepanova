@@ -38,8 +38,6 @@ use crate::column::Bubble;
 use crate::column::Column;
 use crate::column::DESIGN;
 use crate::column::Inside;
-use crate::column::LINE;
-use crate::column::STEP;
 use crate::flow::Flow;
 use crate::flow::HEADED;
 use crate::flow::HEADING;
@@ -52,11 +50,9 @@ use crate::print::Mark;
 use crate::print::PIXEL;
 use crate::print::Printed;
 use crate::print::Space;
-use crate::scene::Align;
 use crate::scene::Look;
 use crate::text::Line;
 use crate::text::Run;
-use crate::token::CAPTION;
 use crate::token::LINE_DEFAULT;
 use crate::token::RADIUS_L;
 use crate::token::STROKE_DEFAULT;
@@ -95,6 +91,8 @@ pub struct Leaves {
     pub marks: Vec<(GlyphID, Printed)>,
     /// The part of the document each leaf is.
     pub leaves: Vec<Bounds>,
+    /// The boxes of a session, laid out as they show.
+    pub bubbles: Vec<Bubble>,
 }
 
 /// What a document shows that it does not hold.
@@ -216,6 +214,7 @@ impl Walk<'_> {
             });
         Leaves {
             marks: papers.chain(self.marks).collect(),
+            bubbles: Vec::new(),
             leaves,
         }
     }
@@ -253,6 +252,7 @@ impl Walk<'_> {
         let ends = self.cuts((all.top, all.foot), tall);
         Some(Leaves {
             leaves: parted(all, &ends, tall),
+            bubbles: column.bubbles,
             marks: self.marks,
         })
     }
@@ -290,6 +290,7 @@ impl Walk<'_> {
                 .into_iter()
                 .map(leaf)
                 .collect(),
+            bubbles: Vec::new(),
             marks: self.marks,
         })
     }
@@ -341,7 +342,6 @@ impl Walk<'_> {
         let at = corner.pre_scale(scale, scale);
         let within = at.pre_translate(INSET as f32, bubble.above() as f32);
         let mut marks = ring;
-        marks.extend(greys(bubble, at));
         bubble
             .flows()
             .into_iter()
@@ -350,18 +350,19 @@ impl Walk<'_> {
                 marks.extend(self.text(flow, at));
                 self.keeps.extend(lines(flow, at));
             });
-        let looks = bubble
+        let looks: Vec<Printed> = bubble
             .looks()
-            .flat_map(|(look, frame)| print::look(look, *frame, within));
-        let from = marks.len();
-        marks.extend(looks);
-        let kept = marks[from..]
-            .iter()
-            .map(|printed| reach(printed.area));
-        self.keeps.extend(kept);
+            .into_iter()
+            .flat_map(|(look, frame)| print::look(&look, frame, within))
+            .collect();
         if matches!(bubble.inside, Inside::Applet(_)) {
-            self.keeps.push(reach(area));
+            let kept = looks
+                .iter()
+                .map(|printed| printed.area);
+            self.keeps
+                .extend(kept.chain([area]).map(reach));
         }
+        marks.extend(looks);
         let ways = column
             .leads(bubble)
             .into_iter()
@@ -673,23 +674,6 @@ fn quoted(doc: &Doc, id: GlyphID, own: Space) -> Vec<Printed> {
         .filter(|span| span.quads.is_empty())
         .zip(area)
         .flat_map(|(span, area)| print::said(&span.quote.exact, area))
-        .collect()
-}
-
-/// The marks of the grey lines of `bubble`, whose layout `at` takes to the
-/// document.
-fn greys(bubble: &Bubble, at: Transform) -> Vec<Printed> {
-    let (lines, below) = bubble.lines();
-    let wide = DESIGN - 2 * INSET;
-    lines
-        .iter()
-        .zip(0..)
-        .flat_map(|(line, n)| {
-            let y = below + n * STEP;
-            let frame = (INSET as f32, y as f32, wide as f32, LINE as f32);
-            let look = Look::label(line, CAPTION, TEXT_SECONDARY, Align::Start);
-            print::look(&look, frame, at)
-        })
         .collect()
 }
 

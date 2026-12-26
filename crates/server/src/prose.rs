@@ -26,7 +26,6 @@ use stepanova_core::portal::Origin;
 use stepanova_core::richtext::Block;
 use stepanova_core::session::Reply;
 use stepanova_ui::column::Bubble;
-use stepanova_ui::column::Column;
 use stepanova_ui::column::Inside;
 use stepanova_ui::column::answer;
 use stepanova_ui::leaf::Leaves;
@@ -63,8 +62,6 @@ const RIM: f32 = 1.0;
 pub(crate) struct Source<'a> {
     /// Where documents leaving with it are.
     pub(crate) beside: &'a BTreeMap<DocID, String>,
-    /// Its turns and what they left, laid out, if it is a session.
-    pub(crate) column: Option<&'a Column>,
     /// What it shows, page by page.
     pub(crate) leaves: &'a Leaves,
     /// The headings of its text, if it is an EPUB.
@@ -197,11 +194,9 @@ impl Source<'_> {
     fn session(&self, prose: &mut Prose) {
         let spots = self.leaves.spots();
         let around = |bubble| self.around(bubble, &spots);
-        let boxes = self
-            .column
-            .map_or(&[][..], |column| &column.bubbles);
         let (mut asked, mut said, mut left) = (0, 0, 0);
-        boxes
+        self.leaves
+            .bubbles
             .iter()
             .for_each(|bubble| match &bubble.inside {
                 Inside::Question => {

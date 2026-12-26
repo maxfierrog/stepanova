@@ -48,8 +48,6 @@ use stepanova_pdf::book::Bytes;
 use stepanova_ui::book::edition::Spec;
 use stepanova_ui::book::tome::Tome;
 use stepanova_ui::bubble::applet::Things;
-use stepanova_ui::column;
-use stepanova_ui::column::Column;
 use stepanova_ui::geom::PANEL;
 use stepanova_ui::leaf::Known;
 use stepanova_ui::leaf::Leaves;
@@ -282,7 +280,7 @@ impl Order {
         let leaves = Leaves::of(&self.doc, &known);
         if let Some(beside) = &self.beside {
             let leaves = leaves.unwrap_or_default();
-            return self.told((leaves, beside), &known, book);
+            return self.told((leaves, beside), book);
         }
         let leaves = leaves.context("There is nothing in it to draw.")?;
         Ok(Made::pdf(
@@ -336,7 +334,6 @@ impl Order {
     fn told(
         &self,
         (leaves, beside): (Leaves, &BTreeMap<DocID, String>),
-        known: &Known,
         book: Option<Paper>,
     ) -> Result<Made> {
         let heads = match self.doc.body(GlyphID::ROOT) {
@@ -346,14 +343,7 @@ impl Order {
                 .unwrap_or_default(),
             _ => Vec::new(),
         };
-        let shown = column::Known {
-            things: known.things,
-            sheet: &|_| None,
-            done: true,
-        };
-        let column = Column::new(&self.doc, (self.size, None), shown);
         let words = prose::Source {
-            column: column.as_ref(),
             leaves: &leaves,
             card: &self.card,
             heads: &heads,
@@ -364,8 +354,8 @@ impl Order {
         let (mut names, areas): (Vec<String>, Vec<Bounds>) =
             prose.pictures.into_iter().unzip();
         let leaves = Leaves {
-            marks: leaves.marks,
             leaves: areas,
+            ..leaves
         };
         let book = book.map(|book| Paper {
             contents: Vec::new(),

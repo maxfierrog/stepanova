@@ -111,6 +111,7 @@ impl Leaves {
                     })
                 })
                 .collect(),
+            bubbles: Vec::new(),
         }
     }
 }

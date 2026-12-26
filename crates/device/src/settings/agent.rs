@@ -14,7 +14,6 @@ use stepanova_core::session::Tier;
 use stepanova_core::wire::AgentState;
 use stepanova_core::wire::Spent;
 use stepanova_core::wire::TierCost;
-use stepanova_ui::flow::Mark;
 use stepanova_ui::geom::Area;
 use stepanova_ui::scene::Look;
 use stepanova_ui::scene::Scene;
@@ -242,40 +241,22 @@ fn sheet(scene: &mut Scene<Id>, (y, right): (i32, i32), size: Size) -> i32 {
     let whole = Area::sized(x, y, wide, PEEK + UNDER);
     let ring = Look::ring(LINE_DEFAULT, STROKE_DEFAULT, RADIUS_L);
     scene.push(pane, whole, ring);
-    let corner = (x + WITHIN, y + WITHIN - 8);
+    let at = |(left, top): (f32, f32)| {
+        (
+            x + WITHIN + left.round() as i32,
+            y + WITHIN - 8 + top.round() as i32,
+        )
+    };
+    let shows = Area::sized(x, y, wide, PEEK);
     sample(SAMPLE, size, wide - 2 * WITHIN)
-        .marks
-        .into_iter()
-        .for_each(|mark| words(scene, pane, corner, mark));
+        .looks(1.0, at, |_| None)
+        .filter(|(area, _)| area.meets(shows))
+        .for_each(|(area, look)| scene.push(pane, area, look));
     let under = Area::sized(x, y + PEEK, wide, UNDER);
     scene.push(pane, under, Look::fill(PAPER, 0.0));
     let line = Area::sized(LEFT, y + PEEK, right - LEFT, 2);
     widget::divider(scene, pane, line);
     y + PEEK
-}
-
-/// Draws `mark`, if it is of text that shows on the sheet, from the corner
-/// `x`, `y` of its text.
-fn words(scene: &mut Scene<Id>, id: Id, (x, y): (i32, i32), mark: Mark) {
-    let Mark::Text { path, line, at, .. } = mark else {
-        return;
-    };
-    if line.0 as i32 > PEEK - WITHIN {
-        return;
-    }
-    let bounds = path.bounds();
-    let at = Area::sized(
-        x + at.0.round() as i32,
-        y + at.1.round() as i32,
-        bounds.width().ceil() as i32 + 1,
-        bounds.height().ceil() as i32 + 1,
-    );
-    let look = Look::Path {
-        color: TEXT_PRIMARY,
-        scale: 1.0,
-        path,
-    };
-    scene.push(id, at, look);
 }
 
 /// What `agent` has cost in `period`, from `y` down: all of it, then each

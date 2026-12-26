@@ -41,11 +41,11 @@ use libc::sigemptyset;
 use libc::sigwait;
 use libc::write;
 use stepanova_core::hash::DeviceID;
+use stepanova_core::objects::present;
 
 use std::env;
 use std::fs;
 use std::io;
-use std::io::ErrorKind;
 use std::mem::zeroed;
 use std::os::fd::AsRawFd;
 use std::os::fd::FromRawFd;
@@ -177,13 +177,10 @@ impl Drop for Takeover {
 /// Says whether the screen is locked, for whatever ends the takeover.
 pub(crate) fn seal(locked: bool) {
     let sealed = match locked {
-        false => fs::remove_file(SEAL),
+        false => present(fs::remove_file(SEAL)).map(drop),
         true => fs::write(SEAL, ""),
     };
-    if let Err(e) = sealed.or_else(|e| match e.kind() {
-        ErrorKind::NotFound => Ok(()),
-        _ => Err(e),
-    }) {
+    if let Err(e) = sealed {
         say!("lock: {e}");
     }
 }

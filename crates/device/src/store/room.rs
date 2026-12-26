@@ -17,14 +17,13 @@ use stepanova_core::hash::DocID;
 use stepanova_core::meta::Meta;
 
 use std::fs;
-use std::fs::File;
 use std::io;
 use std::io::ErrorKind;
 use std::mem;
 use std::time::Duration;
 use std::time::Instant;
 
-use stepanova_core::objects::replace;
+use stepanova_core::objects::lay;
 
 use crate::os::log::say;
 use crate::ports::News;
@@ -151,25 +150,14 @@ impl Store {
         name: &'static str,
         bytes: Option<Vec<u8>>,
     ) -> Result<()> {
-        let kept = self.roomy(|store| store.lay(name, bytes.as_deref()));
+        let path = self.root.join(name);
+        let kept = self.roomy(|_| Ok(lay(&path, bytes.as_deref())?));
         self.unkept.remove(name);
         if kept.is_err() {
             self.unkept.insert(name, bytes);
             self.soon();
         }
         kept
-    }
-
-    /// Writes `bytes` as root file `name`, or removes it if there are none.
-    fn lay(&self, name: &str, bytes: Option<&[u8]>) -> Result<()> {
-        let path = self.root.join(name);
-        if let Some(bytes) = bytes {
-            return Ok(replace(&path, bytes)?);
-        }
-        match fs::remove_file(&path) {
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
-            gone => Ok(gone.and_then(|()| File::open(&self.root)?.sync_all())?),
-        }
     }
 
     /// Tries once more to save what is held of `doc`, if anything is.

@@ -19,7 +19,6 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fs;
 use std::io;
-use std::io::ErrorKind;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -36,6 +35,7 @@ use stepanova_core::hash::Hash;
 use stepanova_core::meta::Home;
 use stepanova_core::meta::Meta;
 use stepanova_core::objects::Objects;
+use stepanova_core::objects::present;
 use stepanova_core::version;
 use stepanova_core::version::Head;
 use stepanova_core::version::Refs;
@@ -414,19 +414,15 @@ fn unpushed(dir: &Path, objects: &Objects) -> Result<Vec<Hash>> {
 
 /// The object `hash` names, if it is stored.
 fn read<T: Object>(objects: &Objects, hash: &Hash) -> Result<Option<T>> {
-    match objects.read(hash) {
-        Ok(bytes) => Ok(Some(open::<T>(&bytes)?)),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.into()),
-    }
+    let bytes = present(objects.read(hash))?;
+    Ok(bytes
+        .map(|bytes| open(&bytes))
+        .transpose()?)
 }
 
 /// The bytes the file at `path` takes, or none if there is no such file.
 fn size(path: &Path) -> io::Result<u64> {
-    match fs::metadata(path) {
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(0),
-        read => Ok(read?.len()),
-    }
+    Ok(present(fs::metadata(path))?.map_or(0, |file| file.len()))
 }
 
 /// What the trees an edit inserts, and the bodies it sets, name.

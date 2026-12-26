@@ -97,9 +97,8 @@ impl Objects {
     pub fn put(&self, bytes: &[u8]) -> io::Result<Hash> {
         let hash = Hash::of(bytes);
         let path = self.path(&hash);
-        let shard = path.parent().unwrap_or(&self.root);
         if fs::read(&path).is_ok_and(|held| held == bytes) {
-            File::open(shard)?.sync_all()?;
+            settled(&path)?;
             return Ok(hash);
         }
         let staged = self.stage(hash, &mut &bytes[..])?;
@@ -145,10 +144,10 @@ impl Objects {
         let shard = path.parent().unwrap_or(&self.root);
         if !shard.exists() {
             fs::create_dir_all(shard)?;
-            File::open(&self.root)?.sync_all()?;
+            settled(shard)?;
         }
         fs::rename(&staged.0, &path)?;
-        File::open(shard)?.sync_all()
+        settled(&path)
     }
 
     /// Object `hash`, opened for reading.
@@ -270,6 +269,28 @@ impl Write for Tee<'_> {
     }
 }
 
+/// What was `read` of a file or a folder, or done with it, or nothing if
+/// there is none: one that is there and cannot be read fails, and is never
+/// taken for none.
+pub fn present<T>(read: io::Result<T>) -> io::Result<Option<T>> {
+    match read {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        read => read.map(Some),
+    }
+}
+
+/// Has the file at `path` hold `bytes`, as [`replace`] does, or be gone if
+/// there are none, durably.
+pub fn lay(path: &Path, bytes: Option<&[u8]>) -> io::Result<()> {
+    if let Some(bytes) = bytes {
+        return replace(path, bytes);
+    }
+    match present(fs::remove_file(path))? {
+        Some(()) => settled(path),
+        None => Ok(()),
+    }
+}
+
 /// Replaces the file at `path` with `bytes`, whole or not at all, durably,
 /// for its owner alone.
 pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -289,6 +310,12 @@ pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(&tmp);
     }
     written?;
+    settled(path)
+}
+
+/// Makes durable that the file or the folder at `path` was put there, or
+/// removed.
+pub fn settled(path: &Path) -> io::Result<()> {
     let dir = path
         .parent()
         .unwrap_or(Path::new("."));
@@ -299,15 +326,15 @@ pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// only when none was ever written: one that cannot be read fails, rather
 /// than have whoever knows it by that name take it for another.
 pub fn identity(path: &Path) -> io::Result<DeviceID> {
-    let raw = match fs::read(path) {
-        Err(e) if e.kind() == ErrorKind::NotFound => {
+    let raw = match present(fs::read(path))? {
+        Some(raw) => raw
+            .try_into()
+            .map_err(|_| ErrorKind::InvalidData)?,
+        None => {
             let raw = random()?;
             replace(path, &raw)?;
             raw
         },
-        read => read?
-            .try_into()
-            .map_err(|_| ErrorKind::InvalidData)?,
     };
     Ok(DeviceID::new(raw))
 }
@@ -341,6 +368,22 @@ mod test {
         mode(0o600).unwrap();
         assert!(unread.is_err(), "not made anew");
         assert_eq!(identity(&path).unwrap(), first, "still the same");
+    }
+
+    #[test]
+    fn a_file_is_laid_and_taken_away_and_none_is_no_failure() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("list");
+        let read = || present(fs::read(&path));
+        assert_eq!(read().unwrap(), None);
+        lay(&path, Some(b"one")).unwrap();
+        assert_eq!(read().unwrap(), Some(b"one".to_vec()));
+        lay(&path, None).unwrap();
+        assert_eq!(read().unwrap(), None);
+        lay(&path, None).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(read().is_err(), "it is there, and does not read");
+        assert!(lay(&path, None).is_err(), "nor is it gone");
     }
 
     #[test]

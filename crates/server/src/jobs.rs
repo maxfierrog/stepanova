@@ -14,7 +14,6 @@
 
 use std::cell::Cell;
 use std::io;
-use std::io::ErrorKind;
 use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
 use std::sync::Arc;
@@ -42,6 +41,7 @@ use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
+use stepanova_core::objects::present;
 use stepanova_core::portal::Origin;
 use stepanova_core::richtext::Block;
 use stepanova_core::session::Answer;
@@ -645,13 +645,11 @@ impl Service {
         draw: impl FnOnce(&Lookups) -> T,
     ) -> Result<T> {
         let failed = Cell::new(None);
-        let read = |name: &Hash| match self.objects.read(name) {
-            Err(e) if e.kind() == ErrorKind::NotFound => None,
-            Err(e) => {
+        let read = |name: &Hash| {
+            present(self.objects.read(name)).unwrap_or_else(|e| {
                 failed.set(Some(anyhow!("{name} cannot be read: {e}")));
                 None
-            },
-            Ok(bytes) => Some(bytes),
+            })
         };
         let image = |png: &Hash| Pixmap::decode_png(&read(png)?).ok();
         let stored = |context: &Hash| kept(context, &read);

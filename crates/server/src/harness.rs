@@ -60,6 +60,7 @@ use serde_json::json;
 use stepanova_core::glyph::Doc;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
+use stepanova_core::objects::present;
 use stepanova_core::objects::random;
 use stepanova_core::session::Asked;
 use stepanova_core::wire::Reach;
@@ -972,10 +973,7 @@ pub(crate) fn forget(dir: &Path, doc: DocID) -> io::Result<()> {
     let folder = dir
         .join(AGENT)
         .join(doc.to_string());
-    match removed(&folder) {
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
-        done => done,
-    }
+    present(removed(&folder)).map(drop)
 }
 
 /// Removes what sessions other than `doc` keep in `folder`, the longest

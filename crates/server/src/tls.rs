@@ -8,13 +8,11 @@
 //! of the certificate's bytes.
 
 use std::fs;
-use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Context;
 use anyhow::Result;
-use anyhow::bail;
 use rcgen::generate_simple_self_signed;
 use rustls::ServerConfig;
 use rustls::crypto::ring;
@@ -22,6 +20,7 @@ use rustls::pki_types::CertificateDer;
 use rustls::pki_types::PrivateKeyDer;
 use rustls::pki_types::PrivatePkcs8KeyDer;
 use stepanova_core::hash::Hash;
+use stepanova_core::objects::present;
 use stepanova_core::objects::replace;
 
 use crate::folder::CERTIFICATE;
@@ -35,10 +34,11 @@ use crate::folder::SECRET;
 /// that cannot be read fails, rather than unpair every device.
 pub(crate) fn kept(dir: &Path) -> Result<(Arc<ServerConfig>, Hash)> {
     let path = dir.join(CERTIFICATE);
-    let (certificate, key) = match fs::read(&path) {
-        Err(e) if e.kind() == ErrorKind::NotFound => made(dir)?,
-        Err(e) => bail!("{} cannot be read: {e}", path.display()),
-        Ok(certificate) => {
+    let held = present(fs::read(&path))
+        .with_context(|| format!("{} cannot be read", path.display()))?;
+    let (certificate, key) = match held {
+        None => made(dir)?,
+        Some(certificate) => {
             let path = dir.join(SECRET);
             let key = fs::read(&path).with_context(|| {
                 format!("{} cannot be read", path.display())

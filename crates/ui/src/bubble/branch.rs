@@ -22,10 +22,10 @@ use crate::token::STROKE_DEFAULT;
 pub const TALL: f32 = 1.55;
 /// How large its folder is, with the room around it, and the icon of the
 /// library, which has none.
-const FOLDER: f32 = 1.45;
+pub const FOLDER: f32 = 1.45;
 const LIBRARY: f32 = 1.1;
 /// The gap between the folder of a space and its name.
-const BESIDE: f32 = 0.6;
+pub const BESIDE: f32 = 0.6;
 /// How far a space is to the right of the one it is in.
 pub const STEP: f32 = 2.2;
 /// How far below its middle a folder ends, as a part of its size.
@@ -70,8 +70,9 @@ impl Branches {
             join(laid, from, (x, middle));
         }
         self.ends.resize(depth, None);
+        let (right, down) = foot(self.em);
         self.ends
-            .push(Some((x + wide / 2.0, middle + FOOT * wide)));
+            .push(Some((x + right, y + down)));
         let (icon, size) = match (id, lit) {
             (HOME, _) => (Icon::Library, LIBRARY * self.em),
             (_, Lit::Ghost) => (Icon::Unmade, wide),
@@ -89,6 +90,13 @@ impl Branches {
 /// the em.
 pub fn name(depth: usize, em: f32) -> f32 {
     (depth as f32 * STEP + FOLDER + BESIDE) * em
+}
+
+/// Where a line goes down from the folder of a space whose line starts at
+/// (0, 0), `em` pixels to the em.
+pub fn foot(em: f32) -> (f32, f32) {
+    let wide = FOLDER * em;
+    (wide / 2.0, TALL / 2.0 * em + FOOT * wide)
 }
 
 /* Utilities for Branches */

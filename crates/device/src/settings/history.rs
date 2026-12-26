@@ -10,6 +10,7 @@
 
 use std::slice;
 
+use stepanova_core::config::Part;
 use stepanova_core::config::Piece;
 use stepanova_core::hash::Hash;
 use stepanova_core::profile::Clock;
@@ -389,7 +390,8 @@ fn turned(changes: &[Change<Piece>], now: &Profile) -> Vec<Piece> {
 }
 
 /// The row of each of `past`, latest first, as far as the version it followed
-/// is known; the first of all followed the settings a tablet begins with.
+/// is known; the first of all followed the settings a tablet begins with. One
+/// that changed none was made as the tablet was found in another time zone.
 fn rows(past: &[Past]) -> Vec<Row> {
     let first = Profile::default();
     past.iter()
@@ -406,9 +408,10 @@ fn rows(past: &[Past]) -> Vec<Row> {
                 .map(Change::name)
                 .collect();
             Some(Row {
-                names: match names.is_empty() {
-                    false => names.join(" \u{b7} "),
-                    true => "Standard".to_owned(),
+                names: match (names.is_empty(), version.head.parent) {
+                    (false, _) => names.join(" \u{b7} "),
+                    (true, Some(_)) => Part::Zone.name().to_owned(),
+                    (true, None) => "Standard".to_owned(),
                 },
                 time: version.head.time,
             })
@@ -623,6 +626,20 @@ mod test {
         assert!(marked(&history));
         history.tap(Id::Version(1), &slept(0));
         assert!(!marked(&history), "it has something otherwise");
+    }
+
+    #[test]
+    fn a_journey_is_told_by_the_time_zone() {
+        let mut past = versions(0..2);
+        past[0].profile = Profile {
+            zone: "Asia/Tokyo".into(),
+            ..past[1].profile.clone()
+        };
+        let names: Vec<String> = rows(&past)
+            .into_iter()
+            .map(|row| row.names)
+            .collect();
+        assert_eq!(names[0], "Time zone");
     }
 
     #[test]

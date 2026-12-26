@@ -1,22 +1,24 @@
 //! # Select Module
 //!
-//! Multiselect in the library: the selection, and the bar of staged toggles
-//! floating at the bottom ("N selected | Hide Lock Tag Space Unload Delete |
-//! Done").
+//! Multiselect in the library: the selection, of documents and of spaces, and
+//! the bar of what can be done with it, floating at the bottom ("N selected |
+//! Hide Lock Tag Unload Delete | Move Space | Done"): toggles, that wait for
+//! Done, and what is done at once.
 //! A toggle shows the desired end state: it starts on only if every selected
 //! document already has that state, selecting more resets the starting state of
 //! the toggles left untouched, and an untouched toggle changes nothing. Tag
-//! opens the card of tags, where each is such a toggle, too, and Space the one
-//! of spaces, for one to be chosen that they go to. Unload frees the
+//! opens the card of tags, where each is such a toggle, too. Unload frees the
 //! room a document takes on the tablet, and leaves it in the library and on the
 //! server; turned off, it has the document come back. Delete removes it from
-//! both, and greys out the other toggles while on. Done applies them all at
+//! both, and greys out the rest while on; a space goes, and what is in it is in
+//! the one around it. Spaces can only be deleted and moved. Move opens the map
+//! of spaces, for one to be tapped, and Space puts it all in a new one here.
+//! Either ends the multiselect as Done does, which applies the toggles all at
 //! once, and the floater that follows offers Undo.
 
 use stepanova_core::hash::DocID;
 use stepanova_core::meta::Home;
 use stepanova_core::meta::Meta;
-use stepanova_core::spaces::Spaces;
 use stepanova_ui::scene::Scene;
 use stepanova_ui::token::BODY;
 use stepanova_ui::token::BODY_STRONG;
@@ -43,6 +45,14 @@ const FLOAT: i32 = 88;
 
 /* ENUMERATIONS */
 
+/// Something in the library that can be selected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum Thing {
+    /// The space with this id.
+    Space(u16),
+    Doc(DocID),
+}
+
 /// What the bar can do to the selection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Action {
@@ -58,9 +68,11 @@ pub(crate) enum Id {
     Toggle(Action),
     /// Opens the card of tags.
     Tags,
-    /// Opens the card of spaces.
+    /// Puts it all in a new space.
     Space,
-    /// Opens the About card, in place of the count for one document.
+    /// Opens the map, to move it.
+    Move,
+    /// Opens the About card, in place of the count for one thing.
     About,
     Count,
     Done,
@@ -70,19 +82,17 @@ pub(crate) enum Id {
 
 /* API STRUCTURES */
 
-/// The documents selected, the tags staged to be put on them all or taken
-/// off, the space staged for them to go to, and the toggles staged for them.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// What is selected, the tags staged to be put on all of it or taken off, and
+/// the toggles staged for it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Selection {
-    /// Where they are to go, and the spaces there are to be.
-    pub(crate) space: Option<(u16, Spaces)>,
+    things: BTreeSet<Thing>,
     tags: BTreeMap<String, bool>,
-    docs: BTreeSet<DocID>,
     toggles: [Toggle; 4],
 }
 
 /// What Done changes: a flag set or cleared everywhere, or left alone, the
-/// tags all are to have or lack, and the space they go to.
+/// tags all are to have or lack, and what the space is called it all goes to.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Batch {
     pub(crate) tags: Vec<(String, bool)>,
@@ -104,13 +114,11 @@ struct Toggle {
 /* IMPLEMENTATIONS */
 
 impl Selection {
-    /// A selection of `doc`, its toggles starting in its state.
-    pub(crate) fn new(doc: DocID, catalog: &Catalog) -> Self {
+    /// A selection of `thing`, its toggles starting in its state.
+    pub(crate) fn new(thing: Thing, catalog: &Catalog) -> Self {
         let mut selection = Self {
-            toggles: [Toggle::default(); 4],
-            docs: BTreeSet::from([doc]),
-            tags: BTreeMap::new(),
-            space: None,
+            things: BTreeSet::from([thing]),
+            ..Self::default()
         };
         selection.refresh(catalog);
         selection
@@ -122,37 +130,68 @@ impl Selection {
         self.toggles[slot(action)].on
     }
 
-    /// Whether `doc` is selected.
-    pub(crate) fn has(&self, doc: DocID) -> bool {
-        self.docs.contains(&doc)
+    /// Whether `thing` is selected.
+    pub(crate) fn has(&self, thing: Thing) -> bool {
+        self.things.contains(&thing)
     }
 
     /// The selected documents.
     pub(crate) fn docs(&self) -> impl Iterator<Item = DocID> + '_ {
-        self.docs.iter().copied()
+        self.things
+            .iter()
+            .filter_map(|thing| match thing {
+                Thing::Doc(doc) => Some(*doc),
+                Thing::Space(_) => None,
+            })
+    }
+
+    /// The selected spaces.
+    pub(crate) fn spaces(&self) -> impl Iterator<Item = u16> + '_ {
+        self.things
+            .iter()
+            .filter_map(|thing| match thing {
+                Thing::Space(id) => Some(*id),
+                Thing::Doc(_) => None,
+            })
+    }
+
+    /// What is selected, if it is one thing.
+    pub(crate) fn single(&self) -> Option<Thing> {
+        let alone = self.things.len() == 1;
+        self.things
+            .first()
+            .copied()
+            .filter(|_| alone)
     }
 
     /// Whether nothing is selected.
     pub(crate) fn empty(&self) -> bool {
-        self.docs.is_empty()
+        self.things.is_empty()
     }
 
-    /// Selects `doc`, or deselects it if it was selected.
-    pub(crate) fn flip(&mut self, doc: DocID, catalog: &Catalog) {
-        if !self.docs.remove(&doc) {
-            self.docs.insert(doc);
+    /// Selects `thing`, or deselects it if it was selected.
+    pub(crate) fn flip(&mut self, thing: Thing, catalog: &Catalog) {
+        if !self.things.remove(&thing) {
+            self.things.insert(thing);
         }
         self.refresh(catalog);
     }
 
-    /// Lets go of `doc`, which is gone.
-    pub(crate) fn lose(&mut self, doc: DocID, catalog: &Catalog) {
-        if self.docs.remove(&doc) {
+    /// Lets go of what is not `there`.
+    pub(crate) fn keep(
+        &mut self,
+        there: impl Fn(Thing) -> bool,
+        catalog: &Catalog,
+    ) {
+        let before = self.things.len();
+        self.things
+            .retain(|thing| there(*thing));
+        if self.things.len() < before {
             self.refresh(catalog);
         }
     }
 
-    /// Turns a toggle over, unless Delete greys it out.
+    /// Turns a toggle over, unless it is greyed out.
     pub(crate) fn tap(&mut self, action: Action) {
         if !self.live(action) {
             return;
@@ -178,9 +217,8 @@ impl Selection {
             .cloned()
             .collect::<Vec<String>>();
         let all = |tag: &String| {
-            self.docs
-                .iter()
-                .filter_map(|doc| catalog.get(*doc))
+            self.docs()
+                .filter_map(|doc| catalog.get(doc))
                 .all(|meta| meta.work.tagged(tag).is_some())
         };
         new.into_iter()
@@ -204,10 +242,7 @@ impl Selection {
             unload: change(Action::Unload),
             hide: change(Action::Hide),
             lock: change(Action::Lock),
-            space: self
-                .space
-                .as_ref()
-                .map(|(id, spaces)| spaces.name(*id).to_owned()),
+            space: None,
             tags: self
                 .tags
                 .iter()
@@ -218,10 +253,12 @@ impl Selection {
 }
 
 impl Batch {
-    /// What the batch did to `count` documents, in words, but for unloading
-    /// them; nothing if that is all it did.
-    pub(crate) fn summary(&self, count: usize) -> Option<String> {
+    /// What the batch did to `what`, in words, but for unloading it; nothing
+    /// if that is all it did. A document deleted is gone everywhere, which a
+    /// space, whose documents are not, is not said to be.
+    pub(crate) fn summary(&self, what: &str, spaces: bool) -> Option<String> {
         let deeds: Vec<String> = match self.delete {
+            true if spaces => vec!["deleted".into()],
             true => vec!["deleted everywhere".into()],
             false => [
                 self.hide
@@ -240,8 +277,7 @@ impl Batch {
             .flatten()
             .collect(),
         };
-        let noun = counted(count);
-        (!deeds.is_empty()).then(|| format!("{noun} {}", deeds.join(", ")))
+        (!deeds.is_empty()).then(|| format!("{what} {}", deeds.join(", ")))
     }
 }
 
@@ -279,7 +315,7 @@ pub(crate) fn bar(
     size: (i32, i32),
     selection: &Selection,
 ) {
-    let count = match selection.docs.len() {
+    let count = match selection.things.len() {
         1 => Slot::Word {
             text: "About".into(),
             id: Id::About,
@@ -315,15 +351,16 @@ pub(crate) fn bar(
             false => Mode::Greyed,
         },
     };
-    let space = Slot::Word {
-        text: "Space".into(),
-        id: Id::Space,
-        kind: BODY,
-        mode: match selection.live(Action::Hide) {
-            true => Mode::Toggle(selection.space.is_some()),
+    let places = [("Move", Id::Move), ("Space", Id::Space)];
+    let places = places.map(|(word, id)| Slot::Word {
+        mode: match selection.stays() {
+            true => Mode::Button,
             false => Mode::Greyed,
         },
-    };
+        text: word.into(),
+        kind: BODY,
+        id,
+    });
     let done = Slot::Word {
         text: "Done".into(),
         id: Id::Done,
@@ -334,8 +371,10 @@ pub(crate) fn bar(
     let slots: Vec<Slot<Id>> = [count, Slot::Rule]
         .into_iter()
         .chain(flags)
-        .chain([tag, space])
+        .chain([tag])
         .chain(toggles)
+        .chain([Slot::Rule])
+        .chain(places)
         .chain([Slot::Rule, done])
         .collect();
     widget::floater(scene, Id::Bar, size, BAR, &slots);
@@ -364,16 +403,22 @@ pub(crate) fn undo(scene: &mut Scene<Id>, size: (i32, i32), summary: &str) {
 /* Utilities for Selection */
 
 impl Selection {
+    /// Whether it is not to be deleted.
+    pub(crate) fn stays(&self) -> bool {
+        !self.toggles[slot(Action::Delete)].on
+    }
+
+    /// Whether the toggle of `action` can be turned over.
     fn live(&self, action: Action) -> bool {
-        action == Action::Delete || !self.toggles[slot(Action::Delete)].on
+        let docs = self.spaces().next().is_none();
+        action == Action::Delete || (docs && self.stays())
     }
 
     /// Has the toggles left untouched show what the documents selected are.
     pub(crate) fn refresh(&mut self, catalog: &Catalog) {
         let all = |flag: fn(&Meta) -> bool| {
-            self.docs
-                .iter()
-                .all(|doc| catalog.get(*doc).is_some_and(flag))
+            self.docs()
+                .all(|doc| catalog.get(doc).is_some_and(flag))
         };
         let starts = [
             all(|m| m.hidden),
@@ -429,7 +474,7 @@ mod test {
     fn toggles_start_in_the_state_every_selected_document_shares() {
         let entries = [entry(1, false, true), entry(2, false, false)];
         let catalog = Catalog::new(entries.to_vec());
-        let mut sel = Selection::new(entries[0].0, &catalog);
+        let mut sel = Selection::new(Thing::Doc(entries[0].0), &catalog);
         assert_eq!(
             sel.batch(),
             Batch {
@@ -443,7 +488,7 @@ mod test {
         );
         assert!(sel.toggles[slot(Action::Lock)].on);
         sel.tap(Action::Hide);
-        sel.flip(entries[1].0, &catalog);
+        sel.flip(Thing::Doc(entries[1].0), &catalog);
         assert!(!sel.toggles[slot(Action::Lock)].on);
         assert_eq!(sel.batch().hide, Some(true));
         assert_eq!(sel.batch().lock, None);
@@ -453,13 +498,15 @@ mod test {
     fn delete_greys_out_the_rest() {
         let entries = [entry(1, false, false)];
         let catalog = Catalog::new(entries.to_vec());
-        let mut sel = Selection::new(entries[0].0, &catalog);
+        let mut sel = Selection::new(Thing::Doc(entries[0].0), &catalog);
         sel.tap(Action::Delete);
         sel.tap(Action::Lock);
         let batch = sel.batch();
         assert!(batch.delete && batch.lock.is_none());
         assert_eq!(
-            batch.summary(1).as_deref(),
+            batch
+                .summary("1 document", false)
+                .as_deref(),
             Some("1 document deleted everywhere")
         );
     }
@@ -471,7 +518,7 @@ mod test {
             lock: Some(false),
             ..Batch::default()
         };
-        let summary = batch.summary(3);
+        let summary = batch.summary("3 documents", false);
         let says = "3 documents hidden, unlocked";
         assert_eq!(summary.as_deref(), Some(says));
     }
@@ -482,8 +529,8 @@ mod test {
         entries[0].1.work.tags = vec!["Rivers".into(), "Seas".into()];
         entries[1].1.work.tags = vec!["seas".into()];
         let catalog = Catalog::new(entries.to_vec());
-        let mut sel = Selection::new(entries[0].0, &catalog);
-        sel.flip(entries[1].0, &catalog);
+        let mut sel = Selection::new(Thing::Doc(entries[0].0), &catalog);
+        sel.flip(Thing::Doc(entries[1].0), &catalog);
         let tags = |sel: &Selection| {
             let mut tags = sel.tags(&catalog);
             tags.sort();
@@ -506,7 +553,9 @@ mod test {
             ]
         );
         assert_eq!(
-            sel.batch().summary(2).as_deref(),
+            sel.batch()
+                .summary("2 documents", false)
+                .as_deref(),
             Some("2 documents tagged with 2 tags, untagged “Seas”")
         );
     }
@@ -515,7 +564,7 @@ mod test {
     fn the_bar_floats_at_the_bottom_centre() {
         let entries = [entry(1, false, false)];
         let catalog = Catalog::new(entries.to_vec());
-        let sel = Selection::new(entries[0].0, &catalog);
+        let sel = Selection::new(Thing::Doc(entries[0].0), &catalog);
         let mut scene: Scene<Id> = Scene::new();
         bar(&mut scene, (1620, 2160), &sel);
         assert_eq!(scene.hit(Point::new(810, 2050)), Some(Id::Bar));
@@ -525,5 +574,12 @@ mod test {
             .collect();
         assert!(hits.contains(&Id::Toggle(Action::Delete)));
         assert!(hits.contains(&Id::Done));
+        assert!(hits.contains(&Id::Move) && hits.contains(&Id::Space));
+        let kept = scene.nodes().iter().all(|node| {
+            node.area
+                .bounds()
+                .is_none_or(|b| b.0 > 0)
+        });
+        assert!(kept, "all of it is on the screen");
     }
 }

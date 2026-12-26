@@ -36,6 +36,7 @@ use crate::library::search::MINI;
 use crate::library::search::RESULT;
 use crate::library::search::row;
 use crate::library::select;
+use crate::library::select::Thing;
 
 /* CONSTANTS */
 
@@ -75,6 +76,8 @@ pub(crate) enum Tile<'a> {
 pub(crate) struct Nest<'a> {
     pub(crate) minis: Vec<Option<Picture>>,
     pub(crate) docs: Vec<DocID>,
+    /// In multiselect, whether the space is selected.
+    pub(crate) chosen: Option<bool>,
     pub(crate) name: &'a str,
     pub(crate) count: usize,
     pub(crate) id: u16,
@@ -105,6 +108,17 @@ pub(crate) struct Grid {
 }
 
 /* IMPLEMENTATIONS */
+
+impl Id {
+    /// What it is of, if that can be selected.
+    pub(crate) fn thing(self) -> Option<Thing> {
+        match self {
+            Id::Space(id) => Some(Thing::Space(id)),
+            Id::Doc(doc) => Some(Thing::Doc(doc)),
+            Id::Blank => None,
+        }
+    }
+}
 
 impl Grid {
     /// The layout of `plot`.
@@ -195,16 +209,29 @@ pub(crate) fn view(
             (Tile::Doc(card), true) => {
                 let id = Id::Doc(card.doc);
                 row(scene, id, area, card.meta, &[], card.mini.clone());
-                let (x, y, _, _) = area.bounds().unwrap_or_default();
-                if let Some(on) = card.chosen {
-                    let tick = Area::sized(x + 1, y + 21, 40, 40);
-                    widget::checkbox(scene, id, tick, on);
-                }
+                tick(scene, id, card.chosen, (area, (1, 21)));
             },
         });
 }
 
 /* Utilities for view */
+
+/// Adds the checkbox of widget `id`, selected or not as `chosen` says, if it
+/// says so, as far right and down in `area` as given.
+fn tick<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    chosen: Option<bool>,
+    (area, (right, down)): (Area, (i32, i32)),
+) where
+    I: Copy + Eq + Hash,
+{
+    let (x, y, _, _) = area.bounds().unwrap_or_default();
+    if let Some(on) = chosen {
+        let at = Area::sized(x + right, y + down, 40, 40);
+        widget::checkbox(scene, id, at, on);
+    }
+}
 
 /// Adds the space `nest` as a thumbnail at the top left of `area`: a frame
 /// with the documents opened last in it, two by two, its name, and how many
@@ -244,6 +271,7 @@ fn folder(scene: &mut Scene<Id>, nest: &Nest<'_>, area: Area) {
         };
         scene.push(id, Area::sized(x, y, side, side), look);
     }
+    tick(scene, id, nest.chosen, (area, (THUMB.0 - 52, 12)));
 }
 
 /// Adds the space `nest` as a row in `area`: its icon in a frame, its name,
@@ -278,6 +306,7 @@ fn shelved(scene: &mut Scene<Id>, nest: &Nest<'_>, area: Area) {
     let facts = Area::sized(x + width - side, middle - 16, side, 32);
     widget::text(scene, id, facts, &count, SMALL, TEXT_SECONDARY);
     scene.target(id, Area::sized(x, y, width, RESULT - 8));
+    tick(scene, id, nest.chosen, (area, (1, 21)));
 }
 
 /// Adds the thumbnail of `card` as widget `id` at the top left of `area`, with
@@ -311,10 +340,7 @@ pub(crate) fn thumbnail<I>(
         let told = icon == Icon::Agent;
         widget::badge(scene, id, (x + 12 + 56 * n, y + 12), (icon, told));
     });
-    if let Some(on) = card.chosen {
-        let tick = Area::sized(x + THUMB.0 - 52, y + 12, 40, 40);
-        widget::checkbox(scene, id, tick, on);
-    }
+    tick(scene, id, card.chosen, (area, (THUMB.0 - 52, 12)));
 }
 
 #[cfg(test)]

@@ -5,8 +5,8 @@
 //! or side by side on a screen wider than it is high. Each band starts with
 //! its Blank tile, and goes on with the templates of its kind, by title: a
 //! tap begins a copy of one, and holding one opens it itself. What a band
-//! has no room for is on its next pages. A swipe in from the left edge
-//! leaves the picker.
+//! has no room for is on its next pages. A button at the top makes a space in
+//! the one the library is at. A swipe in from the left edge leaves the picker.
 
 use std::hash::Hash;
 
@@ -29,6 +29,9 @@ const MARGIN: i32 = 60;
 /// How far down a band its room starts, and how far down that its heading.
 const TOP: i32 = 124;
 const HEAD: i32 = 61;
+/// What the button that makes a space says, and how far down it is.
+const SPACE: &str = "Space";
+const ASIDE: i32 = 72;
 /// Half the width a band's pager takes.
 const PAGER: i32 = 130;
 
@@ -43,6 +46,8 @@ pub(crate) enum Id {
     Template(DocID),
     /// Something new and blank.
     Blank(Band),
+    /// A new space.
+    Space,
     /// Everything else.
     Page,
 }
@@ -93,6 +98,8 @@ impl Picker {
         let id = Id::Page;
         let title = Area::sized(MARGIN, 60, w / 2, 53);
         widget::text(scene, id, title, "New", TITLE, TEXT_PRIMARY);
+        let at = (w - MARGIN - widget::breadth(SPACE), ASIDE);
+        widget::button(scene, Id::Space, at, SPACE);
         let (line, notes, sessions) = match w > h {
             true => (
                 Area::sized(w / 2, 185, 2, h - 185),
@@ -192,7 +199,7 @@ mod test {
         let hit = shown(Picker::default(), (1620, 2160), 0);
         assert_eq!(hit(200, 500), Some(Id::Blank(Band::Note)));
         assert_eq!(hit(200, 1500), Some(Id::Blank(Band::Session)));
-        assert_eq!(hit(1552, 84), None, "no close");
+        assert_eq!(hit(1500, 94), Some(Id::Space), "and no close");
         assert_eq!(hit(800, 500), None, "and nothing more");
         let wide = shown(Picker::default(), (2160, 1620), 0);
         assert_eq!(wide(200, 500), Some(Id::Blank(Band::Note)));

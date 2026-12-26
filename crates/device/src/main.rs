@@ -44,6 +44,7 @@ mod library {
     pub(crate) mod foot;
     pub(crate) mod grid;
     pub(crate) mod here;
+    pub(crate) mod map;
     pub(crate) mod naming;
     pub(crate) mod pages;
     pub(crate) mod picker;
@@ -52,9 +53,7 @@ mod library {
     pub(crate) mod search;
     pub(crate) mod select;
     pub(crate) mod shelf;
-    pub(crate) mod space;
     pub(crate) mod tags;
-    pub(crate) mod tree;
 }
 #[allow(unsafe_code)]
 mod os {

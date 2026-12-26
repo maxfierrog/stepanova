@@ -16,7 +16,6 @@
 
 use derive_more::From;
 use stepanova_core::config::Piece;
-use stepanova_core::config::own;
 use stepanova_core::entry::Fact;
 use stepanova_core::hash::DocID;
 use stepanova_core::meta::Change;
@@ -62,7 +61,6 @@ use stepanova_ui::widget;
 use stepanova_ui::widget::COVER;
 
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::hash::Hash;
@@ -88,6 +86,8 @@ use crate::library::grid::Tile;
 use crate::library::here;
 use crate::library::here::Here;
 use crate::library::here::Within;
+use crate::library::map;
+use crate::library::map::Map;
 use crate::library::pages::Pages;
 use crate::library::pages::sideways;
 use crate::library::picker::Templates;
@@ -100,11 +100,9 @@ use crate::library::search::Search;
 use crate::library::select;
 use crate::library::select::Batch;
 use crate::library::select::Selection;
-use crate::library::space;
+use crate::library::select::Thing;
 use crate::library::tags;
 use crate::library::tags::Tags;
-use crate::library::tree;
-use crate::library::tree::Tree;
 use crate::os::device::volume;
 use crate::os::input::SLIP;
 use crate::ports::Arrival;
@@ -135,10 +133,8 @@ pub(crate) enum Id {
     Select(select::Id),
     About(about::Id),
     Tags(tags::Id),
-    /// The card of a space.
-    Space(space::Id),
-    /// The card that chooses one.
-    Tree(tree::Id),
+    /// The map of the spaces.
+    Map(map::Id),
     Grid(grid::Id),
     /// The way to the space on view.
     Here(here::Id),
@@ -167,11 +163,9 @@ pub(crate) struct Shelf {
     about: Option<Opened>,
     /// The card of tags for the documents selected, while it is open.
     tags: Option<Tags>,
-    /// The card of a space, while it is open.
-    open: Option<space::Opened>,
-    /// The card that chooses a space, while it is open: for the documents
-    /// selected, or for the space of the other card to be moved to.
-    tree: Option<Tree>,
+    /// The map of the spaces, while it is open: over the library, or over
+    /// anything else.
+    map: Option<Map>,
     undo: Option<Undo>,
     search: Search,
     screen: usize,
@@ -193,11 +187,12 @@ struct Preview {
 }
 
 /// What Undo restores after Done: the selection with its toggles, the
-/// entries as they were, the spaces, if documents went to another, and the
-/// documents deleted or unloaded only once Undo is gone.
+/// entries as they were, the spaces, if they or what is in them changed, and
+/// the documents deleted or unloaded only once Undo is gone.
 struct Undo {
     before: Vec<(DocID, Meta)>,
-    spaces: Option<Spaces>,
+    /// Before, and after.
+    spaces: Option<[Spaces; 2]>,
     selection: Selection,
     unloaded: Vec<DocID>,
     deleted: Vec<DocID>,
@@ -252,8 +247,7 @@ impl Shelf {
             search: Search::default(),
             about: None,
             tags: None,
-            open: None,
-            tree: None,
+            map: None,
             undo: None,
             screen: 1,
             catalog: Catalog::new(catalog),
@@ -266,13 +260,14 @@ impl Shelf {
 
     /// Has the library have the spaces `profile` does, each divided as it says
     /// from now on. If the space on view is one no longer, the one around it
-    /// is.
+    /// is; one that is gone is selected no more, and has no card.
     pub(crate) fn learn(&mut self, profile: &Profile) {
         let shown = (self.screen, &self.pages);
         if let Some(left) = self.here.learn(profile, shown) {
             self.screen = left.screen.min(left.pages.count());
             self.pages = left.pages;
         }
+        self.check();
     }
 
     /// Has `profile` have the spaces there are, and say how the one on view
@@ -312,16 +307,74 @@ impl Shelf {
         let around = self
             .here
             .around()
-            .filter(|_| !self.selecting() && self.open.is_none());
+            .filter(|_| !self.selecting() && self.about.is_none());
         around
             .inspect(|id| self.climb(*id, size))
             .is_some()
     }
 
-    /// Shows documents again, if the library was being arranged, and lets
-    /// go of a page in hand.
+    /// Opens the map of the spaces on a `size` screen, for the person to go
+    /// from the space `at` to another, or for what is selected to be moved;
+    /// or closes it. Not over another card.
+    pub(crate) fn chart(&mut self, at: u16, size: (i32, i32)) {
+        if self.map.take().is_some() || self.about.is_some() {
+            return;
+        }
+        self.tags = None;
+        self.rest();
+        let map = match &self.select {
+            None => Map::new(&self.here.spaces, Some(at)),
+            Some(select) if select.stays() => {
+                let moving = select.spaces().collect();
+                Map::new(&self.here.spaces, self.together(select))
+                    .moving(moving)
+            },
+            Some(_) => return,
+        };
+        self.map = Some(map.sought(&self.stock_of(), size));
+    }
+
+    /// Goes to the space `id`, wherever it is: to its first page, or, if it
+    /// is around the one on view, to where it was left.
+    pub(crate) fn enter(&mut self, id: u16) {
+        self.rest();
+        let pages = mem::take(&mut self.pages);
+        let screen = self
+            .screen
+            .clamp(1, pages.count().max(1));
+        let left = self
+            .here
+            .enter(id, (screen, pages));
+        self.screen = left.screen;
+        self.pages = left.pages;
+    }
+
+    /// Makes a space in the one on view, and shows it there, on a `size`
+    /// screen; Undo takes it back. Returns whether there can be one more.
+    pub(crate) fn make(&mut self, size: (i32, i32)) -> bool {
+        self.rest();
+        let before = self.here.spaces.clone();
+        let Some(new) = self.fresh() else {
+            return false;
+        };
+        let name = self.here.spaces.name(new);
+        self.undo = Some(Undo {
+            summary: format!("\u{201c}{name}\u{201d} made"),
+            selection: Selection::default(),
+            spaces: Some([before, self.here.spaces.clone()]),
+            unloaded: Vec::new(),
+            deleted: Vec::new(),
+            before: Vec::new(),
+        });
+        self.reveal(new, size);
+        true
+    }
+
+    /// Shows documents again, if the library was being arranged, closes the
+    /// map, and lets go of a page in hand.
     pub(crate) fn settle(&mut self) {
         self.arranging = None;
+        self.map = None;
         self.moving = None;
     }
 
@@ -532,12 +585,15 @@ impl Shelf {
             return self.trade(from, id);
         }
         match id {
-            Id::Grid(grid::Id::Doc(doc)) if self.selecting() => {
-                self.pick(doc);
+            Id::Grid(id) if self.selecting() => {
+                match id.thing() {
+                    None => return self.chosen(select::Id::Done, ports, size),
+                    Some(thing) => self.pick(thing),
+                }
                 Outcome::Drawn(None)
             },
             Id::Grid(grid::Id::Doc(doc)) => Outcome::Open(doc.into(), None),
-            Id::Grid(grid::Id::Space(id)) if !self.selecting() => {
+            Id::Grid(grid::Id::Space(id)) => {
                 self.enter(id);
                 Outcome::Drawn(Some(page(size)))
             },
@@ -545,20 +601,12 @@ impl Shelf {
                 self.climb(id, size);
                 Outcome::Drawn(Some(page(size)))
             },
-            Id::Here(here::Id::Space(id)) => self.unfold(id, size),
-            Id::Space(id) => self.manage(id, size),
-            Id::Tree(id) => self.branch(id, size),
-            Id::Select(select::Id::Space) => {
-                self.tree = self.sorted(size);
-                Outcome::Drawn(None)
-            },
-            Id::Select(id) => self.chosen(id, ports),
-            Id::Grid(grid::Id::Blank) if self.selecting() => {
-                self.chosen(select::Id::Done, ports)
-            },
-            Id::About(id) => {
-                self.retitle(id, ports, size);
-                Outcome::Drawn(None)
+            Id::Here(here::Id::Space(id)) => self.unfold(id),
+            Id::Map(id) => self.roam(id, ports, size),
+            Id::Select(id) => self.chosen(id, ports, size),
+            Id::About(id) => match self.retitle(id, ports) {
+                true => Outcome::Shelve(None),
+                false => Outcome::Drawn(None),
             },
             Id::Tags(id) if self.arranging.is_some() => {
                 self.arrange(arrange::Id::Tag(id), size)
@@ -592,12 +640,15 @@ impl Shelf {
                 self.arranging = Some(Arranging::new(self.catalog.tags()));
                 Outcome::Shelve(Some(page(size)))
             },
-            Id::Grid(_) | Id::Here(_) | Id::Indicator => Outcome::Drawn(None),
+            Id::Grid(grid::Id::Blank) | Id::Here(_) | Id::Indicator => {
+                Outcome::Drawn(None)
+            },
         }
     }
 
-    /// Applies a touch held on the library's widgets: on a document, it
-    /// starts a multiselect; on blank space or a title, arranging the
+    /// Applies a touch held on the library's widgets: on a document or a
+    /// space, it starts a multiselect; on the name of a space in the way to
+    /// the one on view, it opens its About card; on blank space or a title, arranging the
     /// sections; on a page's number, moving the page, if there are others;
     /// anywhere else it is a tap.
     pub(crate) fn hold(
@@ -608,20 +659,18 @@ impl Shelf {
     ) -> Outcome {
         self.moving = None;
         match id {
-            Id::Grid(grid::Id::Doc(doc)) if !self.selecting() => {
-                self.press(doc);
-                Outcome::Drawn(None)
-            },
             Id::Grid(grid::Id::Blank) if self.arrangeable() => {
                 self.forget(ports);
                 self.arranging = Some(Arranging::new(self.catalog.tags()));
                 Outcome::Drawn(Some(page(size)))
             },
-            Id::Grid(grid::Id::Space(id)) if !self.selecting() => {
-                self.forget(ports);
-                self.unfold(id, size)
+            Id::Grid(id) if !self.selecting() => {
+                if let Some(thing) = id.thing() {
+                    self.press(thing);
+                }
+                Outcome::Drawn(None)
             },
-            Id::Here(here::Id::Space(id)) => self.unfold(id, size),
+            Id::Here(here::Id::Space(id)) => self.unfold(id),
             Id::Screen(n) if self.movable(n) => {
                 self.moving = Some(n);
                 Outcome::Drawn(None)
@@ -659,15 +708,17 @@ impl Shelf {
         (from, to): (Point, Point),
         size: (i32, i32),
     ) -> Outcome {
-        if let Some(tree) = &mut self.tree {
-            tree.turn(to.x < from.x || to.y < from.y, size);
+        let next = to.x < from.x || to.y < from.y;
+        if let Some(mut map) = self.map.take() {
+            map.tap(map::Id::Turn(next), &self.stock_of(), size);
+            self.map = Some(map);
             return Outcome::Drawn(None);
         }
-        if self.about.is_some() || self.open.is_some() {
+        if self.about.is_some() {
             return Outcome::Drawn(None);
         }
         if let Some(tags) = &mut self.tags {
-            tags.turn(to.x < from.x || to.y < from.y, size);
+            tags.turn(next, size);
             return Outcome::Drawn(None);
         }
         if let Some(arranging) = &mut self.arranging {
@@ -775,34 +826,34 @@ impl Shelf {
         self.select.is_some()
     }
 
+    /// Whether the map of the spaces is open.
+    pub(crate) fn charted(&self) -> bool {
+        self.map.is_some()
+    }
+
     /// Whether Done can still be undone.
     pub(crate) fn undoable(&self) -> bool {
         self.undo.is_some()
     }
 
-    /// Starts a multiselect with `doc`, unless one is in progress.
-    pub(crate) fn press(&mut self, doc: DocID) {
-        if self.catalog.get(doc).is_none() {
-            return;
-        }
-        if self.select.is_none() {
-            self.select = Some(Selection::new(doc, &self.catalog));
+    /// Starts a multiselect with `thing`, unless one is in progress.
+    pub(crate) fn press(&mut self, thing: Thing) {
+        if self.there(thing) && self.select.is_none() {
+            self.select = Some(Selection::new(thing, &self.catalog));
         }
     }
 
-    /// Selects or deselects `doc`, ending the multiselect once nothing is
+    /// Selects or deselects `thing`, ending the multiselect once nothing is
     /// selected.
-    pub(crate) fn pick(&mut self, doc: DocID) {
-        if self.catalog.get(doc).is_none() {
+    pub(crate) fn pick(&mut self, thing: Thing) {
+        if !self.there(thing) {
             return;
         }
-        let Some(selection) = self.select.as_mut() else {
-            return;
-        };
-        selection.flip(doc, &self.catalog);
-        if selection.empty() {
-            self.select = None;
+        if let Some(select) = &mut self.select {
+            select.flip(thing, &self.catalog);
         }
+        self.select
+            .take_if(|select| select.empty());
     }
 
     /// Applies a tap on the multiselect bar or on Undo. Returns whether there
@@ -814,36 +865,61 @@ impl Shelf {
                     selection.tap(action);
                 }
             },
-            select::Id::About => self.about = self.single().map(Opened::new),
+            select::Id::About => {
+                self.about = self
+                    .select
+                    .as_ref()
+                    .and_then(Selection::single)
+                    .map(Opened::new);
+            },
             select::Id::Tags => {
                 self.tags = self
                     .select
                     .as_ref()
                     .map(|select| Tags::new(select.tags(&self.catalog), true));
             },
-            select::Id::Done => return self.apply(ports),
+            select::Id::Done => {
+                let spaces = self.here.spaces.clone();
+                return self.apply(ports, (None, spaces));
+            },
             select::Id::Undo => return self.revert(ports),
-            select::Id::Space | select::Id::Count | select::Id::Bar => {},
+            select::Id::Count
+            | select::Id::Space
+            | select::Id::Move
+            | select::Id::Bar => {},
         }
         false
     }
 
-    /// Gives the document of the About card the title typed over its own,
-    /// if one is.
-    pub(crate) fn name(&mut self, ports: &Ports) {
+    /// Gives what the About card is of the title typed over its own, if one
+    /// is. Returns whether it is a space.
+    pub(crate) fn name(&mut self, ports: &Ports) -> bool {
         let Some(open) = &mut self.about else {
-            return;
+            return false;
         };
-        let (doc, named) = (open.doc, open.naming.named());
+        let (of, Some(title)) = (open.of, open.naming.named()) else {
+            return false;
+        };
+        let doc = match of {
+            Thing::Doc(doc) => doc,
+            Thing::Space(id) => {
+                let spaces = &mut self.here.spaces;
+                let within = spaces
+                    .get(id)
+                    .map_or(HOME, |space| space.within);
+                let name = spaces.called(id, &title, within);
+                spaces.seat(id, &name, within);
+                return true;
+            },
+        };
         let meta = self.catalog.get(doc);
-        let changed =
-            |title: &String| meta.is_some_and(|meta| meta.title != *title);
-        let Some(title) = named.filter(changed) else {
-            return;
-        };
-        self.catalog
-            .change(&[doc], |meta| meta.title = title.clone());
-        ports.change(doc, vec![Change::Fact(Fact::Title(title))]);
+        if meta.is_some_and(|meta| meta.title != title) {
+            self.catalog
+                .change(&[doc], |meta| meta.title = title.clone());
+            let title = Change::Fact(Fact::Title(title));
+            ports.change(doc, vec![title]);
+        }
+        false
     }
 
     /// Makes `changes` to the entry of `doc` as the library shows it, if it
@@ -997,21 +1073,10 @@ impl Shelf {
     pub(crate) fn lose(&mut self, doc: DocID) {
         self.catalog.remove(doc);
         self.stale(doc);
-        if let Some(select) = &mut self.select {
-            select.lose(doc, &self.catalog);
-        }
-        if self
-            .select
-            .take_if(|select| select.empty())
-            .is_some()
-        {
-            self.tags = None;
-        }
-        self.about
-            .take_if(|open| open.doc == doc);
+        self.check();
         if let Some(undo) = &mut self.undo {
             undo.selection
-                .lose(doc, &self.catalog);
+                .keep(|thing| thing != Thing::Doc(doc), &self.catalog);
             undo.before
                 .retain(|(of, _)| *of != doc);
             undo.unloaded
@@ -1020,7 +1085,7 @@ impl Shelf {
                 .retain(|of| *of != doc);
         }
         self.undo
-            .take_if(|undo| undo.selection.empty());
+            .take_if(|undo| undo.selection.empty() && undo.spaces.is_none());
     }
 
     /// Adds the current screen, then the multiselect bar, Undo, or the
@@ -1066,22 +1131,32 @@ impl Shelf {
         let busy = typing
             || self.awaits
             || self.select.is_some()
-            || self.about.is_some()
-            || self.open.is_some();
-        if let Some(open) = &self.open {
-            let named = (
-                self.here.spaces.name(open.id),
-                &*self.held(open.id),
-            );
-            scene.nest(|scene| open.view(scene, size, named));
-        }
-        if let Some(tree) = &self.tree {
-            scene.nest(|scene| tree.view(scene, size));
+            || self.map.is_some()
+            || self.about.is_some();
+        if let Some(open) = &self.about
+            && let Some(about) = self.card_of(open.of)
+        {
+            scene.nest(|scene| about::view(scene, size, (&about, open)));
+        } else if let Some(selection) = &self.select
+            && self.map.is_none()
+        {
+            scene.nest(|scene| select::bar(scene, size, selection));
+            if let Some(tags) = &self.tags {
+                scene.nest(|scene| tags.view(scene, size));
+            }
         }
         if let Some(undo) = &self.undo {
             scene.nest(|scene| select::undo(scene, size, &undo.summary));
         } else if !busy {
             self.indicator(scene, size);
+        }
+    }
+
+    /// Adds the map of the spaces on a `size` screen, if it is open.
+    pub(crate) fn overlay(&self, scene: &mut Scene<Id>, size: (i32, i32)) {
+        if let Some(map) = &self.map {
+            let stock = self.stock_of();
+            scene.nest(|scene| map.view(scene, &stock, size));
         }
     }
 }
@@ -1198,16 +1273,6 @@ impl Shelf {
         self.screen
     }
 
-    /// Goes to the space `id`, within the one on view: its first page.
-    fn enter(&mut self, id: u16) {
-        self.rest();
-        let pages = mem::take(&mut self.pages);
-        self.pages = self
-            .here
-            .enter(id, (self.screen, pages));
-        self.screen = 1;
-    }
-
     /// Goes to the space `id`, around the one on view, on a `size` screen: as
     /// it was left, or, if the person did not come through it, where it shows
     /// the space that leads to the one they were in.
@@ -1277,36 +1342,33 @@ impl Shelf {
             let line = Look::fill(LINE_DEFAULT, 0.0);
             scene.push(grid::Id::Blank.into(), bar.area, line);
         });
-        if let Some(open) = &self.about
-            && let Some((thumb, about)) = self.card_of(open.doc, size)
-        {
-            let shown = (&about, open);
-            scene.nest(|scene| about::view(scene, size, thumb, shown));
-        } else if let Some(selection) = &self.select {
-            scene.nest(|scene| select::bar(scene, size, selection));
-            if let Some(tags) = &self.tags {
-                scene.nest(|scene| tags.view(scene, size));
-            }
-        }
     }
 
-    /// Applies a tap on the About card, on a `size` screen: typing goes on
-    /// until a tap that is neither a key nor the title. A document that is
-    /// gone takes its card with it.
-    fn retitle(&mut self, id: about::Id, ports: &Ports, size: (i32, i32)) {
-        let Some(open) = &mut self.about else {
-            return;
+    /// Applies a tap on the About card: typing goes on until a tap that is
+    /// neither a key nor the title. Returns whether a space is called
+    /// something else for it.
+    fn retitle(&mut self, id: about::Id, ports: &Ports) -> bool {
+        let title = self
+            .about
+            .as_ref()
+            .and_then(|open| self.card_of(open.of))
+            .map(|about| about.title);
+        let (Some(open), Some(title)) = (&mut self.about, title) else {
+            self.about = None;
+            return false;
         };
-        let doc = open.doc;
-        match (id, self.catalog.get(doc)) {
-            (about::Id::Title, Some(meta)) => open.naming.begin(&meta.title),
-            (about::Id::Key(key), _) if open.naming.press(key) => {},
+        let renamed = match id {
+            about::Id::Title => {
+                open.naming.begin(&title);
+                false
+            },
+            about::Id::Key(key) if open.naming.press(key) => false,
             _ => self.name(ports),
-        }
-        let closed = matches!(id, about::Id::Close | about::Id::Outside);
-        if closed || self.card_of(doc, size).is_none() {
+        };
+        if matches!(id, about::Id::Close | about::Id::Outside) {
             self.close();
         }
+        renamed
     }
 
     /// Applies a tap on the card of tags, on a `size` screen: what it says
@@ -1323,50 +1385,93 @@ impl Shelf {
         }
     }
 
-    /// Applies a tap on the multiselect bar or on Undo, as the app is to know
-    /// of it.
-    fn chosen(&mut self, id: select::Id, ports: &Ports) -> Outcome {
-        match self.choose(id, ports) {
+    /// Applies a tap on the multiselect bar or on Undo, on a `size` screen, as
+    /// the app is to know of it.
+    fn chosen(
+        &mut self,
+        id: select::Id,
+        ports: &Ports,
+        size: (i32, i32),
+    ) -> Outcome {
+        let sorted = match id {
+            select::Id::Space => {
+                let before = self.here.spaces.clone();
+                let new = self.fresh();
+                let sorted = self.apply(ports, (new, before));
+                if let Some(new) = new {
+                    self.reveal(new, size);
+                }
+                sorted
+            },
+            select::Id::Move => {
+                self.chart(self.here.id, size);
+                false
+            },
+            id => self.choose(id, ports),
+        };
+        match sorted {
             false => Outcome::Drawn(None),
             true => Outcome::Shelve(None),
         }
     }
 
-    /// The card that chooses a space for the documents selected: the one they
-    /// are all in is chosen, if there is one, or the one staged.
-    fn sorted(&self, size: (i32, i32)) -> Option<Tree> {
-        let select = self.select.as_ref()?;
-        let staged = select.space.clone();
-        let mut at = select
-            .docs()
-            .map(|doc| self.here.spaces.at(&doc));
-        let first = at.next();
-        let alone = at.all(|at| Some(at) == first);
-        let (chosen, spaces) = match staged {
-            None => (first.filter(|_| alone), self.here.spaces.clone()),
-            Some((id, spaces)) => (Some(id), spaces),
-        };
-        let vacant = self.here.vacant.max(
-            spaces
-                .highest()
-                .checked_add(1)
-                .map(own),
-        );
-        let all = (spaces, self.counts());
-        Some(Tree::new(all, (chosen, vacant), size))
+    /// Whether `thing` is in the library.
+    fn there(&self, thing: Thing) -> bool {
+        match thing {
+            Thing::Space(id) => {
+                id == HOME || self.here.spaces.get(id).is_some()
+            },
+            Thing::Doc(doc) => self.catalog.get(doc).is_some(),
+        }
     }
 
-    /// How many documents are in each space, or deeper.
-    fn counts(&self) -> BTreeMap<u16, usize> {
+    /// Lets go of what is not in the library any more: it is selected no
+    /// longer, and its card closes.
+    fn check(&mut self) {
+        let about = self.about.take();
+        self.about = about.filter(|open| self.there(open.of));
+        let Some(mut select) = self.select.take() else {
+            return;
+        };
+        select.keep(|thing| self.there(thing), &self.catalog);
+        self.select = Some(select).filter(|select| !select.empty());
+        if self.select.is_none() {
+            self.tags = None;
+            self.map = None;
+        }
+    }
+
+    /// The space all of `select` is right in, if there is one.
+    fn together(&self, select: &Selection) -> Option<u16> {
+        let spaces = &self.here.spaces;
+        let docs = select
+            .docs()
+            .map(|doc| spaces.at(&doc));
+        let within = select
+            .spaces()
+            .map(|id| spaces.around(id));
+        let mut at = docs.chain(within);
+        let first = at.next();
+        first.filter(|_| at.all(|at| Some(at) == first))
+    }
+
+    /// The spaces, and how many documents are in each, or deeper.
+    fn stock_of(&self) -> map::Stock<'_> {
         let recent = self.catalog.recent().iter();
-        self.here
-            .spaces
-            .counts(recent.map(|(doc, _)| *doc))
+        let spaces = &self.here.spaces;
+        map::Stock {
+            counts: spaces.counts(recent.map(|(doc, _)| *doc)),
+            spaces,
+        }
     }
 
     /// How much is in the space `id`, in words.
     fn held(&self, id: u16) -> String {
-        let docs = self.counts().get(&id).copied();
+        let docs = self
+            .stock_of()
+            .counts
+            .get(&id)
+            .copied();
         let docs = select::counted(docs.unwrap_or_default());
         match self.here.spaces.below(id).len() - 1 {
             0 => docs,
@@ -1375,164 +1480,138 @@ impl Shelf {
         }
     }
 
-    /// Opens the card of the space `id`, hanging from where it shows on a
-    /// `size` screen.
-    fn unfold(&mut self, id: u16, size: (i32, i32)) -> Outcome {
-        let mut scene = Scene::new();
-        self.view(&mut scene, size);
-        let tile = Id::Grid(grid::Id::Space(id));
-        let way = Id::Here(here::Id::Space(id));
-        let from = scene
-            .nodes()
-            .iter()
-            .find(|node| [tile, way].contains(&node.id))
-            .map(|node| node.area);
-        let from = from.unwrap_or(Area::sized(0, 0, 1, 1));
-        self.open = Some(space::Opened::new(id, from));
+    /// Opens the About card of the space `id`.
+    fn unfold(&mut self, id: u16) -> Outcome {
+        self.about = Some(Opened::new(Thing::Space(id)));
         Outcome::Drawn(None)
     }
 
-    /// Applies a tap on the card of a space, on a `size` screen: typing goes
-    /// on until a tap that is neither a key nor the name.
-    fn manage(&mut self, id: space::Id, size: (i32, i32)) -> Outcome {
-        let Some(open) = &mut self.open else {
+    /// Applies a tap on the map, on a `size` screen: the space tapped is where
+    /// what is selected goes, if anything is, or the person.
+    fn roam(
+        &mut self,
+        id: map::Id,
+        ports: &Ports,
+        size: (i32, i32),
+    ) -> Outcome {
+        let Some(mut map) = self.map.take() else {
             return Outcome::Drawn(None);
         };
-        let (at, sure) = (open.id, mem::take(&mut open.sure));
-        match id {
-            space::Id::Title => {
-                let name = self.here.spaces.name(at);
-                open.naming.begin(name);
-                return Outcome::Drawn(None);
+        let all = self.select.as_ref();
+        let there = all.and_then(|select| self.together(select));
+        match map.tap(id, &self.stock_of(), size) {
+            map::Upshot::Chosen(to) if there == Some(to) => {
+                Outcome::Drawn(None)
             },
-            space::Id::Key(key) if open.naming.press(key) => {
-                return Outcome::Drawn(None);
+            map::Upshot::Chosen(to) if self.selecting() => {
+                let spaces = self.here.spaces.clone();
+                match self.apply(ports, (Some(to), spaces)) {
+                    true => Outcome::Shelve(None),
+                    false => Outcome::Drawn(None),
+                }
             },
-            space::Id::Remove => open.sure = !sure,
-            _ => {},
-        }
-        let named = self.rename();
-        let changed = match id {
-            space::Id::Remove if sure => {
-                self.open = None;
-                self.here.spaces.remove(at);
-                return Outcome::Shelve(Some(page(size)));
+            map::Upshot::Chosen(to) => Outcome::Enter(to),
+            map::Upshot::Closed => Outcome::Drawn(None),
+            map::Upshot::Drawn => {
+                self.map = Some(map);
+                Outcome::Drawn(None)
             },
-            space::Id::New => return self.make(at, size),
-            space::Id::Move => {
-                let around = Some(self.here.spaces.around(at));
-                let all = (self.here.spaces.clone(), self.counts());
-                let tree = Tree::new(all, (around, None), size);
-                self.tree = Some(tree.moving(at));
-                false
-            },
-            space::Id::Close | space::Id::Outside => {
-                self.open = None;
-                false
-            },
-            _ => false,
-        };
-        match named || changed {
-            false => Outcome::Drawn(None),
-            true => Outcome::Shelve(None),
         }
     }
 
-    /// Has the space of the card be called what is typed over its name, if
-    /// anything is. Returns whether it is.
-    pub(crate) fn rename(&mut self) -> bool {
-        let Some(open) = &mut self.open else {
-            return false;
-        };
-        let Some(name) = open.naming.named() else {
-            return false;
-        };
+    /// Makes a space in the one on view, if there can be one more: its id.
+    fn fresh(&mut self) -> Option<u16> {
+        let new = self.here.vacant?;
+        let within = self.here.id;
         let spaces = &mut self.here.spaces;
-        let within = spaces
-            .get(open.id)
-            .map_or(HOME, |space| space.within);
-        let name = spaces.called(open.id, &name, within);
-        spaces.seat(open.id, &name, within);
-        true
+        let name = spaces.called(new, "New space", within);
+        spaces.seat(new, &name, within);
+        Some(new)
     }
 
-    /// Makes a space within the space `id`, shown behind the card if that is
-    /// on view on a `size` screen, and has the card be of the new one, its
-    /// name about to be typed over.
-    fn make(&mut self, id: u16, size: (i32, i32)) -> Outcome {
-        let (Some(open), Some(new)) = (&mut self.open, self.here.vacant) else {
-            return Outcome::Drawn(None);
-        };
-        let name = self
-            .here
-            .spaces
-            .called(new, "New space", id);
-        self.here
-            .spaces
-            .seat(new, &name, id);
-        *open = space::Opened::new(new, open.from);
-        open.naming.begin(&name);
-        if id == self.here.id {
-            self.reveal(new, size);
-        }
-        Outcome::Shelve(Some(page(size)))
-    }
-
-    /// Applies a tap on the card that chooses a space, on a `size` screen:
-    /// where the documents selected go waits for Done with the toggles.
-    fn branch(&mut self, id: tree::Id, size: (i32, i32)) -> Outcome {
-        let Some(tree) = &mut self.tree else {
-            return Outcome::Drawn(None);
-        };
-        let to = match tree.tap(id, size) {
-            tree::Upshot::Drawn => return Outcome::Drawn(None),
-            tree::Upshot::Chosen(to) => Some(to),
-            tree::Upshot::Closed => None,
-        };
-        match (to, &mut self.select, &self.open) {
-            (Some(to), Some(select), _) => {
-                select.space = Some((to, tree.spaces.clone()));
-                Outcome::Drawn(None)
-            },
-            (Some(to), None, Some(open)) => {
-                let spaces = &mut self.here.spaces;
-                let name = spaces.name(open.id).to_owned();
-                let name = spaces.called(open.id, &name, to);
-                spaces.seat(open.id, &name, to);
-                self.tree = None;
-                Outcome::Shelve(Some(page(size)))
-            },
-            _ => {
-                self.tree = None;
-                Outcome::Drawn(None)
-            },
-        }
-    }
-
-    /// Has the documents of `selection` be in the space staged for them, and
-    /// there be those typed for that: how the spaces were, if they are now
-    /// otherwise. What has changed since it was staged stays as it is.
-    fn sort(&mut self, selection: &Selection) -> Option<Spaces> {
-        let (to, staged) = selection.space.as_ref()?;
-        let before = self.here.spaces.clone();
-        self.here.spaces.join(staged);
+    /// Puts all of `selection` in the space `to`.
+    fn sort(&mut self, selection: &Selection, to: u16) {
         selection
             .docs()
-            .for_each(|doc| self.lodge(doc, *to));
-        (before != self.here.spaces).then_some(before)
+            .for_each(|doc| self.lodge(doc, to));
+        let spaces = &mut self.here.spaces;
+        selection.spaces().for_each(|id| {
+            if spaces.around(id) != to {
+                let name = spaces.name(id).to_owned();
+                let name = spaces.called(id, &name, to);
+                spaces.seat(id, &name, to);
+            }
+        });
     }
 
-    /// Ends the multiselect, doing what its toggles say; what was done can
-    /// be undone, if anything was. Returns whether there are other spaces for
-    /// it, or something else in them.
-    fn apply(&mut self, ports: &Ports) -> bool {
+    /// Does away with the spaces of `selection`: what is to be said of what
+    /// was in them, which is in the one around.
+    fn dissolve(&mut self, selection: &Selection) -> Option<String> {
+        let counts = self.stock_of().counts;
+        let held: usize = selection
+            .spaces()
+            .filter_map(|id| counts.get(&id))
+            .sum();
+        let around = self
+            .together(selection)
+            .unwrap_or(HOME);
+        selection
+            .spaces()
+            .for_each(|id| self.here.spaces.remove(id));
+        let name = self.here.spaces.name(around);
+        (held > 0).then(|| {
+            let held = select::counted(held);
+            format!("{held} now in \u{201c}{name}\u{201d}")
+        })
+    }
+
+    /// What is in `selection`, in words: by its name, if it is one space.
+    fn called(&self, selection: &Selection) -> String {
+        if let Some(Thing::Space(id)) = selection.single() {
+            let name = self.here.spaces.name(id);
+            return format!("\u{201c}{name}\u{201d}");
+        }
+        let (docs, spaces) = (
+            selection.docs().count(),
+            selection.spaces().count(),
+        );
+        let spaces = match spaces {
+            0 => return select::counted(docs),
+            1 => "1 space".to_owned(),
+            n => format!("{n} spaces"),
+        };
+        match docs {
+            0 => spaces,
+            docs => format!("{} and {spaces}", select::counted(docs)),
+        }
+    }
+
+    /// Ends the multiselect, doing what its toggles say, and moving it all to
+    /// the space `to`, if one is given; what was done can be undone, if
+    /// anything was. The spaces were as `spaces` says. Returns whether they,
+    /// or what is in them, are otherwise now.
+    fn apply(
+        &mut self,
+        ports: &Ports,
+        (to, spaces): (Option<u16>, Spaces),
+    ) -> bool {
         let Some(selection) = self.select.take() else {
             return false;
         };
         self.about = None;
         self.tags = None;
-        self.tree = None;
-        let batch = selection.batch();
+        self.map = None;
+        let what = self.called(&selection);
+        let folders = selection.spaces().next().is_some();
+        let batch = Batch {
+            space: to.map(|to| {
+                self.here
+                    .spaces
+                    .name(to)
+                    .to_owned()
+            }),
+            ..selection.batch()
+        };
         if batch == Batch::default() {
             return false;
         }
@@ -1567,15 +1646,19 @@ impl Shelf {
             .filter(|(_, changes)| !changes.is_empty())
             .for_each(|(doc, changes)| ports.change(doc, changes));
         let (unloaded, says) = self.place(&chosen, batch.unload, ports);
-        let spaces = match batch.delete {
-            false => self.sort(&selection),
-            true => None,
-        };
-        let sorted = spaces.is_some();
+        if let Some(to) = to {
+            self.sort(&selection, to);
+        }
+        let left = (batch.delete && folders)
+            .then(|| self.dissolve(&selection))
+            .flatten();
+        let sorted = spaces != self.here.spaces;
+        let spaces = sorted.then(|| [spaces, self.here.spaces.clone()]);
         let summary: Vec<String> = batch
-            .summary(chosen.len())
+            .summary(&what, folders)
             .into_iter()
             .chain(says)
+            .chain(left)
             .collect();
         self.undo = Some(Undo {
             summary: summary.join(" · "),
@@ -1676,45 +1759,43 @@ impl Shelf {
                 }
                 self.file(doc, meta, None);
             });
-        self.select = Some(undo.selection);
-        undo.spaces
-            .map(|spaces| self.here.spaces = spaces)
-            .is_some()
-    }
-
-    fn single(&self) -> Option<DocID> {
-        let mut docs = self.select.as_ref()?.docs();
-        let doc = docs.next()?;
-        docs.next()
-            .is_none()
-            .then_some(doc)
-    }
-
-    /// Where `doc` shows on a `size` screen, in the first section showing
-    /// it, or the middle if it is out of sight, and what its About card
-    /// says.
-    fn card_of(&self, doc: DocID, size: (i32, i32)) -> Option<(Area, About)> {
-        let shelves = self
-            .pages
-            .layout(self.screen, size);
-        let (plots, _) = plots(&shelves, size);
-        let thumb = plots.iter().find_map(|plot| {
-            let stock = self.stock(plot.section);
-            let count = self.count(plot, size);
-            let n = stock
-                .iter()
-                .position(|(d, _)| *d == doc)?;
-            let n = count - stock.len() + n;
-            let place = n.checked_sub(self.first(plot, count))?;
-            Grid::of(plot).place(place)
-        });
-        let meta = self.catalog.get(doc)?;
-        let about = About {
-            facts: about::facts(meta),
-            title: meta.title.clone(),
+        self.select =
+            Some(undo.selection).filter(|selection| !selection.empty());
+        let Some([was, is]) = undo.spaces else {
+            return false;
         };
-        let middle = Area::sized(size.0 / 2, size.1 / 3, 1, 1);
-        Some((thumb.unwrap_or(middle), about))
+        let now = Spaces::moved(&[&was, &is], 0, &self.here.spaces);
+        self.here.spaces = now;
+        true
+    }
+
+    /// What the About card of `of` says, if that is in the library.
+    fn card_of(&self, of: Thing) -> Option<About> {
+        let spaces = &self.here.spaces;
+        let within = |id| format!("In {}", spaces.trail(id));
+        match of {
+            Thing::Doc(doc) => {
+                let at = Some(spaces.at(&doc)).filter(|at| *at != HOME);
+                let meta = self.catalog.get(doc)?;
+                Some(About {
+                    facts: about::facts(meta, at.map(within)),
+                    title: meta.title.clone(),
+                })
+            },
+            Thing::Space(id) => {
+                let around = (id != HOME).then(|| spaces.around(id));
+                let facts = [Some(self.held(id)), around.map(within)];
+                Some(About {
+                    facts: vec![
+                        facts
+                            .into_iter()
+                            .flatten()
+                            .collect(),
+                    ],
+                    title: spaces.name(id).to_owned(),
+                })
+            },
+        }
     }
 
     /// Whether the section of `plot` has the spaces of the library before its
@@ -1817,9 +1898,8 @@ impl Shelf {
         let docs = stock
             .into_iter()
             .map(|(doc, meta)| {
-                let chosen = self.select.as_ref();
                 Tile::Doc(Card {
-                    chosen: chosen.map(|select| select.has(doc)),
+                    chosen: self.picked(Thing::Doc(doc)),
                     ..self.card(doc, meta)
                 })
             });
@@ -1830,6 +1910,13 @@ impl Shelf {
             .skip(first)
             .take(across * down)
             .collect()
+    }
+
+    /// In multiselect, whether `thing` is selected.
+    fn picked(&self, thing: Thing) -> Option<bool> {
+        self.select
+            .as_ref()
+            .map(|select| select.has(thing))
     }
 
     /// The space of `within`, as it is shown.
@@ -1846,6 +1933,7 @@ impl Shelf {
                 .iter()
                 .map(mini)
                 .collect(),
+            chosen: self.picked(Thing::Space(within.space.id)),
             name: &within.space.name,
             count: within.count,
             id: within.space.id,
@@ -2029,7 +2117,7 @@ mod test {
     #[test]
     fn hiding_leaves_the_lock_alone_and_so_does_its_undo() {
         let (mut shelf, ports, tasks) = shelf();
-        shelf.press(DOC);
+        shelf.press(Thing::Doc(DOC));
         shelf.choose(select::Id::Toggle(Action::Hide), &ports);
         shelf.choose(select::Id::Done, &ports);
         assert_eq!(shelf.shown(), 0);
@@ -2056,7 +2144,7 @@ mod test {
     fn a_tap_on_blank_space_ends_choosing_as_done_does() {
         let (mut shelf, ports, _tasks) = shelf();
         let blank = Id::Grid(grid::Id::Blank);
-        shelf.press(DOC);
+        shelf.press(Thing::Doc(DOC));
         shelf.choose(select::Id::Toggle(Action::Hide), &ports);
         shelf.tap(blank, &ports, (1620, 2160));
         assert!(!shelf.selecting() && shelf.undoable());
@@ -2068,7 +2156,7 @@ mod test {
     #[test]
     fn choosing_that_did_nothing_leaves_nothing_to_undo() {
         let (mut shelf, ports, tasks) = shelf();
-        shelf.press(DOC);
+        shelf.press(Thing::Doc(DOC));
         shelf.choose(select::Id::Done, &ports);
         assert!(!shelf.selecting() && !shelf.undoable());
         assert!(tasks.try_recv().is_err());
@@ -2079,7 +2167,7 @@ mod test {
         let size = (1620, 2160);
         let (mut shelf, ports, _tasks) = shelf();
         let toggle = |shelf: &mut Shelf| {
-            shelf.press(DOC);
+            shelf.press(Thing::Doc(DOC));
             shelf.choose(select::Id::Toggle(Action::Hide), &ports);
             shelf.choose(select::Id::Done, &ports);
         };
@@ -2252,7 +2340,7 @@ mod test {
 
     /// Chooses `DOC`, taps `action`, and is done.
     fn chose(shelf: &mut Shelf, action: Action, ports: &Ports) {
-        shelf.press(DOC);
+        shelf.press(Thing::Doc(DOC));
         shelf.choose(select::Id::Toggle(action), ports);
         shelf.choose(select::Id::Done, ports);
     }
@@ -2268,7 +2356,7 @@ mod test {
             DOC,
             &[Change::Fact(Fact::Tag("Lakes".into(), true))],
         );
-        shelf.press(DOC);
+        shelf.press(Thing::Doc(DOC));
         shelf.choose(select::Id::Tags, &ports);
         tap(&mut shelf, tags::Id::Tag(0));
         tap(&mut shelf, tags::Id::New);
@@ -2376,7 +2464,7 @@ mod test {
         assert_eq!(heard.recv(), Ok((DOC, Some(false))));
         let undo = shelf.undo.as_ref().unwrap();
         assert_eq!(undo.summary, "1 document left on the server");
-        shelf.press(DOC);
+        shelf.press(Thing::Doc(DOC));
         let on = |shelf: &Shelf| {
             let select = shelf.select.as_ref().unwrap();
             select.on(Action::Unload)
@@ -2544,82 +2632,152 @@ mod test {
     }
 
     #[test]
-    fn a_space_done_away_with_leaves_the_person_in_the_one_around_it() {
-        let (mut shelf, mut profile, ports, _tasks) = housed();
-        shelf.enter(1);
-        shelf.enter(2);
-        let way = Id::Here(here::Id::Space(2));
-        let mut all = (&mut shelf, &mut profile);
-        let mut tap = |id: Id| tapped((all.0, all.1), id, &ports);
-        tap(way);
-        tap(space::Id::Remove.into());
-        tap(space::Id::Card.into());
-        tap(space::Id::Remove.into());
-        tap(space::Id::Remove.into());
-        all = (&mut shelf, &mut profile);
-        assert_eq!(all.0.here(), 1, "after two taps in a row");
-        assert_eq!(seen(all.0), (vec![0, 1, 2], Vec::new()));
-        assert!(all.0.open.is_none());
-        assert_eq!(all.1.spaces.at(&note(2)), 1);
-    }
-
-    #[test]
-    fn a_new_space_is_named_at_once_and_moved() {
-        let (mut shelf, mut profile, ports, _tasks) = housed();
-        let mut tap = |id: Id| {
-            tapped((&mut shelf, &mut profile), id, &ports);
-        };
-        tap(Id::Here(here::Id::Space(HOME)));
-        tap(space::Id::New.into());
-        "physics"
-            .chars()
-            .for_each(|c| tap(space::Id::Key(Key::Char(c)).into()));
-        tap(space::Id::Key(Key::Action).into());
-        tap(space::Id::Move.into());
-        tap(tree::Id::Space(1).into());
-        tap(space::Id::Close.into());
-        assert_eq!(profile.spaces.trail(3), "Physics / physics 2");
-        assert_eq!(profile.vacant(), Some(5));
-        assert!(shelf.open.is_none() && shelf.tree.is_none());
-    }
-
-    #[test]
-    fn documents_go_to_a_space_once_done_and_undo_takes_it_back() {
+    fn a_space_done_away_with_leaves_what_is_in_it_in_the_one_around() {
         let (mut shelf, mut profile, ports, _tasks) = housed();
         let before = profile.spaces.clone();
+        shelf.hold(grid::Id::Space(1).into(), &ports, UPRIGHT);
         let mut tap = |id: Id| {
             tapped((&mut shelf, &mut profile), id, &ports);
             profile.spaces.clone()
         };
-        tap(Id::Grid(grid::Id::Blank));
-        shelf.press(note(5));
-        shelf.pick(note(2));
-        let mut tap = |id: Id| {
-            tapped((&mut shelf, &mut profile), id, &ports);
-            profile.spaces.clone()
-        };
-        tap(select::Id::Space.into());
-        tap(tree::Id::Space(1).into());
-        tap(tree::Id::New.into());
-        "Rivers"
-            .chars()
-            .for_each(|c| drop(tap(tree::Id::Key(Key::Char(c)).into())));
-        tap(tree::Id::Key(Key::Action).into());
-        let staged = tap(tree::Id::Close.into());
-        assert_eq!(staged, before, "Done is yet to be tapped");
+        tap(select::Id::Toggle(Action::Hide).into());
+        tap(select::Id::Toggle(Action::Delete).into());
         let after = tap(select::Id::Done.into());
-        assert_eq!(after.trail(3), "Physics / Rivers");
-        assert_eq!([2, 5].map(|n| after.at(&note(n))), [3, 3]);
+        assert_eq!(after.at(&note(0)), HOME);
+        assert_eq!(after.at(&note(2)), 2, "the one within it stays");
+        assert_eq!(after.around(2), HOME);
         assert_eq!(tap(select::Id::Undo.into()), before);
         tap(select::Id::Done.into());
+        let says = &shelf
+            .undo
+            .as_ref()
+            .unwrap()
+            .summary;
+        let told = "\u{201c}Physics\u{201d} deleted \u{b7} 3 documents now in \
+                    \u{201c}Home\u{201d}";
+        assert_eq!(says, told);
+        assert_eq!(shelf.docs().len(), 10, "no document goes with it");
+    }
+
+    #[test]
+    fn a_space_is_renamed_in_its_about_card_as_a_document_is() {
+        let (mut shelf, mut profile, ports, _tasks) = housed();
+        shelf.enter(1);
+        shelf.hold(Id::Here(here::Id::Space(HOME)), &ports, UPRIGHT);
+        let mut tap = |id: Id| {
+            tapped((&mut shelf, &mut profile), id, &ports);
+        };
+        tap(about::Id::Close.into());
+        tap(Id::Here(here::Id::Space(1)));
+        tap(about::Id::Title.into());
+        "math"
+            .chars()
+            .for_each(|c| tap(about::Id::Key(Key::Char(c)).into()));
+        tap(about::Id::Outside.into());
+        assert_eq!(profile.spaces.trail(2), "math / Papers");
+        let about = shelf
+            .card_of(Thing::Space(2))
+            .unwrap();
+        assert_eq!(about.facts, [["1 document", "In math"]]);
+        let about = shelf
+            .card_of(Thing::Space(HOME))
+            .unwrap();
+        assert_eq!(about.facts, [["10 documents \u{b7} 2 spaces"]]);
+        assert!(shelf.about.is_none() && !shelf.selecting());
+    }
+
+    #[test]
+    fn what_is_selected_goes_where_the_map_is_tapped_until_undo() {
+        let (mut shelf, mut profile, ports, _tasks) = housed();
+        profile
+            .spaces
+            .seat(3, "Rivers", HOME);
+        shelf.learn(&profile);
+        let before = profile.spaces.clone();
+        shelf.press(Thing::Doc(note(5)));
+        let mut tap = |id: Id| {
+            tapped((&mut shelf, &mut profile), id, &ports);
+            profile.spaces.clone()
+        };
+        tap(grid::Id::Space(1).into());
+        tap(select::Id::Move.into());
+        let after = tap(map::Id::Space(3).into());
+        assert_eq!(after.at(&note(5)), 3);
+        assert_eq!(after.trail(2), "Rivers / Physics / Papers");
+        assert_eq!(tap(select::Id::Undo.into()), before);
+        tap(select::Id::Move.into());
+        tap(map::Id::Space(3).into());
         let says = shelf.undo.as_ref().unwrap();
-        assert_eq!(says.summary, "2 documents moved to “Rivers”");
+        assert_eq!(
+            says.summary,
+            "1 document and 1 space moved to “Rivers”"
+        );
+    }
+
+    #[test]
+    fn a_new_space_is_made_at_once_with_what_is_selected_in_it() {
+        let (mut shelf, mut profile, ports, _tasks) = housed();
+        let before = profile.spaces.clone();
+        shelf.press(Thing::Doc(note(5)));
+        shelf.pick(Thing::Doc(note(6)));
+        let mut tap = |id: Id| {
+            tapped((&mut shelf, &mut profile), id, &ports);
+            profile.spaces.clone()
+        };
+        let after = tap(select::Id::Space.into());
+        assert_eq!(after.trail(3), "New space");
+        assert_eq!([5, 6].map(|n| after.at(&note(n))), [3, 3]);
+        assert_eq!(tap(select::Id::Undo.into()), before);
+        assert!(shelf.selecting(), "to go on with");
+        shelf.enter(1);
+        assert!(shelf.make(UPRIGHT));
+        shelf.keep(&mut profile);
+        let made = profile.spaces.highest();
+        assert_eq!(profile.spaces.trail(made), "Physics / New space");
+        shelf
+            .here
+            .spaces
+            .seat(1, "Rivers", HOME);
+        assert!(shelf.choose(select::Id::Undo, &ports));
+        shelf.keep(&mut profile);
+        assert!(profile.spaces.get(made).is_none());
+        assert_eq!(profile.spaces.name(1), "Rivers", "named since");
+    }
+
+    #[test]
+    fn the_map_takes_the_person_anywhere_and_the_way_back_is_kept() {
+        let (mut shelf, mut profile, ports, _tasks) = housed();
+        profile
+            .spaces
+            .seat(3, "Rivers", HOME);
+        shelf.learn(&profile);
+        shelf.pages.add();
+        shelf.show(2);
+        shelf.enter(2);
+        assert_eq!((shelf.here(), shelf.screen), (2, 1));
+        shelf.chart(2, UPRIGHT);
+        let mut scene = Scene::new();
+        shelf.overlay(&mut scene, UPRIGHT);
+        assert!(
+            scene
+                .find(map::Id::Space(3).into())
+                .is_some()
+        );
+        let to = shelf.tap(map::Id::Space(3).into(), &ports, UPRIGHT);
+        assert!(matches!(to, Outcome::Enter(3)) && !shelf.charted());
+        shelf.enter(3);
+        assert!(shelf.up(UPRIGHT));
+        assert_eq!(
+            (shelf.here(), shelf.screen),
+            (HOME, 2),
+            "as it was"
+        );
     }
 
     #[test]
     fn deleting_waits_until_undo_is_gone() {
         let (mut shelf, ports, tasks) = shelf();
-        shelf.press(DOC);
+        shelf.press(Thing::Doc(DOC));
         shelf.choose(select::Id::Toggle(Action::Delete), &ports);
         shelf.choose(select::Id::Done, &ports);
         assert!(shelf.shown() == 0);
@@ -2635,12 +2793,11 @@ mod test {
     #[test]
     fn one_selected_document_opens_its_about_card() {
         let (mut shelf, ports, _tasks) = shelf();
-        shelf.press(DOC);
+        shelf.press(Thing::Doc(DOC));
         shelf.choose(select::Id::About, &ports);
-        let (thumb, about) = shelf
-            .card_of(shelf.about.as_ref().unwrap().doc, (1620, 2160))
+        let about = shelf
+            .card_of(shelf.about.as_ref().unwrap().of)
             .unwrap();
-        assert_eq!(thumb.bounds().map(|b| b.0), Some(60));
         assert_eq!(about.title, "Note");
         shelf.close();
         assert!(shelf.about.is_none() && shelf.selecting());
@@ -2657,7 +2814,7 @@ mod test {
         ];
         ends.into_iter().for_each(|end| {
             let (mut shelf, ports, tasks) = shelf();
-            shelf.press(DOC);
+            shelf.press(Thing::Doc(DOC));
             shelf.choose(select::Id::About, &ports);
             let mut tap = |id: about::Id| {
                 shelf.tap(id.into(), &ports, size);
@@ -2691,7 +2848,7 @@ mod test {
     fn a_title_tapped_twice_is_added_to() {
         let size = (1620, 2160);
         let (mut shelf, ports, _tasks) = shelf();
-        shelf.press(DOC);
+        shelf.press(Thing::Doc(DOC));
         shelf.choose(select::Id::About, &ports);
         [
             about::Id::Title,
@@ -2723,7 +2880,7 @@ mod test {
             })
             .collect();
         let mut shelf = Shelf::new(catalog);
-        shelf.press(doc(0));
+        shelf.press(Thing::Doc(doc(0)));
         let up = (Point::new(800, 1500), Point::new(800, 500));
         shelf.drag(up, UPRIGHT);
         let shows = |shelf: &Shelf, id: Id| {
@@ -2743,7 +2900,7 @@ mod test {
             .into_iter()
             .for_each(|rubbed| {
                 let (mut shelf, ports, tasks) = shelf();
-                shelf.press(DOC);
+                shelf.press(Thing::Doc(DOC));
                 shelf.choose(select::Id::About, &ports);
                 shelf.tap(about::Id::Title.into(), &ports, size);
                 (0..rubbed).for_each(|_| {
@@ -2766,8 +2923,8 @@ mod test {
     #[test]
     fn deselecting_the_last_card_ends_the_multiselect() {
         let (mut shelf, _ports, _tasks) = shelf();
-        shelf.press(DOC);
-        shelf.pick(DOC);
+        shelf.press(Thing::Doc(DOC));
+        shelf.pick(Thing::Doc(DOC));
         assert!(!shelf.selecting());
     }
 

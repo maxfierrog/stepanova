@@ -2,10 +2,10 @@
 //!
 //! What Copy and Link put aside: the six newest entries, newest first, kept
 //! across documents. Taking the same selection again, in the same mode,
-//! moves its entry to the front instead of adding another, and entries
-//! taken from a document that is deleted drop out. Each entry keeps a
-//! miniature for the paste tool's parameters. The store keeps the buffer
-//! across restarts.
+//! moves its entry to the front instead of adding another, and links to a
+//! document that is deleted drop out, while copies, which hold what they
+//! show, stay. Each entry keeps a miniature for the paste tool's parameters.
+//! The store keeps the buffer across restarts.
 
 use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DocID;
@@ -72,14 +72,15 @@ impl Buffer {
         Some((self.chosen, entry))
     }
 
-    /// Lets go of the entries taken from `docs`. Returns whether any were.
+    /// Lets go of the links to `docs`. Returns whether there were any.
     pub(crate) fn forget(&mut self, docs: &[DocID]) -> bool {
         let before = self.entries.len();
         self.entries.retain(|entry| {
-            let from = entry
+            let to = entry
                 .portal()
+                .filter(|portal| portal.linked)
                 .map(|portal| portal.origin.path.doc);
-            !from.is_some_and(|doc| docs.contains(&doc))
+            !to.is_some_and(|doc| docs.contains(&doc))
         });
         let changed = self.entries.len() != before;
         if changed {
@@ -217,12 +218,15 @@ pub(crate) mod test {
             Some(0),
             "the newest"
         );
-        buffer.forget(&[DocID::new([2; 16])]);
-        assert_eq!(buffer.entries().len(), SIZE, "from elsewhere");
-        buffer.forget(&[DocID::new([1; 16])]);
+        buffer.take(taken(1_000_000, true), &Images::new());
         assert!(
-            buffer.entries().is_empty(),
-            "all from the deleted one"
+            !buffer.forget(&[DocID::new([2; 16])]),
+            "elsewhere"
         );
+        assert_eq!(buffer.entries().len(), SIZE);
+        assert!(buffer.forget(&[DocID::new([1; 16])]));
+        let left = buffer.entries();
+        assert_eq!(left.len(), SIZE - 1, "copies hold what they show");
+        assert!(!left.iter().any(Entry::linked), "a link does not");
     }
 }

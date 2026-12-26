@@ -53,8 +53,16 @@ const LEADING: [char; 3] = ['-', '+', '='];
 const PLAIN: [char; 5] = ['/', '.', '-', '_', '~'];
 /// The level of the highest heading of an answer: under its turn's.
 const UNDER: usize = 3;
+/// What stands for a picture among words, and what is told of one there.
+const OBJECT: char = '\u{fffc}';
+const UNTOLD: &str = "[a picture]";
 /// How far the picture of a box reaches past it, for its line, in points.
 const RIM: f32 = 1.0;
+
+/* TYPE ALIASES */
+
+/// Says what the drawing stored under a name was drawn from, if it does.
+pub(crate) type Sources<'a> = &'a dyn Fn(&Hash) -> Option<String>;
 
 /* API STRUCTURES */
 
@@ -414,13 +422,42 @@ fn says(applet: &Applet) -> String {
     let words: Vec<String> = applet
         .parts
         .iter()
-        .flat_map(worded)
+        .flat_map(|part| worded(part, &Block::plain))
         .collect();
     flat(&words.join(" "))
 }
 
-/// The words `part` and what it holds show.
-fn worded(part: &Part) -> Vec<String> {
+/// The words `applet` shows or hides, each run of them on a line, `source`
+/// saying what a formula was drawn from.
+pub(crate) fn spelled(applet: &Applet, source: Sources) -> String {
+    let lines: Vec<String> = applet
+        .parts
+        .iter()
+        .flat_map(|part| worded(part, &|block| formed(block, source)))
+        .map(|line| line.trim_end().to_owned())
+        .filter(|line| !line.is_empty())
+        .collect();
+    lines.join("\n")
+}
+
+/// The words of `block`, its formulas as the LaTeX they were drawn from.
+fn formed(block: &Block, source: Sources) -> String {
+    let mut drawn = block.figures().into_iter();
+    block
+        .plain()
+        .chars()
+        .map(|c| match c {
+            OBJECT => drawn
+                .next()
+                .and_then(|object| source(&object))
+                .map_or(UNTOLD.into(), |tex| format!("${tex}$")),
+            _ => c.to_string(),
+        })
+        .collect()
+}
+
+/// The words `part` and what it holds show, `told` giving those of a block.
+fn worded(part: &Part, told: &dyn Fn(&Block) -> String) -> Vec<String> {
     match part {
         Part::Control(control) => iter::once(&control.label)
             .chain(
@@ -431,15 +468,12 @@ fn worded(part: &Part) -> Vec<String> {
             )
             .cloned()
             .collect(),
-        Part::Text(blocks) => blocks
-            .iter()
-            .map(Block::plain)
-            .collect(),
+        Part::Text(blocks) => blocks.iter().map(told).collect(),
         Part::Label(label) => vec![label.words.clone()],
         _ => part
             .parts()
             .into_iter()
-            .flat_map(worded)
+            .flat_map(|part| worded(part, told))
             .collect(),
     }
 }

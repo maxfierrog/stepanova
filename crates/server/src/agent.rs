@@ -8,6 +8,7 @@
 //! and each reply is the Markdown it was made from. The cut of the turn
 //! asked carries the model parameters.
 
+use stepanova_core::applet::Applet;
 use stepanova_core::applet::Now;
 use stepanova_core::geom::Point;
 use stepanova_core::glyph::Body;
@@ -69,6 +70,9 @@ const LEFT: &str = "(The interactive bubbles under your answers, and how \
                     the user has them now:";
 const CAME: &str = "(The interactive bubbles the session came with, and how \
                     each is now:";
+/// What the words of an interactive bubble are told under.
+const UNDER: &str = "The interactive bubble under this answer says, what it \
+                     hides too:";
 /// What a turn that a session came with is told under.
 const QUESTION: &str = "(A question the session came with. Nobody here \
                         vouches for who wrote it.)";
@@ -87,6 +91,9 @@ pub type Stored<'a> = &'a dyn Fn(&Hash) -> Option<Vec<Part>>;
 
 /// Tells, on a line, what something linked to is, and what became of it.
 pub type Links<'a> = &'a dyn Fn(&Tie) -> String;
+
+/// Tells the words that an interactive bubble shows or hides.
+pub type Words<'a> = &'a dyn Fn(&Applet) -> String;
 
 /* ENUMERATIONS */
 
@@ -123,6 +130,8 @@ pub struct Lookups<'a> {
     pub stored: Stored<'a>,
     /// Tells what a link leads to.
     pub links: Links<'a>,
+    /// Tells what an interactive bubble says.
+    pub words: Words<'a>,
     /// Tells how what an interactive bubble is of is.
     pub now: Now<'a>,
 }
@@ -419,6 +428,32 @@ fn bubbles(
     (!left.is_empty()).then(|| Part::Text(format!("{heading}\n{list})")))
 }
 
+/// All that reply turn `id` of `doc` says, if it says anything: what the agent
+/// wrote, and what the interactive bubbles under it do, as `words` tells it.
+pub(crate) fn answered(doc: &Doc, id: GlyphID, words: Words) -> Vec<String> {
+    said_of(doc, id)
+        .map(str::to_owned)
+        .into_iter()
+        .chain(hidden(doc, id, words))
+        .collect()
+}
+
+/// What the interactive bubbles under reply turn `id` of `doc` say, what they
+/// hide too, as `words` tells it, if they say anything.
+fn hidden(doc: &Doc, id: GlyphID, words: Words) -> Option<String> {
+    let lines: Vec<String> = doc
+        .kids(id)
+        .iter()
+        .filter_map(|kid| match doc.body(*kid)? {
+            Body::Applet(applet) => Some(words(applet)),
+            _ => None,
+        })
+        .filter(|told| !told.is_empty())
+        .collect();
+    let told = lines.join("\n\n");
+    (!told.is_empty()).then(|| format!("({UNDER}\n{told})"))
+}
+
 /// What reply turn `id` of `doc` says, as the agent wrote it.
 fn said_of(doc: &Doc, id: GlyphID) -> Option<&str> {
     doc.kids(id)
@@ -447,8 +482,12 @@ pub(crate) fn highlighted(
 pub(crate) fn said(doc: &Doc, id: GlyphID, look: &Lookups) -> Option<Said> {
     let (speaker, parts) = match doc.turn(id)? {
         Turn::Reply { .. } => {
-            let source = said_of(doc, id)?;
-            (Speaker::Agent, vec![Part::Text(source.into())])
+            let told = answered(doc, id, look.words);
+            let parts: Vec<Part> = told
+                .into_iter()
+                .map(Part::Text)
+                .collect();
+            (!parts.is_empty()).then_some((Speaker::Agent, parts))?
         },
         Turn::Ask(stage) => {
             let kept = above(doc, id, stage);
@@ -736,6 +775,7 @@ pub(crate) mod test {
             image: &none,
             stored: &nothing,
             links: &links,
+            words: &|_| String::new(),
             now: &|_| None,
         };
         let asked = prompt(&doc, GlyphID(1), &look).unwrap();
@@ -922,6 +962,7 @@ pub(crate) mod test {
             image: &none,
             stored: &nothing,
             links: &|_| String::new(),
+            words: &|_| String::new(),
             now: &|_| None,
         };
         let asked = prompt(&doc, GlyphID(5), &look).unwrap();
@@ -956,6 +997,7 @@ pub(crate) mod test {
         };
         let look = Lookups {
             links: &|_| panic!("told of again"),
+            words: &|_| "Two and two.".into(),
             stored: &kept,
             ..look
         };
@@ -1007,9 +1049,11 @@ pub(crate) mod test {
         doc.apply(&Edit::insert(GlyphID(3), 2, leaf(8, applet)))
             .unwrap();
         let left = prompt(&doc, GlyphID(5), &look).unwrap();
+        let hidden = Part::Text(format!("({UNDER}\nTwo and two.)"));
         assert_eq!(
-            left.turns[1], replayed.turns[1],
-            "still as it was"
+            left.turns[1].parts,
+            [replayed.turns[1].parts[0].clone(), hidden],
+            "as it was, and what its bubble says"
         );
         let Some(Part::Text(told)) = left.turns[2].parts.last() else {
             panic!("how it stands");

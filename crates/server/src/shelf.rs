@@ -45,7 +45,9 @@ use crate::agent::LINKS;
 use crate::agent::Lookups;
 use crate::agent::Part;
 use crate::agent::Tie;
+use crate::agent::Words;
 use crate::agent::above;
+use crate::agent::answered;
 use crate::agent::asked;
 use crate::agent::highlighted;
 use crate::agent::listed;
@@ -207,21 +209,16 @@ impl Volume {
         }
     }
 
-    /// The text of part `n`, from 0, if it has any: a page's, or a
-    /// reply's.
-    fn text(&self, n: usize) -> Option<String> {
+    /// The text of part `n`, from 0, if it has any: a page's, or a reply's,
+    /// with what `words` tells of the interactive bubbles under it.
+    fn text(&self, n: usize, words: Words) -> Option<String> {
         if let Some(book) = &self.book {
             let text = book.said(n);
             return Some(text.unwrap_or_else(|_| UNREAD.into()));
         }
         let turn = self.part(n);
-        self.doc
-            .kids(turn)
-            .iter()
-            .find_map(|kid| match self.doc.body(*kid) {
-                Some(Body::Reply(reply)) => Some(reply.source.clone()),
-                _ => None,
-            })
+        let told: Vec<String> = answered(&self.doc, turn, words);
+        (!told.is_empty()).then(|| told.join("\n\n"))
     }
 
     /// What part `n`, from 0, shows, with what is written on it: a page, the
@@ -500,12 +497,17 @@ impl Service {
         Ok(parts)
     }
 
+    /// The text of part `n` of `volume`, from 0, if it has any.
+    fn text(&self, volume: &Volume, n: usize) -> Option<String> {
+        volume.text(n, &|applet| self.words(applet))
+    }
+
     /// Part `n` of `volume`, from 1, as text, with what is marked in it and
     /// what it links to, if it has any text.
     fn part(&self, volume: &Volume, n: usize) -> Option<String> {
         let (at, unit) = (n - 1, volume.unit());
-        let body = volume
-            .text(at)
+        let body = self
+            .text(volume, at)
             .filter(|text| !text.trim().is_empty())?;
         let note = match volume.root() == Root::Pdf && volume.written(at) {
             true => "\n(There is writing on this page: look at it.)",
@@ -753,8 +755,8 @@ impl Service {
         .into_iter()
         .find_map(|edition| self.volume(doc, edition).ok())?;
         let n = source.holds(&origin.path)?;
-        let text = source
-            .text(n)
+        let text = self
+            .text(&source, n)
             .filter(|text| !text.trim().is_empty())?;
         let start = source
             .starts(&origin.path)
@@ -871,7 +873,9 @@ impl Service {
         let (mut unread, mut bare) = (Vec::new(), Vec::new());
         let mut lines: Vec<(String, String)> = (0..volume.len())
             .filter_map(|n| {
-                let text = volume.text(n).unwrap_or_default();
+                let text = self
+                    .text(volume, n)
+                    .unwrap_or_default();
                 if text == UNREAD {
                     unread.push((n + 1).to_string());
                 }
@@ -1007,6 +1011,12 @@ pub(crate) mod test {
 
     use std::time::Duration;
 
+    use stepanova_core::applet::Applet;
+    use stepanova_core::applet::Control;
+    use stepanova_core::applet::Look;
+    use stepanova_core::applet::Part as Applied;
+    use stepanova_core::applet::State;
+    use stepanova_core::applet::Value;
     use stepanova_core::capture::Source;
     use stepanova_core::capture::capture;
     use stepanova_core::capture::paste;
@@ -1027,6 +1037,9 @@ pub(crate) mod test {
     use stepanova_core::path::Extractor;
     use stepanova_core::path::Quote;
     use stepanova_core::portal::Stamped;
+    use stepanova_core::richtext::Block;
+    use stepanova_core::richtext::Figure;
+    use stepanova_core::richtext::Inline;
     use stepanova_core::session::Answer;
     use stepanova_core::session::PLAIN;
     use stepanova_core::session::Reply;
@@ -1038,6 +1051,7 @@ pub(crate) mod test {
     use stepanova_core::version::Mint;
     use stepanova_core::version::Semver;
     use stepanova_core::version::Stamp;
+    use stepanova_draw::drawing::Drawing;
     use stepanova_epub::pack;
     use stepanova_epub::text::READER;
     use stepanova_pdf::pack::printed;
@@ -1619,6 +1633,91 @@ pub(crate) mod test {
         };
         let told = "Four.\nHighlighted here:\n- \"Four\"";
         assert!(said.ends_with(told), "{said}");
+    }
+
+    #[test]
+    fn what_an_answer_hides_in_a_bubble_is_read_with_it() {
+        let (_dir, service) = served();
+        let drawing = Drawing {
+            shapes: Vec::new(),
+            size: (9.0, 9.0),
+        };
+        let figure = |svg: String| Figure {
+            object: service
+                .objects
+                .put(svg.as_bytes())
+                .unwrap(),
+            height: Sp(9),
+            width: Sp(9),
+        };
+        let formula = |figure| Inline::Math {
+            depth: Sp(0),
+            figure,
+        };
+        let hides = Block::Para(vec![
+            Inline::Text("So ".into()),
+            formula(figure(drawing.sourced("x < \\frac{1}{2}"))),
+            Inline::Text(", not ".into()),
+            formula(figure(drawing.svg())),
+        ]);
+        let state = |n: u16, label: &str| State {
+            says: vec![Value::Own(0, n)],
+            label: label.into(),
+        };
+        let shows = Applied::Control(Control {
+            states: vec![state(0, "Show"), state(1, "Hide")],
+            label: "Solution".into(),
+            look: Look::Button,
+        });
+        let hidden = vec![Applied::Text(vec![hides])];
+        let applet = Body::Applet(Box::new(Applet {
+            parts: vec![
+                shows,
+                Applied::While(vec![Value::Own(0, 1)], hidden),
+            ],
+            own: vec![0],
+        }));
+        let turn = Turn::Reply {
+            context: None,
+            label: "Fast".into(),
+        };
+        let reply = Body::Reply(Arc::new(Reply {
+            source: "Find x.".into(),
+            blocks: Vec::new(),
+        }));
+        let tree = Tree {
+            kids: vec![
+                Tree::leaf(GlyphID(2), reply),
+                Tree::leaf(GlyphID(3), applet),
+            ],
+            ..Tree::leaf(GlyphID(1), Body::Turn(Box::new(turn)))
+        };
+        let mut session = Doc::new(Body::Session(Session {
+            width: Sp(500 << 16),
+        }));
+        session
+            .apply(&Edit::insert(GlyphID::ROOT, 0, tree))
+            .unwrap();
+        let id = DocID::new([9; 16]);
+        kept(&service, (id, "AIS"), &session);
+        let volume = service
+            .volume(id, Edition::Latest)
+            .unwrap();
+        let range = Range { to: None, from: 1 };
+        let parts = service
+            .read(&volume, &range)
+            .unwrap();
+        let Some(Part::Text(said)) = parts.last() else {
+            panic!("a text: {parts:?}");
+        };
+        assert!(said.contains("Find x."), "{said}");
+        let hides = "So $x < \\frac{1}{2}$, not [a picture])";
+        assert!(said.ends_with(hides), "{said}");
+        let found = service.sought(&volume, "frac");
+        assert!(
+            found.starts_with("- turn 1, 1 time(s)"),
+            "{found}"
+        );
     }
 
     #[test]

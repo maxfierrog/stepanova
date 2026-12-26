@@ -102,7 +102,7 @@ impl MathJax {
                     let start = clipped(tex, SHORT);
                     log(format_args!("the formula {start:?}: {e:#}"));
                 });
-                described(&answer.ok()?)
+                described(&answer.ok()?, tex)
             })
             .collect()
     }
@@ -110,38 +110,38 @@ impl MathJax {
 
 /// The formula `answer` describes, unless it is an error: as high as it
 /// says, and as wide as its picture then is, as one with a number at its
-/// side says only that it takes all there is.
-fn described(answer: &Value) -> Option<Formula> {
-    let (svg, (wide, tall)) = flat(answer["svg"].as_str()?)?;
+/// side says only that it takes all there is. It says that it is of `tex`.
+fn described(answer: &Value, tex: &str) -> Option<Formula> {
+    let whole = flat(answer["svg"].as_str()?)?;
+    let (wide, tall) = whole.size;
     let sp = |ex: f64| Sp((ex * EX).round() as i64);
     let measure = |key: &str| answer[key].as_f64();
     let height = measure("height")?;
     Some(Formula {
         width: sp(height * f64::from(wide) / f64::from(tall)),
         depth: sp(-measure("align")?),
-        svg: svg.into_bytes(),
+        svg: whole.sourced(tex).into_bytes(),
         height: sp(height),
     })
 }
 
-/// `drawn` as one path in a plain SVG, in a view box as large as the
-/// picture: all a device needs to draw a formula. And that size.
-fn flat(drawn: &str) -> Option<(String, (f32, f32))> {
+/// `drawn` as one path, as large as the picture: all a device needs to draw a
+/// formula.
+fn flat(drawn: &str) -> Option<Drawing> {
     let drawing = plain(drawn).ok()?;
     let d: String = drawing
         .shapes
         .iter()
         .map(|shape| data(&shape.path))
         .collect();
-    let whole = Drawing {
+    Some(Drawing {
         shapes: vec![Shape {
             rule: FillRule::Winding,
             path: path(&d)?,
             rgb: 0,
         }],
         ..drawing
-    };
-    Some((whole.svg(), whole.size))
+    })
 }
 
 #[cfg(test)]
@@ -176,6 +176,10 @@ mod test {
             svg.starts_with("<svg") && svg.contains("d=\"M"),
             "{svg}"
         );
+        assert_eq!(
+            Drawing::source(&inline.svg).as_deref(),
+            Some("x^2 + \\frac{1}{y}")
+        );
         assert!(inline.width.0 > 0 && inline.height.0 > 0);
         assert!(
             inline.depth.0 > 0,
@@ -203,10 +207,8 @@ mod test {
             "{:?} is as wide as it shows",
             numbered.width
         );
-        assert_eq!(
-            one("\\bm{x}").unwrap().svg,
-            one("\\boldsymbol{x}").unwrap().svg
-        );
+        let look = |tex| Drawing::read(&one(tex).unwrap().svg);
+        assert_eq!(look("\\bm{x}"), look("\\boldsymbol{x}"));
         assert!(
             one("\\nothing{x}").is_none(),
             "not its name in letters"
@@ -303,10 +305,10 @@ mod test {
     fn an_answer_is_read_in_scaled_points() {
         let svg = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10' width='10' height='10'><g transform='translate(2,3)'><rect width='4' height='1'/></g></svg>";
         let answer = json!({ "svg": svg, "height": 2.0, "align": -0.5 });
-        let formula = described(&answer).unwrap();
+        let formula = described(&answer, "x").unwrap();
         assert_eq!(formula.width, Sp((2.0 * EX) as i64));
         assert_eq!(formula.depth, Sp((0.5 * EX) as i64));
-        assert!(described(&json!({})).is_none());
+        assert!(described(&json!({}), "x").is_none());
         let flat = String::from_utf8(formula.svg).unwrap();
         assert!(flat.contains("viewBox=\"0 0 10 10\""), "{flat}");
         assert!(

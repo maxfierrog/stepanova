@@ -33,6 +33,15 @@ const OVER: f32 = 4.0;
 const EVEN: &str = " fill-rule=\"evenodd\"";
 /// The colour of a shape that says none.
 const BLACK: &str = "#000000";
+/// Where a drawing says what it was drawn from.
+const SOURCE: &str = "data-source";
+/// How what an attribute cannot hold is written in one.
+const ESCAPES: [(&str, &str); 4] = [
+    ("&", "&amp;"),
+    ("\"", "&quot;"),
+    ("<", "&lt;"),
+    ("\n", "&#10;"),
+];
 
 /* API STRUCTURES */
 
@@ -72,6 +81,30 @@ impl Drawing {
             "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {wide} \
              {tall}\">{shapes}</svg>"
         )
+    }
+
+    /// The same, saying that it was drawn from `source`.
+    pub fn sourced(&self, source: &str) -> String {
+        let source = ESCAPES
+            .iter()
+            .fold(source.to_owned(), |all, (is, told)| {
+                all.replace(is, told)
+            });
+        let end = format!(" {SOURCE}=\"{source}\">");
+        self.svg().replacen('>', &end, 1)
+    }
+
+    /// What the drawing `bytes` hold says that it was drawn from, if it does.
+    pub fn source(bytes: &[u8]) -> Option<String> {
+        let svg = str::from_utf8(bytes).ok()?;
+        let source = attribute(svg.split("<path ").next()?, SOURCE)?;
+        let whole = ESCAPES
+            .iter()
+            .rev()
+            .fold(source.to_owned(), |all, (is, told)| {
+                all.replace(told, is)
+            });
+        Some(whole)
     }
 
     /// The drawing `bytes` hold, if they are one as [`svg`](Self::svg)
@@ -340,6 +373,16 @@ mod test {
         });
         let broken = svg.replace("d=\"M48", "d=\"Q48");
         assert_eq!(Drawing::read(broken.as_bytes()), None);
+    }
+
+    #[test]
+    fn a_drawing_says_what_it_was_drawn_from() {
+        let source = "\\text{\"<path \" viewBox=\"1\"} &amp; x < y\n\\\\ z > 0";
+        let svg = drawing().sourced(source);
+        let bytes = svg.as_bytes();
+        assert_eq!(Drawing::source(bytes).as_deref(), Some(source));
+        assert_eq!(Drawing::read(bytes), Some(drawing()), "{svg}");
+        assert_eq!(Drawing::source(drawing().svg().as_bytes()), None);
     }
 
     #[test]

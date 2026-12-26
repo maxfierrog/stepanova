@@ -40,7 +40,7 @@ use crate::token::Type;
 /* CONSTANTS */
 
 /// How long the dashes of a dashed ring are, and the gaps between.
-const DASH: [f32; 2] = [10.0, 10.0];
+pub(crate) const DASH: [f32; 2] = [10.0, 10.0];
 const OPAQUE: u32 = 0xff00_0000;
 const KAPPA: f32 = 0.447_715;
 const SLACK: i64 = 13;
@@ -140,6 +140,21 @@ pub fn merge(mut damage: Vec<(Area, Class)>) -> Vec<(Area, Class)> {
 }
 
 /* Utilities for Strip */
+
+impl Line {
+    /// Where its pen starts, set in the middle of the height of `at` and to
+    /// the side of it that `align` says.
+    pub(crate) fn within(&self, align: Align, at: Rect) -> (f32, f32) {
+        let height = self.ascent - self.descent;
+        let x = match align {
+            Align::Center => at.left() + (at.width() - self.width) / 2.0,
+            Align::Start => at.left(),
+            Align::End => at.right() - self.width,
+        };
+        let y = at.top() + (at.height() - height) / 2.0 + self.ascent;
+        (x, y)
+    }
+}
 
 impl Layer {
     fn new(area: Area) -> Option<Self> {
@@ -256,13 +271,7 @@ impl Layer {
         at: Rect,
     ) {
         let line = fit(text, kind, at.width());
-        let height = line.ascent - line.descent;
-        let x = match align {
-            Align::Center => at.left() + (at.width() - line.width) / 2.0,
-            Align::Start => at.left(),
-            Align::End => at.right() - line.width,
-        };
-        let y = at.top() + (at.height() - height) / 2.0 + line.ascent;
+        let (x, y) = line.within(align, at);
         let at = self.base.pre_translate(x, y);
         self.fill(line.path, color, at);
     }
@@ -335,7 +344,7 @@ fn grey(level: u8) -> u32 {
 /// `text` as one line, cut short with an ellipsis to fit `width`: the
 /// longest cut that fits is found by bisection, so a long title is shaped
 /// a handful of times, not once per character.
-fn fit(text: &str, kind: Type, width: f32) -> Line {
+pub(crate) fn fit(text: &str, kind: Type, width: f32) -> Line {
     let whole = Line::set(kind.face, text, kind.size, kind.weight);
     if whole.width <= width {
         return whole;
@@ -364,7 +373,8 @@ fn rect(area: Area) -> Option<Rect> {
     Rect::from_ltrb(l, t, (x1 + 1) as f32, (y1 + 1) as f32)
 }
 
-fn rounded(at: Rect, radius: f32) -> Option<Path> {
+/// The outline of `at` with its corners rounded, as far as it has room.
+pub(crate) fn rounded(at: Rect, radius: f32) -> Option<Path> {
     let r = radius
         .min(at.width() / 2.0)
         .min(at.height() / 2.0);

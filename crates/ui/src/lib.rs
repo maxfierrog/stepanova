@@ -4,7 +4,7 @@
 //! interactive bubbles laid out of them. The device shows it, and the server
 //! draws the same for the agent, which so sees a bubble as the person will.
 
-mod case;
+pub mod case;
 pub mod flow;
 pub mod geom;
 pub mod icon;

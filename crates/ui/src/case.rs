@@ -12,11 +12,11 @@ use tiny_skia::Transform;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::mem;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::text::Face;
 use crate::text::Line;
+use crate::text::Run;
 use crate::text::Sort;
 
 /* CONSTANTS */
@@ -33,19 +33,25 @@ type Key = (Face, u32, u32);
 /* STRUCTURES */
 
 /// A word as it is set, from where its pen starts on the baseline.
-pub(crate) struct Word {
+#[derive(Debug)]
+pub struct Word {
     /// Its outline, if it has one, from its own top left, and where that is.
-    pub(crate) path: Option<(Arc<Path>, (f32, f32))>,
-    pub(crate) descent: f32,
-    pub(crate) ascent: f32,
-    pub(crate) width: f32,
+    pub path: Option<(Arc<Path>, (f32, f32))>,
+    /// The runs it is set in, from left to right.
+    pub runs: Vec<Run>,
+    /// How far below the baseline its line goes.
+    pub descent: f32,
+    /// How far above the baseline its line goes.
+    pub ascent: f32,
+    /// How wide it is.
+    pub width: f32,
 }
 
 /// The words set in a face at a size and weight, and those set before the case
 /// last filled up and not since.
 struct Tray {
-    words: HashMap<Box<str>, Rc<Word>>,
-    older: HashMap<Box<str>, Rc<Word>>,
+    words: HashMap<Box<str>, Arc<Word>>,
+    older: HashMap<Box<str>, Arc<Word>>,
     sort: Sort,
 }
 
@@ -65,7 +71,7 @@ impl Word {
         text: &str,
         size: f32,
         weight: f32,
-    ) -> Rc<Self> {
+    ) -> Arc<Self> {
         thread_local! {
             static CASE: RefCell<Case> = RefCell::default();
         }
@@ -80,14 +86,14 @@ impl Case {
         face: Face,
         text: &str,
         (size, weight): (f32, f32),
-    ) -> Rc<Word> {
+    ) -> Arc<Word> {
         let key = (face, size.to_bits(), weight.to_bits());
         let kept = self
             .trays
             .get(&key)
             .and_then(|tray| tray.words.get(text));
         if let Some(word) = kept {
-            return Rc::clone(word);
+            return Arc::clone(word);
         }
         if self.held >= MOST {
             self.held = 0;
@@ -108,9 +114,9 @@ impl Case {
         let word = tray
             .older
             .remove(text)
-            .unwrap_or_else(|| Rc::new(tray.sort.line(text).into()));
+            .unwrap_or_else(|| Arc::new(tray.sort.line(text).into()));
         tray.words
-            .insert(text.into(), Rc::clone(&word));
+            .insert(text.into(), Arc::clone(&word));
         word
     }
 }
@@ -126,6 +132,7 @@ impl From<Line> for Word {
             descent: line.descent,
             ascent: line.ascent,
             width: line.width,
+            runs: line.runs,
             path,
         }
     }
@@ -139,9 +146,9 @@ mod test {
     fn a_word_is_set_once_in_each_type() {
         let set = |face, size| Word::set(face, "measure", size, 400.0);
         let word = set(Face::Serif, 30.0);
-        assert!(Rc::ptr_eq(&word, &set(Face::Serif, 30.0)));
-        assert!(!Rc::ptr_eq(&word, &set(Face::Italic, 30.0)));
-        assert!(!Rc::ptr_eq(&word, &set(Face::Serif, 31.0)));
+        assert!(Arc::ptr_eq(&word, &set(Face::Serif, 30.0)));
+        assert!(!Arc::ptr_eq(&word, &set(Face::Italic, 30.0)));
+        assert!(!Arc::ptr_eq(&word, &set(Face::Serif, 31.0)));
         let fill = |from: usize| {
             (from..from + MOST).for_each(|n| {
                 Word::set(Face::Serif, &n.to_string(), 30.0, 400.0);
@@ -149,13 +156,13 @@ mod test {
         };
         fill(0);
         assert!(
-            Rc::ptr_eq(&word, &set(Face::Serif, 30.0)),
+            Arc::ptr_eq(&word, &set(Face::Serif, 30.0)),
             "set again in time"
         );
         fill(MOST);
         fill(2 * MOST);
         assert!(
-            !Rc::ptr_eq(&word, &set(Face::Serif, 30.0)),
+            !Arc::ptr_eq(&word, &set(Face::Serif, 30.0)),
             "let go"
         );
     }

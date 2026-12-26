@@ -62,6 +62,8 @@ pub enum Face {
 pub struct Line {
     /// Its outline, if it has any.
     pub path: Option<Path>,
+    /// The runs it is set in, from left to right.
+    pub runs: Vec<Run>,
     /// How far below the baseline it goes.
     pub descent: f32,
     /// How far above the baseline it goes.
@@ -70,9 +72,37 @@ pub struct Line {
     pub width: f32,
 }
 
+/// A part of a line set in one face: its glyphs, each beginning where the one
+/// before it ends, and the text they say.
+#[derive(Clone, Debug)]
+pub struct Run {
+    /// Its glyphs, from left to right.
+    pub glyphs: Vec<Cast>,
+    /// What it says.
+    pub text: Box<str>,
+    /// The weight it is set at.
+    pub weight: f32,
+    /// How many pixels to the em.
+    pub size: f32,
+    /// The face it is set in.
+    pub face: Face,
+}
+
+/// A glyph of a run, as its face numbers it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cast {
+    /// How far it moves the pen, in pixels.
+    pub advance: f32,
+    /// The byte of the run's text it starts to say.
+    pub from: usize,
+    /// Which glyph.
+    pub id: u32,
+}
+
 /// A face at one size and weight, at hand to set any number of lines in.
 pub struct Sort {
     fonts: Vec<(Face, Font)>,
+    weight: f32,
     size: f32,
 }
 
@@ -114,7 +144,11 @@ impl Sort {
             .into_iter()
             .map(|face| (face, face.instance(size, weight)))
             .collect();
-        Self { fonts, size }
+        Self {
+            fonts,
+            weight,
+            size,
+        }
     }
 
     /// Shapes `text`.
@@ -123,9 +157,17 @@ impl Sort {
             builder: PathBuilder::new(),
             x: 0.0,
         };
-        self.runs(text)
+        let runs = self
+            .runs(text)
             .into_iter()
-            .for_each(|(run, by)| draw(by, run, self.size, &mut sink));
+            .map(|(run, by)| Run {
+                glyphs: draw(by, run, self.size, &mut sink),
+                weight: self.weight,
+                size: self.size,
+                text: run.into(),
+                face: by.0,
+            })
+            .collect();
         let (ascent, descent) = match self.fonts.first() {
             Some((_, font)) => {
                 let (up, down) = extent(font);
@@ -138,6 +180,7 @@ impl Sort {
             width: sink.x,
             descent,
             ascent,
+            runs,
         }
     }
 
@@ -319,18 +362,30 @@ impl Face {
 
 /// Shapes `text` in the face `by`, with its font, at `size` pixels per em,
 /// drawing its outlines into `sink` from where its pen stands, and moving the
-/// pen past them.
-fn draw(by: &(Face, Font), text: &str, size: f32, sink: &mut Sink) {
+/// pen past them. Returns its glyphs.
+fn draw(
+    by: &(Face, Font),
+    text: &str,
+    size: f32,
+    sink: &mut Sink,
+) -> Vec<Cast> {
     let scale = size / f32::from(by.1.units_per_em());
     let scaler = ScalerFont::unhinted(by.1.clone(), Some(size));
     glyphs(by, text)
         .into_iter()
-        .for_each(|(glyph, advance, _)| {
+        .map(|(glyph, advance, from)| {
             if let Some(outline) = scaler.outline(glyph) {
                 let _ = outline.draw(DrawMemory::Scratch, &mut *sink);
             }
-            sink.x += advance as f32 * scale;
-        });
+            let advance = advance as f32 * scale;
+            sink.x += advance;
+            Cast {
+                id: glyph.to_u32(),
+                advance,
+                from,
+            }
+        })
+        .collect()
 }
 
 /// The glyphs `text` is set with in a face, each with how far it moves the
@@ -386,6 +441,43 @@ mod test {
             .into_iter()
             .map(|(run, (face, _))| (run, *face))
             .collect()
+    }
+
+    #[test]
+    fn a_line_keeps_what_its_glyphs_say() {
+        let text = "office ⇒ ℝ";
+        let line = Line::set(Face::Serif, text, 30.0, 650.0);
+        let said: String = line
+            .runs
+            .iter()
+            .map(|run| &*run.text)
+            .collect();
+        assert_eq!(said, text);
+        let faces: Vec<Face> = line
+            .runs
+            .iter()
+            .map(|run| run.face)
+            .collect();
+        let after = [Face::Serif, Face::Inter, Face::Serif, Face::Math];
+        assert_eq!(faces, after);
+        let wide: f32 = line
+            .runs
+            .iter()
+            .flat_map(|run| &run.glyphs)
+            .map(|glyph| glyph.advance)
+            .sum();
+        assert!((wide - line.width).abs() < 0.01);
+        let first = &line.runs[0];
+        assert_eq!((first.size, first.weight), (30.0, 650.0));
+        assert!(
+            first.glyphs.len() < first.text.chars().count(),
+            "a ligature says several"
+        );
+        assert!(
+            first
+                .glyphs
+                .is_sorted_by_key(|glyph| glyph.from)
+        );
     }
 
     #[test]

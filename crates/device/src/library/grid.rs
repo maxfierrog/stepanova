@@ -42,7 +42,7 @@ use crate::library::select::Thing;
 /// margin to the other, and the one between two rows, which is as small as the
 /// other where one more fits so.
 const GAP: (i32, i32) = (56, 72);
-const CLOSE: i32 = 39;
+const CLOSE: i32 = 12;
 /// How much room the name of a space has with its folder, how tall both are,
 /// and the gap below them.
 const SPACE: (i32, i32) = (THUMB.0 + 40, 72);
@@ -59,7 +59,7 @@ const TICK: i32 = 30;
 const TOP: (i32, i32) = (149, 56);
 const HIGH: (i32, i32) = (130, 32);
 /// How far up the tiles end, for the card of the pages to be below them.
-const FOOT: i32 = 120;
+const FOOT: i32 = 116;
 
 /* ENUMERATIONS */
 
@@ -145,7 +145,8 @@ impl Grid {
         let short = tall < TOP.0 + THUMB.1 || wide < THUMB.0;
         let rows = plot.section.rows || short;
         let (x, y, right, foot) = room.bounds().unwrap_or_default();
-        let under = rows && plot.lowest && tall >= TOP.0 + RESULT + FOOT;
+        let least = if rows { RESULT } else { THUMB.1 };
+        let under = plot.lowest && tall >= TOP.0 + least + FOOT;
         let room = match under {
             true => Area::new(x, y, right, foot - FOOT),
             false => room,
@@ -163,7 +164,7 @@ impl Grid {
             0 => tall - TOP.0,
             _ => tall - top - band * (SPACE.1 + BELOW) + BELOW - after,
         };
-        let down = |deep| (deep + GAP.1) / (THUMB.1 + GAP.1);
+        let down = |deep: i32| (deep + CLOSE) / (THUMB.1 + CLOSE);
         let close = !rows && down(deep(HIGH)) > down(deep(TOP));
         let ends = if close { HIGH } else { TOP };
         let deep = deep(ends);
@@ -171,8 +172,7 @@ impl Grid {
             true => (1, deep / RESULT, RESULT),
             false => {
                 let down = down(deep);
-                let left = deep - FOOT - down * THUMB.1;
-                let gap = left / (down - 1).max(1);
+                let gap = (deep - down * THUMB.1) / (down - 1).max(1);
                 (columns, down, THUMB.1 + gap.clamp(CLOSE, GAP.1))
             },
         };
@@ -483,6 +483,25 @@ mod test {
         assert_eq!(scene.hit(Point::new(100, 900)), doc(4));
         assert_eq!(scene.hit(Point::new(1300, 1600)), doc(11));
         assert_eq!(scene.hit(Point::new(420, 200)), None);
+    }
+
+    #[test]
+    fn however_many_spaces_there_are_no_tile_is_below_the_card_of_the_pages() {
+        let shelves = Shelves::default();
+        let sizes = [(1620, 2160), (2160, 1620)];
+        let below = sizes
+            .into_iter()
+            .flat_map(|size| (0..30).map(move |nested| (size, nested)))
+            .find(|(size, nested)| {
+                let (plots, _) = plots(&shelves, *size);
+                let grid = Grid::of(&plots[0], *nested);
+                let shown = grid.shown(0, nested + 50);
+                let feet = shown
+                    .into_iter()
+                    .filter_map(|(_, area)| Some(area.bounds()?.3));
+                feet.max() > Some(size.1 - 116)
+            });
+        assert_eq!(below, None);
     }
 
     #[test]

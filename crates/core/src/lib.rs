@@ -28,6 +28,7 @@ pub mod meta;
 pub mod objects;
 pub mod pairing;
 pub mod panels;
+pub mod parcel;
 pub mod path;
 pub mod portal;
 pub mod profile;

@@ -55,6 +55,9 @@ use crate::hash::Hash;
 use crate::meta::Card;
 use crate::meta::Meta;
 use crate::meta::Root;
+use crate::parcel::Left;
+use crate::parcel::Terms;
+use crate::parcel::closed;
 use crate::path::Extractor;
 use crate::path::Quote;
 use crate::path::Span;
@@ -488,6 +491,41 @@ proptest! {
         let width = Sp(1 << 20);
         let session = Doc::new(Body::Session(Session { width }));
         prop_assert!(lawful(&reloads(session, &turns)?));
+    }
+
+    #[test]
+    fn what_is_cut_loose_loads_and_stays_as_it_is(
+        tree in any_of::<Tree>(),
+        turns in vec(any_of::<Edit>(), 1..32),
+        next in 1..u64::MAX / 4,
+    ) {
+        let width = Sp(1 << 20);
+        let session = Doc::new(Body::Session(Session { width }));
+        let session = reloads(session, &turns)?;
+        let known = |doc: DocID| {
+            let one = DocID::new([1; 16]);
+            (doc == DocID::new([4; 16]) || doc == one).then_some(one)
+        };
+        let terms = Terms {
+            cuts: &|raster, _, _| Some(raster),
+            prose: &str::to_owned,
+            known: &known,
+        };
+        let docs = [Doc::from(tree, next).ok(), Some(session)];
+        docs.into_iter().flatten().try_for_each(|doc| {
+            let strange = matches!(
+                doc.body(GlyphID::ROOT),
+                Some(Body::Opaque(_) | Body::Applet(_) | Body::Page)
+            );
+            if strange {
+                return Ok(());
+            }
+            let (loose, _) = closed(&doc, &terms).unwrap();
+            let (again, left) = closed(&loose, &terms).unwrap();
+            prop_assert_eq!(again.tree(), loose.tree());
+            prop_assert_eq!(left, Left::default(), "nothing more is left");
+            Ok(())
+        })?;
     }
 
     #[test]

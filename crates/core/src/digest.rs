@@ -39,7 +39,7 @@ pub struct Print([u8; 32]);
 
 impl Print {
     /// The digest with these bytes.
-    pub fn new(bytes: [u8; 32]) -> Self {
+    pub const fn new(bytes: [u8; 32]) -> Self {
         Print(bytes)
     }
 }

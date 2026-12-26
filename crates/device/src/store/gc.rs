@@ -15,10 +15,13 @@
 //! while anything it would follow cannot be read, rather than guess. Trees
 //! never change, so what each names is remembered between sweeps.
 
+use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::collections::hash_map::Entry;
 use std::fs;
 use std::io;
+use std::iter;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -48,6 +51,9 @@ use crate::store::journal::Journal;
 
 /// A document, and the folder the store keeps it in.
 type Folder = (DocID, PathBuf);
+
+/// Documents without any one of which an object is not reached.
+type Needs = BTreeSet<DocID>;
 
 /* API STRUCTURES */
 
@@ -125,25 +131,71 @@ impl Roots {
         })
     }
 
-    /// Every object reached in `objects`, as if the content of `without`
-    /// were on the server alone too, but for the versions of documents whose
-    /// content is.
-    fn follow(
-        &self,
-        known: (&Objects, &mut Known),
-        without: Option<DocID>,
-    ) -> Result<HashSet<Hash>> {
-        let gone = |doc| self.away.contains(&doc) || without == Some(doc);
+    /// Every object reached in `objects`, but for the versions of documents
+    /// whose content is on the server alone.
+    fn follow(&self, known: (&Objects, &mut Known)) -> Result<HashSet<Hash>> {
+        let gone = |doc| self.away.contains(&doc);
         let from = self
             .named
             .iter()
-            .filter(|(doc, _)| doc.is_none() || *doc != without)
             .map(|(_, named)| *named)
             .collect();
         Ok(reach(known, from, gone)?
             .into_iter()
             .filter(|(source, _)| !source.is_some_and(gone))
             .map(|(_, Named::Head(hash) | Named::File(hash))| hash)
+            .collect())
+    }
+
+    /// Every object reached in `objects`, as [`Self::follow`] has them, with
+    /// the documents each way to it goes through: once the content of any of
+    /// those is on the server alone, nothing reaches it.
+    fn needs(
+        &self,
+        (objects, known): (&Objects, &mut Known),
+    ) -> Result<HashMap<Hash, Needs>> {
+        let mut seen: HashMap<Named, Needs> = HashMap::new();
+        let mut work: Vec<(Sourced, Needs)> = self
+            .named
+            .iter()
+            .map(|(doc, named)| (*named, doc.iter().copied().collect()))
+            .collect();
+        while let Some(((source, named), mut needs)) = work.pop() {
+            if source.is_some_and(|source| self.away.contains(&source)) {
+                continue;
+            }
+            needs.extend(source);
+            match seen.entry(named) {
+                Entry::Vacant(first) => {
+                    first.insert(needs.clone());
+                },
+                Entry::Occupied(mut other) => {
+                    let before = other.get().len();
+                    other
+                        .get_mut()
+                        .retain(|doc| needs.contains(doc));
+                    if other.get().len() == before {
+                        continue;
+                    }
+                    needs = other.get().clone();
+                },
+            }
+            let Named::Head(head) = named else {
+                continue;
+            };
+            let Some(tree) = known.tree(objects, head)? else {
+                continue;
+            };
+            let below = known.names(objects, tree)?;
+            work.extend(
+                iter::once((None, Named::File(tree)))
+                    .chain(below)
+                    .map(|named| (named, needs.clone())),
+            );
+        }
+        Ok(seen
+            .into_iter()
+            .map(|(Named::Head(hash) | Named::File(hash), needs)| (hash, needs))
             .collect())
     }
 
@@ -272,7 +324,7 @@ pub(crate) fn sweep(
         .iter()
         .map(|dir| unpushed(dir, objects))
         .collect::<Result<Vec<Vec<Hash>>>>()?;
-    let mut keep = roots.follow((objects, known), None)?;
+    let mut keep = roots.follow((objects, known))?;
     keep.extend(chains.into_iter().flatten());
     let gone: Vec<Hash> = objects
         .list()?
@@ -302,22 +354,33 @@ pub(crate) fn weigh(
     docs: &[DocID],
 ) -> Result<Vec<(DocID, u64)>> {
     let roots = Roots::read(root, held)?;
-    let whole = roots.follow((objects, known), None)?;
-    let sizes = whole
+    let mut freed: HashMap<DocID, u64> = docs
+        .iter()
+        .map(|doc| (*doc, 0))
+        .collect();
+    roots
+        .needs((objects, known))?
         .into_iter()
-        .map(|hash| Ok((hash, size(&objects.path(&hash))?)))
-        .collect::<Result<Vec<(Hash, u64)>>>()?;
-    docs.iter()
-        .map(|doc| {
-            let left = roots.follow((objects, known), Some(*doc))?;
-            let freed = sizes
+        .filter(|(_, needs)| {
+            needs
                 .iter()
-                .filter(|(hash, _)| !left.contains(hash))
-                .map(|(_, size)| size)
-                .sum();
-            Ok((*doc, freed))
+                .any(|doc| freed.contains_key(doc))
         })
-        .collect()
+        .collect::<Vec<_>>()
+        .into_iter()
+        .try_for_each(|(hash, needs)| {
+            let size = size(&objects.path(&hash))?;
+            needs.iter().for_each(|doc| {
+                freed
+                    .entry(*doc)
+                    .and_modify(|sum| *sum += size);
+            });
+            anyhow::Ok(())
+        })?;
+    Ok(docs
+        .iter()
+        .filter_map(|doc| Some((*doc, *freed.get(doc)?)))
+        .collect())
 }
 
 /// The versions that links of the documents under `root` stamp, those of

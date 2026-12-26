@@ -1800,7 +1800,12 @@ impl App {
                     true => self
                         .shelf
                         .want(&[doc], false, &self.ports),
-                    false if self.shelf.unload(doc, &self.ports) => {
+                    false
+                        if self
+                            .shelf
+                            .unload(&[doc], &self.ports)
+                            == [doc] =>
+                    {
                         self.desk
                             .forget(&[doc], &self.ports);
                     },
@@ -2342,8 +2347,9 @@ impl App {
             self.stock();
         }
         if self.settings.group == Group::Storage {
-            let (spare, now) = (self.ports.spare(), stamp());
+            let (spare, now) = (self.ports.spare(None), stamp());
             let open = self.desk.doc();
+            let spare = spare.unwrap_or_default();
             self.settings.spare = self.shelf.idle(&spare, open, now);
         }
         self.measure();

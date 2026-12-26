@@ -74,17 +74,36 @@ pub(crate) struct Distant {
 /* IMPLEMENTATIONS */
 
 impl Store {
-    /// Has the content of `doc`, which the server took whole, part from the
-    /// tablet, and keeps `cover` as its preview. Fails, with nothing changed,
-    /// if the server has yet to take any of it.
+    /// Has the content of those of `docs` that the server took whole part from
+    /// the tablet, and keeps what comes with each as its preview. Returns
+    /// which those are; nothing changes of the others.
     pub(super) fn unload(
         &mut self,
-        doc: DocID,
+        docs: &[(DocID, Option<Vec<u8>>)],
+    ) -> Result<Vec<DocID>> {
+        let whole: HashSet<DocID> = self.whole()?.into_iter().collect();
+        Ok(docs
+            .iter()
+            .filter(|(doc, cover)| {
+                let of = (*doc, whole.contains(doc));
+                self.roomy(|store| store.unloaded(of, cover.as_deref()))
+                    .inspect_err(|e| say!("store: {e:#}"))
+                    .is_ok()
+            })
+            .map(|(doc, _)| *doc)
+            .collect())
+    }
+
+    /// Has the content of `doc` part from the tablet, and keeps `cover` as its
+    /// preview, if the server took it `whole`.
+    fn unloaded(
+        &mut self,
+        (doc, whole): (DocID, bool),
         cover: Option<&[u8]>,
     ) -> Result<()> {
         let entry = self.entry(doc)?;
         let meta = self.counted(doc, entry);
-        if meta.home == Home::Device && !self.whole()?.contains(&doc) {
+        if meta.home == Home::Device && !whole {
             bail!("The server does not hold all of {doc} yet.");
         }
         let dir = self.dir(doc);
@@ -405,13 +424,17 @@ impl Store {
             .with_context(|| format!("the preview of {doc}"))
     }
 
-    /// The documents that may be unloaded, and the bytes each would free:
-    /// those of what nothing else on the tablet names.
-    pub(super) fn spare(&mut self) -> Result<Vec<(DocID, u64)>> {
-        let docs = self.whole()?;
+    /// Those of `docs`, or of all documents, that may be unloaded, and the
+    /// bytes each would free: those of what nothing else on the tablet names.
+    pub(super) fn spare(
+        &mut self,
+        docs: Option<&[DocID]>,
+    ) -> Result<Vec<(DocID, u64)>> {
+        let mut whole = self.whole()?;
+        whole.retain(|doc| docs.is_none_or(|docs| docs.contains(doc)));
         let held = self.reserved();
         let known = &mut self.known;
-        gc::weigh(&self.root, &self.objects, (&held, known), &docs)
+        gc::weigh(&self.root, &self.objects, (&held, known), &whole)
     }
 
     /// The documents on the tablet that the server holds whole, with every

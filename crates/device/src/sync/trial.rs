@@ -994,12 +994,10 @@ impl World {
     fn borrow(&mut self, n: usize, doc: DocID) {
         let other = 1 - n;
         let tasks = self.tablets[n].tasks.clone();
-        let cover = None;
-        let gone = |reply| Task::Unload { reply, cover, doc };
+        let docs = vec![(doc, None)];
+        let gone = |reply| Task::Unload { reply, docs };
         if !self.adrift.is_empty()
-            || ask(&tasks, gone)
-                .unwrap()
-                .is_none()
+            || ask(&tasks, gone).unwrap() != Some(vec![doc])
         {
             return;
         }

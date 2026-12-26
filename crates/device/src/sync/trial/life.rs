@@ -260,13 +260,12 @@ impl Life {
     /// Has `doc` be on the server alone, if that has all of it.
     fn unload(&mut self, n: usize, doc: DocID) {
         let unload = |reply| Task::Unload {
-            cover: None,
+            docs: vec![(doc, None)],
             reply,
-            doc,
         };
         let done = ask(&self.world.tablets[n].tasks, unload).unwrap();
         self.world
-            .note(n, format!("unloads {doc}: {}", done.is_some()));
+            .note(n, format!("unloads {doc}: {done:?}"));
     }
 }
 

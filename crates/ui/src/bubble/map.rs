@@ -19,9 +19,10 @@ use stepanova_core::shelves::Page;
 use stepanova_core::spaces::HOME;
 use stepanova_core::spaces::Spaces;
 
+use crate::bubble::branch::Branches;
+use crate::bubble::branch::CARD;
 use crate::bubble::exhibit::others;
 use crate::bubble::laid::FINE;
-use crate::bubble::laid::Frame;
 use crate::bubble::laid::LINE;
 use crate::bubble::laid::Lit;
 use crate::bubble::laid::REGULAR;
@@ -29,9 +30,6 @@ use crate::bubble::laid::span;
 use crate::bubble::object::Kit;
 use crate::bubble::object::Object;
 use crate::scene::Align;
-use crate::scene::Look;
-use crate::token::LINE_DEFAULT;
-use crate::token::STROKE_DEFAULT;
 use crate::token::TEXT_SECONDARY;
 use crate::token::Type;
 
@@ -39,15 +37,7 @@ use crate::token::Type;
 
 /// All sizes are in ems.
 ///
-/// The card of a space, across and down, and the gap to its name.
-const CARD: (f32, f32) = (1.2, 1.55);
-const BESIDE: f32 = 0.6;
-/// The gap between a card and the documents in it, and how many it shows.
-const EDGE: f32 = 0.2;
-const HELD: usize = 4;
-/// How far a space is to the right of the one it is in, and how far from what
-/// is above it.
-const STEP: f32 = 2.2;
+/// How far a space is from what is above it.
 const APART: f32 = 0.7;
 /// The gap from a name to how many documents there are, and to the pages.
 const COUNT: f32 = 0.5;
@@ -275,18 +265,12 @@ impl<'a> Map<'a> {
             _ => TITLES.1,
         };
         let mut object = Object::sized(0.0, 0.0);
-        let mut ends: Vec<(f32, f32)> = Vec::new();
+        let mut branches = Branches::new(em);
         rows.iter().for_each(|row| {
-            let x = row.depth as f32 * STEP * em;
-            let gap = if ends.is_empty() { 0.0 } else { APART * em };
+            let gap = if row.id == HOME { 0.0 } else { APART * em };
             let y = object.laid.height + gap;
-            let (wide, tall) = (CARD.0 * em, CARD.1 * em);
-            ends.truncate(row.depth);
-            if let Some((across, down)) = ends.last().copied() {
-                object.join((across, down), (x, y + tall / 2.0));
-            }
-            ends.push((x + wide / 2.0, y + tall));
-            object.card((x, y, wide, tall), row);
+            let own = (row.count, row.lit);
+            let x = branches.add(&mut object.laid, (row.depth, y), own);
             object.told(row, (x, y, room), (most, em));
         });
         if left > 0 {
@@ -301,47 +285,14 @@ impl<'a> Map<'a> {
 /* Utilities for Object */
 
 impl Object {
-    /// The line from a space whose card ends at `from` down to one whose card
-    /// begins at `to`.
-    fn join(&mut self, from: (f32, f32), to: (f32, f32)) {
-        let line = Look::fill(LINE_DEFAULT, 0.0);
-        let down = (from.0, from.1, STROKE_DEFAULT, to.1 - from.1);
-        let across = (from.0, to.1, to.0 - from.0, STROKE_DEFAULT);
-        self.laid.put(line.clone(), down);
-        self.laid.put(line, across);
-    }
-
-    /// The card of the space `row` is of in `frame`, with some of the
-    /// documents in it.
-    fn card(&mut self, frame: Frame, row: &Row) {
-        let (x, y, wide, tall) = frame;
-        self.laid
-            .put(row.lit.frame(), frame);
-        let edge = EDGE / CARD.0 * wide;
-        let own = (
-            (wide - 3.0 * edge) / 2.0,
-            (tall - 3.0 * edge) / 2.0,
-        );
-        (0..row.count.min(HELD))
-            .map(|n| ((n % 2) as f32, (n / 2) as f32))
-            .for_each(|(across, down)| {
-                let left = x + edge + across * (own.0 + edge);
-                let top = y + edge + down * (own.1 + edge);
-                let look = Look::fill(LINE_DEFAULT, 0.0);
-                self.laid
-                    .put(look, (left, top, own.0, own.1));
-            });
-    }
-
-    /// What there is to tell of the space `row` is of, whose card is at `x` and
-    /// `y`, up to `most` titles of it, in a room `room` wide.
+    /// What there is to tell of the space `row` is of, from `left` and `y` on,
+    /// up to `most` titles of it, in a room `room` wide.
     fn told(
         &mut self,
         row: &Row,
-        (x, y, room): (f32, f32, f32),
+        (left, y, room): (f32, f32, f32),
         (most, em): (usize, f32),
     ) {
-        let left = x + (CARD.0 + BESIDE) * em;
         let count = match (row.id, row.count) {
             (HOME, _) | (_, 0) => String::new(),
             (_, count) => count.to_string(),
@@ -411,6 +362,7 @@ mod test {
     use stepanova_core::profile::Hand;
 
     use crate::bubble::laid::Item;
+    use crate::scene::Look;
 
     const ROOM: f32 = 700.0;
     const EM: f32 = 30.0;

@@ -8,11 +8,15 @@
 
 use stepanova_core::richtext::Block;
 
+use std::hash::Hash;
+
 use crate::bubble::applet::Choice;
 use crate::flow::Flow;
 use crate::flow::flow;
+use crate::geom::Area;
 use crate::scene::Align;
 use crate::scene::Look;
+use crate::scene::Scene;
 use crate::token::LINE_DEFAULT;
 use crate::token::LINE_STRONG;
 use crate::token::STROKE_CHOSEN;
@@ -281,6 +285,29 @@ impl Laid {
         self.items
             .push(Item::Text(flow, plain, (x, y)));
         foot
+    }
+
+    /// Adds its shapes and its lines of words to `scene` as widget `id`, from
+    /// (`x`, `y`) on.
+    pub fn show<I>(&self, scene: &mut Scene<I>, id: I, (x, y): (i32, i32))
+    where
+        I: Copy + Eq + Hash,
+    {
+        self.items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Look(look, frame) => Some((look, frame)),
+                Item::Text(..) => None,
+            })
+            .for_each(|(look, frame)| {
+                let area = Area::sized(
+                    x + frame.0.round() as i32,
+                    y + frame.1.round() as i32,
+                    frame.2.round() as i32,
+                    frame.3.round() as i32,
+                );
+                scene.push(id, area, look.clone());
+            });
     }
 
     /// Has all of it no darker than `grey`.

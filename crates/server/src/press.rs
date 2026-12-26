@@ -57,8 +57,11 @@ use stepanova_core::meta::Card;
 use stepanova_core::path::Heading;
 use stepanova_core::path::Path as Target;
 use stepanova_draw::drawing::Drawing;
+use stepanova_epub::plate::decode;
 use stepanova_pdf::outline::Goal;
 use stepanova_pdf::outline::Lead;
+use stepanova_ui::book::edition::Edition;
+use stepanova_ui::book::tome::Tome;
 use stepanova_ui::leaf::Leaves;
 use stepanova_ui::print::Bounds;
 use stepanova_ui::print::Ink;
@@ -79,28 +82,41 @@ use crate::ink::clip;
 
 /// What the file says made it.
 const MAKER: &str = "Stepanova";
+/// What a JPEG starts with.
+const JPEG: &[u8] = &[0xff, 0xd8];
 
 /* TYPE ALIASES */
 
 /// A face, and the bits of its size and weight.
 type Key = (Face, u32, u32);
 
+/* ENUMERATIONS */
+
+/// The file a book is.
+pub(crate) enum Print {
+    /// A PDF, whose pages are taken as they are.
+    Pdf(PdfDocument),
+    /// An EPUB, of which only its pictures are.
+    Epub(Arc<Tome>),
+}
+
 /* API STRUCTURES */
 
-/// A PDF that pages are taken from.
+/// A book that pages are taken from.
 pub(crate) struct Paper {
     /// Its table of contents, and where on its page each entry goes.
     pub(crate) contents: Vec<(Heading, Option<(u32, PagePoint)>)>,
     /// The links on each of its pages.
     pub(crate) leads: Vec<Vec<Lead>>,
-    pub(crate) pdf: PdfDocument,
+    /// Its file.
+    pub(crate) print: Print,
 }
 
 /// What a PDF is made from.
 pub(crate) struct Source<'a> {
     /// The stored files the document names.
     pub(crate) file: &'a dyn Fn(Hash) -> Option<Vec<u8>>,
-    /// The PDF it is written on, if it is a book: a leaf for each page.
+    /// The book it is, if it is one: a leaf for each page.
     pub(crate) book: Option<Paper>,
     pub(crate) leaves: &'a Leaves,
     pub(crate) card: &'a Card,
@@ -112,6 +128,8 @@ pub(crate) struct Source<'a> {
 /// What was set up to be drawn again.
 struct Press<'a> {
     pictures: HashMap<(Hash, Option<Shape>), Option<Image>>,
+    /// Those of the EPUB, by where in it they are.
+    parts: HashMap<String, Option<Image>>,
     plates: HashMap<usize, Graphic>,
     fonts: HashMap<Key, Font>,
     source: &'a Source<'a>,
@@ -119,11 +137,48 @@ struct Press<'a> {
 
 /* IMPLEMENTATIONS */
 
+impl From<&Edition> for Paper {
+    /// The pages of an EPUB, as they are set.
+    fn from(edition: &Edition) -> Self {
+        let goal = |at| {
+            let (n, spot) = edition.spot(at);
+            (n as u32, spot)
+        };
+        let leads = |n| {
+            edition
+                .leads(n)
+                .iter()
+                .map(|(area, to)| {
+                    let (n, spot) = goal(*to);
+                    Lead {
+                        goal: Goal::Page(n, spot),
+                        area: *area,
+                    }
+                })
+                .collect()
+        };
+        let tome = edition.tome();
+        Self {
+            contents: tome
+                .text()
+                .heads
+                .iter()
+                .map(|head| (head.clone(), head.at.map(goal)))
+                .collect(),
+            leads: (0..edition.sizes().len())
+                .map(leads)
+                .collect(),
+            print: Print::Epub(Arc::clone(tome)),
+        }
+    }
+}
+
 impl Source<'_> {
     /// The PDF, a page for each leaf.
     pub(crate) fn printed(&self) -> Result<Vec<u8>> {
         let mut press = Press {
             pictures: HashMap::new(),
+            parts: HashMap::new(),
             plates: HashMap::new(),
             fonts: HashMap::new(),
             source: self,
@@ -231,7 +286,8 @@ impl Source<'_> {
         let leaf = self.leaves.leaves.get(n)?;
         let page = self
             .leaves
-            .spot(GlyphID::page(n as u32))?;
+            .spot(GlyphID::page(n as u32))
+            .unwrap_or(*leaf);
         let points = |v: Sp| v.0 as f32 / BP as f32;
         Some(Point::from_xy(
             page.left - leaf.left + points(spot.x),
@@ -383,10 +439,23 @@ impl Press<'_> {
                 let size = from.size();
                 let place = Shift::from_translate(from.left, from.top);
                 let size = Size::from_wh(size.0, size.1);
-                if let Some((book, size)) = self.source.book.as_ref().zip(size)
-                {
+                let print = self
+                    .source
+                    .book
+                    .as_ref()
+                    .map(|book| &book.print);
+                if let (Some(Print::Pdf(pdf)), Some(size)) = (print, size) {
                     surface.push_transform(&place);
-                    surface.draw_pdf_page(&book.pdf, size, *n);
+                    surface.draw_pdf_page(pdf, size, *n);
+                    surface.pop();
+                }
+            },
+            Mark::Part(path) => {
+                let from = printed.area;
+                let place = Shift::from_translate(from.left, from.top);
+                if let Some(image) = self.part(path) {
+                    surface.push_transform(&place);
+                    laid(surface, image, from.size());
                     surface.pop();
                 }
             },
@@ -413,6 +482,13 @@ impl Press<'_> {
                 })
                 .collect();
             let start = Point::from_xy(at.tx + pen * at.sx, at.ty);
+            let lean = at.kx / at.sy;
+            if lean != 0.0 {
+                let back = -lean * at.ty;
+                surface.push_transform(&Shift::from_row(
+                    1.0, 0.0, lean, 1.0, back, 0.0,
+                ));
+            }
             if let Some(font) = self.font(run) {
                 surface.draw_glyphs(
                     start,
@@ -422,6 +498,9 @@ impl Press<'_> {
                     run.size * at.sx,
                     false,
                 );
+            }
+            if lean != 0.0 {
+                surface.pop();
             }
             let along: f32 = run
                 .glyphs
@@ -490,6 +569,27 @@ impl Press<'_> {
             surface.draw_graphic(one.clone());
             surface.pop();
         });
+    }
+
+    /// The picture the file `path` of the EPUB is, if it reads: as it is kept
+    /// there, if a PDF can have it so.
+    fn part(&mut self, path: &str) -> Option<Image> {
+        let print = &self.source.book.as_ref()?.print;
+        let Print::Epub(tome) = print else {
+            return None;
+        };
+        self.parts
+            .entry(path.to_owned())
+            .or_insert_with(|| {
+                let file = tome.file(path)?;
+                let pixels = decode(&file)?;
+                let kept = match file.starts_with(JPEG) {
+                    true => Image::from_jpeg(file.into(), false).ok(),
+                    false => None,
+                };
+                kept.or_else(|| Some(image(&pixels)))
+            })
+            .clone()
     }
 
     /// The picture `raster` is, clear where `mask` does not let it show, if

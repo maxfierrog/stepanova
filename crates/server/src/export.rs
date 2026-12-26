@@ -34,7 +34,6 @@ use anyhow::ensure;
 use clap::ValueEnum;
 use stepanova_core::glyph::Body;
 use stepanova_core::glyph::GlyphID;
-use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DocID;
 use stepanova_core::meta::Root;
 use tar::Builder;
@@ -60,8 +59,6 @@ const FOLDER: &str = "Stepanova";
 const NOTHING: &str = "There is nothing to export so.";
 /// The most bytes of a title in the name of a file.
 const LONG: usize = 120;
-/// Why an EPUB does not leave as pictures.
-const UNPAGED: &str = "An EPUB has no pages: --to md has its highlights.";
 /// What parts the names of folders, on one system or another.
 const APART: [char; 3] = ['/', '\\', ':'];
 
@@ -81,9 +78,9 @@ pub enum Target {
     Stepanova,
     /// A PDF or an EPUB as its file came, with nothing written on it.
     Original,
-    /// Any document, as it looks: an EPUB as its file came.
+    /// Any document, as it looks.
     Pdf,
-    /// Any document but an EPUB, as a picture of each page.
+    /// Any document, as a picture of each page.
     Png,
     /// Any document, in words: Markdown, with pictures of what is written by
     /// hand.
@@ -474,25 +471,13 @@ fn native(catalog: &Catalog, held: &Held, linked: bool) -> Result<Leaf> {
     })
 }
 
-/// The file `held` of `catalog` is drawn as, page by page: a book nobody wrote
-/// on, or whose pages have no size, as it came.
+/// The file `held` of `catalog` is drawn as, page by page: a PDF nobody wrote
+/// on as it came.
 fn printed(catalog: &Catalog, held: &Held) -> Result<Leaf> {
     let doc = catalog.opened(held)?;
     let bare = doc.kids(GlyphID::ROOT).is_empty();
-    match doc.body(GlyphID::ROOT) {
-        Some(Body::Pdf(_)) if bare => return original(catalog, held),
-        Some(Body::Epub(_)) => {
-            let marks = marks(&doc.tree());
-            let (one, more) = (
-                "highlight is not in it: --to md has it",
-                "highlights are not in it: --to md has them",
-            );
-            return Ok(Leaf {
-                less: several(marks, one, more),
-                ..original(catalog, held)?
-            });
-        },
-        _ => {},
+    if bare && matches!(doc.body(GlyphID::ROOT), Some(Body::Pdf(_))) {
+        return original(catalog, held);
     }
     let bubbles = applets(&doc).len();
     let drawn = Drawn::of(&Order::of(catalog, held, (doc, None)))?;
@@ -511,8 +496,6 @@ fn printed(catalog: &Catalog, held: &Held) -> Result<Leaf> {
 /// A picture of each page of `held` of `catalog`.
 fn pictured(catalog: &Catalog, held: &Held) -> Result<Leaf> {
     let doc = catalog.opened(held)?;
-    let epub = matches!(doc.body(GlyphID::ROOT), Some(Body::Epub(_)));
-    ensure!(!epub, UNPAGED);
     let bubbles = applets(&doc).len();
     let mut drawn = Drawn::of(&Order::of(catalog, held, (doc, None)))?;
     let about = dated(catalog, held, (paged(drawn.pages), bubbles));
@@ -589,12 +572,6 @@ fn dated(
     let now = several(bubbles, one, more).map(|now| format!(" {now}"));
     let (when, now) = (when.unwrap_or_default(), now.unwrap_or_default());
     format!("{of}{when}.{now}")
-}
-
-/// How many highlights are in `tree`.
-fn marks(tree: &Tree) -> usize {
-    let below: usize = tree.kids.iter().map(marks).sum();
-    below + usize::from(matches!(tree.body, Body::Highlight(_)))
 }
 
 /// What a file holding a document titled `title` is called, on any system: on

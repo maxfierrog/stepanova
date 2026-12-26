@@ -33,6 +33,7 @@ use stepanova_core::codec::Reader;
 use stepanova_core::codec::Writer;
 use stepanova_core::codec::bytes;
 use stepanova_core::codec::whole;
+use stepanova_core::epub::Epub as Root;
 use stepanova_core::geom::BP;
 use stepanova_core::geom::Point;
 use stepanova_core::geom::Rect;
@@ -49,9 +50,12 @@ use stepanova_core::profile::Size;
 use stepanova_epub::book::Epub;
 use stepanova_pdf::book::Book;
 use stepanova_pdf::book::Bytes;
+use stepanova_ui::book::edition::Spec;
+use stepanova_ui::book::tome::Tome;
 use stepanova_ui::bubble::applet::Things;
 use stepanova_ui::column;
 use stepanova_ui::column::Column;
+use stepanova_ui::geom::PANEL;
 use stepanova_ui::leaf::Known;
 use stepanova_ui::leaf::Leaves;
 use stepanova_ui::print::Bounds;
@@ -66,6 +70,7 @@ use crate::catalog::Catalog;
 use crate::catalog::Held;
 use crate::eye::things;
 use crate::press::Paper;
+use crate::press::Print;
 use crate::press::Source;
 use crate::prose;
 
@@ -263,10 +268,13 @@ impl Order {
         }
     }
 
-    /// What it makes: a book nobody wrote on is its own PDF.
+    /// What it makes: a PDF nobody wrote on is its own.
     fn made(&self) -> Result<Made> {
         let file = |name| self.files.get(&name).cloned();
         let media = match self.doc.body(GlyphID::ROOT) {
+            Some(Body::Epub(epub)) if self.beside.is_none() => {
+                return self.set(epub);
+            },
             Some(Body::Pdf(pdf)) => Some(pdf.media),
             _ => None,
         };
@@ -312,6 +320,31 @@ impl Order {
         Ok(Made::pdf(source.printed()?, leaves.leaves.len()))
     }
 
+    /// The PDF of the EPUB it is, as an upright panel shows it.
+    fn set(&self, epub: &Root) -> Result<Made> {
+        let file = |name| self.files.get(&name).cloned();
+        let bytes = file(epub.media).context("It has no file.")?;
+        let tome = Tome::open(Bytes::new(bytes), epub.media)
+            .context("Its EPUB cannot be read.")?;
+        let spec = Spec {
+            setting: epub.setting,
+            size: PANEL,
+        };
+        tome.want(spec);
+        let edition = tome
+            .set(spec)
+            .context("Its EPUB cannot be set.")?;
+        let leaves = Leaves::set(&self.doc, &edition);
+        let source = Source {
+            book: Some(Paper::from(&edition)),
+            leaves: &leaves,
+            card: &self.card,
+            file: &file,
+            id: self.id,
+        };
+        Ok(Made::pdf(source.printed()?, leaves.leaves.len()))
+    }
+
     /// It in words, `leaves` being what it shows, on the pages of `book` if it
     /// is one: what of it they name a picture of is a page.
     fn told(
@@ -351,7 +384,7 @@ impl Order {
             book: book.map(|book| Paper {
                 contents: Vec::new(),
                 leads: Vec::new(),
-                pdf: book.pdf,
+                print: book.print,
             }),
             card: &self.card,
             file: known.file,
@@ -448,7 +481,7 @@ fn opened(bytes: Vec<u8>) -> Result<(Paper, Vec<(GlyphID, Rect)>)> {
     let pdf = Pdf::new(book.bytes())
         .map_err(|why| anyhow!("Its PDF cannot be copied: {why:?}"))?;
     let paper = Paper {
-        pdf: PdfDocument::new(Arc::new(pdf)),
+        print: Print::Pdf(PdfDocument::new(Arc::new(pdf))),
         leads: book.leads(),
         contents: book
             .outline()
@@ -525,6 +558,7 @@ mod test {
     use stepanova_core::digest::Print;
     use stepanova_core::edit::Edit;
     use stepanova_core::epub::BOOK;
+    use stepanova_core::epub::Setting;
     use stepanova_core::geom::Shape;
     use stepanova_core::glyph::Brush;
     use stepanova_core::glyph::Highlight;
@@ -554,9 +588,11 @@ mod test {
     use stepanova_core::version::Semver;
     use stepanova_core::version::Stamp;
     use stepanova_epub::pack;
+    use stepanova_pdf::outline::Goal;
     use stepanova_pdf::pack::document;
     use stepanova_pdf::pack::printed;
     use stepanova_pdf::pack::sheet;
+    use tiny_skia::Color;
     use tiny_skia::Pixmap;
 
     use std::mem;
@@ -894,6 +930,101 @@ mod test {
                      ## Two\n\n> Seas\n";
         assert_eq!(text, whole);
         assert!(named.is_empty());
+    }
+
+    #[test]
+    fn a_book_of_chapters_is_drawn_as_the_tablet_shows_it() {
+        let filler = "All waters are on their way. ".repeat(30);
+        let one = format!(
+            "<h1>One</h1><p>Rivers <i>end</i> in \
+             <a href='p1.xhtml#s'>the sea</a>. {filler}</p><hr/>\
+             <p><img src='cover.png'/></p>"
+        );
+        let pages = [&*one, "<h1>Two</h1><p id='s'>Seas</p>"];
+        let cover = pack::png((40, 30), Color::BLACK);
+        let extra = [("cover.png", &cover[..])];
+        let file = pack::book(("On Rivers", "Ada"), &pages, &extra);
+        let media = Hash::of(&file);
+        let tome = Tome::open(Bytes::new(file.clone()), media).unwrap();
+        let spec = Spec {
+            size: PANEL,
+            setting: Setting {
+                face: 1,
+                ..Setting::default()
+            },
+        };
+        tome.want(spec);
+        let edition = tome.set(spec).unwrap();
+        let mut doc = Doc::new(Body::Epub(Root {
+            setting: spec.setting,
+            media,
+        }));
+        let files = BTreeMap::from([(media, file)]);
+        let bare = drawn(doc.clone(), files.clone());
+        assert_eq!(bare.count(), edition.sizes().len());
+        let shown = edition
+            .galley()
+            .render(0, 1.0 / PIXEL, (0, 0, 1620, 2160), (0.0, 0.0))
+            .unwrap();
+        let level = |book: &Book| {
+            let whole = book.area(0).unwrap();
+            let page = book
+                .picture(0, whole, 1.0 / PIXEL)
+                .unwrap();
+            move |x: u32, y: u32| page.pixel(x, y).map(|p| p.red())
+        };
+        let seen = level(&bare);
+        let drawn_there = |x: i32, y: i32| {
+            let at = usize::try_from(y * PANEL.0 + x).ok();
+            at.and_then(|at| shown.pixels.get(at))
+                .is_some_and(|pixel| pixel & 0xff < 0x80)
+        };
+        let printed_there =
+            |x: i32, y: i32| seen(x as u32, y as u32).is_some_and(|l| l < 0x80);
+        let near = |on: &dyn Fn(i32, i32) -> bool, (x, y): (i32, i32)| {
+            (y - 1..=y + 1).any(|y| (x - 1..=x + 1).any(|x| on(x, y)))
+        };
+        let dark: Vec<(i32, i32)> = (1..PANEL.1 - 1)
+            .flat_map(|y| (1..PANEL.0 - 2).map(move |x| (x, y)))
+            .filter(|(x, y)| drawn_there(*x, *y) || printed_there(*x, *y))
+            .collect();
+        assert!(dark.len() > 20_000, "{}", dark.len());
+        let alone = dark.iter().find(|at| {
+            !near(&drawn_there, **at) || !near(&printed_there, **at)
+        });
+        assert_eq!(alone, None, "on both or on none");
+        let text = said(&bare, 0).replace('\n', " ");
+        assert!(
+            text.contains("Rivers end in the sea. All"),
+            "{text}"
+        );
+        let titles: Vec<String> = bare
+            .outline()
+            .into_iter()
+            .map(|entry| entry.title)
+            .collect();
+        assert_eq!(titles, ["One", "Two"]);
+        let [lead] = &bare.leads()[0][..] else {
+            panic!("one link");
+        };
+        assert!(matches!(lead.goal, Goal::Page(1, _)), "{lead:?}");
+        let mark = marked(1, ("end", 11), None);
+        let span = match &mark.body {
+            Body::Highlight(highlight) => highlight.span.clone(),
+            _ => unreachable!(),
+        };
+        doc.apply(&Edit::insert(GlyphID::ROOT, 0, mark))
+            .unwrap();
+        let lit = level(&drawn(doc, files));
+        let (_, line) = edition.spots(&span)[0];
+        let px = |v: Sp| (v.0 as f32 / BP as f32 / PIXEL) as u32;
+        let (x, y) = (
+            px(line.min.x) + 1,
+            px(line.min.y + line.max.y) / 2,
+        );
+        assert_eq!(seen(x, px(line.min.y) + 4), Some(255));
+        assert!(lit(x, y).unwrap() < 250, "darkened");
+        assert_eq!(lit(x + 200, px(line.min.y) + 4), Some(255));
     }
 
     #[test]

@@ -275,7 +275,7 @@ struct Export {
     #[arg(long, short)]
     out: Option<PathBuf>,
     /// What it leaves as.
-    #[arg(long, value_enum)]
+    #[arg(long, value_enum, default_value = "pdf")]
     to: Target,
     /// What it links to goes along, in the same file.
     #[arg(long)]

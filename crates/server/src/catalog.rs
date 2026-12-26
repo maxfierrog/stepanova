@@ -13,6 +13,7 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use anyhow::bail;
+use stepanova_core::applet::Value;
 use stepanova_core::codec::open;
 use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
@@ -33,7 +34,7 @@ use stepanova_core::words::alike;
 use crate::db::Db;
 use crate::folder::OBJECTS;
 use crate::log;
-use crate::routines::today;
+use crate::routines::local;
 use crate::work::flat;
 use crate::work::matches;
 
@@ -141,6 +142,18 @@ impl Catalog {
             .find(|held| held.id == doc)
     }
 
+    /// How the thing `value` is of is in the library, and on the tablet that
+    /// was set last.
+    pub(crate) fn now(&self, value: &Value) -> Option<Value> {
+        let card = |doc| Some(self.holds(doc)?.card.clone());
+        value.now(card, |part| Some(self.profile.piece(part)))
+    }
+
+    /// How that tablet is set.
+    pub(crate) fn profile(&self) -> &Profile {
+        &self.profile
+    }
+
     /// The bytes of object `name`.
     pub(crate) fn read(&self, name: &Hash) -> io::Result<Vec<u8>> {
         self.objects.read(name)
@@ -193,10 +206,20 @@ impl Catalog {
             .and_then(Root::of)
     }
 
+    /// When `held` last synced, where the tablet is, as "2026-12-20 14:32".
+    pub(crate) fn when(&self, held: &Held) -> Option<String> {
+        let head: Head = open(&self.read(&held.head).ok()?).ok()?;
+        let at = head.time.0.div_euclid(1000);
+        let (_, minute) = local(&self.profile.zone, at);
+        let (hour, minute) = (minute / 60, minute % 60);
+        let day = self.day(head.time);
+        Some(format!("{day} {hour:02}:{minute:02}"))
+    }
+
     /// The day of `at` where the tablet is, as "2026-12-20".
     fn day(&self, at: Stamp) -> String {
-        let seconds = at.0.div_euclid(1000);
-        let (year, month, date) = dated(today(&self.profile.zone, seconds));
+        let (day, _) = local(&self.profile.zone, at.0.div_euclid(1000));
+        let (year, month, date) = dated(day);
         format!("{year}-{month:02}-{date:02}")
     }
 }

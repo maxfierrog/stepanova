@@ -26,15 +26,20 @@ use anyhow::ensure;
 use clap::ValueEnum;
 use stepanova_core::glyph::Body;
 use stepanova_core::glyph::GlyphID;
+use stepanova_core::glyph::Tree;
 use stepanova_core::meta::Root;
 use tar::Builder;
 use tar::Header;
 
 use crate::catalog::Catalog;
 use crate::catalog::Held;
+use crate::copier::Drawn;
+use crate::copier::Order;
+use crate::copier::applets;
 use crate::parcel::Parcel;
 use crate::shelf::before;
 use crate::work::flat;
+use crate::work::several;
 
 /* CONSTANTS */
 
@@ -58,6 +63,8 @@ pub enum Target {
     Stepanova,
     /// A PDF or an EPUB as its file came, with nothing written on it.
     Original,
+    /// Any document, as it looks: an EPUB as its file came.
+    Pdf,
 }
 
 /// Where what is exported goes.
@@ -104,8 +111,8 @@ pub struct Told {
 
 /// The file a document leaves as.
 struct Leaf {
-    /// The titles of what is in it, if it may hold several.
-    titles: Vec<String>,
+    /// What is said of it after its name.
+    about: String,
     /// What could not go along, in words.
     less: Option<String>,
     /// What its name ends in.
@@ -151,10 +158,7 @@ impl Wanted {
         let (held, leaf) = made.next().context(NOTHING)?;
         let leaf = leaf?;
         let mut outlet = self.outlet(pipe)?;
-        let holds = match &leaf.titles[..] {
-            [] => String::new(),
-            titles => format!(": {}.", titles.join(", ")),
-        };
+        let about = leaf.about.clone();
         let less = leaf
             .less
             .as_ref()
@@ -163,7 +167,7 @@ impl Wanted {
         let name = outlet.put(&held.title(), leaf)?;
         outlet.end()?;
         Ok(Told {
-            done: vec![format!("{name}{holds}{less}")],
+            done: vec![format!("{name}{about}{less}")],
             missed: Vec::new(),
         })
     }
@@ -173,6 +177,7 @@ impl Wanted {
         match self.target {
             Target::Stepanova => native(catalog, held, self.linked),
             Target::Original => original(catalog, held),
+            Target::Pdf => printed(catalog, held),
         }
     }
 
@@ -230,7 +235,7 @@ impl Target {
             Target::Original => catalog
                 .root(held)
                 .is_none_or(|root| matches!(root, Root::Epub | Root::Pdf)),
-            Target::Stepanova => true,
+            Target::Stepanova | Target::Pdf => true,
         }
     }
 }
@@ -355,8 +360,8 @@ fn original(catalog: &Catalog, held: &Held) -> Result<Leaf> {
         .file(&media)
         .context("The server lacks its file")?;
     Ok(Leaf {
+        about: String::new(),
         data: Data::of(file)?,
-        titles: Vec::new(),
         less: None,
         end,
     })
@@ -367,14 +372,66 @@ fn original(catalog: &Catalog, held: &Held) -> Result<Leaf> {
 fn native(catalog: &Catalog, held: &Held, linked: bool) -> Result<Leaf> {
     let parcel = Parcel::of(catalog, held, linked)?;
     Ok(Leaf {
+        about: format!(": {}.", parcel.titles.join(", ")),
         less: parcel.less(),
-        titles: parcel.titles,
         end: "stepanova",
         data: Data {
             from: Box::new(parcel.from),
             len: parcel.len,
         },
     })
+}
+
+/// The file `held` of `catalog` is drawn as, page by page: a book nobody wrote
+/// on, or whose pages have no size, as it came.
+fn printed(catalog: &Catalog, held: &Held) -> Result<Leaf> {
+    let doc = catalog.opened(held)?;
+    let bare = doc.kids(GlyphID::ROOT).is_empty();
+    match doc.body(GlyphID::ROOT) {
+        Some(Body::Pdf(_)) if bare => return original(catalog, held),
+        Some(Body::Epub(_)) => {
+            let marks = marks(&doc.tree());
+            let (one, more) = (
+                "highlight is not in it",
+                "highlights are not in it",
+            );
+            return Ok(Leaf {
+                less: several(marks, one, more),
+                ..original(catalog, held)?
+            });
+        },
+        _ => {},
+    }
+    let bubbles = applets(&doc).len();
+    let drawn = Drawn::of(&Order::of(catalog, held, doc))?;
+    let pages = match drawn.pages {
+        1 => "1 page".into(),
+        n => format!("{n} pages"),
+    };
+    let when = catalog
+        .when(held)
+        .map(|when| format!(", as of {when}"));
+    let (one, more) = (
+        "bubble shows your library as it is now",
+        "bubbles show your library as it is now",
+    );
+    let now = several(bubbles, one, more).map(|now| format!(" {now}"));
+    let (when, now) = (when.unwrap_or_default(), now.unwrap_or_default());
+    Ok(Leaf {
+        about: format!(", {pages}{when}.{now}"),
+        end: "pdf",
+        less: None,
+        data: Data {
+            len: drawn.len,
+            from: Box::new(drawn),
+        },
+    })
+}
+
+/// How many highlights are in `tree`.
+fn marks(tree: &Tree) -> usize {
+    let below: usize = tree.kids.iter().map(marks).sum();
+    below + usize::from(matches!(tree.body, Body::Highlight(_)))
 }
 
 /// What a file holding a document titled `title` is called, on any system: on
@@ -545,6 +602,30 @@ mod test {
             "{several}"
         );
         assert_eq!(several.lines().count(), 3, "each on a line");
+    }
+
+    #[test]
+    fn a_book_nobody_wrote_on_is_its_own_pdf_and_a_note_one_of_pages() {
+        let (dir, books) = library();
+        let pdf = |words: &str| {
+            let wanted = Wanted {
+                target: Target::Pdf,
+                ..wanted(words, Some(PIPE.into()))
+            };
+            let mut pipe = Vec::new();
+            let told = wanted.export(dir.path(), &mut pipe);
+            (pipe, told.unwrap().done.concat())
+        };
+        assert_eq!(
+            pdf("rivers"),
+            (books[0].clone(), "On Rivers.pdf".into())
+        );
+        let (note, told) = pdf("ponds");
+        assert!(note.starts_with(b"%PDF-"));
+        assert!(
+            told.starts_with("On Ponds.pdf, 1 page, as of 2"),
+            "{told}"
+        );
     }
 
     #[test]

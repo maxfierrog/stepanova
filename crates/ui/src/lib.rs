@@ -8,6 +8,7 @@
 pub mod case;
 pub mod column;
 pub mod flow;
+pub mod folder;
 pub mod geom;
 pub mod icon;
 pub mod ink;

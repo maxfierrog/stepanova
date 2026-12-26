@@ -44,6 +44,7 @@ pub mod bubble {
     pub mod branch;
     pub mod card;
     pub mod exhibit;
+    pub mod fold;
     pub mod laid;
     pub mod map;
     pub mod object;

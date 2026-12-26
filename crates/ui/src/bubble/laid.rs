@@ -11,6 +11,7 @@ use stepanova_core::richtext::Block;
 use std::hash::Hash;
 
 use crate::bubble::applet::Choice;
+use crate::bubble::fold::Peek;
 use crate::flow::Flow;
 use crate::flow::flow;
 use crate::geom::Area;
@@ -81,11 +82,13 @@ pub enum Item {
 /* API STRUCTURES */
 
 /// An interactive bubble laid out, or a part of one: what it shows, where a
-/// tap chooses which state, and how tall it is.
+/// tap chooses which state or only looks at something else, and how tall it is.
 #[derive(Debug, Default)]
 pub struct Laid {
     /// Where a tap chooses which state.
     pub spots: Vec<(Frame, Choice)>,
+    /// Where a tap shows what of which space.
+    pub peeks: Vec<(Frame, Peek)>,
     /// Its parts, from the first on, for whoever measures them.
     pub pieces: Vec<Piece>,
     /// What it shows.
@@ -339,6 +342,11 @@ impl Laid {
             .into_iter()
             .map(|(frame, choice)| (moved(frame), choice));
         self.spots.extend(spots);
+        let peeks = laid
+            .peeks
+            .into_iter()
+            .map(|(frame, peek)| (moved(frame), peek));
+        self.peeks.extend(peeks);
         let pieces = laid
             .pieces
             .into_iter()

@@ -43,6 +43,7 @@ use crate::bubble::card;
 use crate::bubble::card::ABOVE;
 use crate::bubble::card::FOOT;
 use crate::bubble::card::INSET;
+use crate::bubble::fold::Peek;
 use crate::bubble::laid;
 use crate::bubble::laid::Item;
 use crate::flow::Flow;
@@ -153,6 +154,9 @@ pub enum Inside {
 /// that never change again kept for the next arrangement.
 #[derive(Clone, Debug)]
 pub struct Column {
+    /// What of which space the person looks at, in which interactive bubble;
+    /// any other shows the first there is.
+    pub peek: Option<(GlyphID, Peek)>,
     /// Its boxes.
     pub bubbles: Vec<Bubble>,
     /// How things were as its interactive bubbles were laid out.
@@ -250,6 +254,7 @@ impl Column {
         };
         let width = *width;
         let px = |n: i64| n * width.0 / DESIGN;
+        let peek = before.and_then(|before| before.peek);
         let before = before.filter(|before| before.size == size);
         let turns = doc.kids(GlyphID::ROOT);
         let boxed: Vec<Vec<Bubble>> = turns
@@ -265,6 +270,10 @@ impl Column {
                 let alone = applets(doc, *id).nth(1).is_none();
                 boxes.extend(applets(doc, *id).map(|(glyph, applet)| {
                     let own = Things {
+                        peek: peek
+                            .filter(|(id, _)| *id == glyph)
+                            .map(|(_, peek)| peek)
+                            .unwrap_or_default(),
                         alone,
                         ..known.things.of(applet)
                     };
@@ -297,6 +306,7 @@ impl Column {
             bubbles,
             frozen,
             width,
+            peek,
             size,
         })
     }

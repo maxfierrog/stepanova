@@ -297,7 +297,7 @@ impl Order {
         let things = Things {
             values: self.values.clone(),
             titles: self.titles.clone(),
-            alone: false,
+            ..Things::default()
         };
         let known = Known {
             pages: &pages.unwrap_or_default(),

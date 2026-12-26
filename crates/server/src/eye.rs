@@ -299,9 +299,9 @@ pub(crate) fn things(applets: &[&Applet], (now, title): Sayings<'_>) -> Things {
         .filter_map(|doc| Some((doc, title(doc)?)))
         .collect();
     Things {
-        alone: false,
         titles,
         values,
+        ..Things::default()
     }
 }
 

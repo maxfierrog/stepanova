@@ -1,5 +1,6 @@
 use stepanova_core::meta::Card;
 use stepanova_core::meta::Synced;
+use stepanova_ui::bubble::fold::Peek;
 
 use super::*;
 use crate::library::map;
@@ -84,6 +85,54 @@ fn a_document_new_here_goes_where_it_was_imported_to_and_only_once() {
     app.shelve();
     act(&mut app, filed());
     assert_eq!(place(&app, doc), 5, "where it was moved since");
+}
+
+#[test]
+fn looking_into_a_space_of_a_bubble_changes_only_what_it_shows() {
+    let mut was = Spaces::default();
+    was.seat(1, "Physics", HOME);
+    was.seat(5, "Cooking", HOME);
+    let mut is = was.clone();
+    let pages = vec![Page::default(); 2];
+    [1, 5]
+        .into_iter()
+        .for_each(|id| is.divide(id, pages.clone()));
+    let states =
+        [&was, &is].map(|way| vec![Value::Config(Piece::Spaces(way.clone()))]);
+    let (_dir, mut app, _, bubble) = bubbled(|_| {
+        let shown = Part::Shows(applet::View {
+            which: vec![0],
+            ..applet::View::default()
+        });
+        vec![
+            control(applet::Look::Switch, states.into()),
+            shown,
+        ]
+    });
+    app.reset(vec![Piece::Spaces(was.clone())]);
+    app.step([]);
+    let [physics, cooking] =
+        [1, 5].map(|space| desk::Id::Peek(bubble, Peek { space, leaf: 0 }));
+    assert_eq!(
+        [physics, cooking].map(|id| shows(&app, id)),
+        [true, false]
+    );
+    let held = |app: &App| {
+        let doc = app.desk.content().unwrap();
+        digest(doc, GlyphID::ROOT)
+    };
+    let before = held(&app);
+    tap(&mut app, physics);
+    app.step([]);
+    assert_eq!(
+        [physics, cooking].map(|id| shows(&app, id)),
+        [false, true]
+    );
+    assert_eq!(held(&app), before);
+    assert_eq!(app.settings.profile.spaces, was);
+    choose(&mut app, bubble, 1);
+    assert_eq!(app.settings.profile.spaces, is);
+    assert!(shows(&app, cooking), "still looked into");
 }
 
 #[test]

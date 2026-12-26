@@ -55,6 +55,7 @@ use stepanova_core::version::Bump;
 use stepanova_core::wire::JobState;
 use stepanova_ui::bubble::applet::Choice;
 use stepanova_ui::bubble::applet::Things;
+use stepanova_ui::bubble::fold::Peek;
 use stepanova_ui::geom::Area;
 use stepanova_ui::geom::Point;
 use stepanova_ui::ink::Shape;
@@ -149,7 +150,7 @@ pub(crate) struct Sheet {
     pub(super) regions: Vec<Region>,
     pub(super) card: Option<Card>,
     pub(super) viewing: Viewing,
-    pub(super) arranged: u64,
+    pub(super) arranged: Option<u64>,
     pub(super) things: Things,
     pub(super) finder: Finder,
     pub(super) heard: Heard,
@@ -241,7 +242,7 @@ impl Sheet {
         (heard, things): Known,
         size: Size,
     ) -> Option<(Area, Class)> {
-        let edits = self.note.edits();
+        let edits = Some(self.note.edits());
         let Paper::Session(turns) = &mut self.paper else {
             return None;
         };
@@ -1093,6 +1094,28 @@ impl Sheet {
             .collect()
     }
 
+    /// Where a tap shows what of which space, in which interactive bubble: on
+    /// a past version nowhere either.
+    pub(super) fn peeks(&self) -> Vec<(Area, (GlyphID, Peek))> {
+        let turns = match (&self.paper, self.viewing.past()) {
+            (Paper::Session(turns), None) => turns,
+            _ => return Vec::new(),
+        };
+        turns
+            .peeks()
+            .into_iter()
+            .map(|(rect, peek)| (self.note.area(rect), peek))
+            .collect()
+    }
+
+    /// Has interactive bubble `id` show `peek`, once it is arranged anew.
+    pub(super) fn peek(&mut self, id: GlyphID, peek: Peek) {
+        if let Paper::Session(turns) = &mut self.paper {
+            turns.peek(id, peek);
+            self.arranged = None;
+        }
+    }
+
     /// Has control `at` of interactive bubble `id` go to state `to`: what of
     /// that is the bubble's own is changed and journaled, and the rest
     /// returned, for the app to change. A bubble that cannot be changed goes
@@ -1499,9 +1522,12 @@ impl Sheet {
     /// bubbles: the screen leaves ink out there, so it shows only once the
     /// app draws it.
     fn bared(&self, wet: Area) -> Area {
-        self.choices()
-            .into_iter()
-            .map(|(area, _)| area.clip(wet))
+        let choices = self.choices().into_iter();
+        let peeks = self.peeks().into_iter();
+        choices
+            .map(|(area, _)| area)
+            .chain(peeks.map(|(area, _)| area))
+            .map(|area| area.clip(wet))
             .fold(Area::default(), Area::join)
     }
 

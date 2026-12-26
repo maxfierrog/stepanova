@@ -43,7 +43,7 @@ use crate::icon::Icon;
 use crate::scene::Align;
 use crate::scene::Look;
 use crate::token::ICON_DEFAULT;
-use crate::token::LINE_SUBTLE;
+use crate::token::LINE_DEFAULT;
 use crate::token::STROKE_DEFAULT;
 use crate::token::TEXT_SECONDARY;
 use crate::token::Type;
@@ -70,7 +70,7 @@ const FEW: usize = 4;
 const WIDE: f32 = 32.0;
 const CUT: f32 = 26.0;
 const BESIDE: f32 = 2.4;
-const BELOW: f32 = 1.8;
+const BELOW: f32 = 1.0;
 /// How large the arrow of the way back out is.
 const ICON: f32 = 1.3;
 /// More room than any map takes.
@@ -241,7 +241,7 @@ impl<'a> Map<'a> {
 
     /// The pages of the space `id` that are not the same in all ways: as they
     /// are in both of two, side by side, or in the one drawn.
-    fn leaves(&self, id: u16, (room, em): (f32, f32)) -> Object {
+    fn leaves(&self, id: u16, (room, em): (f32, f32)) -> (Object, Vec<f32>) {
         let pages = |way: usize| match self.ways[way].get(id) {
             Some(space) if space.pages.is_empty() => vec![Page::default()],
             Some(space) => space.pages.clone(),
@@ -417,9 +417,9 @@ impl<'a> Map<'a> {
     }
 
     /// All of it, `em` pixels to the em, in a room `room` wide: the spaces, and
-    /// past a fine line below them the pages of the one looked into. There is
-    /// as much room for those of any other, so that nothing below it moves as
-    /// that is looked into.
+    /// below them the pages of the one looked into, which branch off the line
+    /// that what goes to it does. There is as much room for those of any other,
+    /// so that nothing below it moves as that is looked into.
     fn object(&self, (room, em): (f32, f32)) -> Object {
         let rows = self.rows(HOME, self.drawn.to_vec(), 0);
         let loads = self.folded(&rows);
@@ -429,7 +429,7 @@ impl<'a> Map<'a> {
         if loads.is_empty() {
             return self.listed(rows, (room, em));
         }
-        let mut leaves: BTreeMap<u16, Object> = loads
+        let mut leaves: BTreeMap<u16, (Object, Vec<f32>)> = loads
             .iter()
             .filter(|load| load.divided)
             .map(|load| (load.id, self.leaves(load.id, (room, em))))
@@ -437,22 +437,23 @@ impl<'a> Map<'a> {
         let (map, seen) = self.split((rows, many), &loads, (room, em));
         let top = map.laid.height;
         let mut object = Object::sized(room, top);
-        object.middle(map, 0.0);
+        let left = object.middle(map, 0.0);
         let deep = leaves
             .values()
-            .map(|own| own.laid.height)
+            .map(|(own, _)| own.laid.height)
             .fold(0.0, f32::max);
         if deep == 0.0 {
             return object;
         }
-        let gap = BELOW * em;
-        if let Some(own) = seen.and_then(|id| leaves.remove(&id)) {
-            let rule = Look::fill(LINE_SUBTLE, 0.0);
-            let line = (0.0, top + gap, room, STROKE_DEFAULT);
-            object.laid.put(rule, line);
-            object.middle(own, top + 2.0 * gap);
+        let along = top + BELOW * em;
+        let below = along + BELOW * em;
+        let own = seen.and_then(|(id, line)| Some((leaves.remove(&id)?, line)));
+        if let Some(((own, middles), line)) = own {
+            let aside = object.middle(own, below);
+            let ends = middles.iter().map(|at| aside + at);
+            object.fall(ends.collect(), (left + line, along, below));
         }
-        object.laid.height = top + 2.0 * gap + deep;
+        object.laid.height = below + deep;
         object
     }
 
@@ -525,7 +526,7 @@ impl<'a> Map<'a> {
         (rows, many): (Rows<'a>, bool),
         loads: &[Load<'a>],
         (room, em): (f32, f32),
-    ) -> (Object, Option<u16>) {
+    ) -> (Object, Option<(u16, f32)>) {
         let count = tall(&rows, loads);
         let need = |load: &Load| beside(load, (count, em));
         let reach = |rows: &[Row]| self.reach(rows, loads, em);
@@ -557,13 +558,17 @@ impl<'a> Map<'a> {
         if deep {
             object.out(self.ways[0].name(HOME), (room, em));
         }
-        if let Some(load) = seen {
+        let seen = seen.map(|load| {
+            let foot = load
+                .divided
+                .then_some(tall + BELOW * em);
             let place = (from, top, count);
-            object.branch(load, (alone, place), (room, em));
-        }
+            let line = object.branch(load, (alone, place, foot), (room, em));
+            (load.id, line)
+        });
         object.laid.height = tall;
         object.wide = object.laid.reach().min(room);
-        (object, seen.map(|load| load.id))
+        (object, seen)
     }
 
     /// The rows of a map that begins at the space `id`, of `many` only those
@@ -740,26 +745,50 @@ impl Object {
             });
     }
 
-    /// Adds `own` in the middle of this, `top` down.
-    fn middle(&mut self, own: Object, top: f32) {
+    /// Adds `own` in the middle of this, `top` down: how far to the right.
+    fn middle(&mut self, own: Object, top: f32) -> f32 {
         let left = ((self.wide - own.wide) / 2.0).max(0.0);
         self.laid
             .add(own.laid, (left, top));
+        left
+    }
+
+    /// Adds the lines from the one that ends at (`x`, `along`) across to over
+    /// each of `ends`, and from there down to `below`.
+    fn fall(&mut self, ends: Vec<f32>, (x, along, below): (f32, f32, f32)) {
+        let thick = STROKE_DEFAULT;
+        let (left, right) = ends
+            .iter()
+            .fold((x, x), |(left, right), end| {
+                (left.min(*end), right.max(*end))
+            });
+        let line = Look::fill(LINE_DEFAULT, 0.0);
+        let across = (left, along, right - left + thick, thick);
+        self.laid.put(line.clone(), across);
+        ends.into_iter().for_each(|end| {
+            let down = (end, along, thick, below - along);
+            self.laid.put(line.clone(), down);
+        });
     }
 
     /// Adds what goes into the space of `load`, from `top` down to the last of
     /// `count` rows: beside the map, from the mark that is `from` there, or, if
-    /// it is `alone`, below that space, where those within it would be.
+    /// it is `alone`, below that space, where those within it would be. Where
+    /// the line it branches off is, which goes on down to `foot`, if given.
     fn branch(
         &mut self,
         load: &Load,
-        (alone, (from, top, count)): (bool, (End, f32, usize)),
+        (alone, (from, top, count), foot): (
+            bool,
+            (End, f32, usize),
+            Option<f32>,
+        ),
         (room, em): (f32, f32),
-    ) {
-        let (foot, down) = branch::foot(em);
+    ) -> f32 {
+        let (under, down) = branch::foot(em);
         let across = self.laid.reach() + BESIDE * em;
         let (x, row, from) = match alone {
-            true => (foot, 1, ((foot, top + down), 0)),
+            true => (under, 1, ((under, top + down), 0)),
             false => (across, 0, from),
         };
         let side = Side {
@@ -768,7 +797,8 @@ impl Object {
             em,
         };
         let y = top + row as f32 * ROW * em;
-        side.show(&mut self.laid, load, ((x, y), from));
+        side.show(&mut self.laid, load, ((x, y), from), foot);
+        x
     }
 
     /// Says at `y` that `left` spaces more do not show.
@@ -1204,6 +1234,35 @@ mod test {
         let (sets, _, still) = look(Some(3));
         assert!(!sets.contains("Page") && sets.contains("Doc 12"));
         assert_eq!([same, still], [tall; 2], "nothing moves");
+        let falls = |space| {
+            let shown = within(1300.0, &told, (None, peek(space)));
+            let lines: Vec<(f32, f32)> = shown
+                .laid
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    Item::Look(Look::Fill { .. }, (_, y, wide, high))
+                        if *wide == STROKE_DEFAULT =>
+                    {
+                        Some((*y, y + high))
+                    },
+                    _ => None,
+                })
+                .collect();
+            let (along, below) = lines[lines.len() - 1];
+            let from = lines
+                .iter()
+                .any(|(_, foot)| (along - foot).abs() < 2.0 * STROKE_DEFAULT);
+            let to = lines
+                .iter()
+                .filter(|line| **line == (along, below));
+            (from, to.count())
+        };
+        assert_eq!(
+            falls(Some(5)),
+            (true, 2),
+            "a line goes to each page"
+        );
     }
 
     fn spaces() -> impl Strategy<Value = Spaces> {

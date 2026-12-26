@@ -16,6 +16,7 @@ mod agenda;
 pub mod agent;
 mod allowance;
 pub mod apart;
+mod arrival;
 mod bubble;
 pub mod catalog;
 pub mod claude;

@@ -48,6 +48,7 @@ use stepanova_server::agent::Prompt;
 use stepanova_server::apart::Task;
 use stepanova_server::apart::settle;
 use stepanova_server::catalog::list;
+use stepanova_server::catalog::titled;
 use stepanova_server::claude::Claude;
 use stepanova_server::claude::Completion;
 use stepanova_server::claude::Models;
@@ -113,14 +114,15 @@ enum Command {
         #[arg(long, env = DIR)]
         dir: PathBuf,
     },
-    /// Files PDFs and EPUBs into the library in `dir`, each as a new
-    /// document, for devices to pull: a PDF titled by its file name, an EPUB
-    /// as it says itself; whether a server is running on it or not.
+    /// Files PDFs, EPUBs and what another Stepanova exported into the library
+    /// in `dir`, each as a new document, for devices to pull: a PDF titled by
+    /// its file name, all else as it says itself; whether a server is running
+    /// on it or not.
     Import {
         /// Where the library is kept.
         #[arg(long, env = DIR)]
         dir: PathBuf,
-        /// The PDFs and EPUBs.
+        /// The PDFs, EPUBs and Stepanova files, or "-" for one piped in.
         #[arg(required = true)]
         files: Vec<PathBuf>,
     },
@@ -595,12 +597,25 @@ fn near(ip: IpAddr) -> bool {
     }
 }
 
-/// Files `file` into the library in `dir`, and says as what.
+/// Files `file` into the library in `dir`, and says as what, and which of it
+/// has the title of another there.
 fn filed(dir: &Path, file: &Path) -> Result<()> {
-    let (doc, title, author) = import(dir, file)?;
-    let by = author.map_or(String::new(), |by| format!(", by {by}"));
-    println!("{doc} {title}{by}");
-    Ok(())
+    let filed = import(dir, file)?;
+    filed
+        .iter()
+        .for_each(|(doc, title, author)| {
+            let by = author.as_ref();
+            let by = by.map_or(String::new(), |by| format!(", by {by}"));
+            println!("{doc} {title}{by}");
+        });
+    filed
+        .iter()
+        .try_for_each(|(_, title, _)| {
+            if titled(dir, title)? > 1 {
+                println!("You have another {title:?}.");
+            }
+            Ok(())
+        })
 }
 
 /// The dollars `text` says, no fewer than [`LEAST`].

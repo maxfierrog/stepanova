@@ -20,6 +20,7 @@ use std::collections::HashSet;
 use std::env;
 use std::fs;
 use std::fs::Permissions;
+use std::io;
 use std::io::BufRead;
 use std::io::BufReader;
 use std::io::Read;
@@ -72,6 +73,9 @@ use stepanova_core::wire::Request;
 use stepanova_core::wire::Response;
 use stepanova_pdf::pack::letter;
 use stepanova_server::Service;
+use stepanova_server::export::Target;
+use stepanova_server::export::Wanted;
+use stepanova_server::import::import;
 use tempfile::TempDir;
 use tempfile::tempdir;
 
@@ -1997,4 +2001,52 @@ fn an_entry_is_taken_before_what_it_says_so_it_is_never_behind() {
     one.lose();
     assert!(one.synced());
     assert_eq!(one.shows(doc), Some(Hash::of(b"elsewhere")));
+}
+
+#[test]
+fn what_another_library_exported_is_a_tablets_to_go_on_with() {
+    let pair = Pair::new();
+    let there = &pair.tablets[0];
+    let linked = |title: &str, to: DocID| {
+        assert!(there.synced());
+        let doc = there.note(title, title.as_bytes());
+        there.link(doc, (to, pair.far.head(to).unwrap()));
+        doc
+    };
+    linked("Holder", linked("Source", pair.doc));
+    assert!(there.synced());
+    let dir = tempdir().unwrap();
+    let [file, root, own] =
+        ["Holder.stepanova", "server", "one"].map(|name| dir.path().join(name));
+    let wanted = Wanted {
+        target: Target::Stepanova,
+        out: Some(file.clone()),
+        words: "Holder".into(),
+        hidden: false,
+        linked: true,
+        all: false,
+    };
+    wanted
+        .export(&pair.far.root, &mut io::sink())
+        .unwrap();
+    let far = Far::new(&root);
+    let tablet = Tablet::new(&own, &far.address);
+    let came = import(&root, &file).unwrap();
+    assert!(tablet.synced());
+    let [holder, source] = [0, 1].map(|n: usize| came[n].0);
+    let docs = tablet.docs();
+    assert_eq!(docs[&holder].links[0].path.doc, source);
+    assert!(
+        docs[&source].links.is_empty(),
+        "a copy, of what stayed"
+    );
+    let before = far.head(source);
+    tablet.link(source, (holder, far.head(holder).unwrap()));
+    assert!(tablet.synced());
+    same(&tablet, &far);
+    assert_ne!(
+        far.head(source),
+        before,
+        "what is written there is sent"
+    );
 }

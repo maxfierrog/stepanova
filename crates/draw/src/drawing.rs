@@ -91,6 +91,14 @@ impl Drawing {
         sound.then_some(Self { shapes, size })
     }
 
+    /// How many points its paths go through.
+    pub fn points(&self) -> usize {
+        self.shapes
+            .iter()
+            .map(|shape| shape.path.len())
+            .sum()
+    }
+
     /// Paints it on `out`, where `at` takes its points to: once, and as
     /// often as `again` says. What reaches out of one that is there only once
     /// is left out.

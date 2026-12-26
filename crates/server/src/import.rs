@@ -2,11 +2,13 @@
 //!
 //! PDFs and EPUBs filed into the library on the server's own computer, each
 //! as a new document: by its owner, a PDF titled by its file name and an
-//! EPUB as it titles itself, or by the agent. Devices pull them as they pull
-//! what another device wrote, so a server running meanwhile need not be
-//! told.
+//! EPUB as it titles itself, or by the agent; and what left another library
+//! ([`arrival`](crate::arrival)). Devices pull them as they pull what another
+//! device wrote, so a server running meanwhile need not be told.
 
-use std::fs;
+use std::fs::File;
+use std::io;
+use std::io::Read;
 use std::path::Path;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
@@ -15,6 +17,8 @@ use anyhow::Context;
 use anyhow::Result;
 use anyhow::anyhow;
 use anyhow::bail;
+use stepanova_core::bundle::FRONT;
+use stepanova_core::bundle::Front;
 use stepanova_core::codec::seal;
 use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
@@ -31,6 +35,7 @@ use stepanova_core::objects::random;
 use stepanova_core::version::Head;
 use stepanova_core::version::Stamp;
 
+use crate::arrival::arrived;
 use crate::db::Db;
 use crate::folder::ID;
 use crate::folder::OBJECTS;
@@ -43,6 +48,8 @@ use crate::opener::Reader;
 const MAGIC: &[u8] = b"%PDF-";
 const LEAD: usize = 1024;
 const PACKED: &[u8] = b"PK\x03\x04";
+/// What is given for a file that is piped in.
+const PIPED: &str = "-";
 
 /* TYPE ALIASES */
 
@@ -52,37 +59,56 @@ pub type Filed = (DocID, String, Option<String>);
 
 /// Makes the root of the document a file becomes of the hash it is stored
 /// under.
-type Rooted = fn(Hash) -> Body;
+pub(crate) type Rooted = fn(Hash) -> Body;
 
 /* IMPLEMENTATIONS */
 
-/// Files the PDF or EPUB at `path` into the library kept in `dir`, whether a
-/// server is running on it or not.
-pub fn import(dir: &Path, path: &Path) -> Result<Filed> {
+/// Files the PDF, the EPUB, or the documents of the Stepanova file at `path`,
+/// or piped in if it is "-", into the library kept in `dir`, whether a server
+/// is running on it or not.
+pub fn import(dir: &Path, path: &Path) -> Result<Vec<Filed>> {
     let mut db = Db::held(dir)?;
-    let bytes = fs::read(path)
-        .with_context(|| format!("Cannot read {}", path.display()))?;
-    if rooted(&bytes).is_none() {
-        bail!("{} is neither a PDF nor an EPUB.", path.display());
+    let objects = Objects::beside(&dir.join(OBJECTS));
+    let device = identity(&dir.join(ID))?;
+    let unread = || format!("Cannot read {}", path.display());
+    let mut from: Box<dyn Read> = match path == Path::new(PIPED) {
+        false => Box::new(File::open(path).with_context(unread)?),
+        true => Box::new(io::stdin()),
+    };
+    let mut bytes = Vec::new();
+    from.by_ref()
+        .take(FRONT as u64)
+        .read_to_end(&mut bytes)
+        .with_context(unread)?;
+    let told = |why| anyhow!("{}: {why:#}", path.display());
+    if let Some(front) = Front::read(&bytes) {
+        let by = (&objects, device);
+        return arrived(&mut db, by, (front, &mut from)).map_err(told);
     }
-    let reader = Reader::kept(&bytes, Hash::of(&bytes))
-        .map_err(|why| anyhow!("{}: {why:#}", path.display()))?;
+    from.read_to_end(&mut bytes)
+        .with_context(unread)?;
+    if rooted(&bytes).is_none() {
+        bail!(
+            "{} is neither a PDF, an EPUB nor a Stepanova file.",
+            path.display()
+        );
+    }
+    let reader = Reader::kept(&bytes, Hash::of(&bytes)).map_err(told)?;
     let [title, author] = reader.says().clone();
     let title = title.unwrap_or_else(|| {
         path.file_stem()
+            .filter(|stem| *stem != PIPED)
             .map_or("Untitled".into(), |stem| {
                 stem.to_string_lossy().into_owned()
             })
     });
-    let objects = Objects::beside(&dir.join(OBJECTS));
-    let device = identity(&dir.join(ID))?;
     let work = Work {
         authors: author.iter().cloned().collect(),
         ..Work::default()
     };
     let known = (title.as_str(), work);
     let doc = file(&mut db, (&objects, device), &bytes, known)?;
-    Ok((doc, title, author))
+    Ok(vec![(doc, title, author)])
 }
 
 /// Files the PDF or EPUB in `bytes` as a new document titled `title`, in
@@ -119,7 +145,8 @@ pub(crate) fn filed(
     };
     let head = objects.put(&seal(&head))?;
     let doc = DocID::new(random()?);
-    db.add(doc, head, drafted((objects, device), None, card)?)?;
+    let entry = drafted((objects, device), None, card)?;
+    db.add(vec![(doc, head, entry)])?;
     Ok(doc)
 }
 
@@ -168,6 +195,7 @@ pub(crate) fn stamp() -> Stamp {
 mod test {
     use super::*;
 
+    use std::fs;
     use std::sync::Arc;
 
     use stepanova_core::codec::open;
@@ -189,7 +217,9 @@ mod test {
         let file = dir.path().join("On Rivers.pdf");
         let bytes = printed(&["Rivers end."]);
         fs::write(&file, &bytes).unwrap();
-        let (doc, title, _) = import(dir.path(), &file).unwrap();
+        let [(doc, title, _)] = &import(dir.path(), &file).unwrap()[..] else {
+            panic!("one");
+        };
         assert_eq!(title, "On Rivers");
         let feed = service.handle(Request::Feed(0, false));
         let Response::Feed { items, .. } = feed else {
@@ -203,7 +233,7 @@ mod test {
         else {
             panic!("{items:?}");
         };
-        assert_eq!(card.title, title);
+        assert_eq!(&card.title, title);
         assert!(card.created > Stamp(0));
         let checkpoint: Head = open(&service.get(*head).unwrap()).unwrap();
         assert_eq!(checkpoint.parent, None);
@@ -214,8 +244,11 @@ mod test {
         };
         assert_eq!(pdf.media, Hash::of(&bytes));
         assert_eq!(service.get(pdf.media).unwrap(), bytes);
-        let (again, ..) = import(dir.path(), &file).unwrap();
-        assert_ne!(again, doc, "a document of its own each time");
+        let again = import(dir.path(), &file).unwrap();
+        assert_ne!(
+            again[0].0, *doc,
+            "a document of its own each time"
+        );
         fs::write(&file, b"%PDF-1.7 the rest").unwrap();
         let broken = import(dir.path(), &file).unwrap_err();
         assert!(
@@ -236,7 +269,9 @@ mod test {
         let named = ("On Rivers &amp; Seas", "A. Writer");
         let bytes = book(named, &["<p>Water.</p>"], &[]);
         fs::write(&file, &bytes).unwrap();
-        let (_, title, author) = import(dir.path(), &file).unwrap();
+        let (_, title, author) = import(dir.path(), &file)
+            .unwrap()
+            .remove(0);
         assert_eq!(title, "On Rivers & Seas");
         assert_eq!(author.as_deref(), Some("A. Writer"));
         let feed = service.handle(Request::Feed(0, false));
@@ -259,7 +294,9 @@ mod test {
         };
         assert_eq!(service.get(epub.media).unwrap(), bytes);
         fs::write(&file, book(("", ""), &["<p>Water.</p>"], &[])).unwrap();
-        let (_, title, author) = import(dir.path(), &file).unwrap();
+        let (_, title, author) = import(dir.path(), &file)
+            .unwrap()
+            .remove(0);
         assert_eq!((title.as_str(), author), ("pg1998-images", None));
         fs::write(&file, book(named, &[], &[])).unwrap();
         let broken = import(dir.path(), &file).unwrap_err();
@@ -287,7 +324,7 @@ mod test {
         assert!(
             refused
                 .to_string()
-                .contains("neither a PDF nor an EPUB"),
+                .contains("neither a PDF, an EPUB nor"),
             "{refused}"
         );
         assert!(import(dir.path(), &dir.path().join("none.pdf")).is_err());

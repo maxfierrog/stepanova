@@ -5,9 +5,13 @@
 //! tap on another steps into it, which rings it in dashes until it opens:
 //! first the server of this one takes what it has yet to, unless the person
 //! will not wait for that. One an older build wrote is asked about first, as
-//! it is brought up to this build, and one a newer build wrote stays shut.
+//! it is brought up to this build, and one a newer build wrote stays shut. A
+//! new library is one of a server of its own: the steps that pair with it
+//! take the pane's place.
 
+use derive_more::From;
 use stepanova_core::hash::DeviceID;
+use stepanova_core::wire::Address;
 use stepanova_ui::geom::Area;
 use stepanova_ui::list;
 use stepanova_ui::scene::Align;
@@ -21,10 +25,15 @@ use stepanova_ui::token::SMALL;
 use stepanova_ui::token::STROKE_CHOSEN;
 use stepanova_ui::token::TEXT_PRIMARY;
 use stepanova_ui::token::TEXT_SECONDARY;
+use stepanova_ui::token::TITLE;
 use stepanova_ui::widget;
 
-use std::hash::Hash;
-
+use crate::pair::Ask;
+use crate::pair::Door;
+use crate::settings::pairing;
+use crate::settings::pairing::Asked;
+use crate::settings::pairing::Steps;
+use crate::settings::pairing::usb;
 use crate::settings::panes::LEFT;
 use crate::settings::panes::rule;
 use crate::store::docs::Form;
@@ -40,32 +49,52 @@ const ROW: i32 = 80;
 const FITS: usize = 8;
 /// How far the middle of their pager is from the right edge.
 const PAGER: i32 = 110;
+/// How tall the row under the list is, and what is below it.
+const FOOT: i32 = 103;
 /// How wide the button is that brings a library up to this build.
 const UPDATE: i32 = 156;
 
 /* ENUMERATIONS */
 
 /// The widgets of the list.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, From)]
 pub(crate) enum Id {
+    /// A part of the steps that pair with a new library's server.
+    #[from]
+    Steps(pairing::Id),
     /// A library, by its place in the list.
     Library(usize),
     /// A page of the list.
     Page(usize),
     /// Steps without waiting for what is still to be sent.
     Now,
+    /// Asks for the server of a new library.
+    New,
+    /// Asks for none after all.
+    Cancel,
     /// What only informs.
     Rack,
+}
+
+/// What a tap on the list asks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Wish {
+    /// To step into a library.
+    Step(DeviceID),
+    /// To pair with a new library's server.
+    Pair(Ask),
 }
 
 /* API STRUCTURES */
 
 /// The libraries as the pane lists them, in order, the one Stepanova is
 /// `inside`, the step to another, if one is under way, the older one a tap
-/// asked for, and the page that shows.
+/// asked for, the page that shows, and the steps that pair with the server of a
+/// new one, while one is asked for.
 #[derive(Default)]
 pub(crate) struct Rack {
     libraries: Vec<Library>,
+    pub(crate) steps: Option<Steps>,
     inside: Option<DeviceID>,
     asked: Option<DeviceID>,
     step: Option<Step>,
@@ -95,13 +124,27 @@ impl Rack {
         self.inside = inside;
     }
 
-    /// Applies a tap on widget `id`: the library to step into, if any.
-    pub(crate) fn tap(&mut self, id: Id) -> Option<DeviceID> {
+    /// Applies a tap on widget `id`: what it asks for, if anything.
+    pub(crate) fn tap(&mut self, id: Id) -> Option<Wish> {
         let asked = self.asked.take();
         let n = match id {
             Id::Library(n) => n,
             Id::Page(page) => {
                 self.page = page;
+                return None;
+            },
+            Id::Steps(id) => {
+                return match self.steps.as_mut()?.tap(id)? {
+                    Asked::Pair(ask) => Some(Wish::Pair(ask)),
+                    Asked::Address(_) => None,
+                };
+            },
+            Id::New => {
+                self.steps = Some(Steps::new(Door::New, self.near()));
+                return None;
+            },
+            Id::Cancel => {
+                self.steps = None;
                 return None;
             },
             Id::Now => {
@@ -114,7 +157,7 @@ impl Rack {
         match form {
             _ if self.inside == Some(id) => self.stay(),
             Form::Older if asked != Some(id) => self.asked = Some(id),
-            Form::Older | Form::Ours => return Some(id),
+            Form::Older | Form::Ours => return Some(Wish::Step(id)),
             Form::Other => {},
         }
         None
@@ -123,6 +166,7 @@ impl Rack {
     /// Begins the step into `library`, which waits for what is to be sent if
     /// any of it can be, as it `sends`.
     pub(crate) fn begin(&mut self, library: DeviceID, sends: bool) {
+        self.steps = None;
         self.step = Some(Step {
             sent: !sends,
             to: library,
@@ -146,9 +190,10 @@ impl Rack {
         }
     }
 
-    /// Calls off the step, if one is under way.
+    /// Calls off the step, if one is under way, and asks for nothing.
     pub(crate) fn stay(&mut self) {
         (self.step, self.asked) = (None, None);
+        self.steps = None;
     }
 
     /// Whether a step waits for what is sent.
@@ -166,20 +211,29 @@ impl Rack {
             .map(|step| step.to)
     }
 
-    /// Adds the libraries from `y` down, up to `right`, if there are more than
-    /// one: how the tablet stands with the server of the one it is inside is
-    /// as `told`. Returns where what follows starts.
+    /// Adds the libraries from `y` down, up to `right`, on a `size` screen, if
+    /// there are more than one: how the tablet stands with the server of the
+    /// one it is inside is as `told`. Returns where what follows starts, if
+    /// there is room for anything.
     pub(crate) fn view(
         &self,
         scene: &mut Scene<Id>,
         (y, right): (i32, i32),
-        told: &str,
-    ) -> i32 {
-        if self.libraries.len() < 2 {
-            return y;
-        }
+        (size, told): ((i32, i32), &str),
+    ) -> Option<i32> {
         let id = Id::Rack;
-        let (shown, at) = list::page(&self.libraries, FITS, self.page);
+        if let Some(steps) = &self.steps {
+            let at = Area::sized(LEFT, y + 16, right - LEFT, 53);
+            widget::text(scene, id, at, "New library", TITLE, TEXT_PRIMARY);
+            let wide = widget::breadth("Cancel");
+            let at = (right - wide, y + 8);
+            widget::button(scene, Id::Cancel, at, "Cancel");
+            scene.nest(|scene| steps.view(scene, (y + 95, right), size));
+            return None;
+        }
+        let several = self.libraries.len() > 1;
+        let libraries = if several { &self.libraries[..] } else { &[] };
+        let (shown, at) = list::page(libraries, FITS, self.page);
         let y = shown
             .iter()
             .zip(FITS * at.0..)
@@ -187,19 +241,32 @@ impl Rack {
                 self.row(scene, (y, right), (n, library), told);
                 y + ROW
             });
-        let sending = self.waits();
-        if sending {
-            widget::button(scene, Id::Now, (LEFT, y + 16), "Open now");
-        }
+        let (does, says) = match self.waits() {
+            false => (Id::New, "New library"),
+            true => (Id::Now, "Open now"),
+        };
+        widget::button(scene, does, (LEFT, y + 16), says);
         widget::pager(scene, (id, Id::Page), (right - PAGER, y), at);
-        let foot = if sending || at.1 > 1 { ROW } else { 0 };
-        rule(scene, id, (y + foot, right)) + 8
+        Some(rule(scene, id, (y + FOOT, right)) + 8)
     }
 }
 
-/* Utilities for Rack: view */
+/* Utilities for Rack */
 
 impl Rack {
+    /// The server a new library may be of without its address being typed:
+    /// the computer at the end of the USB link, unless one there is has it.
+    fn near(&self) -> Vec<Address> {
+        let taken = self
+            .libraries
+            .iter()
+            .any(|library| library.address == Some(usb()));
+        (!taken)
+            .then(usb)
+            .into_iter()
+            .collect()
+    }
+
     /// Library `n` of the list, at `y`: its name, and how it stands; ringed
     /// if Stepanova is inside it, or is on its way.
     fn row(
@@ -268,10 +335,16 @@ impl Rack {
 mod test {
     use super::*;
 
+    use stepanova_ui::keyboard::Key;
+
+    use crate::settings::pairing::test::asked;
+    use crate::settings::pairing::test::typed;
+
     fn library(id: u8, form: Form) -> Library {
         Library {
             id: DeviceID::new([id; 16]),
             name: format!("Library {id}"),
+            address: None,
             waits: usize::from(id),
             form,
         }
@@ -291,7 +364,8 @@ mod test {
 
     fn says(rack: &Rack) -> Vec<String> {
         let mut scene = Scene::new();
-        rack.view(&mut scene, (150, 1540), "Connected");
+        let told = ((1620, 2160), "Connected");
+        rack.view(&mut scene, (150, 1540), told);
         scene
             .nodes()
             .iter()
@@ -306,13 +380,36 @@ mod test {
     fn one_library_shows_no_list() {
         let mut rack = Rack::default();
         rack.fill(vec![library(0, Form::Ours)], None);
-        assert!(says(&rack).is_empty());
+        assert_eq!(says(&rack), ["New library"]);
+    }
+
+    #[test]
+    fn a_new_library_is_asked_for_in_place_of_the_list() {
+        let mut rack = rack();
+        rack.tap(Id::New);
+        assert!(!says(&rack).contains(&"Library 1".to_owned()));
+        let steps = rack.steps.as_mut().unwrap();
+        let sent = typed(steps, "KQMXABC");
+        assert!(sent.is_empty());
+        let last = pairing::Id::Key(Key::Char('D'));
+        let ask = asked(usb(), Door::New);
+        assert_eq!(rack.tap(last.into()), Some(Wish::Pair(ask)));
+        rack.tap(Id::Cancel);
+        assert!(says(&rack).contains(&"Library 1".to_owned()));
+        rack.libraries[1].address = Some(usb());
+        rack.tap(Id::New);
+        let shown = says(&rack);
+        assert!(
+            !shown.contains(&usb().shown()),
+            "it has a library"
+        );
+        assert!(shown.contains(&"Another address".to_owned()));
     }
 
     #[test]
     fn an_older_library_is_asked_about_and_a_newer_one_stays_shut() {
         let mut rack = rack();
-        let to = |n: u8| Some(DeviceID::new([n; 16]));
+        let to = |n: u8| Some(Wish::Step(DeviceID::new([n; 16])));
         assert_eq!(rack.tap(Id::Library(0)), None, "it is inside");
         assert_eq!(rack.tap(Id::Library(1)), to(1));
         assert_eq!(rack.tap(Id::Library(3)), None);

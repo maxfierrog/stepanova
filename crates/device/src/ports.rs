@@ -29,7 +29,6 @@ use stepanova_core::portal::Origin;
 use stepanova_core::profile::Profile;
 use stepanova_core::session::Asked;
 use stepanova_core::version::Mint;
-use stepanova_core::wire::Address;
 use stepanova_core::wire::Hello;
 use stepanova_core::wire::JobState;
 use stepanova_core::wire::NOT_PAIRED;
@@ -79,6 +78,9 @@ use crate::os::wifi::Errand;
 use crate::os::wifi::Refusal;
 use crate::os::zone;
 use crate::overlay::editor::Rearrangement;
+use crate::pair::Ask;
+use crate::pair::Door;
+use crate::pair::Paired;
 use crate::reader::edition::Edition;
 use crate::reader::edition::Spec;
 use crate::reader::tome::Tome;
@@ -207,9 +209,10 @@ pub(crate) enum News {
     Stuck(Option<DocID>, String),
     /// Where a document's book says what was looked for in it, in order.
     Found(DocID, String, Vec<Said>),
-    /// What the server answered a query, or why it answered nothing, and
-    /// the fingerprint of the certificate it showed, over TLS.
-    Queried(Query, Result<Response, String>, Option<Hash>),
+    /// What the server answered a query, or why it answered nothing.
+    Queried(Query, Result<Response, String>),
+    /// What pairing came to, as it was asked for, or why to nothing.
+    Paired(Door, Result<Paired, String>),
     /// The time zone the tablet is in, by name, if it could be told.
     Zoned(Option<String>),
     /// The Wi-Fi networks in reach, if they could be looked for, and, if
@@ -228,8 +231,6 @@ pub(crate) enum News {
 /// backing up, on a thread of its own, at once, and never again.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Query {
-    /// Pair with the server at an address, by a code, as typed.
-    Pair(Address, String),
     /// Search the content of documents.
     Search(Sought),
     /// What answers questions, and what it has cost.
@@ -400,7 +401,6 @@ impl Query {
         device: DeviceID,
     ) -> Result<Response, String> {
         let request = match self {
-            Query::Pair(_, code) => return sync::pair(remote, device, code),
             Query::Search(sought) => return sync::find(remote, device, sought),
             Query::Agent => Request::Agent,
         };
@@ -672,21 +672,17 @@ impl Ports {
             .map(|(_, device)| *device)
     }
 
-    /// Asks the server `query`, off the app's thread, apart from backing
-    /// up: pairing at the address it names, and the rest at the server
-    /// the device is paired with. The app hears the answer, or why there
+    /// Asks the server the device is paired with `query`, off the app's
+    /// thread, apart from backing up. The app hears the answer, or why there
     /// is none ([`News::Queried`]).
     pub(crate) fn query(&self, query: Query) {
         let Some((reports, device)) = self.reports.clone() else {
             return;
         };
-        let remote = match &query {
-            Query::Pair(address, _) => Some(Remote::new(address)),
-            _ => self
-                .backup
-                .as_ref()
-                .and_then(Backup::remote),
-        };
+        let remote = self
+            .backup
+            .as_ref()
+            .and_then(Backup::remote);
         thread::spawn(move || {
             let asked = AssertUnwindSafe(|| match &remote {
                 Some(remote) => query.put(remote, device),
@@ -694,11 +690,25 @@ impl Ports {
             });
             let answer = panic::catch_unwind(asked)
                 .unwrap_or_else(|_| Err(FAILED.to_owned()));
-            let key = remote
-                .as_ref()
-                .and_then(Remote::key);
-            let _ =
-                reports.send(Report::News(News::Queried(query, answer, key)));
+            let _ = reports.send(News::Queried(query, answer).into());
+        });
+    }
+
+    /// Pairs as `ask` says, off the app's thread, which hears what came of
+    /// it ([`News::Paired`]).
+    pub(crate) fn join(&self, ask: Ask) {
+        let Some(((reports, inside), libraries)) = self
+            .reports
+            .clone()
+            .zip(self.libraries.clone())
+        else {
+            return;
+        };
+        thread::spawn(move || {
+            let paired = AssertUnwindSafe(|| ask.put(&libraries, inside));
+            let paired = panic::catch_unwind(paired)
+                .unwrap_or_else(|_| Err(FAILED.to_owned()));
+            let _ = reports.send(News::Paired(ask.door, paired).into());
         });
     }
 

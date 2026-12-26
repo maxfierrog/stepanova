@@ -51,7 +51,7 @@ use crate::store::entries::unsent;
 /* CONSTANTS */
 
 pub(super) const UNTITLED: &str = "Untitled";
-const DELETING: &str = "deleting";
+pub(super) const DELETING: &str = "deleting";
 const CURSOR: &str = "cursor";
 /// The file naming the server backed up to, and the token it gave.
 pub(super) const BOND: &str = "bond";

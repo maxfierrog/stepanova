@@ -162,7 +162,15 @@ device that the server showing it knows the code, and the device then pins
 it, refuses any other after ("not the one paired with"), and shows its
 fingerprint under Settings, Server.
 Deleting `tls.der` and `tls.key` makes a new certificate, which paired
-devices then refuse until paired again.
+devices then refuse. The certificate is also how a device tells one server
+from another: with a new one it is another server, for which a device that
+holds documents makes another library.
+
+A device holds a library for each server it is paired with. Pairing takes
+the library the device is inside to a server that holds nothing, or that had
+it before; one that holds documents gets a library of its own, unless the one
+the device is inside is empty. So nothing is ever merged. Settings, Library,
+New library always makes one.
 
 `serve --open` answers every device, paired or not: for the emulator, or a
 link no one else is on. It starts only at an address of this computer or of a

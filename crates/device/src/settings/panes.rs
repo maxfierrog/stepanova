@@ -63,6 +63,7 @@ use crate::overlay::editor::Rearrangement;
 use crate::overlay::editor::Wardrobe;
 use crate::overlay::quick;
 use crate::overlay::quick::Facts;
+use crate::pair::Door;
 use crate::settings::agent;
 use crate::settings::agent::Period;
 use crate::settings::history;
@@ -71,6 +72,7 @@ use crate::settings::jobs::Job;
 use crate::settings::jobs::Spot;
 use crate::settings::libraries;
 use crate::settings::libraries::Rack;
+use crate::settings::pairing::Steps;
 use crate::settings::server;
 use crate::settings::server::Server;
 use crate::settings::sidebar;
@@ -192,9 +194,27 @@ struct System {
 /* IMPLEMENTATIONS */
 
 impl Settings {
-    /// Settings on Display, as `profile` has them, its arrangements brought
-    /// up to the panel items this build has.
-    pub(crate) fn new(mut profile: Profile) -> Self {
+    /// Settings on Display, as `profile` has them.
+    pub(crate) fn new(profile: Profile) -> Self {
+        Self {
+            server: Server::new(None),
+            history: History::default(),
+            wifi: Wifi::default(),
+            rack: Rack::default(),
+            system: System::default(),
+            period: Period::default(),
+            footprint: None,
+            spare: Vec::new(),
+            spot: Spot::default(),
+            group: Group::Display,
+            agent: None,
+            profile: Self::known(profile),
+        }
+    }
+
+    /// `profile`, its arrangements brought up to the panel items this build
+    /// has.
+    pub(crate) fn known(mut profile: Profile) -> Profile {
         let knew = profile.knows;
         profile
             .layouts
@@ -210,22 +230,16 @@ impl Settings {
                     .collect();
             });
         profile.knows = knew.max(panels::NEWEST);
-        Self {
-            server: Server::new(None),
-            history: History::default(),
-            wifi: Wifi::default(),
-            rack: Rack::default(),
-            system: System::default(),
-            period: Period::default(),
-            footprint: None,
-            spare: Vec::new(),
-            spot: Spot::default(),
-            group: Group::Display,
-            agent: None,
-            profile,
-        }
+        profile
     }
 
+    /// The steps that pair as `door` says, while they are there.
+    pub(crate) fn steps(&mut self, door: Door) -> Option<&mut Steps> {
+        match door {
+            Door::Moved | Door::This => Some(&mut self.server.steps),
+            Door::New => self.rack.steps.as_mut(),
+        }
+    }
     /// The network the tablet is on, or Wi-Fi itself, and how it stands, in
     /// two lines, given `facts`.
     pub(crate) fn told(&self, facts: &Facts) -> (String, &'static str) {
@@ -469,12 +483,16 @@ impl Settings {
                 display(scene, (y, right), facts, &self.profile);
             },
             Group::Library => {
-                let mut y = y;
+                let mut next = None;
                 scene.nest(|scene| {
-                    y = self
+                    let told = (size, facts.server);
+                    next = self
                         .rack
-                        .view(scene, (y, right), facts.server);
+                        .view(scene, (y, right), told);
                 });
+                let Some(y) = next else {
+                    return;
+                };
                 let y = setting(scene, (y, right), &self.profile, Part::Thumbs);
                 setting(scene, (y, right), &self.profile, Part::Open);
             },
@@ -969,6 +987,8 @@ fn made(profile: &mut Profile, panels: Vec<Docked>) -> Option<u16> {
 mod test {
     use super::*;
 
+    use crate::settings::pairing;
+
     use stepanova_core::profile::Clock;
     use stepanova_core::session::Tier;
     use stepanova_core::wire::Reach;
@@ -1032,7 +1052,7 @@ mod test {
         settings.choose(Group::Server);
         settings
             .server
-            .tap(server::Id::Address(1));
+            .tap(pairing::Id::Address(1).into());
         let mut scene: Scene<Id> = Scene::new();
         settings.view(&mut scene, (1620, 2160), (&facts(), &[], &[]));
         let exit = Some(Id::Sidebar(sidebar::Id::Exit));

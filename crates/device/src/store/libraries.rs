@@ -11,9 +11,11 @@ use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;
 use stepanova_core::hash::DeviceID;
+use stepanova_core::hash::Hash;
 use stepanova_core::objects::identity;
 use stepanova_core::objects::replace;
 use stepanova_core::profile::Profile;
+use stepanova_core::wire::Address;
 
 use std::fs;
 use std::fs::File;
@@ -21,6 +23,9 @@ use std::io::ErrorKind;
 use std::iter;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Mutex;
+use std::sync::MutexGuard;
+use std::sync::PoisonError;
 use std::thread;
 use std::time::Duration;
 
@@ -28,11 +33,13 @@ use crate::os::log::say;
 use crate::os::sysfs::listed;
 use crate::store::backup::BOND;
 use crate::store::backup::Bond;
+use crate::store::backup::DELETING;
 use crate::store::docs::Form;
 use crate::store::docs::Store;
 use crate::store::docs::formed;
 use crate::store::docs::stored;
 use crate::store::history::PROFILE;
+use crate::store::history::Setup;
 use crate::store::passcode::Passcode;
 
 /* CONSTANTS */
@@ -41,6 +48,8 @@ use crate::store::passcode::Passcode;
 const PASSCODE: &str = "passcode";
 /// The folder of the libraries after the first.
 const OTHERS: &str = "libraries";
+/// The folder of one that is being made, among those.
+const DRAFT: &str = "new";
 /// The file of a library with how much its server had yet to take as it was
 /// left, if anything.
 const WAITS: &str = "waits";
@@ -58,25 +67,86 @@ const STEP: Duration = Duration::from_millis(50);
 /* API STRUCTURES */
 
 /// The libraries in the folder `home`, no other Stepanova's for as long as
-/// this is held.
+/// this is held. One is made at a time.
 pub(crate) struct Libraries {
+    drafts: Mutex<()>,
     first: DeviceID,
     home: PathBuf,
     _lock: File,
 }
 
 /// A library, as its folder tells without its store being opened: the id the
-/// device has in it, its name, how much its server had yet to take as it was
-/// left, and which build wrote it last.
+/// device has in it, its name, its server's address, if it has one, how much
+/// that had yet to take as it was left, and which build wrote it last.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Library {
+    pub(crate) address: Option<Address>,
     pub(crate) name: String,
     pub(crate) waits: usize,
     pub(crate) id: DeviceID,
     pub(crate) form: Form,
 }
 
+/// How a library stands with servers: the id the device has in it, the one
+/// it is backed up to, or was, and whether it holds nothing, nor has anything
+/// deleted from it to tell of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Stand {
+    pub(crate) bond: Option<Bond>,
+    pub(crate) blank: bool,
+    pub(crate) id: DeviceID,
+}
+
+/// A library being made, one of none until it is [`Draft::found`].
+pub(crate) struct Draft<'a> {
+    libraries: &'a Libraries,
+    _alone: MutexGuard<'a, ()>,
+    store: Store,
+}
+
 /* IMPLEMENTATIONS */
+
+impl Stand {
+    /// Whether the server that shows certificate `key` at `address` is the
+    /// one the library was backed up to last.
+    pub(crate) fn knows(&self, key: Hash, address: &Address) -> bool {
+        self.bond
+            .as_ref()
+            .is_some_and(|bond| match bond.pin {
+                None => bond.address == *address,
+                Some(pin) => pin == key,
+            })
+    }
+}
+
+impl Draft<'_> {
+    /// The id the device has in it.
+    pub(crate) fn device(&self) -> DeviceID {
+        self.store.device()
+    }
+
+    /// Has it be a library from now on, backed up to the server `bond` names,
+    /// and set as `setup` says, if it says anything. Returns its id.
+    pub(crate) fn found(
+        self,
+        bond: &Bond,
+        setup: Option<Setup>,
+    ) -> Result<DeviceID> {
+        let Self {
+            libraries,
+            mut store,
+            _alone,
+        } = self;
+        let id = store.device();
+        store.bind(bond)?;
+        setup.map_or(Ok(()), |setup| store.begin(setup))?;
+        drop(store);
+        let others = libraries.home.join(OTHERS);
+        fs::rename(others.join(DRAFT), libraries.root(id))?;
+        File::open(others)?.sync_all()?;
+        Ok(id)
+    }
+}
 
 impl Libraries {
     /// The libraries in `home`, made if needed, once no other holds them: a
@@ -94,7 +164,9 @@ impl Libraries {
         let path = home.join("device");
         let first = identity(&path)
             .with_context(|| format!("No identity in {}.", path.display()))?;
+        cleared(&home.join(OTHERS).join(DRAFT))?;
         Ok(Self {
+            drafts: Mutex::default(),
             first,
             home: home.to_path_buf(),
             _lock: lock,
@@ -130,13 +202,10 @@ impl Libraries {
     pub(crate) fn list(&self, inside: DeviceID) -> Vec<Library> {
         let there = |id: &DeviceID| {
             let root = self.root(*id);
-            let docs = fs::read_dir(root.join("docs"))
-                .is_ok_and(|mut docs| docs.next().is_some());
-            *id == inside || docs || root.join(BOND).exists()
+            *id == inside || holds(&root) || root.join(BOND).exists()
         };
-        let mut others: Vec<Library> = listed(self.home.join(OTHERS))
-            .iter()
-            .filter_map(|dir| DeviceID::parse(dir.file_name()?.to_str()?))
+        let mut others: Vec<Library> = self
+            .others()
             .filter(there)
             .map(|id| self.library(id))
             .collect();
@@ -151,6 +220,46 @@ impl Libraries {
                 named.push(Library { name, ..library });
                 named
             })
+    }
+
+    /// What the library `id` is called where Stepanova is `inside`.
+    pub(crate) fn name(&self, id: DeviceID, inside: DeviceID) -> String {
+        self.list(inside)
+            .into_iter()
+            .find(|library| library.id == id)
+            .map_or(NAMELESS.into(), |library| library.name)
+    }
+
+    /// How each library there is stands with servers.
+    pub(crate) fn stands(&self) -> Vec<Stand> {
+        iter::once(self.first)
+            .chain(self.others())
+            .map(|id| {
+                let root = self.root(id);
+                Stand {
+                    blank: !holds(&root) && !owes(&root),
+                    bond: bonded(&root),
+                    id,
+                }
+            })
+            .collect()
+    }
+
+    /// A library to be, empty and set as none is yet, in place of any that
+    /// came to nothing: once no other is being made.
+    pub(crate) fn draft(&self) -> Result<Draft<'_>> {
+        let alone = self
+            .drafts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let root = self.home.join(OTHERS).join(DRAFT);
+        cleared(&root)?;
+        fs::create_dir_all(&root)?;
+        Ok(Draft {
+            store: Store::open(&root)?,
+            libraries: self,
+            _alone: alone,
+        })
     }
 
     /// `profile`, that of the library `id`, on the tablet as it was set when
@@ -234,10 +343,10 @@ impl Libraries {
     /// The library `id`, as its folder has it.
     fn library(&self, id: DeviceID) -> Library {
         let root = self.root(id);
-        let host = fs::read_to_string(root.join(BOND))
-            .ok()
-            .and_then(|text| Bond::read(&text))
-            .map(|bond| bond.address.host);
+        let address = bonded(&root).map(|bond| bond.address);
+        let host = address
+            .as_ref()
+            .map(|address| address.host.clone());
         Library {
             waits: fs::read_to_string(root.join(WAITS))
                 .ok()
@@ -245,8 +354,16 @@ impl Libraries {
                 .unwrap_or_default(),
             form: formed(&root).unwrap_or(Form::Other),
             name: host.unwrap_or(NAMELESS.into()),
+            address,
             id,
         }
+    }
+
+    /// The libraries after the first.
+    fn others(&self) -> impl Iterator<Item = DeviceID> {
+        listed(self.home.join(OTHERS))
+            .into_iter()
+            .filter_map(|dir| DeviceID::parse(dir.file_name()?.to_str()?))
     }
 
     /// The folder of `library`.
@@ -258,6 +375,34 @@ impl Libraries {
             .join(OTHERS)
             .join(library.to_string())
     }
+}
+
+/// Removes the folder at `path`, if there is one.
+fn cleared(path: &Path) -> Result<()> {
+    match fs::remove_dir_all(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        gone => Ok(gone?),
+    }
+}
+
+/// Whether the library in `root` holds a document.
+fn holds(root: &Path) -> bool {
+    fs::read_dir(root.join("docs")).is_ok_and(|mut docs| docs.next().is_some())
+}
+
+/// Whether its server has yet to hear of what was deleted from it.
+fn owes(root: &Path) -> bool {
+    fs::read(root.join(DELETING)).map_or_else(
+        |e| e.kind() != ErrorKind::NotFound,
+        |deleted| !deleted.is_empty(),
+    )
+}
+
+/// The server the library in `root` is backed up to, or was, if any.
+fn bonded(root: &Path) -> Option<Bond> {
+    fs::read_to_string(root.join(BOND))
+        .ok()
+        .and_then(|text| Bond::read(&text))
 }
 
 /// `name`, or the first number after it that none of `others` is called by.

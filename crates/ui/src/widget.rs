@@ -6,6 +6,7 @@
 //! text only ever sits on paper.
 
 use std::hash::Hash;
+use std::iter;
 use std::ops::Range;
 
 use crate::geom::Area;
@@ -1334,7 +1335,14 @@ pub fn wrap(text: &str, kind: Type, width: i32, most: usize) -> Vec<String> {
         .take(most)
         .collect();
     if let Some(last) = kept.last_mut().filter(|_| over) {
-        last.push('…');
+        let ended = last
+            .rmatch_indices(' ')
+            .map(|(at, _)| at);
+        let ended = iter::once(last.len())
+            .chain(ended)
+            .map(|at| format!("{}…", &last[..at]))
+            .find(|line| measure(line, kind) <= width);
+        *last = ended.unwrap_or_else(|| format!("{last}…"));
     }
     kept
 }
@@ -1563,6 +1571,15 @@ mod test {
         );
         let one = wrap(why, BODY, 900, 1);
         assert!(one[0].ends_with('…'), "{one:?}");
+        let over = |width: &i32| {
+            let line = &wrap(why, BODY, *width, 1)[0];
+            measure(line, BODY) > *width
+        };
+        assert_eq!(
+            (200..900).find(over),
+            None,
+            "the ellipsis has room"
+        );
         assert_eq!(wrap("Online", BODY, 900, 2), ["Online"]);
     }
 

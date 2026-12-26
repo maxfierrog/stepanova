@@ -28,6 +28,7 @@ use stepanova_ui::widget::wrap;
 use crate::library::foot::middle;
 use crate::library::foot::room;
 use crate::library::naming::Naming;
+use crate::library::naming::SIDE;
 use crate::library::select::Thing;
 use crate::os::clock::day;
 use crate::os::clock::spelled;
@@ -105,8 +106,6 @@ pub(crate) fn view(
         .view(scene, Id::Title, (x, y, WIDTH), &about.title);
     let close = (x + WIDTH - 24 - widget::CLOSE, y + 28);
     widget::close(scene, Id::Close, close);
-    let rule = Area::sized(x + 40, y + 116, WIDTH - 64, 2);
-    widget::divider(scene, id, rule);
     let lines = about
         .facts
         .iter()
@@ -121,7 +120,11 @@ pub(crate) fn view(
         .for_each(|(at, (n, line))| {
             let top = y + 150 + LINE * at as i32 + GAP * n as i32;
             let look = Look::label(line, SMALL, TEXT_SECONDARY, Align::Start);
-            scene.push(id, Area::sized(x + 40, top, WIDTH - 64, 31), look);
+            scene.push(
+                id,
+                Area::sized(x + SIDE, top, WIDTH - 2 * SIDE, 31),
+                look,
+            );
         });
     let key = |key| Id::Key(key);
     typing.view(scene, size, "Done", key);
@@ -170,7 +173,7 @@ pub(crate) fn facts(meta: &Meta, at: Option<String>) -> Vec<Vec<String>> {
         .into_iter()
         .map(|facts| {
             let lines = |(said, most): (String, usize)| {
-                wrap(&said, SMALL, WIDTH - 80, most)
+                wrap(&said, SMALL, WIDTH - 2 * SIDE, most)
             };
             facts.into_iter().flat_map(lines)
         })
@@ -349,6 +352,7 @@ mod test {
     use stepanova_core::meta::Work;
     use stepanova_core::version::Stamp;
     use stepanova_ui::geom::Point;
+    use stepanova_ui::scene::Node;
 
     fn about() -> About {
         About {
@@ -406,7 +410,7 @@ mod test {
         assert!(
             told.iter()
                 .flatten()
-                .all(|line| widget::measure(line, SMALL) < WIDTH - 64)
+                .all(|line| widget::measure(line, SMALL) <= WIDTH - 2 * SIDE)
         );
         assert_eq!(
             summary(&meta, (900, 0)),
@@ -533,6 +537,46 @@ mod test {
         assert_eq!(hit(810, 1080), Some(Id::Card), "in the middle");
         let close = scene.find(Id::Close).unwrap();
         assert!((900..1080).contains(&close.y));
+    }
+
+    #[test]
+    fn a_title_typed_over_stays_where_it_is_and_within_the_margins() {
+        let seen = |keys: Option<&[Key]>| {
+            let mut opened = Opened::new(Thing::Space(7));
+            if let Some(keys) = keys {
+                opened
+                    .naming
+                    .begin("Note, 20 Dec 2026");
+                keys.iter().for_each(|key| {
+                    opened.naming.press(*key);
+                });
+            }
+            let mut scene: Scene<Id> = Scene::new();
+            view(&mut scene, (1620, 2160), (&about(), &opened));
+            let bounds = |node: &Node<Id>| node.area.bounds().unwrap();
+            let nodes = scene.nodes().iter();
+            let title = nodes.filter(|node| node.id == Id::Title);
+            let card = scene
+                .nodes()
+                .iter()
+                .find(|node| matches!(node.look, Look::Ring { .. }));
+            let (left, top, right, _) = bounds(card.unwrap());
+            let words = title
+                .clone()
+                .find(|node| matches!(node.look, Look::Label { .. }))
+                .map(bounds)
+                .map(|(x, y, ..)| (x - left, y - top));
+            title
+                .map(bounds)
+                .for_each(|(from, _, to, _)| {
+                    assert!(from >= left + SIDE - 4 && to <= right - SIDE);
+                });
+            words.unwrap()
+        };
+        let still = seen(None);
+        assert_eq!(still.0, SIDE);
+        assert_eq!(seen(Some(&[])), still, "chosen whole");
+        assert_eq!(seen(Some(&[Key::Char('N')])), still, "typed");
     }
 
     #[test]

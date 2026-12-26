@@ -31,7 +31,7 @@ use crate::log;
 /// The indexer's version: its own, bumped whenever what it takes from a
 /// version changes, and that of what it reads. With either, every document
 /// is indexed again, as are those that an older build could not read.
-const SCHEME: i64 = 2 << 32 | REVISION as i64;
+const SCHEME: i64 = 3 << 32 | REVISION as i64;
 /// What starts a matched word in a snippet the tables give.
 pub(crate) const OPEN: char = '\u{2}';
 /// What ends it.

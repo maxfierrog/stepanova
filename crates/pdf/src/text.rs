@@ -50,9 +50,9 @@ use crate::bulk::bulk;
 
 /* CONSTANTS */
 
-/// What reads text here: hayro (engine 1), by these rules (version 1).
+/// What reads text here: hayro (engine 1), by these rules (version 3).
 pub const EXTRACTOR: Extractor = Extractor {
-    version: 2,
+    version: 3,
     engine: 1,
 };
 
@@ -61,6 +61,10 @@ pub const EXTRACTOR: Extractor = Extractor {
 /// would ever be done.
 const WORK: usize = 2_000_000;
 const CHARS: usize = 200_000;
+/// Of so many characters that a page's fonts do not name, one at least goes
+/// by the code of a letter, where codes are letters: in a file whose codes
+/// were given out anew, hardly any does.
+const LETTERED: usize = 3;
 const ADVANCE: f64 = 500.0;
 const DESCENT: f64 = -200.0;
 const ASCENT: f64 = 800.0;
@@ -102,10 +106,13 @@ pub struct Layer {
 /// The glyphs a page draws, as characters with boxes, in drawing order.
 #[derive(Default)]
 struct Reading {
-    glyphs: Vec<(char, Frame)>,
+    glyphs: Vec<Drawn>,
     /// What each drawing within it asks for, by its key and that of the
     /// pattern it is painted with.
     costs: HashMap<(u128, u128), usize>,
+    /// How many glyphs only their code tells, and how many of those codes
+    /// are letters'.
+    codes: (usize, usize),
     /// How much it asked to be drawn, in glyphs and paths.
     asked: usize,
     /// How many drawings it is itself within.
@@ -113,6 +120,14 @@ struct Reading {
     /// Whether what it draws is to be drawn, and not only read, so that what
     /// its images hold counts too.
     drawn: bool,
+}
+
+/// A character as it was drawn.
+struct Drawn {
+    frame: Frame,
+    /// Whether only its glyph's code tells it.
+    coded: bool,
+    c: char,
 }
 
 /// A layer being laid out, with the box of the character last added.
@@ -138,11 +153,14 @@ pub fn read(page: &Page<'_>) -> Option<Layer> {
             && g.y0 <= frame.y1
             && g.y1 >= frame.y0
     };
+    let (codes, letters) = reading.codes;
+    let spelled = letters * LETTERED >= codes;
     reading
         .glyphs
         .into_iter()
-        .filter(|(_, glyph)| meets(glyph))
-        .for_each(|(c, glyph)| lines.push(c, glyph.intersect(frame)));
+        .filter(|glyph| spelled || !glyph.coded)
+        .filter(|glyph| meets(&glyph.frame))
+        .for_each(|glyph| lines.push(glyph.c, glyph.frame.intersect(frame)));
     Some(lines.layer)
 }
 
@@ -316,12 +334,15 @@ impl<'a> Device<'a> for Reading {
                 let em = Frame::new(0.0, DESCENT, width, ASCENT);
                 let place = props.transform * glyph.transform();
                 let frame = place.transform_rect_bbox(em);
-                let text = match glyph.as_unicode() {
-                    Some(BfString::Char(c)) => c.to_string(),
-                    Some(BfString::String(s)) => s,
-                    None => String::new(),
+                let code = bare(glyph);
+                let letter = |code| {
+                    char::from_u32(code)
+                        .is_some_and(|c| c.is_ascii_alphabetic())
                 };
-                self.take(&text, frame);
+                self.codes.0 += usize::from(code.is_some());
+                self.codes.1 += usize::from(code.is_some_and(letter));
+                let text = code.map_or_else(|| named(glyph), coded);
+                self.take((&text, code.is_some()), frame);
             });
     }
 
@@ -435,6 +456,7 @@ impl Reading {
             deep: self.deep + 1,
             glyphs: Vec::new(),
             asked: self.asked,
+            codes: (0, 0),
         };
         draw(&mut inner);
         self.costs = inner.costs;
@@ -443,9 +465,10 @@ impl Reading {
         self.asked = inner.asked;
     }
 
-    /// Takes the characters of one glyph drawn in `frame`, sharing its
-    /// width between them, up to the page's limit.
-    fn take(&mut self, text: &str, frame: Frame) {
+    /// Takes the characters of one glyph drawn in `frame`, and whether only
+    /// its code tells them, sharing its width between them, up to the page's
+    /// limit.
+    fn take(&mut self, (text, coded): (&str, bool), frame: Frame) {
         let count = text.chars().count();
         let room = CHARS.saturating_sub(self.glyphs.len());
         let share = frame.width() / count.max(1) as f64;
@@ -455,10 +478,52 @@ impl Reading {
             .enumerate()
             .map(|(n, c)| {
                 let x = frame.x0 + share * n as f64;
-                (c, Frame::new(x, frame.y0, x + share, frame.y1))
+                let frame = Frame::new(x, frame.y0, x + share, frame.y1);
+                Drawn { frame, coded, c }
             });
         self.glyphs.extend(glyphs);
     }
+}
+
+/// The characters that the font of `glyph` says it stands for, if any.
+fn named(glyph: &Glyph<'_>) -> String {
+    match glyph.as_unicode() {
+        Some(BfString::String(s)) => s,
+        Some(BfString::Char(c)) => c.to_string(),
+        None => String::new(),
+    }
+}
+
+/// The code of `glyph`, if its font names no character for it and draws it
+/// by itself: a font of bitmaps, such as TeX makes.
+fn bare(glyph: &Glyph<'_>) -> Option<u32> {
+    match glyph {
+        Glyph::Type3(drawn) if drawn.as_unicode().is_none() => {
+            Some(drawn.char_code())
+        },
+        Glyph::Type3(_) | Glyph::Outline(_) => None,
+    }
+}
+
+/// What `code` stands for in the fonts that TeX sets text in, the older and
+/// the newer: nothing, if it is no letter, digit or mark.
+fn coded(code: u32) -> String {
+    let said = match code {
+        11 | 27 => "ff",
+        12 | 28 => "fi",
+        13 | 29 => "fl",
+        14 | 30 => "ffi",
+        15 | 31 => "ffl",
+        0x22 => "\u{201d}",
+        0x27 => "\u{2019}",
+        0x5c => "\u{201c}",
+        0x60 => "\u{2018}",
+        0x7b => "\u{2013}",
+        0x7c => "\u{2014}",
+        0x21..=0x7e => return char::from(code as u8).to_string(),
+        _ => "",
+    };
+    said.to_owned()
 }
 
 /// What the mesh of `shading` takes to draw, if it is one.
@@ -521,6 +586,7 @@ mod test {
     use crate::book::Bytes;
     use crate::pack::page;
     use crate::pack::sheet;
+    use crate::pack::typeset;
 
     fn layer(content: &str) -> Layer {
         let bytes = Bytes::new(page(content));
@@ -578,7 +644,7 @@ mod test {
     /// it renumbers stored spans, so it must come with a new version.
     const READ: (Extractor, &str) = (
         Extractor {
-            version: 2,
+            version: 3,
             engine: 1,
         },
         "82b7db64045ca7ec8edaf24ee3a49f157fda22effbf3d9c3b41ff0b063146690",
@@ -601,6 +667,30 @@ mod test {
             .for_each(|b| w.put(b));
         let read = Hash::of(&w.finish()).to_string();
         assert_eq!((EXTRACTOR, read.as_str()), READ);
+    }
+
+    /// The text of a page that shows `words`, by the codes of a font that
+    /// names no character, as TeX makes them.
+    fn unnamed(words: &str) -> String {
+        let names: Vec<(u8, String)> = (1..=122)
+            .map(|code| (code, format!("a{code}")))
+            .collect();
+        let content = format!("BT /F 10 Tf 72 700 Td {words} TJ ET");
+        let bytes = typeset(&content, &names, "0 0 1000 1000 re f");
+        let book = Book::open(Bytes::new(bytes), Hash::of(b"text")).unwrap();
+        text(&book.text(0).unwrap())
+    }
+
+    #[test]
+    fn a_font_of_bitmaps_is_read_by_its_codes_if_they_are_letters() {
+        assert_eq!(
+            unnamed("[(\\014rst) -500 (page 7)]"),
+            "first page 7"
+        );
+        assert_eq!(
+            unnamed("[(\\001\\002\\003) -500 (\\014\\004\\005A)]"),
+            ""
+        );
     }
 
     #[test]

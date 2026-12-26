@@ -139,8 +139,8 @@ pub struct Lookups<'a> {
 /// Something a document links to: the portal, how deep in others' copies
 /// it lies, and what it quotes.
 pub struct Tie<'a> {
-    /// The words it quotes, if it is of a highlight.
-    pub words: Option<String>,
+    /// The text it quotes, if it is of a highlight.
+    pub span: Option<&'a Span>,
     /// The portal.
     pub portal: &'a Portal,
     /// How deep it lies.
@@ -539,7 +539,7 @@ pub(crate) fn ties<'a>(
             Some(Body::Portal(portal)) => {
                 let snap = snapped(doc, *kid);
                 let tie = Tie {
-                    words: words(doc, &snap),
+                    span: marked(doc, &snap),
                     portal,
                     depth,
                 };
@@ -577,13 +577,11 @@ pub(crate) fn snapped(doc: &Doc, id: GlyphID) -> Vec<GlyphID> {
         .collect()
 }
 
-/// The words the first highlight among `snap`, glyphs of `doc`, quotes.
-fn words(doc: &Doc, snap: &[GlyphID]) -> Option<String> {
+/// The text the first highlight among `snap`, glyphs of `doc`, quotes.
+fn marked<'a>(doc: &'a Doc, snap: &[GlyphID]) -> Option<&'a Span> {
     snap.iter()
         .find_map(|kid| match doc.body(*kid) {
-            Some(Body::Highlight(highlight)) => {
-                Some(highlight.span.quote.exact.clone())
-            },
+            Some(Body::Highlight(highlight)) => Some(&highlight.span),
             _ => None,
         })
 }
@@ -769,7 +767,11 @@ pub(crate) mod test {
         let nothing = |_: &Hash| None;
         let links = |tie: &Tie| {
             let cite = &tie.portal.origin.cite;
-            format!("{cite}: {:?}", tie.words)
+            format!(
+                "{cite}: {:?}",
+                tie.span
+                    .map(|span| &span.quote.exact)
+            )
         };
         let look = Lookups {
             image: &none,

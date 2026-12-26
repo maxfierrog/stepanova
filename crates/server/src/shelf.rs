@@ -29,6 +29,7 @@ use stepanova_core::meta::Card;
 use stepanova_core::meta::Root;
 use stepanova_core::meta::Work;
 use stepanova_core::meta::unnamed;
+use stepanova_core::path;
 use stepanova_core::path::Path;
 use stepanova_core::path::Selector;
 use stepanova_core::path::Span;
@@ -566,9 +567,9 @@ impl Service {
             .unwrap_or_default();
         let standing = self.standing(origin);
         let words = tie
-            .words
-            .as_ref()
-            .map(|words| format!(" It reads: \"{}\"", flat(words)))
+            .span
+            .map(|span| flat(&span.quote.exact))
+            .map(|words| format!(" It reads: \"{words}\""))
             .unwrap_or_default();
         let (name, kind) = match &source {
             Some(source) => (linked(&source.title, doc), source.kind()),
@@ -742,7 +743,8 @@ impl Service {
     }
 
     /// The text around what `tie` quotes, in its source as linked, or, if
-    /// the server lacks that, in the version with its number, or as it is.
+    /// the server lacks that, in the version with its number, or as it is:
+    /// nothing if that is long, and what is quoted is not found in it.
     fn around(&self, tie: &Tie) -> Option<String> {
         let origin = &tie.portal.origin;
         let (doc, version) = (origin.path.doc, &origin.version);
@@ -758,14 +760,27 @@ impl Service {
         let text = self
             .text(&source, n)
             .filter(|text| !text.trim().is_empty())?;
-        let start = source
+        let starts = source
             .starts(&origin.path)
-            .map_or(0, |(_, at)| at);
-        let at = tie
-            .words
-            .as_ref()
-            .and_then(|words| text[start..].find(words.as_str()))
-            .map_or(start, |at| start + at);
+            .map(|(_, at)| at);
+        let start = starts.unwrap_or(0);
+        let plain: Vec<char> = text[start..].chars().collect();
+        let quoted = tie.span.map(|span| {
+            let at = path::find(&plain, span.from, &span.quote)?;
+            let before = plain[..at as usize].iter();
+            Some(
+                before
+                    .map(|c| c.len_utf8())
+                    .sum::<usize>(),
+            )
+        });
+        let at = match quoted {
+            Some(None) if starts.is_none() && text.len() > AROUND => {
+                return None;
+            },
+            Some(None) | None => start,
+            Some(Some(at)) => start + at,
+        };
         let from = before(&text, at.saturating_sub(AROUND / 3));
         let piece = clipped(&text[from..], AROUND);
         let (unit, n) = (source.unit(), n + 1);
@@ -1054,6 +1069,8 @@ pub(crate) mod test {
     use stepanova_draw::drawing::Drawing;
     use stepanova_epub::pack;
     use stepanova_epub::text::READER;
+    use stepanova_pdf::book::Book;
+    use stepanova_pdf::book::Bytes;
     use stepanova_pdf::pack::printed;
     use stepanova_pdf::pack::swelling;
     use tempfile::TempDir;
@@ -1117,26 +1134,36 @@ pub(crate) mod test {
         page: u32,
         exact: &str,
     ) -> Tree {
-        let (mut book, source) = latest(service, id);
         let area = Rect {
             min: at(72, 80),
             max: at(200, 95),
         };
+        let span = Span {
+            extractor: Extractor {
+                version: 2,
+                engine: 1,
+            },
+            quote: Quote {
+                exact: exact.into(),
+                ..Quote::default()
+            },
+            quads: vec![(page, area)],
+            to: exact.len() as u32,
+            from: 0,
+        };
+        marking(service, id, (page, span))
+    }
+
+    /// A link to the text `span` on page `page`, from 0, of PDF `id`.
+    fn marking(
+        service: &Service,
+        id: DocID,
+        (page, span): (u32, Span),
+    ) -> Tree {
+        let (mut book, source) = latest(service, id);
         let highlight = Highlight {
             paint: Paint { tone: 1, color: 0 },
-            span: Span {
-                extractor: Extractor {
-                    version: 2,
-                    engine: 1,
-                },
-                quote: Quote {
-                    exact: exact.into(),
-                    ..Quote::default()
-                },
-                quads: vec![(page, area)],
-                to: exact.len() as u32,
-                from: 0,
-            },
+            span,
         };
         book.apply(&Edit::insert(
             GlyphID::page(page),
@@ -1187,6 +1214,45 @@ pub(crate) mod test {
     /// The session [`asked`] makes in `service`, asking in turn 1.
     fn session(service: &Service) -> Doc {
         version::doc(&service.objects, &asked(service)).unwrap()
+    }
+
+    #[test]
+    fn a_link_to_words_low_on_a_page_comes_with_those_around_them() {
+        let (_dir, service) = served();
+        let row = |n: usize| {
+            format!(
+                "Row {n:02} tells of the one thing that one may ask of a \
+                 river in flood, and it does so at some greater length."
+            )
+        };
+        let rows: Vec<String> = (1..=44).map(row).collect();
+        let bytes = printed(&[&rows.join("\n")]);
+        let book = service
+            .file(&bytes, ("Floods", Work::default()))
+            .unwrap();
+        let read = Book::open(Bytes::new(bytes.clone()), Hash::of(&bytes))
+            .and_then(|book| book.text(0))
+            .unwrap();
+        let text: String = read.text.iter().collect();
+        let told = |from: usize, words: &str| {
+            let to = from + words.len();
+            let span = read.span(0, from, to).unwrap();
+            let entry = marking(&service, book, (0, span));
+            let asking = pasted(session(&service), GlyphID(1), &entry);
+            match service.linked(&asking, GlyphID(1)) {
+                Some(Part::Text(text)) => text,
+                other => panic!("a text: {other:?}"),
+            }
+        };
+        let around = |told: String| {
+            let (_, around) = told.split_once("of it>").unwrap();
+            assert!(around.contains("Row 39") && around.contains("Row 42"));
+            assert!(!around.contains("Row 01"));
+        };
+        let at = text.find("Row 40").unwrap();
+        around(told(at, &format!("{} {}", row(40), row(41))));
+        let short = "a river in flood";
+        around(told(at + row(40).find(short).unwrap(), short));
     }
 
     #[test]

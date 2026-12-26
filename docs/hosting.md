@@ -193,8 +193,9 @@ the page or the question it is on goes along as a picture, as bubbles do. With
 
 A document in a `.stepanova` file is cut loose from the library: a link to
 another document is a copy there, unless `--linked` takes along what it links
-to, and a bubble that changes the library or the tablet is left out. The
-command says so, for each. Whoever has the file has all that is in it, but not
+to, and a bubble that changes the library or the tablet is left out. A document
+kept out of the library goes along only with `--hidden`. The command says what
+went along and what did not, for each. Whoever has the file has all that is in it, but not
 what a cut-out picture hides, and nothing of the rest of the library.
 
 A tool preset, the panels of a kind of document, the library's pages and a

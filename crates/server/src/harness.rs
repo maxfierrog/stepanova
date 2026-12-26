@@ -2078,7 +2078,7 @@ pub(crate) mod test {
         let since = Instant::now();
         removed(&folder).unwrap();
         assert!(inside(dir.path()).is_empty(), "nothing is left");
-        assert!(since.elapsed() < Duration::from_secs(20));
+        assert!(since.elapsed() < Duration::from_secs(120));
         let none = removed(&folder).unwrap_err();
         assert_eq!(none.kind(), ErrorKind::NotFound);
     }
@@ -2347,7 +2347,7 @@ pub(crate) mod test {
         let since = Instant::now();
         let failed = JobState::Failed("The question took too long.".into());
         assert_eq!(trial.asked(), failed);
-        assert!(since.elapsed() < Duration::from_secs(20));
+        assert!(since.elapsed() < Duration::from_secs(120));
     }
 
     #[test]

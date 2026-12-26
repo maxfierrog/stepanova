@@ -2732,6 +2732,41 @@ mod test {
     }
 
     #[test]
+    fn what_is_in_a_space_deleted_deep_within_others_is_in_the_one_around() {
+        let (mut shelf, mut profile, ports, _tasks) = housed();
+        let spaces = &mut profile.spaces;
+        spaces.seat(3, "Drafts", 2);
+        spaces.seat(4, "Old", 3);
+        [(3, 3), (4, 4)]
+            .into_iter()
+            .for_each(|(n, id)| spaces.file(note(n), id));
+        shelf.learn(&profile);
+        let before = profile.spaces.clone();
+        shelf.enter(2);
+        shelf.press(Thing::Space(3));
+        [
+            select::Id::Toggle(Action::Delete),
+            select::Id::Done,
+        ]
+        .into_iter()
+        .for_each(|id| tapped((&mut shelf, &mut profile), id, &ports));
+        let at = |profile: &Profile, n| profile.spaces.at(&note(n));
+        assert_eq!([3, 4].map(|n| at(&profile, n)), [2, 4]);
+        assert_eq!(
+            profile.spaces.trail(4),
+            "Physics / Papers / Old",
+            "a space within it too, with all in that"
+        );
+        assert_eq!(seen(&shelf), (vec![2, 3, 4], vec![4]));
+        tapped(
+            (&mut shelf, &mut profile),
+            select::Id::Undo,
+            &ports,
+        );
+        assert_eq!(profile.spaces, before);
+    }
+
+    #[test]
     fn deleting_waits_until_undo_is_gone() {
         let (mut shelf, ports, tasks) = shelf();
         shelf.press(Thing::Doc(DOC));

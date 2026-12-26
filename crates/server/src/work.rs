@@ -225,11 +225,13 @@ pub(crate) fn within<'a>(
 
 /// How many of something there are, as "1 link." and "2 links.", if any.
 pub(crate) fn several(n: usize, one: &str, more: &str) -> Option<String> {
-    match n {
-        0 => None,
-        1 => Some(format!("1 {one}.")),
-        n => Some(format!("{n} {more}.")),
-    }
+    (n > 0).then(|| some(n, one, more) + ".")
+}
+
+/// How many of something there are, as "1 page" and "2 pages".
+pub(crate) fn some(n: usize, one: &str, more: &str) -> String {
+    let what = if n == 1 { one } else { more };
+    format!("{n} {what}")
 }
 
 /// `name` with `end` after it, or, if that is not `untaken`, the first of

@@ -145,7 +145,6 @@ pub struct Vault {
     looked: Instant,
     tidied: Instant,
     library: DeviceID,
-    place: String,
     dir: PathBuf,
     key: String,
     held: Held,
@@ -235,37 +234,23 @@ impl Vault {
         let kept = fs::read_to_string(dir.join(VAULT).join("key")).ok();
         let fresh = !dir.join(TABLES).is_file();
         let given = key.is_some();
-        let known = held
+        let same = held
             .as_ref()
-            .is_some_and(|held| held.at(place));
-        let mut vault = Self {
-            key: match key.or(kept) {
-                Some(key) => key.trim().to_owned(),
-                None => made()?,
-            },
-            held: Held {
-                whole: held
-                    .as_ref()
-                    .filter(|held| held.at(place))
-                    .map_or(0, |held| held.whole),
-                taken: known
-                    && held
-                        .as_ref()
-                        .is_some_and(|held| held.taken),
-                turn: held.map_or_else(Turn::first, |held| Ok(held.turn))?,
-                place: place.to_owned(),
-            },
-            library: DeviceID::new([0; 16]),
-            place: place.to_owned(),
-            looked: Instant::now(),
-            tidied: Instant::now(),
-            waits: None,
-            watch: None,
-            known: None,
-            lent: false,
-            seen: None,
-            dir,
+            .filter(|held| held.at(place));
+        let known = same.is_some();
+        let (whole, taken) =
+            same.map_or((0, false), |held| (held.whole, held.taken));
+        let key = match key.or(kept) {
+            Some(key) => key,
+            None => made()?,
         };
+        let held = Held {
+            turn: held.map_or_else(Turn::first, |held| Ok(held.turn))?,
+            place: place.to_owned(),
+            whole,
+            taken,
+        };
+        let mut vault = Self::of(dir, &key, held);
         ensure!(fresh || !vault.held.taken, Taken);
         vault.usable()?;
         let there = match vault.copies(LIBRARY) {
@@ -422,25 +407,34 @@ impl Vault {
     /// The vault at `place`, locked by `key`, which another server keeps,
     /// for `dir` to be filled from.
     fn lent(dir: &Path, place: &str, key: &str) -> Result<Self> {
+        let held = Held {
+            turn: Turn::first()?,
+            place: place.to_owned(),
+            taken: false,
+            whole: 0,
+        };
         Ok(Self {
+            lent: true,
+            ..Self::of(dir.to_owned(), key, held)
+        })
+    }
+
+    /// The vault of the library in `dir` that `held` tells of, locked by
+    /// `key`, before anything in it was looked at.
+    fn of(dir: PathBuf, key: &str, held: Held) -> Self {
+        Self {
             library: DeviceID::new([0; 16]),
             key: key.trim().to_owned(),
-            place: place.to_owned(),
             looked: Instant::now(),
             tidied: Instant::now(),
-            dir: dir.to_owned(),
-            held: Held {
-                turn: Turn::first()?,
-                place: place.to_owned(),
-                taken: false,
-                whole: 0,
-            },
             waits: None,
             watch: None,
             known: None,
             seen: None,
-            lent: true,
-        })
+            lent: false,
+            held,
+            dir,
+        }
     }
 
     /// Copies what changes until told to end, by `stopped`; whether the
@@ -538,7 +532,7 @@ impl Vault {
         ensure!(
             last.library == self.library.to_string(),
             "The vault at {} is another library's.",
-            shown(&self.place)
+            shown(&self.held.place)
         );
         Ok(last.turn <= self.held.turn)
     }
@@ -681,7 +675,7 @@ impl Vault {
     fn gone(&self) -> Error {
         anyhow!(
             "There is no vault at {} any more.",
-            shown(&self.place)
+            shown(&self.held.place)
         )
     }
 
@@ -779,7 +773,7 @@ impl Vault {
                 "RESTIC_CACHE_DIR",
                 self.dir.join(VAULT).join("cache"),
             )
-            .env("RESTIC_REPOSITORY", &self.place)
+            .env("RESTIC_REPOSITORY", &self.held.place)
             .env("RESTIC_PASSWORD", &self.key)
             .env_remove("RESTIC_PASSWORD_COMMAND")
             .env_remove("RESTIC_REPOSITORY_FILE")
@@ -829,7 +823,7 @@ impl Vault {
         let what = line.first().unwrap_or(&"");
         Ok(Ran {
             said: done.with_context(|| {
-                let place = shown(&self.place);
+                let place = shown(&self.held.place);
                 format!("{place} did not answer in time ({what})")
             })?,
             complaint: complaint

@@ -35,7 +35,6 @@ use stepanova_core::applet::Applet;
 use stepanova_core::applet::Value as Applied;
 use stepanova_core::codec::Reader;
 use stepanova_core::codec::Writer;
-use stepanova_core::codec::open;
 use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DeviceID;
@@ -50,7 +49,7 @@ use stepanova_core::session::Reply;
 use stepanova_core::session::Stage;
 use stepanova_core::session::Tier;
 use stepanova_core::session::Turn;
-use stepanova_core::version::Head;
+use stepanova_core::version;
 use stepanova_core::wire::Again;
 use stepanova_core::wire::JobState;
 use stepanova_core::wire::Response;
@@ -709,12 +708,7 @@ impl Service {
         if !self.shows(head)? {
             return Ok(None);
         }
-        let checkpoint: Head = open(&self.objects.read(&head)?)?;
-        let tree: Tree = open(
-            &self
-                .objects
-                .read(&checkpoint.tree)?,
-        )?;
+        let (checkpoint, tree) = version::said::<Tree>(&self.objects, &head)?;
         let files = tree.files();
         if !files
             .iter()

@@ -227,10 +227,16 @@ impl fmt::Display for Semver {
     }
 }
 
+/// Checkpoint `head`, and what it names, as `objects` holds them.
+pub fn said<T: Object>(objects: &Objects, head: &Hash) -> Read<(Head, T)> {
+    let head: Head = open(&objects.read(head)?)?;
+    let said = open(&objects.read(&head.tree)?)?;
+    Ok((head, said))
+}
+
 /// The document checkpoint `head` names, as `objects` holds it.
 pub fn doc(objects: &Objects, head: &Hash) -> Read<Doc> {
-    let head: Head = open(&objects.read(head)?)?;
-    let tree: Tree = open(&objects.read(&head.tree)?)?;
+    let (head, tree) = said::<Tree>(objects, head)?;
     Ok(Doc::from(tree, head.next)?)
 }
 

@@ -320,12 +320,11 @@ pub(crate) fn last(
     db: &Db,
     objects: &Objects,
 ) -> Result<Option<(DeviceID, Profile)>> {
-    let set = |head: &Hash| {
-        let head: Head = open(&objects.read(head).ok()?).ok()?;
-        open(&objects.read(&head.tree).ok()?).ok()
-    };
     let at = db.configured()?;
-    Ok(at.and_then(|(device, head)| Some((device, set(&head)?))))
+    Ok(at.and_then(|(device, head)| {
+        let (_, set) = version::said(objects, &head).ok()?;
+        Some((device, set))
+    }))
 }
 
 /// What is said of a document whose entry has not come yet.

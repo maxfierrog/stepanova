@@ -376,7 +376,6 @@ pub(crate) mod test {
     use stepanova_core::meta::Meta;
     use stepanova_core::objects::Objects;
     use stepanova_core::portal::Stamped;
-    use stepanova_core::version::Head;
     use stepanova_core::version::Semver;
     use stepanova_core::version::Stamp;
     use tempfile::tempdir;
@@ -388,6 +387,7 @@ pub(crate) mod test {
     use crate::export::Wanted;
     use crate::folder::OBJECTS;
     use crate::import::filed;
+    use crate::import::written;
 
     /// What is in a file with these `bytes`: its documents, and its objects.
     fn unpacked(bytes: &[u8]) -> (Vec<Packed>, HashMap<Hash, Vec<u8>>) {
@@ -487,16 +487,8 @@ pub(crate) mod test {
                 &source(notes, to, "Field notes"),
                 picture,
             );
-            let next = Head {
-                tree: objects
-                    .put(&seal(&blank.tree()))
-                    .unwrap(),
-                next: blank.next(),
-                parent: Some(head),
-                device: by.1,
-                time: Stamp(2),
-            };
-            let next = objects.put(&seal(&next)).unwrap();
+            let what = (&blank.tree(), blank.next());
+            let next = written(by, Some(head), what).unwrap();
             db.set(lakes, next).unwrap();
         }
         ([notes, lakes], png, head)

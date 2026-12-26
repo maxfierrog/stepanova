@@ -17,7 +17,8 @@ use anyhow::Result;
 use anyhow::bail;
 use rusqlite::Connection;
 use rusqlite::OpenFlags;
-use rusqlite::OptionalExtension;
+use rusqlite::Params;
+use rusqlite::Row;
 use rusqlite::Transaction;
 use rusqlite::backup::Backup;
 use rusqlite::backup::StepResult;
@@ -251,48 +252,28 @@ impl Db {
         if let Line::Content(doc) = line {
             return self.head(doc);
         }
-        let row = self.sql.query_row(
+        self.one(
             "SELECT head, seq FROM lines WHERE line = ?1",
             [bytes(&line)],
             |row| Ok((Hash::new(row.get(0)?), row.get(1)?)),
-        );
-        Ok(row.optional()?)
+        )
     }
 
     /// The device whose configuration moved last, if there is any, and the
     /// version that is at.
     pub fn configured(&self) -> Result<Option<(DeviceID, Hash)>> {
-        let mut kind = bytes(&Line::Config(DeviceID::new([0; 16])));
-        kind.truncate(1);
-        let row = self.sql.query_row(
-            "SELECT line, head FROM lines WHERE substr(line, 1, 1) = ?1
-             ORDER BY seq DESC LIMIT 1",
-            [kind],
-            |row| {
-                Ok((
-                    row.get::<_, Vec<u8>>(0)?,
-                    row.get(1).map(Hash::new)?,
-                ))
-            },
-        );
-        let Some((line, head)) = row.optional()? else {
-            return Ok(None);
-        };
-        Ok(match whole(&line)? {
-            Line::Config(device) => Some((device, head)),
-            Line::Content(_) | Line::Entry(_) => None,
-        })
+        Ok(self.tablets()?.into_iter().next())
     }
 
     /// The highest id a preset or job offered to `device` was given: 0 if
     /// none was.
     pub fn spent(&self, device: DeviceID) -> Result<u16> {
-        let row = self.sql.query_row(
+        let spent = self.one(
             "SELECT spent FROM offers WHERE device = ?1",
             [device.bytes()],
-            |row| row.get(0),
-        );
-        Ok(row.optional()?.unwrap_or(0))
+            |row| Ok(row.get(0)?),
+        )?;
+        Ok(spent.unwrap_or_default())
     }
 
     /// Says that all ids up to `to` were given to what was offered to
@@ -311,12 +292,18 @@ impl Db {
         Ok(changed > 0)
     }
 
-    /// The version each device's configuration is at.
+    /// The version each device's configuration is at, the one that moved last
+    /// first.
     pub fn tablets(&self) -> Result<Vec<(DeviceID, Hash)>> {
+        let mut kind = bytes(&Line::Config(DeviceID::new([0; 16])));
+        kind.truncate(1);
         let lines = self
             .sql
-            .prepare("SELECT line, head FROM lines")?
-            .query_and_then([], |row| {
+            .prepare(
+                "SELECT line, head FROM lines WHERE substr(line, 1, 1) = ?1
+                 ORDER BY seq DESC",
+            )?
+            .query_and_then([kind], |row| {
                 let line: Line = whole(&row.get::<_, Vec<u8>>(0)?)?;
                 Ok((line, Hash::new(row.get(1)?)))
             })?
@@ -342,25 +329,21 @@ impl Db {
     /// The head of `doc`, if it has one, and the feed sequence it was set
     /// at.
     pub fn head(&self, doc: DocID) -> Result<Option<(Hash, u64)>> {
-        let row = self.sql.query_row(
+        self.one(
             "SELECT head, seq FROM docs WHERE doc = ?1",
             [doc.bytes()],
             |row| Ok((Hash::new(row.get(0)?), row.get(1)?)),
-        );
-        Ok(row.optional()?)
+        )
     }
 
     /// The card of `doc`, if it has one, and the feed sequence it was set
     /// at.
     pub fn card(&self, doc: DocID) -> Result<Option<(Card, u64)>> {
-        let row = self.sql.query_row(
+        self.one(
             "SELECT card, seq FROM cards WHERE doc = ?1",
             [doc.bytes()],
-            |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get(1)?)),
-        );
-        row.optional()?
-            .map(|(card, seq)| Ok((whole(&card)?, seq)))
-            .transpose()
+            |row| Ok((whole(&row.get::<_, Vec<u8>>(0)?)?, row.get(1)?)),
+        )
     }
 
     /// The versions of `doc`, oldest first, each with the feed sequence it
@@ -481,17 +464,15 @@ impl Db {
     /// session it was asked from. One that does not read, left by another
     /// build, counts as running, and so is asked anew.
     pub fn job(&self, ticket: &Hash) -> Result<Option<(JobState, DocID)>> {
-        let row = self.sql.query_row(
+        self.one(
             "SELECT state, session FROM jobs WHERE ticket = ?1",
             [ticket.bytes()],
-            |row| Ok((row.get::<_, Vec<u8>>(0)?, DocID::new(row.get(1)?))),
-        );
-        row.optional()?
-            .map(|(state, session)| {
-                let state = whole(&state).unwrap_or(JobState::Running);
-                Ok((state, session))
-            })
-            .transpose()
+            |row| {
+                let state = whole(&row.get::<_, Vec<u8>>(0)?);
+                let state = state.unwrap_or(JobState::Running);
+                Ok((state, DocID::new(row.get(1)?)))
+            },
+        )
     }
 
     /// Has no device paired, nor about to be.
@@ -636,10 +617,10 @@ impl Db {
     /// forgetting what it holds if it was made by another, so that every
     /// document is indexed again. Returns whether it was.
     pub fn scheme(&mut self, version: i64) -> Result<bool> {
-        let kept: Option<i64> = self
-            .sql
-            .query_row("SELECT version FROM scheme", [], |row| row.get(0))
-            .optional()?;
+        let kept: Option<i64> =
+            self.one("SELECT version FROM scheme", [], |row| {
+                Ok(row.get(0)?)
+            })?;
         if kept == Some(version) {
             return Ok(false);
         }
@@ -659,25 +640,16 @@ impl Db {
     /// The documents whose latest head the index does not hold, with that
     /// head.
     pub fn stale(&self) -> Result<Vec<(DocID, Hash)>> {
-        let mut rows = self.sql.prepare(
-            "SELECT docs.doc, docs.head FROM docs
-             LEFT JOIN indexed ON docs.doc = indexed.doc
-             WHERE indexed.head IS NULL OR indexed.head != docs.head",
-        )?;
-        let rows = rows
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, Vec<u8>>(0)?,
-                    row.get::<_, Vec<u8>>(1)?,
-                ))
+        self.sql
+            .prepare(
+                "SELECT docs.doc, docs.head FROM docs
+                 LEFT JOIN indexed ON docs.doc = indexed.doc
+                 WHERE indexed.head IS NULL OR indexed.head != docs.head",
+            )?
+            .query_and_then([], |row| {
+                Ok((DocID::new(row.get(0)?), Hash::new(row.get(1)?)))
             })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows
-            .into_iter()
-            .filter_map(|(doc, head)| {
-                Some((whole(&doc).ok()?, whole(&head).ok()?))
-            })
-            .collect())
+            .collect()
     }
 
     /// Indexes head `head` of `doc` as saying `said`, each glyph's chain
@@ -784,12 +756,11 @@ impl Db {
 
     /// The secret of the code that holds at `now`, if one does.
     pub fn offered(&self, now: u64) -> Result<Option<Hash>> {
-        let secret = self.sql.query_row(
+        self.one(
             "SELECT secret FROM codes WHERE until > ?1",
             [now],
-            |row| row.get(0).map(Hash::new),
-        );
-        Ok(secret.optional()?)
+            |row| Ok(Hash::new(row.get(0)?)),
+        )
     }
 
     /// Answers `device` from now on, by the token whose hash is `token`,
@@ -869,37 +840,46 @@ impl Db {
 
     /// The last sequence the feed gave, whatever it holds still.
     pub fn tail(&self) -> Result<u64> {
-        let tail = self.sql.query_row(
+        let tail = self.one(
             "SELECT seq FROM sqlite_sequence WHERE name = 'feed'",
             [],
-            |row| row.get(0),
-        );
-        Ok(tail
-            .optional()?
-            .unwrap_or_default())
+            |row| Ok(row.get(0)?),
+        )?;
+        Ok(tail.unwrap_or_default())
     }
 
     /// The name of the last row of the feed, if it has any.
     pub fn last(&self) -> Result<Option<NewsID>> {
-        let last = self.sql.query_row(
+        let last = self.one(
             "SELECT name FROM feed ORDER BY seq DESC LIMIT 1",
             [],
-            |row| row.get(0),
-        );
-        Ok(last
-            .optional()?
-            .flatten()
-            .map(NewsID::new))
+            |row| Ok(row.get(0)?),
+        )?;
+        Ok(last.flatten().map(NewsID::new))
     }
 
     /// The sequence of the feed's row named `name`, if it has one.
     pub fn named(&self, name: NewsID) -> Result<Option<u64>> {
-        let seq = self.sql.query_row(
+        self.one(
             "SELECT seq FROM feed WHERE name = ?1",
             [name.bytes()],
-            |row| row.get(0),
-        );
-        Ok(seq.optional()?)
+            |row| Ok(row.get(0)?),
+        )
+    }
+
+    /// What `read` makes of the first row that `sql` finds for `given`, if it
+    /// finds one.
+    fn one<T>(
+        &self,
+        sql: &str,
+        given: impl Params,
+        read: impl Fn(&Row<'_>) -> Result<T>,
+    ) -> Result<Option<T>> {
+        self.sql
+            .prepare(sql)?
+            .query_and_then(given, read)?
+            .next()
+            .transpose()
     }
 }
 

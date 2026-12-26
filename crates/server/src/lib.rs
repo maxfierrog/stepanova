@@ -614,8 +614,7 @@ impl Service {
     /// What version `to` of something that is no document says: an entry's
     /// card, or a tablet's profile.
     fn says<T: Object>(&self, to: Hash) -> Result<T> {
-        let head: Head = open(&self.objects.read(&to)?)?;
-        Ok(open(&self.objects.read(&head.tree)?)?)
+        Ok(version::said(&self.objects, &to)?.1)
     }
 
     /// Has `doc`'s entry say `card`, by a version of the server's own that
@@ -1083,6 +1082,12 @@ mod test {
         assert!(matches!(taken, Response::Ack { .. }));
         assert_eq!(told(line, None), [second, first], "each its own");
         assert_eq!(told(new, None), [theirs, second, first]);
+        let newer = Line::Config(DeviceID::new([3; 16]));
+        assert_eq!(
+            told(newer, None),
+            told(new, None),
+            "the last of two"
+        );
         let doc = Line::Content(DocID::new([1; 16]));
         assert_eq!(told(doc, None), [], "no document has the id");
         let Response::News { items, last } =

@@ -33,6 +33,7 @@ use anyhow::bail;
 use anyhow::ensure;
 use clap::ValueEnum;
 use stepanova_core::glyph::Body;
+use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
 use stepanova_core::hash::DocID;
 use stepanova_core::meta::Root;
@@ -50,6 +51,7 @@ use crate::shelf::before;
 use crate::work::flat;
 use crate::work::free;
 use crate::work::several;
+use crate::work::some;
 
 /* CONSTANTS */
 
@@ -99,9 +101,9 @@ enum Shape {
 
 /// Where what is exported goes.
 enum Place<'a> {
-    /// Through the pipe, as a tar, in a folder of it if that has a name.
-    Tar(&'static str, Box<Builder<&'a mut dyn Write>>),
-    /// Through the pipe, being one file.
+    /// Through the pipe, with others, as a tar.
+    Tar(Box<Builder<&'a mut dyn Write>>),
+    /// Through the pipe, alone: a folder as a tar.
     Pipe(&'a mut dyn Write),
     /// Into this folder.
     Folder(PathBuf),
@@ -270,12 +272,7 @@ impl Wanted {
     fn outlet<'a>(&self, pipe: &'a mut dyn Write) -> Result<Outlet<'a>> {
         let place = match (&self.out, self.all) {
             _ if self.piped() && self.all => {
-                Place::Tar(FOLDER, Box::new(Builder::new(pipe)))
-            },
-            _ if self.piped()
-                && matches!(self.target, Target::Png | Target::Md) =>
-            {
-                Place::Tar("", Box::new(Builder::new(pipe)))
+                Place::Tar(Box::new(Builder::new(pipe)))
             },
             _ if self.piped() => Place::Pipe(pipe),
             (Some(path), true) => Place::Folder(emptied(path)?),
@@ -388,10 +385,8 @@ impl Outlet<'_> {
             }
         }
         let named = self.end()?;
-        done.push(match count {
-            1 => format!("{named}, 1 document"),
-            _ => format!("{named}, {count} documents"),
-        });
+        let count = some(count, "document", "documents");
+        done.push(format!("{named}, {count}"));
         Ok(Told { missed, done })
     }
 
@@ -418,17 +413,18 @@ impl Outlet<'_> {
     }
 
     /// Puts all of `files` there, in a folder called `name`. Returns where.
-    fn folder(&mut self, name: String, mut files: Files) -> Result<String> {
+    fn folder(&mut self, name: String, files: Files) -> Result<String> {
         let path = match &mut self.place {
-            Place::Pipe(_) => bail!("It is a folder."),
             Place::Folder(folder) => folder.join(&name),
             Place::File(path) => path.clone(),
-            Place::Tar(within, tar) => {
-                let folder = Path::new(within).join(&name);
-                files.try_for_each(|file| {
-                    let (name, data) = file?;
-                    append(tar, &folder.join(name), data)
-                })?;
+            Place::Pipe(pipe) => {
+                let mut tar = Builder::new(pipe);
+                packed(&mut tar, Path::new(&name), files)?;
+                tar.finish()?;
+                return Ok(name);
+            },
+            Place::Tar(tar) => {
+                packed(tar, &Path::new(FOLDER).join(&name), files)?;
                 return Ok(name);
             },
         };
@@ -451,8 +447,8 @@ impl Outlet<'_> {
                 written(&path, data)?;
                 return Ok(path.display().to_string());
             },
-            Place::Tar(within, tar) => {
-                append(tar, &Path::new(within).join(&name), data)?;
+            Place::Tar(tar) => {
+                append(tar, &Path::new(FOLDER).join(&name), data)?;
             },
         }
         Ok(name)
@@ -461,10 +457,10 @@ impl Outlet<'_> {
     /// Ends what goes through the pipe. Returns where all of it is.
     fn end(self) -> Result<String> {
         match self.place {
-            Place::Tar(within, mut tar) => {
+            Place::Tar(mut tar) => {
                 tar.finish()?;
                 tar.into_inner()?.flush()?;
-                Ok(within.into())
+                Ok(FOLDER.into())
             },
             Place::Pipe(pipe) => {
                 pipe.flush()?;
@@ -507,102 +503,90 @@ fn printed(catalog: &Catalog, held: &Held) -> Result<Leaf> {
     if bare && matches!(doc.body(GlyphID::ROOT), Some(Body::Pdf(_))) {
         return original(catalog, held);
     }
-    let bubbles = applets(&doc).len();
-    let drawn = Drawn::of(&Order::of(catalog, held, (doc, None)))?;
-    let about = dated(catalog, held, (paged(drawn.pages), bubbles));
-    let data = Data {
-        len: drawn.len,
-        from: Box::new(drawn),
-    };
-    Ok(Leaf {
-        shape: Shape::File("pdf", data),
-        less: None,
-        along: 0,
-        about,
+    drawn((catalog, held), (doc, None), |drawn| {
+        let pages = some(drawn.pages, "page", "pages");
+        let data = Data {
+            len: drawn.len,
+            from: Box::new(drawn),
+        };
+        Ok((Some(pages), Shape::File("pdf", data)))
     })
 }
 
 /// A picture of each page of `held` of `catalog`.
 fn pictured(catalog: &Catalog, held: &Held) -> Result<Leaf> {
     let doc = catalog.opened(held)?;
-    let bubbles = applets(&doc).len();
-    let mut drawn = Drawn::of(&Order::of(catalog, held, (doc, None)))?;
-    let about = dated(catalog, held, (paged(drawn.pages), bubbles));
-    let wide = drawn.pages.to_string().len();
-    let files = (0..drawn.pages).map(move |n| {
-        let page = n + 1;
-        let picture = drawn
-            .picture(n)
-            .context(Unmade(format!("Page {page}")))?;
-        Ok((format!("Page {page:0wide$}.png"), picture.into()))
-    });
-    Ok(Leaf {
-        shape: Shape::Folder(Box::new(files)),
-        less: None,
-        along: 0,
-        about,
+    drawn((catalog, held), (doc, None), |mut drawn| {
+        let pages = some(drawn.pages, "page", "pages");
+        let wide = drawn.pages.to_string().len();
+        let files = (0..drawn.pages).map(move |n| {
+            let page = n + 1;
+            let picture = drawn
+                .picture(n)
+                .context(Unmade(format!("Page {page}")))?;
+            Ok((format!("Page {page:0wide$}.png"), picture.into()))
+        });
+        Ok((Some(pages), Shape::Folder(Box::new(files))))
     })
 }
 
 /// `held` of `catalog` in words, with the pictures and the drawings they name.
 fn worded((catalog, beside): (&Catalog, &Beside), held: &Held) -> Result<Leaf> {
     let doc = catalog.opened(held)?;
-    let bubbles = applets(&doc).len();
-    let mut drawn = Drawn::of(&Order::of(
-        catalog,
-        held,
-        (doc, Some(beside.clone())),
-    ))?;
-    let mut text = Vec::new();
-    drawn.read_to_end(&mut text)?;
-    let names = mem::take(&mut drawn.names);
-    let of = several(names.len(), "picture", "pictures");
-    let of = of.map(|of| format!(", {}", of.trim_end_matches('.')));
-    let about = dated(catalog, held, (of.unwrap_or_default(), bubbles));
-    let first = format!("{}.md", called(&held.title()));
-    let pictures = names
-        .into_iter()
-        .enumerate()
-        .map(move |(n, name)| {
-            let picture = drawn
-                .picture(n)
-                .with_context(|| Unmade(name.clone()))?;
-            Ok((name, picture.into()))
-        });
-    let files = iter::once(Ok((first, text.into()))).chain(pictures);
-    Ok(Leaf {
-        shape: Shape::Folder(Box::new(files)),
-        less: None,
-        along: 0,
-        about,
+    let beside = Some(beside.clone());
+    drawn((catalog, held), (doc, beside), |mut drawn| {
+        let mut text = Vec::new();
+        drawn.read_to_end(&mut text)?;
+        let names = mem::take(&mut drawn.names);
+        let of = (!names.is_empty())
+            .then(|| some(names.len(), "picture", "pictures"));
+        let first = format!("{}.md", called(&held.title()));
+        let pictures = names
+            .into_iter()
+            .enumerate()
+            .map(move |(n, name)| {
+                let picture = drawn
+                    .picture(n)
+                    .with_context(|| Unmade(name.clone()))?;
+                Ok((name, picture.into()))
+            });
+        let files = iter::once(Ok((first, text.into()))).chain(pictures);
+        Ok((of, Shape::Folder(Box::new(files))))
     })
 }
 
-/// `n` pages, said after a name.
-fn paged(n: usize) -> String {
-    match n {
-        1 => ", 1 page".into(),
-        n => format!(", {n} pages"),
-    }
-}
-
-/// What is said of `held` of `catalog` after its name: what it leaves `as` it
-/// is, of when that is, and that its interactive `bubbles` are of now.
-fn dated(
-    catalog: &Catalog,
-    held: &Held,
-    (of, bubbles): (String, usize),
-) -> String {
-    let when = catalog
-        .when(held)
-        .map(|when| format!(", as of {when}"));
-    let (one, more) = (
+/// `held` of `catalog`, open as `doc`, in the shape that `shaped` gives it
+/// once it is drawn, saying what that is of, if of anything. In words, it
+/// knows where those `beside` it are. After its name goes what it is of, of
+/// when that is, and that its interactive bubbles are of now.
+fn drawn(
+    (catalog, held): (&Catalog, &Held),
+    (doc, beside): (Doc, Option<Beside>),
+    shaped: impl FnOnce(Drawn) -> Result<(Option<String>, Shape)>,
+) -> Result<Leaf> {
+    let bubbles = several(
+        applets(&doc).len(),
         "bubble shows your library as it is now",
         "bubbles show your library as it is now",
     );
-    let now = several(bubbles, one, more).map(|now| format!(" {now}"));
-    let (when, now) = (when.unwrap_or_default(), now.unwrap_or_default());
-    format!("{of}{when}.{now}")
+    let drawn = Drawn::of(&Order::of(catalog, held, (doc, beside)))?;
+    let (of, shape) = shaped(drawn)?;
+    let when = catalog
+        .when(held)
+        .map(|when| format!("as of {when}"));
+    let about = of
+        .into_iter()
+        .chain(when)
+        .map(|said| format!(", {said}"))
+        .chain([".".into()])
+        .chain(bubbles.map(|now| format!(" {now}")))
+        .collect();
+    Ok(Leaf {
+        less: None,
+        along: 0,
+        about,
+        shape,
+    })
 }
 
 /// What a file holding a document titled `title` is called, on any system: on
@@ -695,9 +679,21 @@ fn filled(path: &Path, mut files: Files) -> Result<()> {
     done.inspect_err(|_| drop(fs::remove_dir_all(&part)))
 }
 
+/// Adds `files` to `tar`, in the folder at `path` in it.
+fn packed(
+    tar: &mut Builder<impl Write>,
+    path: &Path,
+    mut files: Files,
+) -> Result<()> {
+    files.try_for_each(|file| {
+        let (name, data) = file?;
+        append(tar, &path.join(name), data)
+    })
+}
+
 /// Adds a file of `data` to `tar`, at `path` in it.
 fn append(
-    tar: &mut Builder<&mut dyn Write>,
+    tar: &mut Builder<impl Write>,
     path: &Path,
     data: Data,
 ) -> Result<()> {

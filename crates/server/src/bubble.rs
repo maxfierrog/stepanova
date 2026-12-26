@@ -1024,9 +1024,10 @@ impl World {
         item: &Json,
         asker: (DeviceID, DocID),
     ) -> Result<Vec<Value>> {
+        let space = plainly(&item["space"]);
         let item = &fits(item, &NAMES)?;
         let docs = documents(item)?;
-        if let Some(way) = plainly(&item["space"]) {
+        if let Some(way) = space {
             return self.house((&way, item), &docs);
         }
         if docs.is_empty()
@@ -1379,6 +1380,7 @@ pub(crate) mod test {
     use stepanova_core::profile::Size;
     use stepanova_core::session::Tier;
     use stepanova_core::spaces::HOME;
+    use stepanova_core::spaces::Spaces;
     use stepanova_core::version::Head;
     use stepanova_core::version::Stamp;
     use stepanova_core::wire::Hello;
@@ -2376,6 +2378,39 @@ pub(crate) mod test {
         assert_eq!(ids, [vec![], vec![2, 6, 4], vec![8, 2]]);
         assert_eq!(labels(applet.controls()[0])[0], BEFORE);
         assert_eq!(given(&applet), 8, "for no other bubble to use");
+    }
+
+    #[test]
+    fn a_space_called_by_its_year_is_found_and_made_by_it() {
+        let (_dir, service, [rivers, _]) = served();
+        greeted(&service);
+        let mut spaces = Spaces::default();
+        spaces.seat(1, "2026", HOME);
+        let mut profile = Profile::default();
+        profile.put(Piece::Spaces(spaces));
+        set_so(&service, &profile);
+        let names = |space: Json| -> Vec<String> {
+            let docs = [rivers.to_string()];
+            let made = plain(
+                &service,
+                json!([{ "space": space, "docs": docs }]),
+            );
+            match &made.controls()[0].states[1].says[..] {
+                [Value::Config(Piece::Spaces(spaces))] => spaces
+                    .all
+                    .iter()
+                    .map(|space| space.name.clone())
+                    .collect(),
+                says => panic!("{says:?}"),
+            }
+        };
+        assert_eq!(names(json!("2026")), ["2026"], "the one there is");
+        assert_eq!(names(json!(2026)), ["2026"]);
+        assert_eq!(
+            names(json!("8.10")),
+            ["2026", "8.10"],
+            "as it is told"
+        );
     }
 
     /// Whether each view within `part` is in words.

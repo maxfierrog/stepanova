@@ -113,7 +113,7 @@ fn looking_into_a_space_of_a_bubble_changes_only_what_it_shows() {
     app.reset(vec![Piece::Spaces(was.clone())]);
     app.step([]);
     let [physics, cooking] =
-        [1, 5].map(|space| desk::Id::Peek(bubble, Peek { space, leaf: 0 }));
+        [1, 5].map(|space| desk::Id::Peek(bubble, Peek::Space(space)));
     assert_eq!(
         [physics, cooking].map(|id| shows(&app, id)),
         [true, false]

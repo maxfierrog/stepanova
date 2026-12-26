@@ -1,15 +1,17 @@
 //! # Map Module
 //!
-//! The spaces of a library as an interactive bubble shows them: each a small
-//! card with its name, how many documents are in it, and the titles of a few
-//! of those that go there, below the one it is in and joined to it by a line.
-//! The pages of a space divided otherwise are drawn below its name, so that
-//! all a tap changes is on the one map. Of two ways things can be it is one
-//! map, too: what there is stands out, and what there is not is dashed, before
-//! the tap and after it. Of a large library only what changes shows, with what
-//! that is in. More than a few documents, or the pages of more than one space,
-//! would hide the map: how many go to a space is marked on it, then, and the
-//! one looked into is beside the map.
+//! The spaces of a library as an interactive bubble shows them: each a folder
+//! with its name, how many documents are in it, and the titles of a few of
+//! those that go there, below the one it is in and joined to it by a line. The
+//! pages of a space divided otherwise are drawn below all of them, and a mark
+//! says whose they are, so that all a tap changes is on the one map. Of two
+//! ways things can be it is one map, too: what there is stands out, and what
+//! there is not is dashed, before the tap and after it. Of a large library only
+//! what changes shows, with what that is in. More than a few documents, or the
+//! pages of more than one space, would hide the map: how many go to a space is
+//! marked on it, then, and what goes to the one looked into is beside the map.
+//! If a map of all is too wide for that, one looked into has the map begin at
+//! it, or at one around it, where home was, and a tap leads back out.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -24,11 +26,12 @@ use stepanova_core::spaces::Spaces;
 use crate::bubble::branch;
 use crate::bubble::branch::Branches;
 use crate::bubble::branch::TALL;
-use crate::bubble::exhibit::others;
 use crate::bubble::fold::Load;
+use crate::bubble::fold::Passage;
 use crate::bubble::fold::Peek;
 use crate::bubble::fold::ROW;
 use crate::bubble::fold::Side;
+use crate::bubble::fold::more;
 use crate::bubble::laid::FINE;
 use crate::bubble::laid::LINE;
 use crate::bubble::laid::Lit;
@@ -36,7 +39,12 @@ use crate::bubble::laid::REGULAR;
 use crate::bubble::laid::span;
 use crate::bubble::object::Kit;
 use crate::bubble::object::Object;
+use crate::icon::Icon;
 use crate::scene::Align;
+use crate::scene::Look;
+use crate::token::ICON_DEFAULT;
+use crate::token::LINE_SUBTLE;
+use crate::token::STROKE_DEFAULT;
 use crate::token::TEXT_SECONDARY;
 use crate::token::Type;
 
@@ -46,39 +54,45 @@ use crate::token::Type;
 ///
 /// How far a space is from what is above it.
 const APART: f32 = ROW - TALL;
-/// The gap from a name to how many documents there are, and to the pages.
+/// The gap from a name to how many documents there are, and to a mark.
 const COUNT: f32 = 0.5;
-const UNDER: f32 = 0.4;
-/// How large pages are drawn, next to those of the library itself.
-const SMALL: f32 = 0.72;
 /// How many spaces show at most, but for those a tap changes.
 const MOST: usize = 10;
-/// Up to how many documents in all have their titles shown, and else how many
-/// in each space, of few spaces and of more.
+/// How many rows it has at least where there is as much to look into, so that
+/// enough of that shows.
+const ROWS: usize = 8;
+/// Up to how many documents in all have their titles shown, each below the
+/// space it goes to.
 const FEW: usize = 4;
-const TITLES: (usize, usize) = (2, 1);
-const SPACES: usize = 6;
-/// How wide what goes into a space is at least and at most, beside the map,
-/// and the gap to it there and below the map.
-const WIDE: (f32, f32) = (15.0, 26.0);
+/// How wide what goes into a space is at most, beside the map, and up to how
+/// wide the map gives way to it for none of it to be cut; the gap to it there,
+/// and the ones to the line above the pages and from that to them.
+const WIDE: f32 = 32.0;
+const CUT: f32 = 26.0;
 const BESIDE: f32 = 2.4;
-const BELOW: f32 = 1.2;
+const BELOW: f32 = 1.8;
+/// How large the arrow of the way back out is.
+const ICON: f32 = 1.3;
+/// More room than any map takes.
+const VAST: f32 = 1e6;
 
 /* TYPE ALIASES */
 
 /// A title, and whether what it names is there.
 type Titled<'a> = (&'a str, Lit);
 
-/// A title, and where what it names comes from or goes to, if that is said.
-type Passage<'a> = (&'a str, Option<String>);
+/// Where a mark ends, and in which row it is.
+type End = ((f32, f32), usize);
+
+/// The rows of a map, and how many spaces have none on it.
+type Rows<'a> = (Vec<Row<'a>>, usize);
 
 /* STRUCTURES */
 
 /// What there is to draw: `ways` are all the ways things can be, `now` the one
 /// they are in, `drawn` those on the map, and `moving` the documents known, by
 /// title, that are not in the same space in all of them. All of it stands out
-/// as `lit` does, if that says how; `peek` is what of a space is looked at, if
-/// a tap can look at another.
+/// as `lit` does, if that says how; `peek` is the space looked into.
 struct Map<'a> {
     titles: &'a BTreeMap<DocID, String>,
     moving: Vec<(&'a str, DocID)>,
@@ -87,15 +101,15 @@ struct Map<'a> {
     ways: Vec<&'a Spaces>,
     drawn: &'a [usize],
     now: Option<usize>,
-    peek: Option<Peek>,
     lit: Option<Lit>,
+    peek: Peek,
 }
 
 /// A space on the map, `depth` spaces from home, as it is in the ways `of`.
 /// One that a tap moves is on it twice, and `ends` where it is moved to.
 struct Row<'a> {
     titles: Vec<Titled<'a>>,
-    pages: Option<(Vec<Page>, Lit)>,
+    divided: bool,
     count: usize,
     depth: usize,
     name: &'a str,
@@ -199,17 +213,14 @@ impl<'a> Map<'a> {
         let way = self.ways[is.unwrap_or(last)];
         let docs = self.titles.keys().copied();
         let count = way.counts(docs).get(&id).copied();
-        let divided = self.divided.contains(&id) && id != HOME;
         let ends = self
             .drawn
             .last()
             .is_none_or(|end| {
                 of.contains(end) || self.ways[*end].get(id).is_none()
             });
-        let last = self.ways[last];
-        let there = last.get(id).is_some();
         Row {
-            pages: (divided && there).then(|| self.pages(id, &of)),
+            divided: self.parted(id),
             titles: self.titled(id, &of),
             count: count.unwrap_or_default(),
             name: way.name(id),
@@ -220,17 +231,34 @@ impl<'a> Map<'a> {
         }
     }
 
-    /// The pages of the space `id` in the last of the ways `of`.
-    fn pages(&self, id: u16, of: &[usize]) -> (Vec<Page>, Lit) {
-        let last = of
-            .last()
-            .copied()
-            .unwrap_or_default();
-        let pages = match self.ways[last].pages(id) {
-            [] => vec![Page::default()],
-            pages => pages.to_vec(),
+    /// Whether the space `id` is there in the last of the ways drawn, and
+    /// divided otherwise than in another.
+    fn parted(&self, id: u16) -> bool {
+        let last = self.drawn.last();
+        let there = last.is_some_and(|way| self.ways[*way].get(id).is_some());
+        there && self.divided.contains(&id)
+    }
+
+    /// The pages of the space `id` that are not the same in all ways: as they
+    /// are in both of two, side by side, or in the one drawn.
+    fn leaves(&self, id: u16, (room, em): (f32, f32)) -> Object {
+        let pages = |way: usize| match self.ways[way].get(id) {
+            Some(space) if space.pages.is_empty() => vec![Page::default()],
+            Some(space) => space.pages.clone(),
+            None => Vec::new(),
         };
-        (pages, self.lit(&[last]))
+        let last = self.drawn.last().copied();
+        let is = last.unwrap_or_default();
+        let other = (0..self.ways.len()).find(|way| pages(*way) != pages(is));
+        let was = other.unwrap_or(is);
+        let lit = |way| {
+            self.drawn
+                .contains(&way)
+                .then(|| self.lit(&[way]))
+        };
+        let (before, after) = (pages(was), pages(is));
+        let ways = [(&before[..], lit(was)), (&after[..], lit(is))];
+        Object::divided(ways, (room, em))
     }
 
     /// Those of the documents that move which are in the space `id` in the
@@ -254,18 +282,16 @@ impl<'a> Map<'a> {
 
     /// Whether anything of `row` is otherwise in another way.
     fn changes(&self, row: &Row) -> bool {
-        self.seated.contains(&row.id)
-            || row.pages.is_some()
-            || !row.titles.is_empty()
+        self.seated.contains(&row.id) || row.divided || !row.titles.is_empty()
     }
 
-    /// Those of `rows` that show, and how many do not: of many only what a tap
-    /// changes, and what that is in.
-    fn few(&self, rows: Vec<Row<'a>>) -> (Vec<Row<'a>>, usize) {
-        let count = rows.len();
-        if count <= MOST {
+    /// Those of `rows` that show, and how many do not: only what a tap changes,
+    /// and what that is in, if there are `many`.
+    fn few(&self, rows: Vec<Row<'a>>, many: bool) -> Rows<'a> {
+        if !many {
             return (rows, 0);
         }
+        let count = rows.len();
         let mut kept: Vec<Row> = rows
             .into_iter()
             .rev()
@@ -302,7 +328,7 @@ impl<'a> Map<'a> {
         let from = |doc: &DocID| {
             let was = was?;
             let at = was.at(doc);
-            (at != HOME).then(|| format!("from {}", was.name(at)))
+            (at != HOME).then(|| format!("from {}", called(was, at)))
         };
         self.found(id, way)
             .into_iter()
@@ -320,7 +346,7 @@ impl<'a> Map<'a> {
         let to = |doc: &DocID| {
             let at = is.at(doc);
             let stays = !all && is.path(at).contains(&id);
-            (!stays).then(|| format!("to {}", is.name(at)))
+            (!stays).then(|| format!("to {}", called(is, at)))
         };
         self.found(id, 0)
             .into_iter()
@@ -334,38 +360,49 @@ impl<'a> Map<'a> {
     fn load(&self, row: &Row<'a>) -> Option<Load<'a>> {
         let way = self.drawn.last().copied()?;
         let before = way == 0 && self.ways.len() == 2;
-        let come = match before {
-            false => self.come(row.id, way),
-            true => Vec::new(),
-        };
-        let gone = self.gone(row.id, before);
-        let pages = row
-            .pages
-            .as_ref()
-            .map(|(pages, _)| pages.clone());
-        let count = gone.len();
-        let titles = [come, gone].concat();
-        (!titles.is_empty() || pages.is_some()).then(|| Load {
+        let load = Load {
+            come: match before {
+                false => self.come(row.id, way),
+                true => Vec::new(),
+            },
+            gone: self.gone(row.id, before),
             lit: self.lit(&[way]),
-            gone: count,
-            name: row.name,
+            held: Vec::new(),
+            divided: row.divided,
             id: row.id,
-            titles,
-            pages,
+        };
+        if !load.come.is_empty() || !load.gone.is_empty() {
+            return Some(load);
+        }
+        load.divided.then(|| Load {
+            held: self.within(row.id, way),
+            ..load
         })
     }
 
-    /// What a tap brings to each of the spaces of `rows`, if that is more
-    /// than the map has room for.
-    fn folded(&self, rows: &[Row<'a>]) -> Vec<Load<'a>> {
-        let divided = self
-            .divided
+    /// The documents in the space `id` or deeper in the way `way`, by title.
+    fn within(&self, id: u16, way: usize) -> Vec<Passage<'a>> {
+        let way = self.ways[way];
+        let below: BTreeSet<u16> = way.below(id).into_iter().collect();
+        let mut titles: Vec<Passage> = self
+            .titles
             .iter()
-            .filter(|id| **id != HOME)
-            .count();
-        let many = self.moving.len() > FEW || divided > 1;
+            .filter(|(doc, _)| below.contains(&way.at(doc)))
+            .map(|(_, title)| (title.as_str(), None))
+            .collect();
+        titles.sort_by_key(|(title, _)| title.to_lowercase());
+        titles
+    }
+
+    /// What a tap brings to each of the spaces of `rows`, if that is more
+    /// than the map has room for, or the pages of any are divided otherwise.
+    fn folded(&self, rows: &[Row<'a>]) -> Vec<Load<'a>> {
+        let divided = rows
+            .iter()
+            .any(|row| row.ends && row.divided);
+        let many = self.moving.len() > FEW || divided;
         rows.iter()
-            .filter(|row| many && row.ends && self.peek.is_some())
+            .filter(|row| many && row.ends)
             .filter_map(|row| self.load(row))
             .collect()
     }
@@ -379,18 +416,49 @@ impl<'a> Map<'a> {
             .unwrap_or_default()
     }
 
-    /// All of it, `em` pixels to the em, in a room `room` wide.
+    /// All of it, `em` pixels to the em, in a room `room` wide: the spaces, and
+    /// past a fine line below them the pages of the one looked into. There is
+    /// as much room for those of any other, so that nothing below it moves as
+    /// that is looked into.
     fn object(&self, (room, em): (f32, f32)) -> Object {
-        let (rows, left) = self.few(self.rows(HOME, self.drawn.to_vec(), 0));
+        let rows = self.rows(HOME, self.drawn.to_vec(), 0);
         let loads = self.folded(&rows);
-        if !loads.is_empty() {
-            return self.split((&rows, left), &loads, (room, em));
+        let roomy = loads.is_empty() || self.roomy(&rows, &loads, (room, em));
+        let many = rows.len() > MOST || !roomy;
+        let rows = self.few(rows, many);
+        if loads.is_empty() {
+            return self.listed(rows, (room, em));
         }
-        let most = match (self.moving.len(), rows.len()) {
-            (0..=FEW, _) => FEW,
-            (_, 0..=SPACES) => TITLES.0,
-            _ => TITLES.1,
-        };
+        let mut leaves: BTreeMap<u16, Object> = loads
+            .iter()
+            .filter(|load| load.divided)
+            .map(|load| (load.id, self.leaves(load.id, (room, em))))
+            .collect();
+        let (map, seen) = self.split((rows, many), &loads, (room, em));
+        let top = map.laid.height;
+        let mut object = Object::sized(room, top);
+        object.middle(map, 0.0);
+        let deep = leaves
+            .values()
+            .map(|own| own.laid.height)
+            .fold(0.0, f32::max);
+        if deep == 0.0 {
+            return object;
+        }
+        let gap = BELOW * em;
+        if let Some(own) = seen.and_then(|id| leaves.remove(&id)) {
+            let rule = Look::fill(LINE_SUBTLE, 0.0);
+            let line = (0.0, top + gap, room, STROKE_DEFAULT);
+            object.laid.put(rule, line);
+            object.middle(own, top + 2.0 * gap);
+        }
+        object.laid.height = top + 2.0 * gap + deep;
+        object
+    }
+
+    /// The map of `rows`, `left` more having none, with the titles of what
+    /// goes to each space below that.
+    fn listed(&self, (rows, left): Rows, (room, em): (f32, f32)) -> Object {
         let mut object = Object::sized(0.0, 0.0);
         let mut branches = Branches::new(em);
         rows.iter().for_each(|row| {
@@ -398,36 +466,165 @@ impl<'a> Map<'a> {
             let y = object.laid.height + gap;
             let place = (row.id, (row.depth, y));
             let x = branches.add(&mut object.laid, place, row.lit);
-            object.told(row, (x, y, room), (most, em));
+            object.told(row, (x, y, room), em);
         });
-        object.rest(left, (room, em));
+        if left > 0 {
+            let y = object.laid.height + APART * em;
+            object.rest(left, (y, room), em);
+        }
         object.wide = object.laid.reach().min(room);
         object
     }
 
-    /// The same, but with how much of `loads` goes to a space marked on it,
-    /// next to how many documents it has with them, and what goes to the one
-    /// looked into branching off its mark, or, if there is no room beside the
-    /// map, off the space itself, once more below it.
-    fn split(
+    /// How wide the spaces of `rows` are with what marks `loads`.
+    fn reach(&self, rows: &[Row], loads: &[Load], em: f32) -> f32 {
+        let (alone, _) = self.tree(rows, loads, (None, 0.0), (VAST, em));
+        alone.laid.reach()
+    }
+
+    /// Whether a room `room` wide has all of `rows` and beside them what goes
+    /// to one of the spaces of `loads`.
+    fn roomy(
         &self,
-        (rows, left): (&[Row<'a>], usize),
+        rows: &[Row],
         loads: &[Load],
         (room, em): (f32, f32),
-    ) -> Object {
-        let Peek { space, leaf } = self.peek.unwrap_or_default();
-        let known = loads
+    ) -> bool {
+        let count = rows.len().max(least(loads));
+        let whole = self.reach(rows, loads, em);
+        loads
             .iter()
-            .position(|load| load.id == space);
-        let at = known.unwrap_or_default();
+            .any(|load| whole + beside(load, (count, em)) <= room)
+    }
+
+    /// Which of `loads` is looked into: what a tap says, or else the first for
+    /// which all of the map is `roomy`, or, at first, the first for which it
+    /// can begin deeper, none of the map being left if it is `lone`.
+    fn seen<'b>(
+        &self,
+        loads: &'b [Load<'a>],
+        roomy: impl Fn(&Load) -> bool,
+        lone: impl Fn(&Load) -> bool,
+    ) -> Option<&'b Load<'a>> {
+        let find =
+            |of: &dyn Fn(&Load) -> bool| loads.iter().find(|load| of(load));
+        let first = self.peek == Peek::First;
+        find(&|load| self.peek == load.peek())
+            .or_else(|| find(&roomy))
+            .or_else(|| find(&|load| first && !lone(load)))
+    }
+
+    /// The map of `rows`, only those of `many` that change, with how much of
+    /// `loads` goes to a space marked on it, next to how many documents it has
+    /// with them, and what goes to the one looked into beside it, branching
+    /// off its mark; and which that is. If there is no room for that beside
+    /// the map of all, the map begins at that space, or at the first around it
+    /// that leaves room.
+    fn split(
+        &self,
+        (rows, many): (Rows<'a>, bool),
+        loads: &[Load<'a>],
+        (room, em): (f32, f32),
+    ) -> (Object, Option<u16>) {
+        let count = tall(&rows, loads);
+        let need = |load: &Load| beside(load, (count, em));
+        let reach = |rows: &[Row]| self.reach(rows, loads, em);
+        let fits = |rows: &[Row], load: &Load| reach(rows) + need(load) <= room;
+        let whole = reach(&rows.0);
+        let roomy = |load: &Load| whole + need(load) <= room;
+        let lone = |load: &Load| !fits(&self.only(load.id), load);
+        let seen = self.seen(loads, roomy, lone);
+        let deep = seen.is_some_and(|load| !roomy(load));
+        let still = loads.iter().all(roomy);
+        let top = if still { 0.0 } else { ROW * em };
+        let tall = top + (count as f32 * ROW - APART) * em;
+        let alone = deep && seen.is_some_and(lone);
+        let need = seen.map_or(0.0, need);
+        let (rows, left) = match seen {
+            Some(load) if deep => {
+                let fits = |rows: &[Row]| fits(rows, load);
+                self.deeper(load.id, many, fits)
+            },
+            _ => rows,
+        };
+        let free = if alone { room } else { room - need };
+        let mark = (seen.map(|load| load.id), top);
+        let (mut object, from) = self.tree(&rows, loads, mark, (free, em));
+        if left > 0 {
+            let y = top + rows.len() as f32 * ROW * em;
+            object.rest(left, (y, free), em);
+        }
+        if deep {
+            object.out(self.ways[0].name(HOME), (room, em));
+        }
+        if let Some(load) = seen {
+            let place = (from, top, count);
+            object.branch(load, (alone, place), (room, em));
+        }
+        object.laid.height = tall;
+        object.wide = object.laid.reach().min(room);
+        (object, seen.map(|load| load.id))
+    }
+
+    /// The rows of a map that begins at the space `id`, of `many` only those
+    /// that change.
+    fn from(&self, id: u16, many: bool) -> Rows<'a> {
+        let there =
+            |way: &usize| id == HOME || self.ways[*way].get(id).is_some();
+        let of = self.drawn.iter().copied();
+        let of = of.filter(there).collect();
+        self.few(self.rows(id, of, 0), many)
+    }
+
+    /// The row of the space `id` alone.
+    fn only(&self, id: u16) -> Vec<Row<'a>> {
+        let (mut rows, _) = self.from(id, false);
+        rows.truncate(1);
+        rows
+    }
+
+    /// The rows of a map that begins at the farthest around the space `id` that
+    /// `fits`, or at that, of `many` only those that change; or, if none does,
+    /// the row of the space alone.
+    fn deeper(
+        &self,
+        id: u16,
+        many: bool,
+        fits: impl Fn(&[Row]) -> bool,
+    ) -> Rows<'a> {
+        let there = |way: &&usize| self.ways[**way].get(id).is_some();
+        let way = self
+            .drawn
+            .iter()
+            .rfind(there)
+            .map(|way| self.ways[*way].path(id))
+            .unwrap_or_default();
+        way.into_iter()
+            .filter(|id| *id != HOME)
+            .map(|id| self.from(id, many))
+            .find(|(rows, _)| fits(rows))
+            .unwrap_or_else(|| (self.only(id), 0))
+    }
+
+    /// The spaces of `rows` from `top` down in a room `room` wide, each of
+    /// `loads` marked on its own, that of the space `seen` as looked into:
+    /// where its mark ends, and in which row it is.
+    fn tree(
+        &self,
+        rows: &[Row],
+        loads: &[Load],
+        (seen, top): (Option<u16>, f32),
+        (room, em): (f32, f32),
+    ) -> (Object, End) {
         let held = self.held();
+        let tall = TALL * em;
         let mut object = Object::sized(0.0, 0.0);
         let mut branches = Branches::new(em);
         let mut from = ((0.0, 0.0), 0);
         rows.iter()
             .enumerate()
             .for_each(|(n, row)| {
-                let y = n as f32 * ROW * em;
+                let y = top + n as f32 * ROW * em;
                 let count = held
                     .get(&row.id)
                     .filter(|_| row.ends)
@@ -441,51 +638,57 @@ impl<'a> Map<'a> {
                 let side = load.map_or(0.0, |load| load.wide(em) + COUNT * em);
                 let foot = object.name((row, count), (x, y, room - side), em)
                     + COUNT * em;
-                let tall = TALL * em;
-                object.laid.height = y + tall;
                 let Some(load) = load else {
                     return;
                 };
-                let seen = load.id == loads[at].id;
-                load.mark(&mut object.laid, (foot, y, tall), (seen, em));
+                let own = seen == Some(load.id);
+                load.mark(&mut object.laid, (foot, y, tall), (own, em));
                 let end = foot + load.wide(em);
                 let near = APART / 2.0 * em;
                 let left = x - TALL * em;
                 let frame = (left, y - near, end - left, tall + 2.0 * near);
-                let peek = (!seen).then_some((frame, load.peek(0)));
+                let peek = (!own).then(|| (frame, load.peek()));
                 object.laid.peeks.extend(peek);
-                if seen {
+                if own {
                     from = ((end, y + tall / 2.0), n);
                 }
             });
-        object.rest(left, (room, em));
-        let across = object.laid.reach();
-        let free = room - across - BESIDE * em;
-        let beside = free >= WIDE.0 * em;
-        let wide = if beside { free } else { room }.min(WIDE.1 * em);
-        let below = object.laid.height + BELOW * em;
-        let side = match beside {
-            true => Side::new(loads, rows.len(), (wide, em)),
-            false => Side::new(loads, 0, (wide - branch::foot(em).0, em)),
-        };
-        let last = side.leaves(at) - 1;
-        let leaf = known.map_or(0, |_| last.min(leaf.into()));
-        let (place, foot) = match beside {
-            true => (((across + BESIDE * em, 0.0), from), side.tall()),
-            false => {
-                let from = object.again(&loads[at], (below, wide), em);
-                let top = below + ROW * em;
-                (((from.0, top), (from, 0)), top + side.tall())
-            },
-        };
-        side.show(&mut object.laid, (at, leaf), place);
-        object.laid.height = object.laid.height.max(foot);
-        object.wide = match beside {
-            true => across + BESIDE * em + wide,
-            false => across.max(wide),
-        };
-        object
+        (object, from)
     }
+}
+
+/// What the space `id` of `way` is called where the others do not show: with
+/// the name of the one around it, if another has the same name.
+fn called(way: &Spaces, id: u16) -> String {
+    let name = way.name(id);
+    let same = way
+        .below(HOME)
+        .into_iter()
+        .filter(|other| way.name(*other) == name);
+    match (way.around(id), same.count()) {
+        (_, 0 | 1) | (HOME, _) => name.to_owned(),
+        (around, _) => format!("{} / {name}", way.name(around)),
+    }
+}
+
+/// How many rows a map has at least for enough of `loads` to show.
+fn least(loads: &[Load]) -> usize {
+    let most = loads.iter().map(Load::count).max();
+    most.unwrap_or_default().min(ROWS)
+}
+
+/// How many rows a map of `rows` has that shows some of `loads`.
+fn tall((rows, left): &Rows, loads: &[Load]) -> usize {
+    (rows.len() + usize::from(*left > 0)).max(least(loads))
+}
+
+/// How wide what goes into the space of `load` is beside a map of `count` rows,
+/// with the gap to it.
+fn beside(load: &Load, (count, em): (usize, f32)) -> f32 {
+    BESIDE * em
+        + load
+            .across((count, em))
+            .min(CUT * em)
 }
 
 /* Utilities for Object */
@@ -521,21 +724,12 @@ impl Object {
     }
 
     /// What there is to tell of the space `row` is of, from `left` and `y` on,
-    /// up to `most` titles of it, in a room `room` wide.
-    fn told(
-        &mut self,
-        row: &Row,
-        (left, y, room): (f32, f32, f32),
-        (most, em): (usize, f32),
-    ) {
+    /// in a room `room` wide.
+    fn told(&mut self, row: &Row, (left, y, room): (f32, f32, f32), em: f32) {
         self.name((row, row.count), (left, y, room), em);
         let kind = Type::new(FINE * em, REGULAR);
         self.laid.height = y + TALL * em;
-        let shown = match row.titles.len() {
-            count if count <= most.max(1) => count,
-            _ => most,
-        };
-        row.titles[..shown]
+        row.titles
             .iter()
             .for_each(|(title, lit)| {
                 let hand = (kind, lit.tone(), Align::Start);
@@ -544,57 +738,75 @@ impl Object {
                     self.laid
                         .say(title, (hand, 1), (left, foot, room - left));
             });
-        if shown < row.titles.len() {
-            let foot = self.laid.height;
-            let more = others(row.titles.len() - shown);
-            self.small(&more, (left, foot, room - left), em);
-        }
-        let Some((pages, lit)) = &row.pages else {
-            return;
-        };
-        let foot = self.laid.height + UNDER * em;
-        let pages = Object::pages(pages, *lit, (room - left, SMALL * em));
-        self.laid.height = foot + pages.laid.height;
-        self.laid
-            .add(pages.laid, (left, foot));
     }
 
-    /// Adds the space of `load` once more, `y` pixels down, in a room `wide`
-    /// pixels wide: where a line goes down from it.
-    fn again(
+    /// Adds `own` in the middle of this, `top` down.
+    fn middle(&mut self, own: Object, top: f32) {
+        let left = ((self.wide - own.wide) / 2.0).max(0.0);
+        self.laid
+            .add(own.laid, (left, top));
+    }
+
+    /// Adds what goes into the space of `load`, from `top` down to the last of
+    /// `count` rows: beside the map, from the mark that is `from` there, or, if
+    /// it is `alone`, below that space, where those within it would be.
+    fn branch(
         &mut self,
         load: &Load,
-        (y, wide): (f32, f32),
-        em: f32,
-    ) -> (f32, f32) {
-        let place = (load.id, (0, y));
-        let x = Branches::new(em).add(&mut self.laid, place, load.lit);
-        let hand = load.lit.hand(em, Align::Start);
-        let top = y + (TALL - LINE) / 2.0 * em;
+        (alone, (from, top, count)): (bool, (End, f32, usize)),
+        (room, em): (f32, f32),
+    ) {
+        let (foot, down) = branch::foot(em);
+        let across = self.laid.reach() + BESIDE * em;
+        let (x, row, from) = match alone {
+            true => (foot, 1, ((foot, top + down), 0)),
+            false => (across, 0, from),
+        };
+        let side = Side {
+            wide: (room - x).min(WIDE * em),
+            rows: count - row,
+            em,
+        };
+        let y = top + row as f32 * ROW * em;
+        side.show(&mut self.laid, load, ((x, y), from));
+    }
+
+    /// Says at `y` that `left` spaces more do not show.
+    fn rest(&mut self, left: usize, (y, room): (f32, f32), em: f32) {
+        let x = branch::name(1, em);
+        more(&mut self.laid, left, ((x, y, room - x), em));
+        self.laid.height = y + TALL * em;
+    }
+
+    /// Adds the way back to the map of all, above one that begins deeper: what
+    /// that begins at, called `home`.
+    fn out(&mut self, home: &str, (room, em): (f32, f32)) {
+        let x = branch::name(0, em);
+        let size = ICON * em;
+        let (left, down) = (
+            (branch::FOLDER * em - size) / 2.0,
+            (TALL * em - size) / 2.0,
+        );
+        let look = Look::Icon {
+            color: ICON_DEFAULT,
+            icon: Icon::Left,
+        };
         self.laid
-            .say(load.name, (hand, 1), (x, top, wide - x));
-        let (right, down) = branch::foot(em);
-        (right, y + down)
-    }
-
-    /// Says that `left` spaces more do not show, if any do not.
-    fn rest(&mut self, left: usize, (room, em): (f32, f32)) {
-        if left > 0 {
-            let foot = self.laid.height + ROW * em;
-            let x = branch::name(1, em);
-            let y = foot - (TALL + LINE * FINE) / 2.0 * em;
-            self.small(&others(left), (x, y, room - x), em);
-            self.laid.height = foot;
-        }
-    }
-
-    /// Adds a line of `words` that only say more.
-    fn small(&mut self, words: &str, room: (f32, f32, f32), em: f32) {
-        let kind = Type::new(FINE * em, REGULAR);
-        let hand = (kind, TEXT_SECONDARY, Align::Start);
-        self.laid.height = self
-            .laid
-            .say(words, (hand, 1), room);
+            .put(look, (left, down, size, size));
+        let hand = (
+            Type::new(em, REGULAR),
+            TEXT_SECONDARY,
+            Align::Start,
+        );
+        let top = (TALL - LINE) / 2.0 * em;
+        self.laid
+            .say(home, (hand, 1), (x, top, room - x));
+        let end = x + span(home, hand.0);
+        let near = APART / 2.0 * em;
+        let frame = (0.0, -near, end, TALL * em + 2.0 * near);
+        self.laid
+            .peeks
+            .push((frame, Peek::All));
     }
 }
 
@@ -611,9 +823,10 @@ mod test {
     use stepanova_core::config::Piece;
     use stepanova_core::profile::Clock;
     use stepanova_core::profile::Hand;
+    use stepanova_core::shelves::Section;
+    use stepanova_core::shelves::Shelves;
 
     use crate::bubble::laid::Item;
-    use crate::scene::Look;
 
     const ROOM: f32 = 700.0;
     const EM: f32 = 30.0;
@@ -642,8 +855,8 @@ mod test {
     }
 
     /// The map of `told`, documents 1 to 12 being known: of one state of it,
-    /// or of both, and what of a space is looked at, if a tap looks at more.
-    fn drawn(told: &Told, state: Option<usize>, peek: Option<Peek>) -> Object {
+    /// or of both, with a space looked into.
+    fn drawn(told: &Told, state: Option<usize>, peek: Peek) -> Object {
         within(ROOM, told, (state, peek))
     }
 
@@ -651,7 +864,7 @@ mod test {
     fn within(
         room: f32,
         told: &Told,
-        (state, peek): (Option<usize>, Option<Peek>),
+        (state, peek): (Option<usize>, Peek),
     ) -> Object {
         let titles = (1..=12)
             .map(|n| (doc(n), format!("Doc {n}")))
@@ -676,7 +889,7 @@ mod test {
     /// The words on the map of `told` where nothing on it is tapped, each with
     /// its grey.
     fn read(told: &Told, state: Option<usize>) -> Vec<(String, u8)> {
-        words(drawn(told, state, None))
+        words(drawn(told, state, Peek::All))
     }
 
     fn words(object: Object) -> Vec<(String, u8)> {
@@ -734,12 +947,13 @@ mod test {
         let words = joined(read(&told([&was, &is], 0), None));
         assert_eq!(
             words,
-            "Home Space 7 Deep Deeper Doc 1 Doc 2 and 7 more and 19 more"
+            "Home Space 7 9 Deep 9 Deeper 9 +9 \u{2026}and 19 more"
         );
     }
 
-    #[test]
-    fn more_documents_than_a_map_holds_are_looked_at_a_space_at_a_time() {
+    /// Water, which ten documents go to, and Sets within Math, which one does
+    /// from Math.
+    fn water() -> [Spaces; 2] {
         let mut was = Spaces::default();
         was.seat(1, "Math", HOME);
         was.seat(3, "Sets", 1);
@@ -750,46 +964,82 @@ mod test {
         is.seat(5, "Water", HOME);
         (1..=10).for_each(|n| is.file(doc(n), 5));
         is.file(doc(12), 3);
+        [was, is]
+    }
+
+    fn peek(space: Option<u16>) -> Peek {
+        space.map_or(Peek::First, Peek::Space)
+    }
+
+    fn peeks(object: &Object) -> Vec<Peek> {
+        let peeks = object.laid.peeks.iter();
+        peeks
+            .map(|(_, peek)| *peek)
+            .collect()
+    }
+
+    #[test]
+    fn more_documents_than_a_map_holds_are_looked_at_a_space_at_a_time() {
+        let [was, is] = water();
         let told = told([&was, &is], 0);
-        let look = |state, (space, leaf)| {
-            let shown = drawn(&told, state, Some(Peek { space, leaf }));
-            let tall = shown.laid.height;
-            let peeks: Vec<(u16, u16)> = shown
-                .laid
-                .peeks
-                .iter()
-                .map(|(_, peek)| (peek.space, peek.leaf))
-                .collect();
+        let look = |state, space| {
+            let shown = within(1300.0, &told, (state, peek(space)));
+            let (peeks, tall) = (peeks(&shown), shown.laid.height);
             (joined(words(shown)), peeks, tall)
         };
         let map = "Home Math 1 Sets 1 +1 Tides \u{2212}1 Water 10 +10";
-        let (first, peeks, tall) = look(None, (0, 0));
-        assert_eq!(first, format!("{map} Sets Doc 12 from Math"));
-        assert_eq!(peeks, [(4, 0), (5, 0)], "the others");
-        let (left, ..) = look(None, (4, 0));
-        assert_eq!(left, format!("{map} Tides Doc 1 to Water"));
-        let (next, peeks, same) = look(None, (5, 0));
+        let (first, others, tall) = look(None, None);
+        assert_eq!(first, format!("{map} Doc 12 from Math"));
+        assert_eq!(others, [4, 5].map(Peek::Space), "the others");
+        let (left, ..) = look(None, Some(4));
+        assert_eq!(left, format!("{map} Doc 1 to Water"));
+        let (next, others, same) = look(None, Some(5));
         let titles = "Doc 1 from Tides Doc 10 Doc 2 Doc 3 Doc 4 Doc 5 Doc 6";
-        assert_eq!(next, format!("{map} Water {titles} 1 / 2"));
+        assert_eq!(next, format!("{map} {titles} \u{2026}and 3 more"));
         assert_eq!(
-            (peeks, same),
-            (vec![(3, 0), (4, 0), (5, 1)], tall)
+            (others, same),
+            ([3, 4].map(Peek::Space).into(), tall)
         );
-        let (last, peeks, same) = look(None, (5, 9));
-        assert_eq!(
-            last,
-            format!("{map} Water Doc 7 Doc 8 Doc 9 2 / 2")
-        );
-        assert_eq!(
-            (peeks, same),
-            (vec![(3, 0), (4, 0), (5, 0)], tall)
-        );
-        let (before, ..) = look(Some(0), (1, 0));
+        let (before, ..) = look(Some(0), Some(1));
         assert_eq!(
             before,
             "Home \u{2212}9 Math 1 \u{2212}1 Sets Tides 1 \u{2212}1 \
-             Math Doc 12 to Sets"
+             Doc 12 to Sets"
         );
+    }
+
+    #[test]
+    fn a_map_too_wide_for_what_is_looked_into_begins_at_that_or_near_it() {
+        let mut was = Spaces::default();
+        let name = |n| format!("The {n} of all the spaces");
+        (1..=6).for_each(|n| was.seat(n, &name(n), n - 1));
+        let mut is = was.clone();
+        (1..=6).for_each(|n| is.file(doc(n), 5));
+        is.file(doc(7), 1);
+        let told = told([&was, &is], 0);
+        let look = |room, peek| within(room, &told, (None, peek));
+        let all = look(900.0, Peek::All);
+        assert_eq!(peeks(&all), [1, 5].map(Peek::Space));
+        let whole = joined(words(look(900.0, Peek::All)));
+        assert!(whole.starts_with("Home") && !whole.contains("Doc"));
+        let first = joined(words(look(900.0, Peek::First)));
+        assert!(
+            first.contains("Doc 7"),
+            "a space is looked into: {first}"
+        );
+        let deep = look(900.0, Peek::Space(5));
+        assert_eq!(
+            peeks(&deep).last(),
+            Some(&Peek::All),
+            "and back out"
+        );
+        assert_eq!(all.laid.height, deep.laid.height, "nothing moves");
+        let deep = joined(words(deep));
+        assert!(deep.contains(&name(5)) && deep.contains("Doc 6"));
+        assert!(!deep.contains(&name(1)), "{deep}");
+        let narrow = joined(words(look(600.0, Peek::Space(5))));
+        assert!(narrow.contains(&name(5)) && narrow.contains("Doc 6"));
+        assert!(!narrow.contains(&name(4)) && !narrow.contains(&name(6)));
     }
 
     #[test]
@@ -800,8 +1050,8 @@ mod test {
         (1..=3).for_each(|n| is.file(doc(n), 5));
         (4..=12).for_each(|n| is.file(doc(n), 9));
         let told = told([&was, &is], 0);
-        let tops = |space, leaf| {
-            let peek = Some(Peek { space, leaf });
+        let tops = |space| {
+            let peek = Peek::Space(space);
             let shown = within(1300.0, &told, (None, peek));
             let items = shown.laid.items.into_iter();
             let tops: BTreeMap<String, i32> = items
@@ -822,21 +1072,17 @@ mod test {
                     assert!(apart <= 2, "{title} is beside {space}: {tops:?}");
                 });
         };
-        let (five, tall) = tops(5, 0);
+        let (five, tall) = tops(5);
         same(
             &five,
             [["Doc 1", "Space 4"], ["Doc 3", "Space 6"]],
         );
-        let (nine, still) = tops(9, 0);
+        let (nine, still) = tops(9);
         same(
             &nine,
             [["Doc 10", "Space 1"], ["Doc 9", "Space 9"]],
         );
         assert_eq!(tall, still, "nothing moves");
-        assert!(
-            !nine.contains_key("1 / 1"),
-            "all of them have room"
-        );
     }
 
     #[test]
@@ -847,13 +1093,117 @@ mod test {
         let mut is = was.clone();
         is.seat(2, "Tides", 1);
         (1..=5).for_each(|n| is.file(doc(n), 2));
-        let shown = drawn(&told([&was, &is], 0), None, Some(Peek::default()));
-        let words = joined(words(shown));
-        let titles = "Doc 1 Doc 2 Doc 3 Doc 4 Doc 5";
+        let told = told([&was, &is], 0);
+        let shown = within(1300.0, &told, (None, Peek::default()));
         assert_eq!(
-            words,
-            format!("Home Tides Water 5 Tides 5 +5 Tides {titles}")
+            joined(words(shown)),
+            "Home Tides Water 5 Tides 5 +5 Doc 1 Doc 2 Doc 3 Doc 4 Doc 5"
         );
+    }
+
+    #[test]
+    fn a_narrow_map_has_only_what_changes_before_it_begins_deeper() {
+        let mut was = Spaces::default();
+        (1..=6).for_each(|n| {
+            was.seat(
+                n,
+                &format!("A space with quite a long name {n}"),
+                HOME,
+            );
+        });
+        was.seat(7, "Water", HOME);
+        let mut is = was.clone();
+        is.divide(7, vec![Page::default(); 2]);
+        let look = |room| {
+            let told = told([&was, &is], 0);
+            joined(words(within(room, &told, (None, Peek::First))))
+        };
+        assert!(look(1300.0).contains("long name 6"));
+        let narrow = look(500.0);
+        assert!(narrow.starts_with("Home Water"), "{narrow}");
+        assert!(narrow.contains("and 6 more"), "{narrow}");
+    }
+
+    #[test]
+    fn a_small_map_is_no_taller_than_what_is_beside_it() {
+        let mut was = Spaces::default();
+        was.seat(1, "Water", HOME);
+        let mut is = was.clone();
+        is.divide(1, vec![Page::default(); 2]);
+        let tall = |docs| {
+            let ways = [&was, &is].map(|way| {
+                let mut way = way.clone();
+                (1..=docs).for_each(|n| way.file(doc(n), 1));
+                way
+            });
+            let told = told([&ways[0], &ways[1]], 0);
+            within(1300.0, &told, (None, Peek::First))
+                .laid
+                .height
+        };
+        assert_eq!(tall(1), tall(2), "as the map is");
+        assert!(tall(2) < tall(4) && tall(8) == tall(12));
+    }
+
+    #[test]
+    fn a_space_named_as_another_is_told_with_the_one_around_it() {
+        let mut was = Spaces::default();
+        was.seat(1, "Papers", HOME);
+        let mut is = was.clone();
+        is.seat(2, "Rivers", HOME);
+        is.seat(3, "2010s", 1);
+        is.seat(4, "2010s", 2);
+        (1..=5).for_each(|n| was.file(doc(n), 1));
+        (1..=5).for_each(|n| is.file(doc(n), 4));
+        let shown = within(
+            1300.0,
+            &told([&was, &is], 0),
+            (None, Peek::Space(1)),
+        );
+        let words = joined(words(shown));
+        assert!(
+            words.contains("Doc 1 to Rivers / 2010s"),
+            "{words}"
+        );
+    }
+
+    #[test]
+    fn the_pages_of_what_is_looked_into_are_below_all_of_it() {
+        let [was, mut is] = water();
+        let named = |title: &str| {
+            Page::Upright(Shelves::Section(Section {
+                title: title.into(),
+                ..Section::default()
+            }))
+        };
+        is.divide(1, vec![named("Proofs")]);
+        is.divide(5, vec![named("Rivers"), named("Lakes")]);
+        let told = told([&was, &is], 0);
+        let look = |space| {
+            let shown = within(1300.0, &told, (None, peek(space)));
+            let tall = shown.laid.height;
+            let items = shown.laid.items.iter();
+            let foot = items
+                .filter_map(|item| match item {
+                    Item::Look(Look::Label { text, .. }, (_, y, _, _))
+                        if text.starts_with("Page") =>
+                    {
+                        Some(*y)
+                    },
+                    _ => None,
+                })
+                .fold(0.0, f32::max);
+            (joined(words(shown)), foot, tall)
+        };
+        let (first, foot, tall) = look(None);
+        assert!(first.contains("Proofs") && !first.contains("Rivers"));
+        assert!(first.ends_with("Page 1"), "{first}");
+        let (water, below, same) = look(Some(5));
+        assert!(water.contains("Rivers") && water.contains("Lakes"));
+        assert!(water.ends_with("Page 2") && foot == below);
+        let (sets, _, still) = look(Some(3));
+        assert!(!sets.contains("Page") && sets.contains("Doc 12"));
+        assert_eq!([same, still], [tall; 2], "nothing moves");
     }
 
     fn spaces() -> impl Strategy<Value = Spaces> {
@@ -890,33 +1240,35 @@ mod test {
             prop_assert_eq!(missing, None);
         }
 
-        /// Of documents that go anywhere, however many, each can be looked at
-        /// from the map that shows first.
+        /// Of documents that go anywhere, however many, one of those that go
+        /// to a space, and of those that leave it, can be looked at from the
+        /// map that shows first, in any room.
         #[test]
-        fn all_that_moves_can_be_looked_at(was in spaces(), is in spaces()) {
+        fn what_moves_can_be_looked_into(
+            was in spaces(), is in spaces(), room in 450.0..1500.0f32
+        ) {
             let moving = Spaces::moving(&[&was, &is]);
             prop_assume!(moving.len() > FEW);
             let told = told([&was, &is], 0);
-            let mut next = vec![Peek::default()];
-            let mut seen = BTreeSet::from([Peek::default()]);
-            let mut said = String::new();
-            while let Some(peek) = next.pop() {
-                let shown = drawn(&told, None, Some(peek));
-                next.extend(
-                    shown
-                        .laid
-                        .peeks
-                        .iter()
-                        .map(|(_, peek)| *peek)
-                        .filter(|peek| seen.insert(*peek)),
-                );
-                said += &joined(words(shown));
-            }
-            let missing = moving
+            let known = |id: DocID| (1..10).any(|n| doc(n) == id);
+            let ends = moving
                 .into_iter()
-                .filter_map(|id| (1..10).find(|n| doc(*n) == id))
-                .find(|n| !said.contains(&format!("Doc {n}")));
-            prop_assert_eq!(missing, None);
+                .filter(|id| known(*id))
+                .flat_map(|id| {
+                    let (from, to) = (was.at(&id), is.at(&id));
+                    let deeper = is.path(to).contains(&from);
+                    [(!deeper).then_some(from), Some(to)]
+                });
+            let ends: BTreeSet<u16> = ends
+                .flatten()
+                .filter(|id| *id == HOME || is.get(*id).is_some())
+                .collect();
+            ends.into_iter().try_for_each(|space| {
+                let into = within(room, &told, (None, Peek::Space(space)));
+                let said = joined(words(into));
+                prop_assert!(said.contains("Doc "), "{space}: {said}");
+                Ok(())
+            })?;
         }
     }
 }

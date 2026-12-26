@@ -47,6 +47,7 @@ use crate::copier::applets;
 use crate::parcel::Parcel;
 use crate::shelf::before;
 use crate::work::flat;
+use crate::work::free;
 use crate::work::several;
 
 /* CONSTANTS */
@@ -616,19 +617,6 @@ fn named(
     });
     taken.insert(name.to_lowercase());
     name
-}
-
-/// `name` with `end` after it, or, if that is not `untaken`, the first of
-/// those with a number that is: "Field notes (2).pdf".
-fn free(name: &str, end: &str, untaken: impl Fn(&str) -> bool) -> String {
-    let plain = format!("{name}{end}");
-    if untaken(&plain) {
-        return plain;
-    }
-    (2..)
-        .map(|n: u32| format!("{name} ({n}){end}"))
-        .find(|name| untaken(name))
-        .unwrap_or(plain)
 }
 
 /// The folder `path`, made if it is not there; an error if it holds something.

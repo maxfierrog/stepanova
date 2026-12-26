@@ -490,7 +490,7 @@ impl Piece {
     }
 
     /// What the person calls it, if they named it.
-    pub(crate) fn called(&self) -> Option<&str> {
+    pub fn called(&self) -> Option<&str> {
         match self {
             Piece::Routine(_, Some(routine)) => Some(&routine.title),
             Piece::Preset(_, Some(preset)) => Some(&preset.name),

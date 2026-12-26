@@ -220,6 +220,11 @@ damaged, or more than a tablet can show. It replaces nothing: what a friend
 sends back is another document. The agent is told that what such a session held
 when it came was not written by you.
 
+A preset, panels, pages or a job do nothing when they come: they wait in a
+session, *From a file*, on the tablet that was set last, each with a button, and
+with all that a job asks written out above it. Pages are added to yours, and a
+preset or a job beside them, whatever they are called.
+
 ## Moving to another machine
 
 From anywhere to anywhere, whichever system each runs: a Mac at home, a rented

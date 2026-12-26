@@ -2033,7 +2033,7 @@ fn what_another_library_exported_is_a_tablets_to_go_on_with() {
     let tablet = Tablet::new(&own, &far.address);
     let came = import(&root, &file).unwrap();
     assert!(tablet.synced());
-    let [holder, source] = [0, 1].map(|n: usize| came[n].0);
+    let [holder, source] = [0, 1].map(|n: usize| came[n].doc);
     let docs = tablet.docs();
     assert_eq!(docs[&holder].links[0].path.doc, source);
     assert!(

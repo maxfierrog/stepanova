@@ -22,6 +22,7 @@ use std::sync::Arc;
 use stepanova_core::applet::Applet;
 use stepanova_core::geom;
 use stepanova_core::geom::Rect;
+use stepanova_core::geom::Scale;
 use stepanova_core::geom::Sp;
 use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
@@ -49,6 +50,7 @@ use crate::flow::Lead;
 use crate::flow::Mark;
 use crate::flow::em;
 use crate::flow::flow;
+use crate::geom::PANEL;
 use crate::scene::Look;
 use crate::token::CAPTION;
 use crate::widget::wrap;
@@ -750,12 +752,17 @@ fn lowest(doc: &Doc, id: GlyphID) -> i64 {
         .unwrap_or(0)
 }
 
+/// A new session, as wide as the panel: one turn, open to writing. Writing
+/// is then as large in it as on a note.
+pub fn blank() -> Doc {
+    session::new(Scale::PANEL.sp(PANEL.0.into()))
+}
+
 #[cfg(test)]
 mod test {
     use super::*;
 
     use stepanova_core::edit::Edit;
-    use stepanova_core::geom::Scale;
     use stepanova_core::glyph::Brush;
     use stepanova_core::glyph::Paint;
     use stepanova_core::glyph::Spot;

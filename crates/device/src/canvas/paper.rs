@@ -426,9 +426,9 @@ impl Paper {
 mod test {
     use super::*;
 
-    use std::sync::mpsc::channel;
+    use stepanova_ui::column::blank;
 
-    use crate::canvas::session::blank;
+    use std::sync::mpsc::channel;
 
     #[test]
     fn the_root_chooses_the_paper_and_the_paper_answers_for_its_kind() {

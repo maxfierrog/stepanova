@@ -217,6 +217,23 @@ pub(crate) fn several(n: usize, one: &str, more: &str) -> Option<String> {
     }
 }
 
+/// `name` with `end` after it, or, if that is not `untaken`, the first of
+/// those with a number that is: "Field notes (2).pdf".
+pub(crate) fn free(
+    name: &str,
+    end: &str,
+    untaken: impl Fn(&str) -> bool,
+) -> String {
+    let plain = format!("{name}{end}");
+    if untaken(&plain) {
+        return plain;
+    }
+    (2..)
+        .map(|n: u32| format!("{name} ({n}){end}"))
+        .find(|name| untaken(name))
+        .unwrap_or(plain)
+}
+
 /// Whether `c` is a character nobody sees, though a model reads it: one
 /// that only steers how text is set, or a letter written as a tag.
 pub(crate) fn unseen(c: char) -> bool {

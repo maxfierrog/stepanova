@@ -41,6 +41,8 @@ use crate::tools::meant;
 use crate::tools::said;
 use crate::tools::word;
 use crate::work::SHORT;
+use crate::work::flat;
+use crate::work::free;
 
 /* CONSTANTS */
 
@@ -106,6 +108,54 @@ pub(crate) fn set(profile: &mut Profile, args: &Value) -> Result<Option<Part>> {
     let part = piece.part();
     profile.put(piece);
     Ok(Some(part))
+}
+
+/// `piece`, a preset, panels or pages of a file from elsewhere, as `profile`
+/// can have it beside its own: none that would take the place of another, but
+/// for panels, if it is like those the agent may offer.
+pub(crate) fn taken(profile: &Profile, piece: &Piece) -> Result<Piece> {
+    Ok(match piece {
+        Piece::Layout(root, Some(panels)) => {
+            sound(panels, Some(*root))?;
+            piece.clone()
+        },
+        Piece::Preset(_, Some(preset)) => {
+            let panels = preset.panels.clone();
+            sound(&panels, None)?;
+            let known = |name: &str| {
+                profile
+                    .presets
+                    .iter()
+                    .any(|preset| alike(&preset.name, name))
+            };
+            let id = profile
+                .offered()
+                .context("There are as many presets as there may be.")?;
+            let name = clipped(&flat(&preset.name), NAME);
+            if name.is_empty() {
+                bail!("The preset has no name.");
+            }
+            let name = free(&name, "", |name| !known(name));
+            Piece::Preset(id, Some(Preset { panels, name, id }))
+        },
+        Piece::Pages(pages) => {
+            let pages: Vec<Value> = pages.iter().map(paged).collect();
+            let pages = divided(&json!(pages))?;
+            let Piece::Pages(own) = profile.piece(Part::Pages) else {
+                return Ok(piece.clone());
+            };
+            let new: Vec<Page> = pages
+                .into_iter()
+                .filter(|page| !own.contains(page))
+                .collect();
+            let all = [own, new].concat();
+            if all.len() > PAGES {
+                bail!("The library can have {PAGES} pages, and no more.");
+            }
+            Piece::Pages(all)
+        },
+        _ => bail!("It is no part of a library that can be taken in."),
+    })
 }
 
 /// How `profile` has panels arranged, and what a panel may have.
@@ -366,7 +416,13 @@ fn arranged(
         .iter()
         .map(|given| panel(given, before))
         .collect::<Result<Vec<Docked>>>()?;
-    check(&panels, root)
+    sound(&panels, root)?;
+    Ok(Some(panels))
+}
+
+/// Fails unless documents of kind `root`, or of any, can have `panels`.
+fn sound(panels: &[Docked], root: Option<Root>) -> Result<()> {
+    check(panels, root)
         .map_err(|flaw| anyhow::anyhow!("The panels: {flaw}."))?;
     let sends = panels
         .iter()
@@ -375,7 +431,7 @@ fn arranged(
     if root == Some(Root::Session) && !sends {
         bail!("Without Send, no question could be asked.");
     }
-    Ok(Some(panels))
+    Ok(())
 }
 
 /// The panel `given`, as far along its edge as the one `before` there.

@@ -1762,10 +1762,7 @@ impl App {
             },
             panes::Id::Whole => self.settings.spot.shown = None,
             panes::Id::Session(id) => {
-                let routines = &self.settings.profile.routines;
-                let job = routines
-                    .iter()
-                    .find(|routine| routine.id == id)?;
+                let job = self.settings.profile.routine(id)?;
                 return self.open(job.session.into());
             },
             panes::Id::Runs(id, on) => {

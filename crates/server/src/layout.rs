@@ -96,11 +96,10 @@ pub(crate) fn set(profile: &mut Profile, args: &Value) -> Result<Option<Part>> {
         preset(profile, name, &args["panels"])?
     } else if let Some(kind) = said(args, "panels_of") {
         let root = meant(&KINDS, kind).context("panels_of")?;
-        let Piece::Layout(_, before) = profile.piece(Part::Layout(root)) else {
-            return Ok(None);
-        };
-        let before = before.unwrap_or_default();
-        let panels = arranged(&args["panels"], Some(root), &before)?;
+        let before = profile
+            .panels(root)
+            .unwrap_or_default();
+        let panels = arranged(&args["panels"], Some(root), before)?;
         Piece::Layout(root, panels)
     } else {
         return Ok(None);
@@ -162,17 +161,15 @@ pub(crate) fn taken(profile: &Profile, piece: &Piece) -> Result<Piece> {
 pub(crate) fn told(profile: &Profile) -> String {
     let panels: String = KINDS
         .into_iter()
-        .map(
-            |(name, root)| match profile.piece(Part::Layout(root)) {
-                Piece::Layout(_, Some(panels)) => {
-                    format!("- {name}: {}\n", docked(&panels))
-                },
-                _ => format!(
-                    "- {name}, standard: {}\n",
-                    docked(&standard(root))
-                ),
+        .map(|(name, root)| match profile.panels(root) {
+            Some(panels) => {
+                format!("- {name}: {}\n", docked(panels))
             },
-        )
+            None => format!(
+                "- {name}, standard: {}\n",
+                docked(&standard(root))
+            ),
+        })
         .collect();
     let presets: String = profile
         .presets

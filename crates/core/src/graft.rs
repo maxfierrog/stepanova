@@ -409,6 +409,7 @@ mod test {
             let Some(graft) = Graft::new(vec![&one, &two], u8::eq) else {
                 return Ok(());
             };
+            assert_eq!(graft.moved(1, &one), two, "exactly, if nothing was");
             let sorted = |mut list: Vec<u8>| {
                 list.sort_unstable();
                 list

@@ -1169,9 +1169,8 @@ The store's directory is `/home/root/.local/share/stepanova` (`STORE` in
 | `deleting`                     | documents the server has yet to delete   |
 | `asking`                       | questions awaiting their answers         |
 | `cancelling`                   | questions to take back from the server   |
-| `coverless`                    | documents whose previews are not drawn   |
-| `covering`                     | the document whose preview is drawing    |
-| `suspect`                      | the document a `covering` mark named     |
+| `covering`                     | documents whose previews are drawing     |
+| `reading`                      | books' files being read                  |
 | `reserve`                      | 4 MiB of zeros, below                    |
 
 - `<hash>` is 64 lowercase hex digits, and `<xx>` its first two. Only
@@ -1242,16 +1241,20 @@ The store's directory is `/home/root/.local/share/stepanova` (`STORE` in
   version (a `Have` naming it finds it not missing), until its job ends. A
   question's figures fetched with its answer are kept from sweeps, in memory,
   until it leaves `asking`.
-- `coverless` holds one `DocID` per line, each line ending in a newline.
-  `covering` and `suspect` each hold one `DocID`, with no newline.
+- `covering` holds one `DocID` per line, and `reading` the hash of a book's
+  file: a line for each time its preview was begun, or it was read for its
+  author and its pages, and that did not end. What is there twice stopped
+  Stepanova twice, and is left alone. A build before listed the documents not
+  to draw in `coverless`, which is taken into `covering`, and the one that
+  stopped it last in `suspect`, which is ignored.
 
 ### Writes
 
 `FORMAT`, `device`, `refs`, `meta`, `buffer`, `profile`, `config`, `cursor`,
 `bond`, `promise`, `passcode`, `inside`, `waits`, `deleting`, `asking`,
-`cancelling`, `coverless`, `suspect` and `cover` are replaced whole: written
-to `<name>.tmp`, synced, renamed over the file, and the directory synced. The
-app writes `covering` in place and deletes it when done.
+`cancelling` and `cover` are replaced whole: written to `<name>.tmp`, synced,
+renamed over the file, and the directory synced. `covering` and `reading` are
+too, with no sync.
 
 An object is written to `objects/tmp/<hash>.<p>.<n>`, `<p>` the process and
 `<n>` counting its writes, so that no two writes at once share a file;

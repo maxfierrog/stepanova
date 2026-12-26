@@ -18,7 +18,8 @@
 //!   last took
 //! - `bond` and `cursor`: the server to back up to, and how far its news
 //!   was pulled
-//! - `coverless`, `covering`, `suspect`: previews that stopped the app
+//! - `covering`, `reading`: the previews being drawn and the books being read,
+//!   should one stop the device
 //!
 //! Loading a document opens its checkpoint and replays its journal, in
 //! order, up to the first record that does not apply or does not follow the
@@ -115,13 +116,6 @@ const PAUSE: Duration = Duration::from_secs(2);
 const GENERATION: u32 = 1;
 /// How many checkpoints are replaced before a sweep takes the old ones.
 const LOOSE: u32 = 128;
-const COVERLESS: &str = "coverless";
-const COVERING: &str = "covering";
-pub(crate) const SUSPECT: &str = "suspect";
-/// The files of books being read for what they say of themselves, each once
-/// for each time that ended the process; and how often it may.
-const READING: &str = "reading";
-const STOPS: usize = 2;
 /// The files of a document's folder that hold its entry and where it stands.
 pub(super) const META: &str = "meta";
 pub(super) const REFS: &str = "refs";
@@ -495,82 +489,6 @@ impl Store {
     /// The device's identity.
     pub(crate) fn device(&self) -> DeviceID {
         self.device
-    }
-
-    /// Where the app marks the document whose preview it is drawing.
-    pub(crate) fn mark(&self) -> PathBuf {
-        self.root.join(COVERING)
-    }
-
-    /// The documents whose previews are not drawn: those listed in
-    /// `coverless`, and the one a leftover `covering` mark names, whose
-    /// preview stopped the process while being drawn, which joins the list.
-    /// A mark survives the process ending however it ends, so a file that
-    /// crashes the renderer crashes it once, not at every start.
-    pub(crate) fn coverless(&self) -> HashSet<DocID> {
-        let mark = self.root.join(COVERING);
-        let suspect = self.root.join(SUSPECT);
-        let named = |path: &Path| {
-            fs::read_to_string(path)
-                .ok()
-                .and_then(|text| DocID::parse(text.trim()))
-        };
-        let Ok(listed) = self.listed(COVERLESS, DocID::parse) else {
-            return HashSet::new();
-        };
-        let mut docs: HashSet<DocID> = listed.into_iter().collect();
-        let Some(doc) = named(&mark) else {
-            let _ = fs::remove_file(&suspect);
-            return docs;
-        };
-        if named(&suspect) != Some(doc) {
-            say!(
-                "store: drawing {doc}'s preview stopped the last \
-                 run; it is tried once more"
-            );
-            if replace(&suspect, doc.to_string().as_bytes()).is_ok() {
-                let _ = fs::remove_file(mark);
-            }
-            return docs;
-        }
-        say!(
-            "store: drawing {doc}'s preview stopped the last two \
-             runs; its previews are no longer drawn"
-        );
-        docs.insert(doc);
-        let listed: Vec<DocID> = docs.iter().copied().collect();
-        if self
-            .list(COVERLESS, &listed)
-            .is_ok()
-        {
-            let _ = fs::remove_file(mark);
-            let _ = fs::remove_file(suspect);
-        }
-        docs
-    }
-
-    /// Notes that the file `media` is about to be read for what it says of
-    /// itself. Whether it may be: not once that ended the process twice.
-    pub(crate) fn begun(&self, media: Hash) -> Result<bool> {
-        let mut begun = self.listed(READING, Hash::parse)?;
-        let times = begun
-            .iter()
-            .filter(|begun| **begun == media)
-            .count();
-        if times == STOPS {
-            say!("store: reading {media} stopped two runs; it is left alone");
-            return Ok(false);
-        }
-        begun.push(media);
-        self.list(READING, &begun)?;
-        Ok(true)
-    }
-
-    /// Notes that the file `media` was read, and the process goes on.
-    pub(crate) fn ended(&self, media: Hash) -> Result<()> {
-        let mut begun = self.listed(READING, Hash::parse)?;
-        begun.retain(|begun| *begun != media);
-        self.list(READING, &begun)
     }
 
     /// The same store, telling the app through `telling` whenever a
@@ -3853,70 +3771,6 @@ pub(crate) mod test {
         };
         assert_eq!(apart.mints, [mint(3), after], "both kept");
         assert_eq!(apart.synced.unwrap().mints, 1);
-    }
-
-    #[test]
-    fn a_preview_that_stopped_two_runs_in_a_row_is_never_drawn_again() {
-        let dir = tempdir().unwrap();
-        let doc = fresh();
-        let store = Store::open(dir.path()).unwrap();
-        assert!(store.coverless().is_empty());
-        fs::write(store.mark(), doc.to_string()).unwrap();
-        drop(store);
-        let store = Store::open(dir.path()).unwrap();
-        assert!(
-            store.coverless().is_empty(),
-            "one stop is forgiven"
-        );
-        assert!(!store.mark().exists(), "the mark is taken up");
-        drop(store);
-        let store = Store::open(dir.path()).unwrap();
-        assert!(store.coverless().is_empty());
-        fs::write(store.mark(), doc.to_string()).unwrap();
-        drop(store);
-        let store = Store::open(dir.path()).unwrap();
-        assert!(
-            store.coverless().is_empty(),
-            "a clean run in between"
-        );
-        fs::write(store.mark(), doc.to_string()).unwrap();
-        drop(store);
-        let store = Store::open(dir.path()).unwrap();
-        assert!(
-            store.coverless().contains(&doc),
-            "two in a row are not"
-        );
-        assert!(!store.mark().exists());
-        drop(store);
-        let store = Store::open(dir.path()).unwrap();
-        assert!(
-            store.coverless().contains(&doc),
-            "and stays listed"
-        );
-    }
-
-    #[test]
-    fn a_book_whose_reading_stopped_two_runs_is_read_no_more() {
-        let dir = tempdir().unwrap();
-        let (bad, good) = (Hash::of(b"bad"), Hash::of(b"good"));
-        let begun = |media| {
-            Store::open(dir.path())
-                .unwrap()
-                .begun(media)
-                .unwrap()
-        };
-        assert!(begun(bad));
-        Store::open(dir.path())
-            .unwrap()
-            .ended(bad)
-            .unwrap();
-        assert!(
-            begun(bad) && begun(good),
-            "it was read in between"
-        );
-        assert!(begun(bad), "one stop is forgiven");
-        assert!(!begun(bad) && !begun(bad), "two are not");
-        assert!(begun(good), "another is read all the same");
     }
 
     #[test]

@@ -1995,7 +1995,7 @@ impl Mirror {
             Body::Pdf(pdf) => pdf.media,
             _ => return None,
         };
-        let may = self.ask(move |store| store.begun(media));
+        let may = self.ask(move |store| Ok(store.reading().begun(media)));
         if may.is_ok_and(|may| may == Some(false)) {
             return None;
         }
@@ -2013,7 +2013,10 @@ impl Mirror {
             ),
         };
         let facts = Facts::of(root, bytes);
-        let _ = self.ask(move |store| store.ended(media));
+        let _ = self.ask(move |store| {
+            store.reading().ended(media);
+            Ok(())
+        });
         Some(facts)
     }
 

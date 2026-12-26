@@ -45,7 +45,6 @@ use stepanova_ui::widget;
 use stepanova_ui::widget::Edge;
 
 use std::collections::BTreeMap;
-use std::collections::HashSet;
 use std::iter;
 use std::mem;
 use std::sync::Arc;
@@ -341,16 +340,10 @@ impl App {
         }
     }
 
-    /// The same app, its server as `server` has it, never drawing the
-    /// previews of `docs`, and with `kept` as the selection buffer.
-    pub(crate) fn resuming(
-        mut self,
-        server: Server,
-        docs: HashSet<DocID>,
-        kept: Buffer,
-    ) -> Self {
+    /// The same app, its server as `server` has it, and with `kept` as the
+    /// selection buffer.
+    pub(crate) fn resuming(mut self, server: Server, kept: Buffer) -> Self {
         self.settings.server = server;
-        self.shelf.spared = docs;
         self.desk
             .restore(kept, &self.ports);
         self
@@ -2668,16 +2661,18 @@ impl App {
     /// Leaves the open note, if any, filing it, with a preview if `drawn`:
     /// one that was begun and has nothing in it is nowhere.
     fn leave(&mut self, drawn: bool) {
-        let doc = self.desk.doc();
-        let spared = doc.is_some_and(|doc| self.shelf.spares(doc));
-        let thumbs = (drawn && !spared).then_some(self.chosen().thumbs);
-        self.ports
-            .covering(doc.filter(|_| thumbs.is_some()));
-        let drew = doc.is_some_and(|doc| self.shelf.drew(doc));
+        let covering = self
+            .desk
+            .doc()
+            .filter(|doc| drawn && self.ports.covering(*doc));
+        let thumbs = covering.map(|_| self.chosen().thumbs);
+        let drew = covering.is_some_and(|doc| self.shelf.drew(doc));
         let left = self
             .desk
             .leave(&self.ports, self.size, (thumbs, drew));
-        self.ports.covering(None);
+        if let Some(doc) = covering {
+            self.ports.covered(doc);
+        }
         if let Some((doc, meta, picture)) = left {
             self.lodge(doc);
             let changes = meta

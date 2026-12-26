@@ -2690,9 +2690,10 @@ impl App {
         let thumbs = (drawn && !spared).then_some(self.chosen().thumbs);
         self.ports
             .covering(doc.filter(|_| thumbs.is_some()));
+        let drew = doc.is_some_and(|doc| self.shelf.drew(doc));
         let left = self
             .desk
-            .leave(&self.ports, self.size, thumbs);
+            .leave(&self.ports, self.size, (thumbs, drew));
         self.ports.covering(None);
         if let Some((doc, meta, picture)) = left {
             self.lodge(doc);

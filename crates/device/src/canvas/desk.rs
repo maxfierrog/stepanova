@@ -956,20 +956,23 @@ impl Desk {
 
     /// Checkpoints the note and takes it off the books: returns its catalog
     /// entry, with the screen it was left at, and its preview on a `size`
-    /// screen, showing what `thumbs` says if any, once, and nothing after until
-    /// another note is put on the desk, so an entry the library has changed
-    /// since is never filed again. A note never created returns nothing.
+    /// screen, showing what `thumbs` says if any, unless it is `drawn` and as
+    /// it was; once, and nothing after until another note is put on the desk,
+    /// so an entry the library has changed since is never filed again. A note
+    /// never created returns nothing.
     pub(crate) fn leave(
         &mut self,
         ports: &Ports,
         size: (i32, i32),
-        thumbs: Option<Open>,
+        (thumbs, drawn): (Option<Open>, bool),
     ) -> Option<(DocID, Meta, Option<Picture>)> {
         self.sheet.checkpoint(ports);
         let mut sheet = mem::take(&mut self.sheet);
         let doc = sheet.entry.doc?;
         let view = sheet.note.view();
         let last = sheet.paper.last(&view);
+        let thumbs = thumbs
+            .filter(|thumbs| !drawn || sheet.entry.changed(*thumbs, last));
         let shown = thumbs.map(|thumbs| match thumbs {
             Open::First => sheet.paper.start(None, size.0),
             Open::Last => view,
@@ -3330,7 +3333,7 @@ pub(crate) mod test {
             tasks.try_recv(),
             Ok(Task::Journal { seq: 1, .. })
         ));
-        let left = desk.leave(&ports, SIZE, Some(Open::First));
+        let left = desk.leave(&ports, SIZE, (Some(Open::First), false));
         assert!(matches!(
             tasks.try_recv(),
             Ok(Task::Checkpoint {
@@ -3339,7 +3342,7 @@ pub(crate) mod test {
             })
         ));
         assert!(left.is_some_and(|(_, _, picture)| picture.is_some()));
-        desk.leave(&ports, SIZE, Some(Open::First));
+        desk.leave(&ports, SIZE, (Some(Open::First), false));
         assert!(tasks.try_recv().is_err());
     }
 
@@ -3392,7 +3395,7 @@ pub(crate) mod test {
         let mut desk = session(&ports);
         written(&mut desk, &ports);
         prompt(&mut desk, &ports);
-        let left = desk.leave(&ports, SIZE, Some(Open::First));
+        let left = desk.leave(&ports, SIZE, (Some(Open::First), false));
         let (_, _, picture) = left.unwrap();
         let picture = picture.expect("a preview");
         let pixmap = picture.pixmap();
@@ -4304,7 +4307,7 @@ pub(crate) mod test {
         let (ports, _cmds, tasks) = ports();
         let mut desk = blank();
         desk.retire(1, stroke(&desk), &ports, SIZE);
-        desk.leave(&ports, SIZE, Some(Open::First));
+        desk.leave(&ports, SIZE, (Some(Open::First), false));
         let sent: Vec<Task> = tasks.try_iter().collect();
         assert!(matches!(sent[0], Task::Create { .. }));
         assert!(matches!(sent[1], Task::Journal { seq: 1, .. }));

@@ -23,6 +23,7 @@ use stepanova_core::geom::Rect;
 use stepanova_core::geom::Sp;
 use stepanova_core::hash::Hash;
 use stepanova_core::path::Extractor;
+use stepanova_core::path::Quote;
 use stepanova_core::path::Span;
 use tiny_skia::Pixmap;
 
@@ -205,9 +206,12 @@ impl Reader {
     /// Which part, from 0, `span` starts in, and the byte of its text the
     /// paragraph does, if it is of the characters of an EPUB.
     pub(crate) fn holds(&self, span: &Span) -> Option<(usize, usize)> {
+        let quote = &span.quote;
         let place = self.ask(&json!({
+            "quote": [quote.before, quote.exact, quote.after],
             "by": [span.extractor.version, span.extractor.engine],
-            "exact": span.quote.exact, "from": span.from, "ask": "place",
+            "from": span.from,
+            "ask": "place",
         }));
         let place = place.ok()?;
         Some((count(&place[0])?, count(&place[1])?))
@@ -294,8 +298,13 @@ fn said(tome: &Tome, question: &Value) -> Option<Value> {
                 engine: u8::try_from(by(1)?).ok()?,
             };
             let from = u32::try_from(count(&question["from"])?).ok()?;
-            let exact = question["exact"].as_str()?;
-            Some(json!(tome.holds(by, from, exact)))
+            let said = |n: usize| question["quote"][n].as_str();
+            let quote = Quote {
+                before: said(0)?.into(),
+                exact: said(1)?.into(),
+                after: said(2)?.into(),
+            };
+            Some(json!(tome.holds(by, from, &quote)))
         },
         "text" => tome
             .text(part)

@@ -10,6 +10,7 @@
 //! display. A book that is set anew for every screen has no quads: there a
 //! span is its characters, and its quote says which they were.
 
+use std::cmp::Reverse;
 use std::ops::Range;
 
 use crate::codec::Decode;
@@ -201,12 +202,18 @@ impl Span {
     }
 }
 
-/// Where in `plain`, a book's characters, `quote` stands: at `from`, or else
-/// the nearest place to it, as when another reader numbered the characters,
-/// or read less of the book; if it says something, and stands anywhere.
-pub fn find(plain: &[char], from: u32, quote: &str) -> Option<u32> {
+/// Where in `plain`, a book's characters, `quote` stands: at `from`, amid what
+/// was around it; or else, as when another reader numbered the characters, or
+/// read less of the book, of the places that say it the one with the most of
+/// that around it, and of those the nearest; if it says something, and stands
+/// anywhere.
+pub fn find(plain: &[char], from: u32, quote: &Quote) -> Option<u32> {
     let blank = |c: char| if c.is_whitespace() { ' ' } else { c };
-    let sought: Vec<char> = quote.chars().map(blank).collect();
+    let sought: Vec<char> = quote
+        .exact
+        .chars()
+        .map(blank)
+        .collect();
     if sought.is_empty() {
         return None;
     }
@@ -217,18 +224,36 @@ pub fn find(plain: &[char], from: u32, quote: &str) -> Option<u32> {
                 .zip(&sought)
                 .all(|(held, sought)| blank(*held) == *sought)
     };
-    if plain
-        .get(from as usize..)
-        .is_some_and(says)
-    {
+    let same = |(held, was): &(&char, char)| blank(**held) == blank(*was);
+    let around = |at: usize| {
+        let (before, after) = (&plain[..at], &plain[at + sought.len()..]);
+        let before = before
+            .iter()
+            .rev()
+            .zip(quote.before.chars().rev());
+        let after = after
+            .iter()
+            .zip(quote.after.chars());
+        before.take_while(same).count() + after.take_while(same).count()
+    };
+    let here = from as usize;
+    let whole = quote.before.chars().count() + quote.after.chars().count();
+    if plain.get(here..).is_some_and(says) && around(here) == whole {
         return Some(from);
     }
     plain
         .windows(sought.len())
         .enumerate()
         .filter(|(_, held)| says(held))
-        .map(|(at, _)| at as u32)
-        .min_by_key(|at| at.abs_diff(from))
+        .map(|(at, _)| {
+            (
+                Reverse(around(at)),
+                (at as u32).abs_diff(from),
+                at,
+            )
+        })
+        .min()
+        .map(|(_, _, at)| at as u32)
 }
 
 record!(Path { doc, chain, sel } ext);
@@ -326,16 +351,33 @@ mod test {
         let plain: Vec<char> = "one two\none two"
             .chars()
             .collect();
-        assert_eq!(find(&plain, 8, "one"), Some(8));
-        assert_eq!(find(&plain, 9, "one two"), Some(8));
-        assert_eq!(find(&plain, 1, "one"), Some(0));
-        assert_eq!(
-            find(&plain, 90, "two one"),
-            Some(4),
-            "over a line"
-        );
-        assert_eq!(find(&plain, 0, "three"), None);
-        assert_eq!(find(&plain, 3, ""), None, "it quotes nothing");
+        let bare = |from: u32, exact: &str| {
+            let quote = Quote {
+                exact: exact.into(),
+                ..Quote::default()
+            };
+            find(&plain, from, &quote)
+        };
+        assert_eq!(bare(8, "one"), Some(8));
+        assert_eq!(bare(9, "one two"), Some(8));
+        assert_eq!(bare(1, "one"), Some(0));
+        assert_eq!(bare(90, "two one"), Some(4), "over a line");
+        assert_eq!(bare(0, "three"), None);
+        assert_eq!(bare(3, ""), None, "it quotes nothing");
+    }
+
+    #[test]
+    fn a_word_said_often_is_found_by_what_is_around_it() {
+        let read = |text: &str| text.chars().collect::<Vec<char>>();
+        let was = read("A = 1, A = 2, A = 3");
+        let now = read("In all: A = 1, A = 2, A = 3");
+        let extractor = Extractor::default();
+        let place = |chars| {
+            let span = Span::of(&was, chars, extractor);
+            find(&now, span.from, &span.quote)
+        };
+        let places = [0..1, 7..8, 14..15].map(place);
+        assert_eq!(places, [Some(8), Some(15), Some(22)]);
     }
 
     #[test]

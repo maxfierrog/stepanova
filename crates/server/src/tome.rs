@@ -20,6 +20,7 @@ use stepanova_core::geom::Rect;
 use stepanova_core::geom::Sp;
 use stepanova_core::hash::Hash;
 use stepanova_core::path::Extractor;
+use stepanova_core::path::Quote;
 use stepanova_core::path::find;
 use stepanova_epub::book::Epub;
 use stepanova_epub::plate;
@@ -193,19 +194,19 @@ impl Tome {
 
     /// Which part, from 0, the characters of an EPUB from `from` on, as `by`
     /// counted them, start in, and the byte of its text the paragraph does:
-    /// where they say `exact`, or else, if `by` counts as this build does,
+    /// where they say `quote`, or else, if `by` counts as this build does,
     /// where they are by its count.
     pub(crate) fn holds(
         &self,
         by: Extractor,
         from: u32,
-        exact: &str,
+        quote: &Quote,
     ) -> Option<(usize, usize)> {
         let prose = match self {
             Tome::Epub(prose) if by.engine == BOOK => prose,
             Tome::Epub(_) | Tome::Pdf(..) => return None,
         };
-        let from = find(&prose.plain, from, exact)
+        let from = find(&prose.plain, from, quote)
             .or((by.version == READER).then_some(from))?;
         prose
             .sections
@@ -380,7 +381,8 @@ mod test {
         let tome = tome(&["<h1>One</h1><p>a</p>", "<h1>Two</h1>"]).unwrap();
         let holds = |from, engine| {
             let version = READER;
-            tome.holds(Extractor { version, engine }, from, "")
+            let quote = Quote::default();
+            tome.holds(Extractor { version, engine }, from, &quote)
         };
         assert_eq!(
             holds(4, BOOK),
@@ -401,8 +403,12 @@ mod test {
         let tome = tome(&pages).unwrap();
         let holds = |version, exact: &str| {
             let engine = BOOK;
+            let quote = Quote {
+                exact: exact.into(),
+                ..Quote::default()
+            };
             Some(
-                tome.holds(Extractor { version, engine }, 5, exact)?
+                tome.holds(Extractor { version, engine }, 5, &quote)?
                     .0,
             )
         };

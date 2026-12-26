@@ -13,7 +13,7 @@ use std::hash::Hash;
 use stepanova_core::spaces::HOME;
 use stepanova_core::spaces::Spaces;
 use stepanova_ui::bubble::branch::Branches;
-use stepanova_ui::bubble::branch::CARD;
+use stepanova_ui::bubble::branch::TALL;
 use stepanova_ui::bubble::laid::Laid;
 use stepanova_ui::bubble::laid::Lit;
 use stepanova_ui::geom::Area;
@@ -271,17 +271,15 @@ impl Map {
         let folds = self.folds(stock, size);
         let mut branches = Branches::new(EM);
         let mut laid = Laid::default();
-        let drop = (TOP.1 as f32 - CARD.1 * EM) / 2.0;
+        let drop = (TOP.1 as f32 - TALL * EM) / 2.0;
         let names: Vec<(u16, i32)> = shown
             .iter()
             .zip(0..)
             .map(|(id, n)| {
                 let depth = stock.spaces.path(*id).len() - 1;
-                let count = stock.counts.get(id).copied();
-                let own = (count.unwrap_or_default(), Lit::Is);
                 let y = (n * TOP.1) as f32 + drop;
                 let at = (depth.min(DEEP), y);
-                (*id, branches.add(&mut laid, at, own) as i32)
+                (*id, branches.add(&mut laid, at, Lit::Is) as i32)
             })
             .collect();
         names

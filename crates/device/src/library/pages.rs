@@ -280,7 +280,7 @@ fn fewest(shelves: &Shelves, size: (i32, i32)) -> usize {
     plots
         .iter()
         .map(|plot| {
-            let (across, down) = Grid::of(plot).fits;
+            let (across, down) = Grid::of(plot, 0).fits;
             across * down
         })
         .min()

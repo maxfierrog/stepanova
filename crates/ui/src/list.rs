@@ -55,6 +55,29 @@ pub fn rows(dy: i32, height: i32) -> i32 {
     if dy < 0 { rows } else { -rows }
 }
 
+/// The row a drag of `dy` pixels down leads to from row `first` of those as
+/// tall as `heights`: past as many as it nearly covers, at least one, down the
+/// list if it went up.
+pub fn past(heights: &[i32], first: usize, dy: i32) -> usize {
+    if dy.abs() < LEAST {
+        return first;
+    }
+    let (above, below) = heights.split_at(first.min(heights.len()));
+    let covered = |rows: &mut dyn Iterator<Item = &i32>| {
+        rows.scan(dy.abs(), |left, height| {
+            let nearly = *left >= height / 2;
+            *left -= height;
+            nearly.then_some(())
+        })
+        .count()
+        .max(1)
+    };
+    match dy < 0 {
+        true => first + covered(&mut below.iter()),
+        false => first.saturating_sub(covered(&mut above.iter().rev())),
+    }
+}
+
 /// The first of the last screenful of rows as tall as `heights`, in `room`
 /// pixels: a list always shows one.
 pub fn last(heights: &[i32], room: i32) -> usize {

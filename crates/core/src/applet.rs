@@ -996,17 +996,14 @@ pub(crate) mod test {
     use crate::hash::DeviceID;
     use crate::meta::Root;
     use crate::meta::Work;
+    use crate::pack::daily;
     use crate::panels::standard;
     use crate::profile::Preset;
     use crate::profile::Profile;
     use crate::profile::Size;
     use crate::richtext::Figure;
     use crate::richtext::Inline;
-    use crate::routine::DAILY;
-    use crate::routine::Days;
-    use crate::routine::Hours;
     use crate::routine::Routine;
-    use crate::session::Params;
     use crate::shelves::Filter;
     use crate::shelves::Section;
     use crate::shelves::Shelves;
@@ -1576,14 +1573,9 @@ pub(crate) mod test {
     fn a_job_is_told_by_the_tablet_s_own_clock() {
         let routine = Routine {
             on: Some(DeviceID::new([3; 16])),
-            session: doc(1),
-            params: Params::default(),
-            words: "What is new?".into(),
-            title: "News".into(),
-            hours: Hours::At(vec![420]),
-            days: Days::Week(DAILY),
             zone: "Europe/Oslo".into(),
             id: 7,
+            ..daily()
         };
         let is = Value::Config(Piece::Routine(7, Some(routine)));
         let control = control(Look::Button, vec![vec![is.clone()]]);

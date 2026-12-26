@@ -2539,10 +2539,9 @@ pub(crate) mod test {
     use stepanova_core::meta::Card;
     use stepanova_core::meta::Change;
     use stepanova_core::meta::Meta;
+    use stepanova_core::pack::daily;
     use stepanova_core::portal::Buffer;
     use stepanova_core::profile::Profile;
-    use stepanova_core::routine::DAILY;
-    use stepanova_core::routine::Days;
     use stepanova_core::routine::Hours;
     use stepanova_core::routine::Routine;
     use stepanova_core::session;
@@ -2965,13 +2964,10 @@ pub(crate) mod test {
             .and_then(|latest| latest.head)
     }
 
-    /// A server in the clear answering the request numbered `n`, from 0,
-    /// with what `answers` makes of both, and gone once that is nothing;
-    /// its address.
-    fn faked(
-        mut answers: impl FnMut(usize, Option<Message>) -> Option<Response>
-        + Send
-        + 'static,
+    /// A server in the clear that has `serve` see to each connection, one
+    /// after the other, and is gone once that is done with them; its address.
+    pub(super) fn clear(
+        serve: impl FnMut(TcpStream) -> Option<()> + Send + 'static,
     ) -> Address {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
@@ -2979,19 +2975,55 @@ pub(crate) mod test {
             listener
                 .incoming()
                 .map_while(Result::ok)
-                .zip(0..)
-                .try_for_each(|(stream, n)| {
-                    let request = open::<Message>(&heard(&stream)).ok();
-                    let response =
-                        Message::Response(answers(n, request)?, Some(TOLD));
-                    reply(&stream, &seal(&response));
-                    Some(())
-                });
+                .try_for_each(serve)
         });
         Address {
             secure: false,
             ..Address::from(address)
         }
+    }
+
+    /// One answering the request numbered `n`, from 0, with what `answers`
+    /// makes of both, and gone once that is nothing; its address.
+    fn faked(
+        mut answers: impl FnMut(usize, Option<Message>) -> Option<Response>
+        + Send
+        + 'static,
+    ) -> Address {
+        let mut asked = 0..;
+        clear(move |stream| {
+            let body = request(&stream).map(|(.., body)| body);
+            let request = open::<Message>(&body.unwrap_or_default()).ok();
+            let answer = answers(asked.next()?, request)?;
+            let answer = Message::Response(answer, Some(TOLD));
+            respond(&stream, 200, &seal(&answer));
+            Some(())
+        })
+    }
+
+    /// A faked server that knows nothing and takes nothing, but for what
+    /// `answers` makes of a request.
+    fn refusing(
+        mut answers: impl FnMut(&Request) -> Option<Response> + Send + 'static,
+    ) -> Address {
+        let refused = || Some(Response::refused(Again::Never, "No."));
+        faked(move |_, request| {
+            let Some(Message::Request(request)) = request else {
+                return refused();
+            };
+            answers(&request).or_else(|| match request {
+                Request::Versions { .. } => {
+                    Some(Response::Versions(Vec::new()))
+                },
+                Request::Have(_) => Some(Response::Missing(Vec::new())),
+                Request::Hello(_) => Some(hello(PROTOCOL)),
+                Request::News(_) => Some(Response::News {
+                    items: Vec::new().into(),
+                    last: None,
+                }),
+                _ => refused(),
+            })
+        })
     }
 
     /// The last item of a faked server's news.
@@ -3013,41 +3045,42 @@ pub(crate) mod test {
         faked(move |_, _| answers.next())
     }
 
-    /// The body of the request on `stream`.
-    fn heard(stream: &TcpStream) -> Vec<u8> {
+    /// The request that came over `stream`: its path, whether it is a put,
+    /// and its body.
+    pub(super) fn request(
+        stream: &TcpStream,
+    ) -> Option<(String, bool, Vec<u8>)> {
         let mut reader = BufReader::new(stream);
-        let length = iter::from_fn(|| {
+        let head: Vec<String> = iter::from_fn(|| {
             let mut line = String::new();
             reader.read_line(&mut line).ok()?;
             (!line.trim().is_empty()).then_some(line)
         })
-        .filter_map(|line| {
-            let line = line.to_ascii_lowercase();
-            line.strip_prefix("content-length:")?
+        .collect();
+        let mut first = head.first()?.split(' ');
+        let (method, path) = (first.next()?, first.next()?.to_owned());
+        let length = head.iter().find_map(|line| {
+            line.to_ascii_lowercase()
+                .strip_prefix("content-length:")?
                 .trim()
                 .parse()
                 .ok()
-        })
-        .last()
-        .unwrap_or(0);
-        let mut request = vec![0; length];
-        reader
-            .read_exact(&mut request)
-            .unwrap();
-        request
+        });
+        let mut body = vec![0; length.unwrap_or(0)];
+        reader.read_exact(&mut body).ok()?;
+        Some((path, method == "PUT", body))
     }
 
-    /// Answers on `stream` with `body`, then closes it.
-    fn reply(mut stream: &TcpStream, body: &[u8]) {
+    /// Answers on `stream` with `code` and `body`, after which it closes.
+    pub(super) fn respond(mut stream: &TcpStream, code: u16, body: &[u8]) {
+        let length = body.len();
         let head = format!(
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\
-             Connection: close\r\n\r\n",
-            body.len()
+            "HTTP/1.1 {code} Done\r\nContent-Length: {length}\r\n\
+             Connection: close\r\n\r\n"
         );
-        stream
+        let _ = stream
             .write_all(head.as_bytes())
-            .unwrap();
-        stream.write_all(body).unwrap();
+            .and_then(|()| stream.write_all(body));
     }
 
     #[test]
@@ -3130,15 +3163,10 @@ pub(crate) mod test {
         let (mirror, answers) = hearing(&base, &tasks, device);
         passed(&mirror, Command::Sync).unwrap();
         let routine = |session, on| Routine {
-            params: Params::default(),
             hours: Hours::At(vec![0, 720]),
-            zone: String::new(),
-            title: "News".into(),
-            words: "News?".into(),
-            days: Days::Week(DAILY),
             on: Some(on),
             session,
-            id: 1,
+            ..daily()
         };
         let put = |bytes: Vec<u8>| {
             let hash = Hash::of(&bytes);
@@ -4080,25 +4108,13 @@ pub(crate) mod test {
         let (posed, poses) = channel();
         let list = dir.path().join("asking");
         assert!(!fs::read(&list).unwrap().is_empty());
-        let base = faked(move |_, request| {
-            let Some(Message::Request(request)) = request else {
-                return Some(Response::refused(Again::Never, "No."));
-            };
-            Some(match request {
-                Request::Hello(_) => hello(PROTOCOL),
-                Request::News(_) => Response::News {
-                    items: Vec::new().into(),
-                    last: None,
-                },
-                Request::Seek { .. } => {
-                    let _ = posed.send(());
-                    Response::Job(JobState::Failed("No.".into()))
-                },
-                _ => {
-                    let _ = fs::write(&list, "");
-                    Response::refused(Again::Never, "No.")
-                },
-            })
+        let base = refusing(move |request| {
+            match request {
+                Request::Hello(_) | Request::News(_) => {},
+                Request::Seek { .. } => posed.send(()).unwrap(),
+                _ => fs::write(&list, "").unwrap(),
+            }
+            None
         });
         let (mirror, _answers) = hearing(&base, &tasks, device);
         let _ = passed(&mirror, Command::Look);
@@ -4110,21 +4126,7 @@ pub(crate) mod test {
         let dir = tempdir().unwrap();
         let (_keeper, tasks, device) = kept(dir.path());
         let (note, _) = written(&tasks, "Notes", b"a file".to_vec());
-        let base = faked(move |_, request| {
-            let Some(Message::Request(request)) = request else {
-                return Some(Response::refused(Again::Never, "No."));
-            };
-            Some(match request {
-                Request::Versions { .. } => Response::Versions(Vec::new()),
-                Request::Have(_) => Response::Missing(Vec::new()),
-                Request::Hello(_) => hello(PROTOCOL),
-                Request::News(_) => Response::News {
-                    items: Vec::new().into(),
-                    last: None,
-                },
-                _ => Response::refused(Again::Never, "No."),
-            })
-        });
+        let base = refusing(|_| None);
         let (mirror, heard) = hearing(&base, &tasks, device);
         tasks
             .send(Task::Delete { doc: note })
@@ -4148,24 +4150,11 @@ pub(crate) mod test {
         let (note, _) = written(&tasks, "Notes", b"a file".to_vec());
         let (asked, _) = asking(&tasks);
         let (named, names) = channel();
-        let base = faked(move |_, request| {
-            let Some(Message::Request(request)) = request else {
-                return Some(Response::refused(Again::Never, "No."));
-            };
-            Some(match request {
-                Request::Versions { .. } => Response::Versions(Vec::new()),
-                Request::Have(_) => Response::Missing(Vec::new()),
-                Request::Hello(_) => hello(PROTOCOL),
-                Request::News(_) => Response::News {
-                    items: Vec::new().into(),
-                    last: None,
-                },
-                Request::Seek { behind, .. } => {
-                    let _ = named.send(behind);
-                    Response::Job(JobState::Failed("No.".into()))
-                },
-                _ => Response::refused(Again::Never, "No."),
-            })
+        let base = refusing(move |request| {
+            if let Request::Seek { behind, .. } = request {
+                let _ = named.send(behind.clone());
+            }
+            None
         });
         let (mirror, _answers) = hearing(&base, &tasks, device);
         let done = passed(&mirror, Command::Look);

@@ -33,13 +33,9 @@ fn jobs(app: &mut App, count: u16) {
         let job = Routine {
             on: Some(DeviceID::new([4; 16])),
             title: format!("News {id}"),
-            params: Params::default(),
-            words: "News?".into(),
-            hours: Hours::At(vec![420]),
-            zone: String::new(),
-            days: Days::Week(DAILY),
             session,
             id,
+            ..daily()
         };
         app.settings
             .profile

@@ -30,6 +30,7 @@ ureq = { workspace = true, features = ["tls"] }
 rustls.workspace = true
 
 [dev-dependencies]
+stepanova-core = { workspace = true, features = ["pack"] }
 stepanova-epub = { workspace = true, features = ["pack"] }
 stepanova-pdf = { workspace = true, features = ["pack"] }
 stepanova-ui = { workspace = true, features = ["pack"] }

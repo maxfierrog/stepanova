@@ -859,6 +859,7 @@ mod test {
     use stepanova_core::glyph::Spot;
     use stepanova_core::glyph::Stroke;
     use stepanova_core::glyph::Tree;
+    use stepanova_core::pack::saying;
     use stepanova_core::richtext::Block;
     use stepanova_core::richtext::Inline;
     use stepanova_core::session;
@@ -1102,10 +1103,8 @@ mod test {
             source: String::new(),
         };
         let answer = Answer {
-            context: Hash::of(b"context"),
-            label: "balanced".into(),
-            applets: Vec::new(),
             reply,
+            ..saying("")
         };
         let edit = session::answer(&doc, &ticket, answer).unwrap();
         doc.apply(&edit).unwrap();

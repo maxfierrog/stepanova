@@ -27,6 +27,8 @@ pub mod hash;
 pub mod link;
 pub mod meta;
 pub mod objects;
+#[cfg(any(test, feature = "pack"))]
+pub mod pack;
 pub mod pairing;
 pub mod panels;
 pub mod parcel;

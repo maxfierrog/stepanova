@@ -1081,12 +1081,10 @@ mod test {
     use crate::codec::open;
     use crate::codec::seal;
     use crate::hash::DeviceID;
+    use crate::pack::daily;
     use crate::profile::Lamp;
     use crate::profile::Settings;
-    use crate::routine::DAILY;
-    use crate::routine::Days;
     use crate::routine::Hours;
-    use crate::session::Params;
     use crate::shelves::Section;
     use crate::shelves::Shelves;
 
@@ -1106,14 +1104,10 @@ mod test {
     fn routine(id: u16, title: &str) -> Routine {
         Routine {
             on: Some(DeviceID::new([3; 16])),
-            session: DocID::new([2; 16]),
-            params: Params::default(),
-            words: "What is new?".into(),
-            title: title.into(),
             zone: "America/New_York".into(),
-            hours: Hours::At(vec![420]),
-            days: Days::Week(DAILY),
+            title: title.into(),
             id,
+            ..daily()
         }
     }
 

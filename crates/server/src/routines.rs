@@ -751,12 +751,12 @@ mod test {
     use stepanova_core::codec::seal;
     use stepanova_core::geom::Sp;
     use stepanova_core::glyph::Body;
+    use stepanova_core::pack::daily;
     use stepanova_core::routine::DAILY;
     use stepanova_core::routine::Days;
     use stepanova_core::routine::Hours;
     use stepanova_core::routine::LAST;
     use stepanova_core::routine::WORK;
-    use stepanova_core::session::Params;
     use stepanova_core::session::Tier;
     use stepanova_core::version::Head;
     use stepanova_core::version::Line;
@@ -791,12 +791,11 @@ mod test {
             words: "What is new in rivers?".into(),
             hours: Hours::At(times.to_vec()),
             zone: "America/New_York".into(),
-            params: Params::default(),
             title: "Rivers".into(),
             on: Some(DEVICE),
             days: Days::Week(days),
             session: SESSION,
-            id: 1,
+            ..daily()
         }
     }
 

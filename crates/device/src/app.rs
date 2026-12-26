@@ -2931,8 +2931,6 @@ mod test {
     use stepanova_core::config;
     use stepanova_core::digest::digest;
     use stepanova_core::edit::Edit;
-    use stepanova_core::epub::Epub;
-    use stepanova_core::epub::Setting;
     use stepanova_core::geom::Sp;
     use stepanova_core::glyph::Arrange;
     use stepanova_core::glyph::Body;
@@ -2942,6 +2940,8 @@ mod test {
     use stepanova_core::glyph::Stroke;
     use stepanova_core::glyph::Tree;
     use stepanova_core::meta::Root;
+    use stepanova_core::pack::daily;
+    use stepanova_core::pack::saying;
     use stepanova_core::panels::LONGEST;
     use stepanova_core::path::Path;
     use stepanova_core::path::Selector;
@@ -2953,14 +2953,10 @@ mod test {
     use stepanova_core::profile::Size;
     use stepanova_core::richtext::Block;
     use stepanova_core::richtext::Inline;
-    use stepanova_core::routine::DAILY;
-    use stepanova_core::routine::Days;
-    use stepanova_core::routine::Hours;
     use stepanova_core::routine::Routine;
     use stepanova_core::session;
     use stepanova_core::session::Answer;
     use stepanova_core::session::Effort;
-    use stepanova_core::session::Params;
     use stepanova_core::session::Stage;
     use stepanova_core::session::Tier;
     use stepanova_core::session::Turn;
@@ -3039,13 +3035,21 @@ mod test {
         app.scene.find(id.into())
     }
 
+    /// The first tab that leads back to where what is under it is from.
+    fn back(app: &App) -> Id {
+        app.scene
+            .ids()
+            .into_iter()
+            .find(|id| matches!(id, Id::Canvas(desk::Id::Back(_))))
+            .expect("a tab at the source")
+    }
+
     /// The first forward tab on view.
     fn forward(app: &App) -> Id {
         app.scene
-            .nodes()
-            .iter()
-            .find(|node| matches!(node.id, Id::Canvas(desk::Id::Forward(_))))
-            .map(|node| node.id)
+            .ids()
+            .into_iter()
+            .find(|id| matches!(id, Id::Canvas(desk::Id::Forward(_))))
             .expect("a forward tab")
     }
 
@@ -3838,13 +3842,7 @@ mod test {
             .into(),
         );
         assert_eq!(seen(&rx), look, "scrolled");
-        let back = app
-            .scene
-            .nodes()
-            .iter()
-            .find(|node| matches!(node.id, Id::Canvas(desk::Id::Back(_))))
-            .map(|node| node.id)
-            .expect("a tab at the source");
+        let back = back(&app);
         tap(&mut app, back);
         assert_ne!(seen(&rx), look, "at the other end");
         tap(&mut app, desk::Id::Return);
@@ -4214,13 +4212,7 @@ mod test {
         lasso(&mut app, 2);
         tap(&mut app, Act::Link);
         paste(&mut app, 1200);
-        let back = app
-            .scene
-            .nodes()
-            .iter()
-            .find(|node| matches!(node.id, Id::Canvas(desk::Id::Back(_))))
-            .map(|node| node.id)
-            .expect("a link shows its tab");
+        let back = back(&app);
         assert!(shows(&app, panels::Id::Undo));
         tap(&mut app, back);
         assert_eq!(app.view, View::Note);
@@ -4266,14 +4258,7 @@ mod test {
         paste(&mut app, 1200);
         let holder = app.desk.doc().unwrap();
         let follow = |app: &mut App| {
-            let back = app
-                .scene
-                .nodes()
-                .iter()
-                .map(|node| node.id)
-                .find(|id| matches!(id, Id::Canvas(desk::Id::Back(_))))
-                .expect("a link shows its tab");
-            tap(app, back);
+            tap(app, back(app));
             assert_eq!(app.desk.doc(), source);
             shows(app, panels::Id::Undo)
         };
@@ -4977,141 +4962,6 @@ mod test {
     }
 
     #[test]
-    fn an_epub_is_read_quoted_and_come_back_to_from_a_link() {
-        let (_dir, mut app) = stored();
-        let (reports, heard) = channel();
-        let device = DeviceID::new([1; 16]);
-        app.ports = app
-            .ports
-            .reporting(reports, device);
-        let page = format!("<h1>One</h1><p>{}</p>", counted(3_000));
-        let bytes = pack::book(("A Book", "Ann"), &[&page], &[]);
-        let media = app.ports.put(bytes).unwrap();
-        let setting = Setting::default();
-        let content = Doc::new(Body::Epub(Epub { setting, media }));
-        let book = DocID::new([7; 16]);
-        let meta = Meta {
-            root: Root::Epub,
-            ..Meta::new("A Book".into(), Stamp(0))
-        };
-        app.ports
-            .fork(book, meta.clone(), &content)
-            .unwrap();
-        let set = |app: &mut App| {
-            let set = heard
-                .iter()
-                .find(|report| matches!(report, Report::News(News::Set(_))))
-                .unwrap();
-            act(app, set);
-        };
-        app.follow(Outcome::Open(book.into(), Some(Box::new(meta))));
-        app.frame(Vec::new());
-        set(&mut app);
-        let pages = app.desk.sheet.paging().unwrap();
-        assert!(pages.0 == 1 && pages.1 > 5, "{pages:?}");
-        tap(&mut app, panels::Id::Paging(Paging::Next));
-        tap(&mut app, panels::Id::Paging(Paging::Next));
-        tap(&mut app, panels::Id::Type);
-        let last = typography::Id::Turn(Dial::Size, 7);
-        tap(&mut app, last);
-        set(&mut app);
-        let (at, of) = app.desk.sheet.paging().unwrap();
-        assert!(
-            at > 3 && of > 2 * pages.1,
-            "further on: {at} of {of}"
-        );
-        tap(&mut app, typography::Id::Outside);
-        tap(&mut app, panels::Id::Tool(Tool::Lasso));
-        let still = [(700, 1000), (701, 1000)];
-        act(
-            &mut app,
-            Report::Pen(Pen::Stroke(1, drawn(Width::Thin, &still))),
-        );
-        tap(&mut app, Act::Link);
-        act(&mut app, swiped(Side::Right));
-        act(&mut app, Event::Tap(BLANK).into());
-        paste(&mut app, 900);
-        let back = app
-            .scene
-            .nodes()
-            .iter()
-            .find(|node| matches!(node.id, Id::Canvas(desk::Id::Back(_))))
-            .map(|node| node.id)
-            .expect("the quotation's tab");
-        tap(&mut app, back);
-        set(&mut app);
-        assert_eq!(app.desk.doc(), Some(book));
-        assert_eq!(
-            app.desk
-                .sheet
-                .paging()
-                .map(|(_, of)| of),
-            Some(of)
-        );
-        forward(&app);
-        tap(&mut app, panels::Id::Type);
-        tap(&mut app, typography::Id::Turn(Dial::Size, 0));
-        set(&mut app);
-        let (_, fewer) = app.desk.sheet.paging().unwrap();
-        assert!(
-            fewer < pages.1,
-            "though the link's version is older"
-        );
-    }
-
-    #[test]
-    fn an_epub_that_is_gone_is_read_as_its_link_kept_it() {
-        let (_dir, mut app) = stored();
-        let (reports, heard) = channel();
-        let device = DeviceID::new([1; 16]);
-        app.ports = app
-            .ports
-            .reporting(reports, device);
-        let page = format!("<h1>One</h1><p>{}</p>", counted(3_000));
-        let bytes = pack::book(("A Book", "Ann"), &[&page], &[]);
-        let media = app.ports.put(bytes).unwrap();
-        let book = DocID::new([7; 16]);
-        let meta = Meta {
-            root: Root::Epub,
-            ..Meta::new("A Book".into(), Stamp(0))
-        };
-        app.ports
-            .fork(book, meta.clone(), &Doc::new(Body::epub(media)))
-            .unwrap();
-        let set = |app: &mut App| {
-            app.frame(Vec::new());
-            let within = Duration::from_secs(20);
-            let set = iter::from_fn(|| heard.recv_timeout(within).ok())
-                .find(|report| matches!(report, Report::News(News::Set(_))));
-            act(app, set.expect("the book set"));
-        };
-        app.follow(Outcome::Open(book.into(), Some(Box::new(meta))));
-        set(&mut app);
-        let pages = app.desk.sheet.paging();
-        mint(&mut app);
-        let mint = app.desk.mints()[0].clone();
-        app.follow(Outcome::Back(Box::new(Origin {
-            version: Stamped {
-                number: mint.number,
-                head: mint.head,
-            },
-            path: Path {
-                sel: Selector::Whole,
-                chain: Vec::new(),
-                doc: DocID::new([9; 16]),
-            },
-            cite: "A Book".into(),
-            when: Stamp(0),
-        })));
-        set(&mut app);
-        assert_eq!(app.desk.sheet.paging(), pages);
-        app.scene = app.view();
-        tap(&mut app, panels::Id::Type);
-        app.scene = app.view();
-        assert!(!shows(&app, typography::Id::Turn(Dial::Size, 7)));
-    }
-
-    #[test]
     fn the_eraser_takes_what_it_was_seen_on_as_the_page_moves() {
         let (_dir, mut app) = written();
         act(&mut app, Report::Pen(Pen::Stroke(2, line(900))));
@@ -5656,9 +5506,7 @@ mod test {
                 blocks: vec![Block::Para(said.into())],
                 source: "See On Rivers.".into(),
             },
-            label: "Sonnet 5.6 · balanced · medium".into(),
-            context: Hash::of(b"context"),
-            applets: Vec::new(),
+            ..saying("")
         };
         let done = Report::News(News::Answered(asked, JobState::Done(answer)));
         (dir, app, note, done)
@@ -6345,15 +6193,8 @@ mod test {
         app.ports
             .hand(Task::Sync(Box::new(act)));
         let answer = Answer {
-            reply: session::Reply {
-                blocks: vec![Block::Para(vec![Inline::Text(
-                    "It rose.".into(),
-                )])],
-                source: "It rose.".into(),
-            },
             context: Hash::of(&[ticket, b"context"].concat()),
-            label: "balanced · medium".into(),
-            applets: Vec::new(),
+            ..saying("It rose.")
         };
         Report::News(News::Answered(asked, JobState::Done(answer)))
     }
@@ -6496,15 +6337,9 @@ mod test {
         app.ports =
             mem::replace(&mut app.ports, idle).reporting(reports, device);
         let job = Routine {
-            params: Params::default(),
-            words: "News?".into(),
-            title: "News".into(),
             on: Some(device),
-            hours: Hours::At(vec![420]),
-            zone: String::new(),
-            days: Days::Week(DAILY),
             session: doc,
-            id: 1,
+            ..daily()
         };
         app.settings
             .profile
@@ -6641,15 +6476,7 @@ mod test {
             .shelf
             .preview(doc)
             .expect("the tile, waiting");
-        let answer = Answer {
-            reply: session::Reply {
-                blocks: Vec::new(),
-                source: "Yes.".into(),
-            },
-            label: "balanced · medium".into(),
-            context: Hash::of(b"context"),
-            applets: Vec::new(),
-        };
+        let answer = saying("Yes.");
         let answered =
             Report::News(News::Answered(asked, JobState::Done(answer)));
         let damage = app.report(answered);
@@ -7258,69 +7085,5 @@ mod test {
                 .contains(&app.area()),
             "in search"
         );
-    }
-
-    #[test]
-    fn a_link_in_a_book_is_followed_and_come_back_from() {
-        let (_dir, mut app) = stored();
-        let (reports, heard) = channel();
-        let device = DeviceID::new([1; 16]);
-        app.ports = app
-            .ports
-            .reporting(reports, device);
-        let page = format!(
-            "<p>Rain<a href='#n'><sup>7</sup></a> falls.</p><p>{}</p>\
-             <p id='n'>7. It <a href='#n'>does</a>.</p><p>{}</p>",
-            counted(3_000),
-            counted(900)
-        );
-        let bytes = pack::book(("A Book", "Ann"), &[&page], &[]);
-        let media = app.ports.put(bytes).unwrap();
-        let setting = Setting::default();
-        let content = Doc::new(Body::Epub(Epub { setting, media }));
-        let book = DocID::new([7; 16]);
-        let meta = Meta {
-            root: Root::Epub,
-            ..Meta::new("A Book".into(), Stamp(0))
-        };
-        app.ports
-            .fork(book, meta.clone(), &content)
-            .unwrap();
-        let set = |app: &mut App| {
-            let set = heard
-                .iter()
-                .find(|report| matches!(report, Report::News(News::Set(_))))
-                .unwrap();
-            act(app, set);
-        };
-        app.follow(Outcome::Open(book.into(), Some(Box::new(meta))));
-        app.frame(Vec::new());
-        set(&mut app);
-        assert_eq!(app.desk.sheet.paging().unwrap().0, 1);
-        let lead = |app: &App| {
-            let spots = (0..270).flat_map(|y| (0..202).map(move |x| (x, y)));
-            spots
-                .filter_map(|(x, y)| app.hit(Point::new(x * 8, y * 8)))
-                .find(|id| matches!(id, Id::Canvas(desk::Id::Lead(_))))
-        };
-        let mark = lead(&app).expect("the mark leads");
-        tap(&mut app, mark);
-        let (at, of) = app.desk.sheet.paging().unwrap();
-        assert!(at > 5, "at the note: {at} of {of}");
-        assert!(lead(&app).is_some(), "the note's own link shows");
-        tap(&mut app, panels::Id::Type);
-        tap(&mut app, typography::Id::Turn(Dial::Size, 7));
-        set(&mut app);
-        tap(&mut app, typography::Id::Outside);
-        let (at, more) = app.desk.sheet.paging().unwrap();
-        assert!(more > of && at > 5, "{at} of {more}");
-        tap(&mut app, desk::Id::Return);
-        assert_eq!(app.desk.doc(), Some(book));
-        assert_eq!(
-            app.desk.sheet.paging().unwrap().0,
-            1,
-            "back at the mark"
-        );
-        assert!(lead(&app).is_some(), "which leads again");
     }
 }

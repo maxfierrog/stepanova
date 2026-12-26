@@ -25,6 +25,33 @@ fn ordered(tablet: &Tablet) -> (Mirror, Sender<Command>, Receiver<Report>) {
     (mirror, orders, heard)
 }
 
+/// Has `mirror` do a pass, `act` told the number of each exchange with the
+/// server before it: before which of them the app `heard` that `doc` came
+/// back, and how many there were.
+fn reached(
+    far: &Far,
+    doc: DocID,
+    (mirror, heard): (&Mirror, Receiver<Report>),
+    mut act: impl FnMut(usize) + Send + 'static,
+) -> (usize, usize) {
+    let counts: Arc<Mutex<(usize, usize)>> = Arc::default();
+    let counted = Arc::clone(&counts);
+    far.cut(move || {
+        let (there, all) = &mut *counted.lock().unwrap();
+        act(*all);
+        if landed(&heard, doc) {
+            *there = *all;
+        }
+        *all += 1;
+        None
+    });
+    mirror
+        .fresh(Command::Sync)
+        .unwrap();
+    far.cut(|| None);
+    *counts.lock().unwrap()
+}
+
 /// Whether `doc` is said to have come back in what the app `heard`.
 fn landed(heard: &Receiver<Report>, doc: DocID) -> bool {
     heard.try_iter().any(|told| {
@@ -65,28 +92,15 @@ fn a_document_opened_while_much_is_sent_comes_before_the_rest_goes() {
     });
     let (mirror, orders, heard) = ordered(two);
     let (tasks, doc) = (two.tasks.clone(), pair.doc);
-    let exchanges = Arc::new(AtomicUsize::new(0));
-    let there = Arc::new(AtomicUsize::new(0));
-    let (count, came) = (Arc::clone(&exchanges), Arc::clone(&there));
-    pair.far.cut(move || {
-        let now = count.fetch_add(1, Ordering::SeqCst);
+    let lines = (&mirror, heard);
+    let (there, all) = reached(&pair.far, doc, lines, move |now| {
         if now == 5 {
             tasks
                 .send(Task::Want { doc, wanted: true })
                 .unwrap();
             orders.send(Command::Look).unwrap();
         }
-        if landed(&heard, doc) {
-            came.store(now, Ordering::SeqCst);
-        }
-        None
     });
-    mirror
-        .fresh(Command::Sync)
-        .unwrap();
-    pair.far.cut(|| None);
-    let [there, all] =
-        [there, exchanges].map(|count| count.load(Ordering::SeqCst));
     assert!(
         (6..all / 2).contains(&there),
         "there by {there} of {all}"
@@ -151,10 +165,7 @@ fn a_journal_left_as_the_power_went_after_unloading_holds_nothing_up() {
     one.unload(doc);
     assert!(one.synced());
     let one = one.stopped(|root| {
-        let dir = root
-            .join("docs")
-            .join(doc.to_string())
-            .join("journal");
+        let dir = folder(root, doc).join("journal");
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("0000000000000001"), b"a record").unwrap();
     });
@@ -168,8 +179,7 @@ fn what_came_back_is_sent_to_a_server_put_back_to_before_it() {
     let [one, two] = &pair.tablets;
     two.unload(pair.doc);
     assert!(two.synced());
-    pair.far
-        .stopped(|root| copied(root, &root.with_extension("kept")));
+    pair.far.stopped(saved);
     one.write(pair.doc, b"written elsewhere since");
     assert!(one.synced());
     two.regain(pair.doc);
@@ -189,23 +199,8 @@ fn a_document_wanted_before_a_pass_comes_before_all_it_sends() {
     });
     two.want(pair.doc);
     let (mirror, _orders, heard) = ordered(two);
-    let doc = pair.doc;
-    let exchanges = Arc::new(AtomicUsize::new(0));
-    let there = Arc::new(AtomicUsize::new(0));
-    let (count, came) = (Arc::clone(&exchanges), Arc::clone(&there));
-    pair.far.cut(move || {
-        let now = count.fetch_add(1, Ordering::SeqCst);
-        if landed(&heard, doc) {
-            came.store(now, Ordering::SeqCst);
-        }
-        None
-    });
-    mirror
-        .fresh(Command::Sync)
-        .unwrap();
-    pair.far.cut(|| None);
-    let [there, all] =
-        [there, exchanges].map(|count| count.load(Ordering::SeqCst));
+    let lines = (&mirror, heard);
+    let (there, all) = reached(&pair.far, pair.doc, lines, |_| ());
     assert!(
         (1..all / 4).contains(&there),
         "there by {there} of {all}"

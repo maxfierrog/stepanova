@@ -833,12 +833,9 @@ mod test {
     use stepanova_core::meta::Meta;
     use stepanova_core::meta::Sent;
     use stepanova_core::meta::Work;
-    use stepanova_core::richtext::Block;
-    use stepanova_core::richtext::Inline;
+    use stepanova_core::pack::saying;
     use stepanova_core::session;
-    use stepanova_core::session::Answer;
     use stepanova_core::session::Params;
-    use stepanova_core::session::Reply;
     use stepanova_core::version::Bump;
     use stepanova_core::version::Semver;
     use stepanova_core::version::Stamp;
@@ -927,16 +924,7 @@ mod test {
             session::send(&session, doc, Hash::of(b"v"), 1).unwrap();
         session.apply(&sending).unwrap();
         let said = "Carathéodory's condition sorts the measurable sets.";
-        let answer = Answer {
-            reply: Reply {
-                blocks: vec![Block::Para(vec![Inline::Text(said.into())])],
-                source: said.into(),
-            },
-            label: "balanced · medium".into(),
-            context: Hash::of(b"context"),
-            applets: Vec::new(),
-        };
-        let answering = session::settle(&session, &asked, Some(answer));
+        let answering = session::settle(&session, &asked, Some(saying(said)));
         session
             .apply(&answering.unwrap())
             .unwrap();

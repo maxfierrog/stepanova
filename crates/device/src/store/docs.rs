@@ -1649,7 +1649,6 @@ pub(crate) mod test {
 
     use stepanova_core::geom;
     use stepanova_core::session;
-    use stepanova_core::session::Answer;
     use stepanova_core::session::Params;
     use stepanova_core::session::Session;
     use stepanova_core::session::Turn;
@@ -1690,6 +1689,7 @@ pub(crate) mod test {
     use stepanova_core::version::Semver;
 
     use stepanova_core::color::Color;
+    use stepanova_core::pack::saying;
     use stepanova_ui::geom::Point;
     use stepanova_ui::ink::Ink;
     use stepanova_ui::ink::Mark;
@@ -2004,15 +2004,7 @@ pub(crate) mod test {
         );
         assert_eq!(store.entry(doc).unwrap().home, Home::Wanted);
         assert_eq!(filed(&store, Home::Device), [two, later]);
-        let answer = Answer {
-            reply: session::Reply {
-                blocks: Vec::new(),
-                source: String::new(),
-            },
-            context: Hash::of(b"context"),
-            label: "balanced · medium".into(),
-            applets: Vec::new(),
-        };
+        let answer = saying("Yes.");
         let edit = session::settle(&live, &two, Some(answer)).unwrap();
         journal(&mut store, &mut live, edit);
         assert_eq!(store.asking(), [later], "answered");

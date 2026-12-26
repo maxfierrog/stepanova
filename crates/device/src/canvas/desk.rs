@@ -373,8 +373,25 @@ impl Desk {
             note,
             ..Sheet::default()
         };
-        self.kit.cut = self.asks;
+        self.kit.cut = self.failed().unwrap_or(self.asks);
         meta
+    }
+
+    /// The parameters of the session's last question, if that failed and is
+    /// still to be sent again.
+    fn failed(&self) -> Option<Params> {
+        let heard = self
+            .heard
+            .get(&self.sheet.entry.doc?)?;
+        let doc = self.sheet.note.doc();
+        heard
+            .iter()
+            .find_map(|(turn, told)| match told {
+                Told::Failed { params, .. } if told.holds(doc, *turn) => {
+                    Some(*params)
+                },
+                _ => None,
+            })
     }
 
     /// Takes back the buffer the store kept, newest first, fetching the
@@ -1220,7 +1237,8 @@ impl Desk {
             .answered(asked, state, ports);
         let failed = why.is_some();
         let doc = self.sheet.note.doc();
-        let told = why.and_then(|why| Told::failed(why, doc, asked.turn));
+        let told =
+            why.and_then(|why| Told::failed((why, params), doc, asked.turn));
         self.hear((asked.doc, asked.turn), told);
         let damage = self.arranged(damage?);
         if !failed {

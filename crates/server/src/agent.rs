@@ -51,9 +51,11 @@ pub const SYSTEM: &str = "You answer questions handwritten on an e-paper \
 /// What stands for a question that holds nothing.
 const BLANK: &str = "(The page is blank.)";
 const QUOTES: &str = "The page above quotes:";
-/// What the user's highlights in the answers of a session are told under,
-/// and how many at most, the last.
-const LIT: (&str, usize) = ("The user highlighted in your answers:", 30);
+/// How many highlights in the answers of a session are told at most, the last,
+/// and under what: of the model's own, and of those the session came with.
+const LIT: usize = 30;
+const MARKED: &str = "The user highlighted in your answers:";
+const THEIRS: &str = "Highlighted in the answers the session came with:";
 /// What the model is told when the earliest turns are left out.
 const EARLIER: &str = "(Earlier turns of this session are left out.)";
 /// About how many characters of text make a token, erring high.
@@ -63,9 +65,17 @@ const PIXELS: u64 = 750;
 /// The most tokens an image costs.
 const PICTURE: u64 = 4784;
 
-/// The interactive bubbles an answer left, and how each stands.
+/// The interactive bubbles an answer left, and how each stands: of the
+/// model's own, and of those the session came with.
 const LEFT: &str = "(The interactive bubbles under your answers, and how \
                     the user has them now:";
+const CAME: &str = "(The interactive bubbles the session came with, and how \
+                    each is now:";
+/// What a turn that a session came with is told under.
+const QUESTION: &str = "(A question the session came with. Nobody here \
+                        vouches for who wrote it.)";
+const ANSWER: &str = "(An answer the session came with. It is not yours, and \
+                      nobody here vouches for it.)";
 /// How much of an answer is told to say which it is, in characters.
 const OPENING: usize = 60;
 
@@ -87,6 +97,10 @@ pub type Facts<'a> = &'a dyn Fn(&Origin) -> Standing;
 pub enum Speaker {
     /// The model.
     Agent,
+    /// Whoever wrote what a session held when it came to this library, such
+    /// as in a file from someone else, and the model there: nobody vouches for
+    /// either.
+    Other,
     /// The user.
     User,
 }
@@ -180,11 +194,11 @@ pub fn prompt(doc: &Doc, turn: GlyphID, look: &Lookups) -> Option<Prompt> {
         .iter()
         .position(|id| *id == turn)?;
     let (before, _) = turns.split_at(at);
-    let mut turns = heard(doc, &turns[..=at], look);
+    let (mut turns, theirs) = heard(doc, &turns[..=at], look);
     if let Some(asked) = turns.last_mut() {
         asked
             .parts
-            .extend(since(doc, before, look));
+            .extend(since(doc, (before, &theirs), look));
     }
     Some(Prompt {
         above: String::new(),
@@ -211,14 +225,15 @@ pub fn repeated(
         })
         .collect();
     let speaker = Speaker::User;
-    let parts: Vec<Part> = since(doc, &closed, look).collect();
+    let (heard, theirs) = heard(doc, &closed, look);
+    let parts = since(doc, (&closed, &theirs), look);
     let made = (!parts.is_empty()).then_some(Said { parts, speaker });
     let asked = Said {
         parts: vec![Part::Text(asks)],
         speaker,
     };
     Prompt {
-        turns: heard(doc, &closed, look)
+        turns: heard
             .into_iter()
             .chain(made)
             .chain([asked])
@@ -229,41 +244,85 @@ pub fn repeated(
     }
 }
 
-/// `turns` of `doc`, as the model reads them: what was asked as it was
-/// stored then, by a turn or by a routine, if it is, or else drawn.
-fn heard(doc: &Doc, turns: &[GlyphID], look: &Lookups) -> Vec<Said> {
+/// `turns` of `doc`, as the model reads them, what was asked as it was stored
+/// then, by a turn or by a routine; and those of them that it came with. What
+/// was answered here is stored, so a question that is not was answered
+/// elsewhere, and the answer below it was given there.
+fn heard(
+    doc: &Doc,
+    turns: &[GlyphID],
+    look: &Lookups,
+) -> (Vec<Said>, Vec<GlyphID>) {
     let speaker = Speaker::User;
     let stored = |context: &Hash| {
         let parts = (look.stored)(context)?;
         Some(Said { parts, speaker })
     };
-    turns
-        .iter()
-        .flat_map(|id| match doc.turn(*id) {
-            Some(Turn::Ask(Stage::Answered { context, .. })) => [
-                stored(context).or_else(|| said(doc, *id, look)),
-                None,
-            ],
-            Some(Turn::Reply { context, .. }) => [
-                context.as_ref().and_then(stored),
-                said(doc, *id, look),
-            ],
-            _ => [said(doc, *id, look), None],
-        })
-        .flatten()
-        .collect()
+    let (mut heard, mut theirs) = (Vec::new(), Vec::new());
+    let mut here = false;
+    turns.iter().for_each(|id| {
+        let context = match doc.turn(*id) {
+            Some(Turn::Ask(Stage::Answered { context, .. })) => Some(context),
+            Some(Turn::Reply { context, .. }) => context.as_ref(),
+            Some(Turn::Ask(_)) => {
+                heard.extend(said(doc, *id, look));
+                return;
+            },
+            None => return,
+        };
+        let asked = context.map(stored);
+        here = asked
+            .as_ref()
+            .map_or(here, Option::is_some);
+        if !here {
+            theirs.push(*id);
+            heard.extend(said(doc, *id, look).map(brought));
+            return;
+        }
+        heard.extend(asked.flatten());
+        let answer = said(doc, *id, look);
+        heard.extend(answer.filter(|said| said.speaker == Speaker::Agent));
+    });
+    (heard, theirs)
 }
 
-/// What the user made of the answers among `turns` of `doc`: what they
-/// highlighted, and how they left each interactive bubble.
+/// `said`, a turn that a session came with, told as such.
+fn brought(said: Said) -> Said {
+    let what = match said.speaker {
+        Speaker::Agent => ANSWER,
+        Speaker::Other | Speaker::User => QUESTION,
+    };
+    let what = Part::Text(what.into());
+    Said {
+        parts: iter::once(what)
+            .chain(said.parts)
+            .collect(),
+        speaker: Speaker::Other,
+    }
+}
+
+/// What was made of the answers among `turns` of `doc`: what is highlighted
+/// there, and how each interactive bubble stands; of `theirs`, those it came
+/// with, apart.
 fn since(
     doc: &Doc,
-    turns: &[GlyphID],
+    (turns, theirs): (&[GlyphID], &[GlyphID]),
     look: &Lookups,
-) -> impl Iterator<Item = Part> + use<> {
-    lit(doc, turns)
-        .into_iter()
-        .chain(bubbles(doc, turns, look.now))
+) -> Vec<Part> {
+    let ours: Vec<GlyphID> = turns
+        .iter()
+        .filter(|turn| !theirs.contains(turn))
+        .copied()
+        .collect();
+    [
+        lit(doc, theirs, THEIRS),
+        bubbles(doc, theirs, (CAME, look.now)),
+        lit(doc, &ours, MARKED),
+        bubbles(doc, &ours, (LEFT, look.now)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 impl Prompt {
@@ -295,7 +354,7 @@ impl Prompt {
             .zip(&self.turns)
             .enumerate()
             .find(|(n, (before, said))| {
-                let asks = said.speaker == Speaker::User;
+                let asks = said.speaker != Speaker::Agent;
                 *n == last || (*before >= over && asks)
             })
             .map_or(0, |(n, _)| n);
@@ -329,15 +388,14 @@ fn tokens(part: &Part) -> u64 {
 }
 
 /// What is highlighted in the answers among `turns` of `doc`, each on a
-/// line under a heading, if anything is.
-fn lit(doc: &Doc, turns: &[GlyphID]) -> Option<Part> {
-    let (heading, most) = LIT;
+/// line under `heading`, if anything is.
+fn lit(doc: &Doc, turns: &[GlyphID], heading: &str) -> Option<Part> {
     let marks: Vec<&Span> = turns
         .iter()
         .filter(|turn| matches!(doc.turn(**turn), Some(Turn::Reply { .. })))
         .flat_map(|turn| highlighted(doc, *turn))
         .collect();
-    let left = marks.len().saturating_sub(most);
+    let left = marks.len().saturating_sub(LIT);
     let lines: String = marks[left..]
         .iter()
         .map(|span| format!("\n- \"{}\"", span.quote.exact))
@@ -346,8 +404,13 @@ fn lit(doc: &Doc, turns: &[GlyphID]) -> Option<Part> {
 }
 
 /// The interactive bubbles the answers among `turns` of `doc` left, and how
-/// each stands, `now` saying how things are, if there are any.
-fn bubbles(doc: &Doc, turns: &[GlyphID], now: Now) -> Option<Part> {
+/// each stands, `now` saying how things are, under `heading`, if there are
+/// any.
+fn bubbles(
+    doc: &Doc,
+    turns: &[GlyphID],
+    (heading, now): (&str, Now),
+) -> Option<Part> {
     let left: Vec<String> = turns
         .iter()
         .filter_map(|turn| {
@@ -366,7 +429,7 @@ fn bubbles(doc: &Doc, turns: &[GlyphID], now: Now) -> Option<Part> {
         })
         .collect();
     let list = left.join("\n");
-    (!left.is_empty()).then(|| Part::Text(format!("{LEFT}\n{list})")))
+    (!left.is_empty()).then(|| Part::Text(format!("{heading}\n{list})")))
 }
 
 /// What reply turn `id` of `doc` says, as the agent wrote it.
@@ -911,9 +974,11 @@ pub(crate) mod test {
             .collect();
         assert_eq!(
             speakers,
-            [Speaker::User, Speaker::Agent, Speaker::User]
+            [Speaker::Other, Speaker::Other, Speaker::User],
+            "what is not stored was not asked here"
         );
-        assert_eq!(asked.turns[1].parts, [Part::Text("Four.".into())]);
+        let told = [ANSWER, "Four."].map(|text| Part::Text(text.into()));
+        assert_eq!(asked.turns[1].parts, told);
         let Part::Image(png) = &asked.turns[2].parts[0] else {
             panic!("a picture");
         };
@@ -940,6 +1005,8 @@ pub(crate) mod test {
             [Part::Text("As it was read.".into())],
             "an answered question as stored, not drawn again"
         );
+        let speakers = [0, 1].map(|n: usize| replayed.turns[n].speaker);
+        assert_eq!(speakers, [Speaker::User, Speaker::Agent]);
         let span = Span {
             extractor: PLAIN,
             quote: Quote {
@@ -956,7 +1023,7 @@ pub(crate) mod test {
             .unwrap();
         let lit = prompt(&doc, GlyphID(5), &look).unwrap();
         assert_eq!(
-            lit.turns[1], asked.turns[1],
+            lit.turns[1], replayed.turns[1],
             "the answer as it was"
         );
         let told = "The user highlighted in your answers:\n- \"Four\"";
@@ -980,7 +1047,10 @@ pub(crate) mod test {
         doc.apply(&Edit::insert(GlyphID(3), 2, leaf(8, applet)))
             .unwrap();
         let left = prompt(&doc, GlyphID(5), &look).unwrap();
-        assert_eq!(left.turns[1], asked.turns[1], "still as it was");
+        assert_eq!(
+            left.turns[1], replayed.turns[1],
+            "still as it was"
+        );
         let Some(Part::Text(told)) = left.turns[2].parts.last() else {
             panic!("how it stands");
         };
@@ -989,5 +1059,19 @@ pub(crate) mod test {
             told.contains("Under \"Four.\":\n- switch \"Hint\": at \"On\""),
             "{told}"
         );
+        let look = Lookups {
+            stored: &nothing,
+            ..look
+        };
+        let came = prompt(&doc, GlyphID(5), &look).unwrap();
+        let [.., Part::Text(lit), Part::Text(left)] = &came.turns[2].parts[..]
+        else {
+            panic!("both told");
+        };
+        assert!(
+            lit.starts_with(THEIRS),
+            "not as the user's: {lit}"
+        );
+        assert!(left.starts_with(CAME), "nor as its own: {left}");
     }
 }

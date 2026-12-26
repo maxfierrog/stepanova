@@ -328,7 +328,7 @@ impl Volume {
             .map(|span| format!("\n- \"{}\"", flat(&span.quote.exact)))
             .collect();
         match lines.is_empty() {
-            false => format!("\nHighlighted here by the user:{lines}"),
+            false => format!("\nHighlighted here:{lines}"),
             true => lines,
         }
     }
@@ -512,7 +512,7 @@ impl Service {
             .text(at)
             .filter(|text| !text.trim().is_empty())?;
         let note = match volume.root() == Root::Pdf && volume.written(at) {
-            true => "\n(The user wrote or drew on this page: look at it.)",
+            true => "\n(There is writing on this page: look at it.)",
             false => "",
         };
         let body = clipped(&body, TEXT);
@@ -1453,7 +1453,7 @@ pub(crate) mod test {
         assert!(first.starts_with("--- section 1 ---\nSprings\nSo it goes."));
         assert!(!first.contains("Highlighted"), "{first}");
         assert!(
-            second.ends_with("by the user:\n- \"The sea.\""),
+            second.ends_with("Highlighted here:\n- \"The sea.\""),
             "{second}"
         );
         assert_eq!(
@@ -1543,8 +1543,7 @@ pub(crate) mod test {
         let parts = service
             .read(&volume, &range)
             .unwrap();
-        let said = "--- page 1 ---\nOne two.\nHighlighted here by the \
-                    user:\n- \"One\"";
+        let said = "--- page 1 ---\nOne two.\nHighlighted here:\n- \"One\"";
         assert_eq!(parts[1], Part::Text(said.into()));
     }
 
@@ -1597,7 +1596,7 @@ pub(crate) mod test {
         let Some(Part::Text(said)) = parts.last() else {
             panic!("a text: {parts:?}");
         };
-        let told = "Four.\nHighlighted here by the user:\n- \"Four\"";
+        let told = "Four.\nHighlighted here:\n- \"Four\"";
         assert!(said.ends_with(told), "{said}");
     }
 

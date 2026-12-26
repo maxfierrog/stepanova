@@ -5,8 +5,10 @@
 #
 # Fails unless Stepanova takes over the panel (xochitl stops), a blank note
 # opens from the document picker, a pen stroke visibly changes the screen, the
-# signal ends it, and xochitl returns; and unless it ends in order too when
-# the signal comes as soon as it is up. Starts from an empty store.
+# signal ends it, and xochitl returns; unless it ends in order too when the
+# signal comes as soon as it is up; and unless it steps into another library,
+# but is in the one before, with xochitl back, if it is killed on the way.
+# Starts from an empty store.
 set -eu
 
 emu=$1
@@ -66,4 +68,37 @@ for _ in 1 2 3; do
     await 'rmemu ssh "grep -q \"stepanova: 0 strokes\" /tmp/stepanova.log"'
 done
 echo "smoke: ends in order as soon as it is up"
+
+# A library with a server of its own, so that it is listed.
+store=/home/root/.local/share/stepanova
+other=36363636363636363636363636363636
+rmemu ssh "mkdir -p $store/libraries/$other; cd $store/libraries/$other
+    printf 6666666666666666 > device
+    printf 'https://192.0.2.1:7830\n\n\n' > bond"
+
+step() {
+    rmemu swipe 2 1000 800 1000 --ms 250 >/dev/null
+    rmemu wait --idle 500 >/dev/null
+    rmemu tap 170 390 >/dev/null
+    rmemu wait --idle 500 >/dev/null
+    rmemu tap 600 272 >/dev/null
+}
+
+launch
+rmemu wait --idle 1000 >/dev/null
+rmemu ssh '(nohup sh -c "until grep -q \"stepping into\" /tmp/stepanova.log
+    do sleep 0.02; done; killall -KILL stepanova" >/dev/null 2>&1 &)'
+step
+await 'running xochitl && rmemu ssh "grep -q \"stepping into\" /tmp/stepanova.log"'
+rmemu ssh "test ! -e $store/inside" || fail "it is taken to be inside"
+echo "smoke: killed on its way to another library, xochitl restored"
+
+launch
+rmemu wait --idle 1000 >/dev/null
+step
+await "rmemu ssh 'grep -q $other $store/inside'"
+running xochitl && fail "xochitl came between two libraries"
+rmemu ssh 'killall -TERM stepanova'
+await 'running xochitl'
+echo "smoke: stepped into another library"
 echo "smoke: PASS"

@@ -7,6 +7,7 @@
 //! a tablet says all is synced only if it is, and once the link holds they
 //! all come to agree.
 
+mod apart;
 mod life;
 mod upgrade;
 mod waits;

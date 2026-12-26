@@ -153,6 +153,14 @@ docker compose exec stepanova stepanova-server pair --dir /library
 Type the code it prints on the tablet within ten minutes. A lost tablet is cut
 off with `revoke` in place of `pair`; `devices` lists them.
 
+### Another library
+
+A server has one library. For another, to keep work apart from the rest, say,
+start a second server with a folder and an address of its own, and on the
+tablet open *Settings*, *Library*, *New library*, which pairs with it as
+above. The tablet holds each on its own: nothing goes from one to the other,
+and only the one that is open syncs.
+
 ## Moving to another machine
 
 From anywhere to anywhere, whichever system each runs: a Mac at home, a rented

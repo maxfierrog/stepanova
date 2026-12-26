@@ -1464,8 +1464,11 @@ mod test {
     use stepanova_ui::ink::Ink;
     use stepanova_ui::ink::Mark;
     use stepanova_ui::ink::Width;
+    use stepanova_ui::leaf;
     use stepanova_ui::pixels::BLACK;
     use stepanova_ui::pixels::WHITE;
+    use stepanova_ui::print::Mark as Drawn;
+    use stepanova_ui::print::Space;
     use stepanova_ui::viewport::Viewport;
 
     fn black() -> Mark {
@@ -1619,6 +1622,64 @@ mod test {
         );
         assert!(note.pasted(Point::new(150, 150)));
         assert!(!note.pasted(Point::new(60, 120)));
+    }
+
+    #[test]
+    fn a_file_of_a_note_shows_what_the_panel_does_where_it_does() {
+        let mut note = Note::default();
+        let (view, yellow) = (Viewport::default(), Color::Yellow);
+        let mark = Mark::highlight(Width::Medium, yellow);
+        note.add(line(black(), (50, 100), (350, 130)));
+        let shape = geom::Shape::Rect(geom::Rect {
+            min: view.sp(Point::new(40, 50)),
+            max: view.sp(Point::new(360, 150)),
+        });
+        let chosen = note.chosen(&shape).1;
+        let entry = capture::capture(
+            note.doc(),
+            (GlyphID::ROOT, None),
+            (&shape, &chosen),
+            &source("Note"),
+            true,
+        );
+        let below = Place::new(3, 2, view.sp(Point::new(40, 250)));
+        note.paste(&entry.unwrap(), below.unwrap());
+        let png = (Hash::of(b"png"), 255);
+        image(&mut note, ((100, 90), (200, 180)), png, (1, 1));
+        [120, 330]
+            .into_iter()
+            .for_each(|y| {
+                note.add(line(black(), (60, y), (350, y)));
+                note.add(line(mark, (50, y), (360, y)));
+            });
+        let panel: Vec<Area> = note
+            .seen(&view)
+            .iter()
+            .map(Layer::area)
+            .collect();
+        let space = Space::of(geom::Point::default());
+        let tops: Vec<(GlyphID, Space)> = note
+            .tops()
+            .into_iter()
+            .map(|id| (id, space))
+            .collect();
+        let file: Vec<Area> = leaf::shown(note.doc(), &tops)
+            .into_iter()
+            .filter(|(_, printed)| !matches!(printed.mark, Drawn::Lead(_)))
+            .map(|(_, printed)| geom::Rect::from(printed.area))
+            .map(|rect| (view.px(rect.min), view.px(rect.max)))
+            .map(|(a, b)| Area::new(a.x, a.y, b.x, b.y))
+            .collect();
+        assert_eq!([panel.len(), file.len()], [8, 8]);
+        let near = |a: &Area, b: &Area| {
+            let (inner, outer) = (b.grow(-2), b.grow(2));
+            a.join(inner) == *a && a.join(outer) == outer
+        };
+        let same = panel
+            .iter()
+            .zip(&file)
+            .all(|(a, b)| near(a, b));
+        assert!(same, "{panel:?} {file:?}");
     }
 
     #[test]

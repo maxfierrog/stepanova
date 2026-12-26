@@ -521,9 +521,9 @@ impl Settings {
 /* Utilities for Settings */
 
 impl Settings {
-    /// Library, from `y` down to `right` on a `size` screen: the one
-    /// Stepanova is inside, with its server, and under that the others; or
-    /// the steps to a new one, if that is asked for.
+    /// Library, from `y` down to `right` on a `size` screen: the libraries,
+    /// and under them the server of the one Stepanova is inside; or the steps
+    /// to a new one, if that is asked for.
     fn library(
         &self,
         scene: &mut Scene<Id>,
@@ -533,16 +533,20 @@ impl Settings {
         let mut fresh = false;
         scene.nest(|scene| fresh = self.rack.fresh(scene, (y, right)));
         if !fresh {
-            let name = self.profile.spaces.name(HOME);
+            let stands = self.server.stands();
+            let here = (self.profile.spaces.name(HOME), stands.as_str());
             let clock = self.profile.settings.clock;
             let mut end = y;
             scene.nest(|scene| {
                 end = self
-                    .server
-                    .view(scene, (y, right), (name, clock));
+                    .rack
+                    .view(scene, (y, right), here);
             });
             let y = rule(scene, Id::Pane, (end, right)) + GAP;
-            scene.nest(|scene| self.rack.view(scene, (y, right)));
+            scene.nest(|scene| {
+                self.server
+                    .view(scene, (y, right), clock);
+            });
         }
         scene.nest(|scene| self.server.keys(scene, size));
         scene.nest(|scene| self.rack.keys(scene, size));
@@ -808,7 +812,7 @@ fn about(
         ("Address", system.air(link)),
         ("SSH", Some(ssh.to_owned())),
     ];
-    let below = listing(scene, (y + 113 + GAP + 12, right), &facts);
+    let below = listing(scene, pane, (y + 113 + GAP + 12, right), &facts);
     let y = rule(scene, Id::Pane, (below + GAP, right)) + GAP;
     label(scene, pane, y, 88, "Licences");
     end(scene, pane, (right, y + 26), LICENCE, BODY);
@@ -845,13 +849,17 @@ fn network(
 }
 
 /// Rows from `top`, each a fact's name in grey and its value, those with
-/// no value left out, the values ending at `right`. Returns where they end.
-fn listing(
-    scene: &mut Scene<Id>,
+/// no value left out, the values ending at `right`, as widget `id`. Returns
+/// where they end.
+pub(super) fn listing<I>(
+    scene: &mut Scene<I>,
+    id: I,
     (top, right): (i32, i32),
     facts: &[(&str, Option<String>)],
-) -> i32 {
-    let pane = Id::Pane;
+) -> i32
+where
+    I: Copy + Eq + Hash,
+{
     let rows = (0..).map(|n| top + 48 * n);
     let shown = facts
         .iter()
@@ -860,11 +868,32 @@ fn listing(
         .zip(rows)
         .fold(top, |_, ((name, value), y)| {
             let at = Area::sized(LEFT, y, 240, 36);
-            widget::text(scene, pane, at, name, BODY, TEXT_SECONDARY);
+            widget::text(scene, id, at, name, BODY, TEXT_SECONDARY);
             let at = Area::sized(LEFT + 240, y, right - LEFT - 240, 36);
-            widget::text(scene, pane, at, value, BODY, TEXT_PRIMARY);
+            widget::text(scene, id, at, value, BODY, TEXT_PRIMARY);
             y + 48
         })
+}
+
+/// The heading `name` of a part of a pane, from `y` down, as widget `id`, with
+/// the button that `does` the likeliest thing there, if any, ending at
+/// `right`. Returns where what follows starts.
+pub(super) fn section<I>(
+    scene: &mut Scene<I>,
+    (id, does): (I, Option<(I, &str)>),
+    (y, right): (i32, i32),
+    name: &str,
+) -> i32
+where
+    I: Copy + Eq + Hash,
+{
+    let at = Area::sized(LEFT, y + 15, 500, 41);
+    widget::text(scene, id, at, name, HEADING, TEXT_PRIMARY);
+    if let Some((id, says)) = does {
+        let x = right - widget::breadth(says);
+        widget::button(scene, id, (x, y), says);
+    }
+    y + widget::BUTTON + 20
 }
 
 /// The light row as in quick settings, its top right at `at` plus its

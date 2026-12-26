@@ -45,6 +45,7 @@ use stepanova_core::path::Selector;
 use stepanova_core::path::Span;
 use stepanova_core::portal::Origin;
 use stepanova_core::portal::Stamped;
+use stepanova_core::profile::Open;
 use stepanova_core::profile::Size;
 use stepanova_core::session;
 use stepanova_core::session::Answer;
@@ -181,7 +182,8 @@ pub(super) struct Past {
 
 /// Where the open note stands in the store; or, of one that is gone, what
 /// it was. `edited` is when it was first and last edited since its latest
-/// checkpoint, if it was.
+/// checkpoint, if it was, and `begun` how far its journal went as it was
+/// opened, and the screen it opens at.
 pub(super) struct Entry {
     pub(super) print: Option<(u64, Print)>,
     pub(super) edited: Option<(Instant, Instant)>,
@@ -189,6 +191,7 @@ pub(super) struct Entry {
     pub(super) doc: Option<DocID>,
     pub(super) blank: Doc,
     pub(super) meta: Meta,
+    pub(super) begun: (u64, Option<Last>),
     pub(super) saved: u64,
     pub(super) seq: u64,
 }
@@ -1677,6 +1680,14 @@ impl Entry {
         self.kept();
     }
 
+    /// Whether a preview showing what `thumbs` says is another now than as the
+    /// note was opened, left at `last`.
+    pub(super) fn changed(&self, thumbs: Open, last: Last) -> bool {
+        let (seq, was) = self.begun;
+        let moved = matches!(thumbs, Open::Last) && was != Some(last);
+        moved || seq != self.seq
+    }
+
     /// Keeps `last` as the screen to come back to, if it is another than the
     /// one kept and the note is in the store.
     fn place(&mut self, last: Last, ports: &Ports) {
@@ -1735,6 +1746,7 @@ impl Entry {
     /// The entry of `doc`, filed as `meta`, as `loaded` stands in the store.
     pub(super) fn of(doc: DocID, meta: Meta, loaded: &Loaded) -> Self {
         Self {
+            begun: (loaded.seq, meta.last),
             saved: loaded.kept,
             seq: loaded.seq,
             doc: Some(doc),
@@ -1754,6 +1766,7 @@ impl Entry {
         };
         Self {
             blank: Doc::new(Body::Canvas),
+            begun: (0, None),
             edited: None,
             print: None,
             gone: None,

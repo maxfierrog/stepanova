@@ -537,9 +537,14 @@ impl Shelf {
             .find(|doc| self.lacks(*doc))
     }
 
+    /// Whether the preview of `doc` is drawn.
+    pub(crate) fn drew(&self, doc: DocID) -> bool {
+        self.previews.contains_key(&doc)
+    }
+
     /// Whether `doc` has no preview though one could be drawn.
     pub(crate) fn lacks(&self, doc: DocID) -> bool {
-        !self.previews.contains_key(&doc)
+        !self.drew(doc)
             && !self.failed.contains(&doc)
             && !self.spared.contains(&doc)
     }

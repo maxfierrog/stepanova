@@ -341,15 +341,24 @@ pub(super) fn show(
     lay(pixmap, note, &note.seen(view), through);
 }
 
-/// Draws `layers` of `note` onto `pixmap`, as [`show`] does.
+/// Draws `layers` of `note` onto `pixmap`, as [`show`] does: those that show.
 fn lay(
     pixmap: &mut Pixmap,
     note: &Note,
     layers: &[Layer],
     (at, scale): (Transform, f32),
 ) {
+    let thin = (1.0 / scale).ceil() as i32 + 1;
+    let far = |end: u32, by: f32| ((end as f32 - by) / scale) as i32;
+    let shown = Area::new(
+        far(0, at.tx) - thin,
+        far(0, at.ty) - thin,
+        far(pixmap.width(), at.tx) + thin,
+        far(pixmap.height(), at.ty) + thin,
+    );
     layers
         .iter()
+        .filter(|layer| layer.area().meets(shown))
         .for_each(|layer| match layer {
             Layer::Ink(shape) => draw(pixmap, shape, scale, at),
             Layer::Image(sunk) => {
@@ -548,18 +557,28 @@ mod test {
     #[test]
     fn previews_show_ink_small_and_nothing_else() {
         let mut note = Note::default();
-        let mut ink = Ink::new(
-            Mark::ink(Width::Medium, Shade::Black),
-            Viewport::default(),
-        );
-        ink.push(Point::new(0, 1000), 4096);
-        ink.push(Point::new(1600, 1000), 4096);
-        note.add(ink.glyph().unwrap());
+        [
+            (0, 1600, 1000),
+            (1616, 5000, 500),
+            (2000, 5000, 100),
+        ]
+        .into_iter()
+        .for_each(|(from, to, y)| {
+            let mark = Mark::ink(Width::Medium, Shade::Black);
+            let mut ink = Ink::new(mark, Viewport::default());
+            ink.push(Point::new(from, y), 4096);
+            ink.push(Point::new(to, y), 4096);
+            note.add(ink.glyph().unwrap());
+        });
         let blank = Printed::default();
         let picture = preview(&note, (note.view(), &blank), 1620).unwrap();
         let pixmap = picture.pixmap();
         let at = |x: u32, y: u32| pixmap.pixel(x, y).unwrap().alpha();
         assert!(at(155, 194) > 0);
+        assert!(
+            at(PREVIEW.0 as u32 - 1, 97) > 0,
+            "what is cut off"
+        );
         assert_eq!(at(170, 100), 0);
     }
 

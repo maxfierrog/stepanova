@@ -763,9 +763,9 @@ impl Mirror {
     }
 
     /// Asks the questions due, as [`Mirror::questions`] says, amid a file on
-    /// its way: what fails of it is seen to when that has come.
+    /// its way: what fails of it is seen to when that has come, as is all the
+    /// app calls for meanwhile.
     fn meanwhile(&self) {
-        self.called();
         if !self.amid.replace(true) {
             let done = self.questions(&mut Left::default());
             let _ = tolerate(done, "questions");

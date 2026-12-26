@@ -22,6 +22,8 @@ use stepanova_core::applet::Place;
 use stepanova_core::applet::Sight;
 use stepanova_core::applet::Value;
 use stepanova_core::applet::View;
+use stepanova_core::bundle::Bundle;
+use stepanova_core::bundle::Packed;
 use stepanova_core::codec::Decode;
 use stepanova_core::codec::Encode;
 use stepanova_core::codec::Object;
@@ -92,6 +94,7 @@ fn read(bytes: &[u8]) -> Option<(String, Vec<u8>)> {
         7 => said::<Buffer>,
         8 => said::<Message>,
         9 => said::<Card>,
+        10 => said::<Bundle>,
         _ => return None,
     };
     read(bytes)
@@ -199,9 +202,30 @@ fn housed() -> Spaces {
     spaces
 }
 
+/// A file of one note, called as the card there is, and the configuration of
+/// a tablet's zone.
+fn bundled() -> Bundle {
+    let (_, card) = samples()
+        .into_iter()
+        .find(|(_, bytes)| bytes[0] == 9)
+        .unwrap();
+    let tree = Hash::new([4; 32]);
+    let zone = Some("Europe/Rome".into());
+    Bundle {
+        docs: vec![Packed {
+            card: open(&card).unwrap(),
+            next: 300,
+            tree,
+        }],
+        files: vec![(Hash::new([6; 32]), 1 << 20), (tree, 77)],
+        pieces: vec![Piece::Zone(zone)],
+    }
+}
+
 /// The samples made of older ones, by name.
 fn added() -> Vec<(&'static str, Vec<u8>)> {
     vec![
+        ("bundle", seal(&bundled())),
         (
             "news meta",
             changed("meta", |meta| {

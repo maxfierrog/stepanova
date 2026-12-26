@@ -572,7 +572,7 @@ impl Service {
         let shows = job.device().is_some();
         let reply = Reply {
             blocks: self.set(&source, shows.then_some(job))?,
-            source: shown(&source),
+            source: shown(&source, &Some),
         };
         let mut w = Writer::new();
         w.put(&reply);

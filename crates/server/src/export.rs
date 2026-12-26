@@ -32,6 +32,7 @@ use tar::Header;
 
 use crate::catalog::Catalog;
 use crate::catalog::Held;
+use crate::parcel::Parcel;
 use crate::shelf::before;
 use crate::work::flat;
 
@@ -53,14 +54,10 @@ const APART: [char; 3] = ['/', '\\', ':'];
 /// What a document leaves as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum Target {
+    /// Any document, for another Stepanova to go on with.
+    Stepanova,
     /// A PDF or an EPUB as its file came, with nothing written on it.
     Original,
-}
-
-/// The files a document leaves as.
-enum Files {
-    /// One, and what its name ends in.
-    One(&'static str, Data),
 }
 
 /// Where what is exported goes.
@@ -86,6 +83,8 @@ pub struct Wanted {
     pub target: Target,
     /// The document, as [`list`](crate::catalog::list) finds it.
     pub words: String,
+    /// Whether what it links to goes along in the same file.
+    pub linked: bool,
     /// Whether those kept out of the library are meant too.
     pub hidden: bool,
     /// Whether every document the words mean is, or all there are.
@@ -102,6 +101,17 @@ pub struct Told {
 }
 
 /* STRUCTURES */
+
+/// The file a document leaves as.
+struct Leaf {
+    /// The titles of what is in it, if it may hold several.
+    titles: Vec<String>,
+    /// What could not go along, in words.
+    less: Option<String>,
+    /// What its name ends in.
+    end: &'static str,
+    data: Data,
+}
 
 /// What a file holds, and how many bytes that is.
 struct Data {
@@ -126,23 +136,44 @@ impl Wanted {
     /// Takes what it asks for out of the library kept in `dir`, through `pipe`
     /// if that is where it goes.
     pub fn export(&self, dir: &Path, pipe: &mut dyn Write) -> Result<Told> {
+        ensure!(
+            !self.linked || self.target == Target::Stepanova,
+            "Only --to stepanova takes along what is linked."
+        );
         let catalog = Catalog::of(dir)?;
         let found = self.among(&catalog)?;
         let mut made = found
             .iter()
-            .map(|held| (*held, self.target.files(&catalog, held)));
+            .map(|held| (*held, self.made(&catalog, held)));
         if self.all {
             return self.outlet(pipe)?.fill(made);
         }
-        let (held, files) = made.next().context(NOTHING)?;
-        let files = files?;
+        let (held, leaf) = made.next().context(NOTHING)?;
+        let leaf = leaf?;
         let mut outlet = self.outlet(pipe)?;
-        let done = vec![outlet.put(&held.title(), files)?];
+        let holds = match &leaf.titles[..] {
+            [] => String::new(),
+            titles => format!(": {}.", titles.join(", ")),
+        };
+        let less = leaf
+            .less
+            .as_ref()
+            .map(|less| format!(" {less}"))
+            .unwrap_or_default();
+        let name = outlet.put(&held.title(), leaf)?;
         outlet.end()?;
         Ok(Told {
+            done: vec![format!("{name}{holds}{less}")],
             missed: Vec::new(),
-            done,
         })
+    }
+
+    /// The file `held` of `catalog` leaves as.
+    fn made(&self, catalog: &Catalog, held: &Held) -> Result<Leaf> {
+        match self.target {
+            Target::Stepanova => native(catalog, held, self.linked),
+            Target::Original => original(catalog, held),
+        }
     }
 
     /// The documents of `catalog` it asks for: one, or, if it is all that its
@@ -199,13 +230,7 @@ impl Target {
             Target::Original => catalog
                 .root(held)
                 .is_none_or(|root| matches!(root, Root::Epub | Root::Pdf)),
-        }
-    }
-
-    /// The files `held` of `catalog` leaves as.
-    fn files(self, catalog: &Catalog, held: &Held) -> Result<Files> {
-        match self {
-            Target::Original => original(catalog, held),
+            Target::Stepanova => true,
         }
     }
 }
@@ -225,30 +250,36 @@ impl Outlet<'_> {
     /// could not be made is told of, and left out.
     fn fill<'a>(
         mut self,
-        made: impl Iterator<Item = (&'a Held, Result<Files>)>,
+        made: impl Iterator<Item = (&'a Held, Result<Leaf>)>,
     ) -> Result<Told> {
-        let mut missed = Vec::new();
+        let (mut missed, mut done) = (Vec::new(), Vec::new());
         let mut count = 0;
-        for (held, files) in made {
-            match files {
-                Err(why) => missed.push(format!("{}: {why:#}", held.title())),
-                Ok(files) => {
-                    self.put(&held.title(), files)?;
+        for (held, leaf) in made {
+            let title = held.title();
+            match leaf {
+                Err(why) => missed.push(format!("{title}: {why:#}")),
+                Ok(leaf) => {
+                    let less = leaf
+                        .less
+                        .as_ref()
+                        .map(|less| format!("{title}: {less}"));
+                    done.extend(less);
+                    self.put(&title, leaf)?;
                     count += 1;
                 },
             }
         }
         let named = self.end()?;
-        let done = vec![match count {
+        done.push(match count {
             1 => format!("{named}, 1 document"),
             _ => format!("{named}, {count} documents"),
-        }];
+        });
         Ok(Told { missed, done })
     }
 
-    /// Puts `files`, of a document titled `title`, there. Returns where.
-    fn put(&mut self, title: &str, files: Files) -> Result<String> {
-        let Files::One(end, mut data) = files;
+    /// Puts `leaf`, of a document titled `title`, there. Returns where.
+    fn put(&mut self, title: &str, leaf: Leaf) -> Result<String> {
+        let Leaf { mut data, end, .. } = leaf;
         let (name, end) = (called(title), format!(".{end}"));
         let name = match &self.place {
             Place::Pipe(_) | Place::File(_) => format!("{name}{end}"),
@@ -310,7 +341,7 @@ impl Outlet<'_> {
 }
 
 /// The file `held` of `catalog` came as.
-fn original(catalog: &Catalog, held: &Held) -> Result<Files> {
+fn original(catalog: &Catalog, held: &Held) -> Result<Leaf> {
     let doc = catalog.opened(held)?;
     let (end, media) = match doc.body(GlyphID::ROOT) {
         Some(Body::Epub(epub)) => ("epub", epub.media),
@@ -323,7 +354,27 @@ fn original(catalog: &Catalog, held: &Held) -> Result<Files> {
     let file = catalog
         .file(&media)
         .context("The server lacks its file")?;
-    Ok(Files::One(end, Data::of(file)?))
+    Ok(Leaf {
+        data: Data::of(file)?,
+        titles: Vec::new(),
+        less: None,
+        end,
+    })
+}
+
+/// The file `held` of `catalog` goes on in elsewhere, with what it links to
+/// if they are `linked`.
+fn native(catalog: &Catalog, held: &Held, linked: bool) -> Result<Leaf> {
+    let parcel = Parcel::of(catalog, held, linked)?;
+    Ok(Leaf {
+        less: parcel.less(),
+        titles: parcel.titles,
+        end: "stepanova",
+        data: Data {
+            from: Box::new(parcel.from),
+            len: parcel.len,
+        },
+    })
 }
 
 /// What a file holding a document titled `title` is called, on any system: on
@@ -435,6 +486,7 @@ mod test {
             all: words.is_empty(),
             words: words.into(),
             hidden: false,
+            linked: false,
             out,
         }
     }

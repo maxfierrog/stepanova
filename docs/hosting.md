@@ -173,9 +173,16 @@ id, as `list` has it. It leaves as it was when it last synced:
 stepanova-server export --dir ~/Stepanova --to original on rivers
 ```
 
-| `--to`     | What it is                                             |
-| ---------- | ------------------------------------------------------ |
-| `original` | The PDF or EPUB as it came, with nothing written on it |
+| `--to`      | What it is                                                  |
+| ----------- | ----------------------------------------------------------- |
+| `stepanova` | Any document, with its writing, for another Stepanova       |
+| `original`  | The PDF or EPUB as it came, with nothing written on it      |
+
+A document in a `.stepanova` file is cut loose from the library: a link to
+another document is a copy there, unless `--linked` takes along what it links
+to, and a bubble that changes the library or the tablet is left out. The
+command says so, for each. Whoever has the file has all that is in it, but not
+what a cut-out picture hides, and nothing of the rest of the library.
 
 From a container, it leaves through a pipe, a folder as a tar:
 

@@ -275,6 +275,9 @@ struct Export {
     /// What it leaves as.
     #[arg(long, value_enum)]
     to: Target,
+    /// What it links to goes along, in the same file.
+    #[arg(long)]
+    linked: bool,
     /// Those kept out of the library on the tablet too.
     #[arg(long)]
     hidden: bool,
@@ -334,6 +337,7 @@ impl Export {
         let wanted = Wanted {
             words: self.words.join(" "),
             hidden: self.hidden,
+            linked: self.linked,
             target: self.to,
             out: self.out,
             all: self.all,

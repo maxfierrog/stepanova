@@ -61,6 +61,9 @@ const DEEP: usize = 12;
 /// Where something is taken out of a text, and what stands for it.
 type Cut = (Range<usize>, String);
 
+/// What a document is called where a text goes, if it is there.
+pub type Known<'a> = &'a dyn Fn(DocID) -> Option<DocID>;
+
 /* ENUMERATIONS */
 
 /// What a flow of blocks becomes once its tag closes.
@@ -214,8 +217,8 @@ pub fn convert(
 
 /// `markdown` without what of it a page does not show: the comments and the
 /// tags of its HTML, and of its links all but their words and the documents
-/// they lead to.
-pub fn shown(markdown: &str) -> String {
+/// they lead to, each called as `known` has it, if it does.
+pub fn shown(markdown: &str, known: Known) -> String {
     let hidden = |c| !matches!(c, '\n' | '\t') && unseen(c);
     let (text, mut pieces) = taken(&markdown.replace(hidden, ""));
     pieces
@@ -225,7 +228,7 @@ pub fn shown(markdown: &str) -> String {
             Kind::Text(text) => piece.source.clone_from(text),
             Kind::Code(_) | Kind::Math(_) => {},
         });
-    let mut cuts = cuts(&text);
+    let mut cuts = cuts(&text, known);
     cuts.sort_by_key(|(cut, _)| (cut.start, cut.end));
     let (mut out, mut at) = (String::new(), 0);
     cuts.into_iter()
@@ -252,7 +255,7 @@ pub fn each(
 /* Utilities for shown */
 
 /// What of `text` a page does not show, each with what is to stand for it.
-fn cuts(text: &str) -> Vec<Cut> {
+fn cuts(text: &str, known: Known) -> Vec<Cut> {
     let read = read(text);
     let mut cuts: Vec<Cut> = read
         .reference_definitions()
@@ -279,7 +282,9 @@ fn cuts(text: &str) -> Vec<Cut> {
                     open.push((at, None, String::new()));
                 },
                 Event::Start(Tag::Link { dest_url, .. }) => {
-                    let to = leads(&dest_url).map(|doc| doc.to_string());
+                    let to = leads(&dest_url)
+                        .and_then(known)
+                        .map(|doc| doc.to_string());
                     open.push((at, None, to.unwrap_or_default()));
                 },
                 Event::End(TagEnd::Link | TagEnd::Image) => {
@@ -705,16 +710,21 @@ mod test {
             ("Rain\u{e0079}\u{e0065}", "Rain"),
         ]
         .into_iter()
-        .for_each(|(markdown, kept)| assert_eq!(shown(markdown), kept));
+        .for_each(|(markdown, kept)| {
+            assert_eq!(shown(markdown, &Some), kept);
+        });
         let titled = known.replace(')', " \"yes\")");
-        assert_eq!(shown(&titled), known);
+        assert_eq!(shown(&titled, &Some), known);
+        assert!(!shown(&known, &|_| None).contains(SCHEME));
         [
             "`<!-- a -->` and $a < b > c$ and Vec<u8> cost $3",
             "```html\n<!-- a -->\t<b>\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |",
             &known,
         ]
         .into_iter()
-        .for_each(|all| assert_eq!(shown(all), all, "all of it is seen"));
+        .for_each(|all| {
+            assert_eq!(shown(all, &Some), all, "all of it is seen");
+        });
     }
 
     #[test]

@@ -101,6 +101,8 @@ pub enum Kind {
     Message = 8,
     /// A document's library entry, as a version of it holds it.
     Card = 9,
+    /// What is in a file that documents leave a library in.
+    Bundle = 10,
 }
 
 /* API STRUCTURES */

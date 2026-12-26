@@ -3,7 +3,8 @@
 //! A document drawn as a file for other programs, by a program apart: what is
 //! in one, a book above all, is nobody's word, and is given that program and
 //! nothing else of the library. It makes the file whole, and then tells it
-//! part by part, or draws any page of it as a picture.
+//! part by part, or draws any page of it as a picture. A document in words is
+//! such a file too, and the pictures it names are its pages.
 
 use std::cell::LazyCell;
 use std::collections::BTreeMap;
@@ -43,12 +44,17 @@ use stepanova_core::glyph::Tree;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::meta::Card;
+use stepanova_core::path::Heading;
 use stepanova_core::profile::Size;
+use stepanova_epub::book::Epub;
 use stepanova_pdf::book::Book;
 use stepanova_pdf::book::Bytes;
 use stepanova_ui::bubble::applet::Things;
+use stepanova_ui::column;
+use stepanova_ui::column::Column;
 use stepanova_ui::leaf::Known;
 use stepanova_ui::leaf::Leaves;
+use stepanova_ui::print::Bounds;
 use stepanova_ui::print::PIXEL;
 
 use crate::apart::Aide;
@@ -61,6 +67,7 @@ use crate::catalog::Held;
 use crate::eye::things;
 use crate::press::Paper;
 use crate::press::Source;
+use crate::prose;
 
 /* CONSTANTS */
 
@@ -84,6 +91,8 @@ pub(crate) struct Order {
     pub(crate) files: BTreeMap<Hash, Vec<u8>>,
     /// How what those bubbles are of is.
     pub(crate) values: Vec<Value>,
+    /// Whether it is wanted in words, as Markdown, not as it looks.
+    pub(crate) words: bool,
     /// How large its answers' text is.
     pub(crate) size: Size,
     pub(crate) card: Card,
@@ -95,6 +104,9 @@ pub(crate) struct Order {
 pub(crate) struct Drawn {
     /// How many bytes it has.
     pub(crate) len: u64,
+    /// What the files it names are called, if it is in words: its pages as
+    /// pictures, then its drawings.
+    pub(crate) names: Vec<String>,
     /// How many pages.
     pub(crate) pages: usize,
     part: Cursor<Vec<u8>>,
@@ -102,10 +114,27 @@ pub(crate) struct Drawn {
     aide: Aide,
 }
 
+/* STRUCTURES */
+
+/// What the program made of a document.
+struct Made {
+    /// The drawings it names, as SVG.
+    drawings: Vec<Vec<u8>>,
+    /// What the files it names are called: a picture of each of its pages,
+    /// then those drawings.
+    names: Vec<String>,
+    /// The PDF its pages are in, if it is not that itself.
+    pages: Option<Vec<u8>>,
+    /// The file.
+    file: Vec<u8>,
+    /// How many pages it has.
+    count: usize,
+}
+
 /* IMPLEMENTATIONS */
 
 impl Drawn {
-    /// `order` drawn as a PDF, or why it cannot be.
+    /// `order` drawn as a PDF, or put in words, or why it cannot be.
     pub(crate) fn of(order: &Order) -> Result<Self> {
         let mut aide = Aide::at(Task::Copy, &bytes(order), LIMITS)?;
         let about = aide.ask(&json!({ "ask": "about" }))?;
@@ -114,7 +143,14 @@ impl Drawn {
                 .as_u64()
                 .context("It says no size.")
         };
+        let names = about["names"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|name| Some(name.as_str()?.to_owned()))
+            .collect();
         Ok(Self {
+            names,
             pages: count("pages")? as usize,
             part: Cursor::default(),
             len: count("len")?,
@@ -123,7 +159,8 @@ impl Drawn {
         })
     }
 
-    /// Page `n`, from 0, as a PNG as fine as the panel.
+    /// Page `n`, from 0, as a PNG as fine as the panel; past the last, the
+    /// drawings it names.
     pub(crate) fn picture(&mut self, n: usize) -> Result<Vec<u8>> {
         let page = json!({ "ask": "page", "page": n });
         self.told(&page)
@@ -168,6 +205,7 @@ impl Encode for Order {
         w.put(&self.titles);
         w.put(&self.files);
         w.put(&self.values);
+        w.bool(self.words);
         w.put(&self.size);
         w.put(&self.card);
         w.put(&self.doc.tree());
@@ -182,6 +220,7 @@ impl Decode for Order {
             titles: r.get()?,
             files: r.get()?,
             values: r.get()?,
+            words: r.bool()?,
             size: r.get()?,
             card: r.get()?,
             doc: {
@@ -195,8 +234,13 @@ impl Decode for Order {
 }
 
 impl Order {
-    /// To draw `doc`, what `held` of `catalog` is, as it stands now.
-    pub(crate) fn of(catalog: &Catalog, held: &Held, doc: Doc) -> Self {
+    /// To draw `doc`, what `held` of `catalog` is, as it stands now, or to put
+    /// it in `words`.
+    pub(crate) fn of(
+        catalog: &Catalog,
+        held: &Held,
+        (doc, words): (Doc, bool),
+    ) -> Self {
         let files = doc
             .tree()
             .files()
@@ -213,12 +257,13 @@ impl Order {
             values: things.values,
             id: held.id,
             files,
+            words,
             doc,
         }
     }
 
-    /// The PDF, and how many pages it has: a book nobody wrote on is its own.
-    fn drawn(&self) -> Result<(Vec<u8>, usize)> {
+    /// What it makes: a book nobody wrote on is its own PDF.
+    fn made(&self) -> Result<Made> {
         let file = |name| self.files.get(&name).cloned();
         let media = match self.doc.body(GlyphID::ROOT) {
             Some(Body::Pdf(pdf)) => Some(pdf.media),
@@ -231,8 +276,11 @@ impl Order {
         let book = media
             .map(|media| file(media).context("It has no file."))
             .transpose()?;
-        if let Some(book) = book.as_ref().filter(|_| bare) {
-            return Ok((book.clone(), read(book)?.count()));
+        let own = book
+            .as_ref()
+            .filter(|_| bare && !self.words);
+        if let Some(book) = own {
+            return Ok(Made::pdf(book.clone(), read(book)?.count()));
         }
         let book = book.map(opened).transpose()?;
         let (book, pages) = book.unzip();
@@ -247,8 +295,11 @@ impl Order {
             size: self.size,
             file: &file,
         };
-        let leaves = Leaves::of(&self.doc, &known)
-            .context("There is nothing in it to draw.")?;
+        let leaves = Leaves::of(&self.doc, &known);
+        if self.words {
+            return self.told(leaves.unwrap_or_default(), &known, book);
+        }
+        let leaves = leaves.context("There is nothing in it to draw.")?;
         let source = Source {
             leaves: &leaves,
             card: &self.card,
@@ -256,7 +307,96 @@ impl Order {
             id: self.id,
             book,
         };
-        Ok((source.printed()?, leaves.leaves.len()))
+        Ok(Made::pdf(source.printed()?, leaves.leaves.len()))
+    }
+
+    /// It in words, `leaves` being what it shows, on the pages of `book` if it
+    /// is one: what of it they name a picture of is a page.
+    fn told(
+        &self,
+        leaves: Leaves,
+        known: &Known,
+        book: Option<Paper>,
+    ) -> Result<Made> {
+        let heads = match self.doc.body(GlyphID::ROOT) {
+            Some(Body::Epub(epub)) => (known.file)(epub.media)
+                .and_then(|file| headings(&file))
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        let shown = column::Known {
+            things: known.things,
+            sheet: &|_| None,
+            done: true,
+        };
+        let column = Column::new(&self.doc, (self.size, None), shown);
+        let words = prose::Source {
+            column: column.as_ref(),
+            leaves: &leaves,
+            card: &self.card,
+            heads: &heads,
+            doc: &self.doc,
+        };
+        let prose = words.told();
+        let (mut names, areas): (Vec<String>, Vec<Bounds>) =
+            prose.pictures.into_iter().unzip();
+        let source = Source {
+            leaves: &Leaves {
+                marks: leaves.marks,
+                leaves: areas,
+            },
+            book: book.map(|book| Paper {
+                contents: Vec::new(),
+                leads: Vec::new(),
+                pdf: book.pdf,
+            }),
+            card: &self.card,
+            file: known.file,
+            id: self.id,
+        };
+        let count = names.len();
+        let pages = match count {
+            0 => Vec::new(),
+            _ => source.printed()?,
+        };
+        let (drawn, drawings): (Vec<String>, Vec<Vec<u8>>) = prose
+            .drawings
+            .into_iter()
+            .filter_map(|(name, drawing)| Some((name, (known.file)(drawing)?)))
+            .unzip();
+        names.extend(drawn);
+        Ok(Made {
+            file: prose.text.into_bytes(),
+            pages: Some(pages),
+            drawings,
+            names,
+            count,
+        })
+    }
+}
+
+impl Made {
+    /// The PDF `file`, of `count` pages.
+    fn pdf(file: Vec<u8>, count: usize) -> Self {
+        Self {
+            drawings: Vec::new(),
+            names: Vec::new(),
+            pages: None,
+            count,
+            file,
+        }
+    }
+
+    /// File `n` of those it names, or page `n`, `book` being the PDF its pages
+    /// are in.
+    fn picture(&self, n: usize, book: Option<&Book>) -> Result<Vec<u8>> {
+        let drawing = n
+            .checked_sub(self.count)
+            .and_then(|n| self.drawings.get(n));
+        match drawing {
+            None => seen(book.context(UNSEEN)?, n),
+            Some(drawing) => Ok(drawing.clone()),
+        }
     }
 }
 
@@ -272,6 +412,11 @@ pub(crate) fn applets(doc: &Doc) -> Vec<&Applet> {
             _ => None,
         })
         .collect()
+}
+
+/// The headings of the EPUB `file`, if it can be read.
+fn headings(file: &[u8]) -> Option<Vec<Heading>> {
+    Some(Epub::open(file).ok()?.text().heads)
 }
 
 /// The PDF in `bytes`, to look at.
@@ -316,20 +461,32 @@ fn opened(bytes: Vec<u8>) -> Result<(Paper, Vec<(GlyphID, Rect)>)> {
 /// Draws the document the program is given, and tells what it is asked of it.
 pub(crate) fn attend() -> Result<()> {
     let order: Order = whole(&given()?)?;
-    let drawn = order.drawn();
-    let book = LazyCell::new(|| read(&drawn.as_ref().ok()?.0).ok());
+    let made = order.made();
+    let book = LazyCell::new(|| {
+        let made = made.as_ref().ok()?;
+        read(
+            made.pages
+                .as_ref()
+                .unwrap_or(&made.file),
+        )
+        .ok()
+    });
     answer(|question| {
-        let (pdf, pages) = drawn
+        let made = made
             .as_ref()
             .map_err(|why| anyhow!("{why:#}"))?;
         match question["ask"].as_str() {
-            Some("about") => Ok(json!({ "len": pdf.len(), "pages": pages })),
-            Some("part") => Ok(part(pdf, question)),
+            Some("about") => Ok(json!({
+                "len": made.file.len(),
+                "pages": made.count,
+                "names": made.names,
+            })),
+            Some("part") => Ok(part(&made.file, question)),
             Some("page") => {
                 let page = question["page"].as_u64();
                 let page = page.context("Which page?")? as usize;
-                let book = book.as_ref().context(UNSEEN)?;
-                Ok(json!(STANDARD.encode(seen(book, page)?)))
+                let picture = made.picture(page, book.as_ref())?;
+                Ok(json!(STANDARD.encode(picture)))
             },
             _ => Err(anyhow!("There is no such thing to ask.")),
         }
@@ -362,13 +519,27 @@ fn part(file: &[u8], question: &Json) -> Json {
 mod test {
     use super::*;
 
+    use stepanova_core::digest::Print;
     use stepanova_core::edit::Edit;
+    use stepanova_core::epub::BOOK;
+    use stepanova_core::geom::Shape;
     use stepanova_core::glyph::Brush;
+    use stepanova_core::glyph::Highlight;
     use stepanova_core::glyph::Paint;
     use stepanova_core::glyph::Spot;
     use stepanova_core::glyph::Stroke;
     use stepanova_core::meta::Meta;
+    use stepanova_core::path::Extractor;
+    use stepanova_core::path::Path;
+    use stepanova_core::path::Quote;
+    use stepanova_core::path::Selector;
+    use stepanova_core::path::Span;
+    use stepanova_core::portal::Form;
+    use stepanova_core::portal::Origin;
+    use stepanova_core::portal::Portal;
+    use stepanova_core::portal::Stamped;
     use stepanova_core::richtext::Block;
+    use stepanova_core::richtext::Figure;
     use stepanova_core::richtext::Inline;
     use stepanova_core::session;
     use stepanova_core::session::Answer;
@@ -377,10 +548,15 @@ mod test {
     use stepanova_core::session::Reply;
     use stepanova_core::session::Stage;
     use stepanova_core::session::Turn;
+    use stepanova_core::version::Semver;
     use stepanova_core::version::Stamp;
+    use stepanova_epub::pack;
     use stepanova_pdf::pack::document;
     use stepanova_pdf::pack::printed;
     use stepanova_pdf::pack::sheet;
+    use tiny_skia::Pixmap;
+
+    use std::mem;
 
     fn point(x: i64, y: i64) -> Point {
         Point::new(Sp(x * BP), Sp(y * BP))
@@ -399,8 +575,11 @@ mod test {
         Tree::leaf(GlyphID(id), Body::Stroke(stroke))
     }
 
-    /// `doc`, which names `files`, drawn and read back.
-    fn drawn(doc: Doc, files: BTreeMap<Hash, Vec<u8>>) -> Book {
+    /// `doc`, which names `files`, drawn or put in `words`, and that file.
+    fn made(
+        (doc, words): (Doc, bool),
+        files: BTreeMap<Hash, Vec<u8>>,
+    ) -> (Drawn, Vec<u8>) {
         let order = Order {
             card: Meta::new("On Rivers".into(), Stamp::default()).card(),
             id: DocID::new([7; 16]),
@@ -408,15 +587,21 @@ mod test {
             values: Vec::new(),
             size: Size::Medium,
             files,
+            words,
             doc,
         };
         let mut drawn = Drawn::of(&order).unwrap();
-        let mut pdf = Vec::new();
+        let mut file = Vec::new();
         drawn
-            .read_to_end(&mut pdf)
+            .read_to_end(&mut file)
             .unwrap();
-        assert_eq!(pdf.len() as u64, drawn.len);
-        let pages = drawn.pages;
+        assert_eq!(file.len() as u64, drawn.len);
+        (drawn, file)
+    }
+
+    /// `doc`, which names `files`, drawn and read back.
+    fn drawn(doc: Doc, files: BTreeMap<Hash, Vec<u8>>) -> Book {
+        let (Drawn { pages, .. }, pdf) = made((doc, false), files);
         let book = Book::open(Bytes::new(pdf), Hash::of(b"made")).unwrap();
         assert_eq!(book.count(), pages);
         book
@@ -561,8 +746,165 @@ mod test {
         });
     }
 
+    /// `doc`, which names `files`, in words, and the files they name.
+    fn worded(
+        doc: Doc,
+        files: BTreeMap<Hash, Vec<u8>>,
+    ) -> (String, Vec<(String, Vec<u8>)>) {
+        let (mut drawn, text) = made((doc, true), files);
+        let named = mem::take(&mut drawn.names)
+            .into_iter()
+            .enumerate()
+            .map(|(n, name)| (name, drawn.picture(n).unwrap()))
+            .collect();
+        (String::from_utf8(text).unwrap(), named)
+    }
+
+    /// Highlight `id` of `words`, characters from the `from`th, on page `on`
+    /// if there are any.
+    fn marked(id: u64, (words, from): (&str, u32), on: Option<u32>) -> Tree {
+        let min = point(100, 100);
+        let max = point(200, 112);
+        let exact = words.to_owned();
+        let span = Span {
+            quads: on
+                .map(|n| (n, Rect { min, max }))
+                .into_iter()
+                .collect(),
+            to: from + words.len() as u32,
+            extractor: Extractor {
+                engine: BOOK,
+                ..Extractor::default()
+            },
+            quote: Quote {
+                exact,
+                ..Quote::default()
+            },
+            from,
+        };
+        let paint = Paint { color: 0, tone: 1 };
+        Tree::leaf(
+            GlyphID(id),
+            Body::Highlight(Highlight { paint, span }),
+        )
+    }
+
+    /// Portal `id` holding `kid`, from page 3 of a book.
+    fn pasted(id: u64, kid: Tree) -> Tree {
+        let rect = Rect {
+            min: point(0, 0),
+            max: point(200, 200),
+        };
+        let portal = Portal {
+            origin: Origin {
+                version: Stamped {
+                    number: Semver::default(),
+                    head: Hash::of(b"head"),
+                },
+                path: Path {
+                    chain: vec![GlyphID::page(2)],
+                    doc: DocID::new([4; 16]),
+                    sel: Selector::Whole,
+                },
+                cite: "On *Lakes*".into(),
+                when: Stamp::default(),
+            },
+            mask: vec![Shape::Rect(rect)],
+            taken: Print::new([0; 32]),
+            form: Form::Passage,
+            linked: false,
+        };
+        let snap = Tree {
+            kids: vec![kid],
+            ..Tree::leaf(GlyphID(id + 1), Body::Snap)
+        };
+        Tree {
+            kids: vec![snap],
+            ..Tree::leaf(GlyphID(id), Body::Portal(Box::new(portal)))
+        }
+    }
+
     #[test]
-    fn an_answer_is_drawn_as_words_that_can_be_read() {
+    fn a_book_in_words_is_what_is_marked_on_it() {
+        let file = printed(&["Rivers end.", "Lakes begin.", "Seas last."]);
+        let media = Hash::of(&file);
+        let mut doc = Doc::new(Body::pdf(media));
+        let later = marked(1, ("- end. #1", 7), Some(2));
+        let first = marked(2, ("1. Rivers\nof <b>", 0), Some(2));
+        let quoted = pasted(3, marked(5, ("[Still] water", 40), None));
+        let page = |n, kids| Tree {
+            kids,
+            ..Tree::leaf(GlyphID::page(n), Body::Page)
+        };
+        let ink = line(6, [point(100, 300), point(200, 300)]);
+        [
+            page(2, vec![later, first]),
+            page(0, vec![quoted, ink]),
+        ]
+        .into_iter()
+        .for_each(|page| {
+            doc.apply(&Edit::insert(GlyphID::ROOT, 0, page))
+                .unwrap();
+        });
+        let (text, named) = worded(doc, [(media, file)].into());
+        let whole = "# On Rivers\n\n\
+                     ## Page 1\n\n\
+                     > \\[Still\\] water\n>\n\
+                     > \u{2014} *On \\*Lakes\\**, page 3\n\n\
+                     ![Page 1](Page%201.png)\n\n\
+                     ## Page 3\n\n\
+                     > 1\\. Rivers of \\<b\\>\n\n\
+                     > \\- end. \\#1\n";
+        assert_eq!(text, whole);
+        let [(name, picture)] = &named[..] else {
+            panic!("{} files", named.len());
+        };
+        assert_eq!(name, "Page 1.png");
+        let page = Pixmap::decode_png(picture).unwrap();
+        assert!(page.width() > 1000, "as fine as the panel");
+    }
+
+    #[test]
+    fn a_book_of_chapters_in_words_is_what_is_marked_in_each() {
+        let pages = [
+            "<h1>One</h1><p>Rivers end.</p>",
+            "<h1>Two</h1><p>Seas</p>",
+        ];
+        let file = pack::book(("On Rivers", "Ada"), &pages, &[]);
+        let media = Hash::of(&file);
+        let mut doc = Doc::new(Body::epub(media));
+        [
+            marked(1, ("Seas", 20), None),
+            marked(2, ("end", 11), None),
+            marked(3, ("Rivers", 4), None),
+        ]
+        .into_iter()
+        .for_each(|mark| {
+            doc.apply(&Edit::insert(GlyphID::ROOT, 0, mark))
+                .unwrap();
+        });
+        let (text, named) = worded(doc, [(media, file)].into());
+        let whole = "# On Rivers\n\n\
+                     ## One\n\n> Rivers\n\n> end\n\n\
+                     ## Two\n\n> Seas\n";
+        assert_eq!(text, whole);
+        assert!(named.is_empty());
+    }
+
+    #[test]
+    fn a_note_in_words_is_a_picture_of_each_page_written_on() {
+        let doc = Tree {
+            kids: vec![line(1, [point(40, 80), point(300, 80)])],
+            ..Tree::leaf(GlyphID::ROOT, Body::Canvas)
+        };
+        let doc = Doc::from(doc, 2).unwrap();
+        let (text, named) = worded(doc, BTreeMap::new());
+        assert_eq!(text, "# On Rivers\n\n![Page 1](Page%201.png)\n");
+        assert_eq!(named.len(), 1);
+    }
+
+    /// A session with a question, and `reply` to it.
+    fn answered(reply: Reply) -> Doc {
         let mut doc = session::new(point(509, 0).x);
         let ink = line(2, [point(40, 80), point(300, 80)]);
         doc.apply(&Edit::insert(GlyphID(1), 0, ink))
@@ -585,18 +927,62 @@ mod test {
                 doc.apply(&Edit::Set { id, body })
                     .unwrap();
             });
-        let words = "The office of the finest river is to end.";
         let answer = Answer {
-            reply: Reply {
-                blocks: vec![Block::Para(vec![Inline::Text(words.into())])],
-                source: words.into(),
-            },
             label: "balanced \u{b7} medium".into(),
             context: Hash::of(b"context"),
             applets: Vec::new(),
+            reply,
         };
         let edit = session::answer(&doc, &ticket, answer).unwrap();
         doc.apply(&edit).unwrap();
+        doc
+    }
+
+    #[test]
+    fn a_session_in_words_is_its_answers_and_pictures_of_the_rest() {
+        let svg = b"<svg viewBox=\"0 0 9 9\"/>".to_vec();
+        let object = Hash::of(&svg);
+        let figure = Figure {
+            height: Sp(90 * BP),
+            width: Sp(90 * BP),
+            object,
+        };
+        let code = Block::Code {
+            text: "low = 0\n".into(),
+            lang: "python".into(),
+        };
+        let source = "# Two\n\n```svg\n<svg/>\n```\n\nIts $a_1$ *ends*.\n\n\
+                      ```python\nlow = 0\n```\n\n## Why";
+        let doc = answered(Reply {
+            blocks: vec![Block::Image(figure), code],
+            source: source.into(),
+        });
+        let (text, named) = worded(doc, [(object, svg.clone())].into());
+        let whole = "# On Rivers\n\n\
+                     ## Question 1\n\n\
+                     ![Question 1](Question%201.png)\n\n\
+                     ## Answer 1\n\n\
+                     ### Two\n\n\
+                     ![Drawing 1](Drawing%201.svg)\n\n\
+                     Its $a_1$ *ends*.\n\n\
+                     ```python\nlow = 0\n```\n\n\
+                     #### Why\n\n\
+                     *balanced \u{b7} medium*\n";
+        assert_eq!(text, whole);
+        let names = named
+            .iter()
+            .map(|(name, _)| &**name);
+        assert!(names.eq(["Question 1.png", "Drawing 1.svg"]));
+        assert_eq!(named[1].1, svg);
+    }
+
+    #[test]
+    fn an_answer_is_drawn_as_words_that_can_be_read() {
+        let words = "The office of the finest river is to end.";
+        let doc = answered(Reply {
+            blocks: vec![Block::Para(vec![Inline::Text(words.into())])],
+            source: words.into(),
+        });
         let book = drawn(doc, BTreeMap::new());
         let said = said(&book, 0);
         assert!(said.contains(words), "{said}");

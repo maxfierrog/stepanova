@@ -567,6 +567,7 @@ impl Spaces {
                 .map(|space| (space.name.clone(), space.within))
         };
         let traced = match key {
+            Key::Filed(doc) => self.filed.get(&doc) == other.filed.get(&doc),
             Key::Seat(id) => trace(self, id) == trace(other, id),
             _ => true,
         };
@@ -574,7 +575,7 @@ impl Spaces {
     }
 
     /// Whether `other` says the same of `key`, a space gone being as one that
-    /// never was.
+    /// never was, and what is in it where it is seen.
     fn says(&self, key: Key, other: &Spaces) -> bool {
         let seat = |spaces: &Spaces, id| {
             spaces
@@ -582,8 +583,8 @@ impl Spaces {
                 .map(|space| (space.name.clone(), space.within))
         };
         match key {
-            Key::Filed(doc) => self.filed.get(&doc) == other.filed.get(&doc),
             Key::Pages(id) => self.pages(id) == other.pages(id),
+            Key::Filed(doc) => self.at(&doc) == other.at(&doc),
             Key::Seat(id) => seat(self, id) == seat(other, id),
             Key::Home => self.home == other.home,
         }
@@ -811,6 +812,26 @@ mod test {
         assert_eq!(Spaces::stands(&ways, &now), [false, false]);
         let own = Spaces::own(&ways);
         assert_eq!(own, [vec!["Physics"], vec!["2026"]]);
+    }
+
+    #[test]
+    fn a_document_is_where_it_is_seen_whatever_it_was_in_before() {
+        let was = some();
+        let mut is = was.clone();
+        is.file(doc(8), 1);
+        let ways = [&was, &is];
+        let mut now = is.clone();
+        now.seat(5, "Passing", 1);
+        now.file(doc(8), 5);
+        assert_eq!(Spaces::stands(&ways, &now), [false, false]);
+        now.remove(5);
+        assert_eq!(now.at(&doc(8)), 1);
+        assert_eq!(Spaces::stands(&ways, &now), [false, true]);
+        let back = Spaces::moved(&ways, 0, &now);
+        assert_eq!(Spaces::stands(&ways, &back), [true, false]);
+        now.remove(1);
+        let without = Spaces::stands(&ways, &now);
+        assert_eq!(without, [true, false], "at home again");
     }
 
     #[test]

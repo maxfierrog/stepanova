@@ -11,6 +11,7 @@ use std::hash::Hash;
 
 use stepanova_core::config::own;
 use stepanova_core::spaces::HOME;
+use stepanova_core::spaces::LONG;
 use stepanova_core::spaces::Spaces;
 use stepanova_ui::geom::Area;
 use stepanova_ui::keyboard::Key;
@@ -107,7 +108,7 @@ impl Tree {
         size: (i32, i32),
     ) -> Self {
         let mut tree = Self {
-            typing: Typing::default(),
+            typing: Typing::within(LONG),
             moved: None,
             typed: None,
             leaf: 0,

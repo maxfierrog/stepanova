@@ -108,10 +108,12 @@ pub struct Keyboard {
     shift: bool,
 }
 
-/// Typing into a line of text: the keyboard, and whether it is up.
+/// Typing into a line of text: the keyboard, whether it is up, and how many
+/// letters the line takes, if there is an end to that.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Typing {
     keyboard: Keyboard,
+    most: Option<usize>,
     up: bool,
 }
 
@@ -185,6 +187,14 @@ impl Keyboard {
 }
 
 impl Typing {
+    /// Typing into a line of `most` letters.
+    pub fn within(most: usize) -> Self {
+        Self {
+            most: Some(most),
+            ..Self::default()
+        }
+    }
+
     /// Raises the keyboard.
     pub fn focus(&mut self) {
         self.up = true;
@@ -214,8 +224,14 @@ impl Typing {
         self.up
     }
 
-    /// Applies `key` to `line`; the action key puts the keyboard away.
+    /// Applies `key` to `line`; the action key puts the keyboard away, and
+    /// one that adds to a line that takes no more does nothing.
     pub fn press(&mut self, key: Key, line: &mut String) -> Typed {
+        let adds = matches!(key, Key::Char(_) | Key::Space);
+        let full = |most| line.chars().count() >= most;
+        if adds && self.most.is_some_and(full) {
+            return Typed::Nothing;
+        }
         let typed = self.keyboard.press(key, line);
         if typed == Typed::Done {
             self.up = false;
@@ -394,6 +410,24 @@ mod test {
             keyboard.press(Key::Digits, &mut line),
             Typed::Nothing
         );
+    }
+
+    #[test]
+    fn a_line_takes_no_more_letters_than_it_can_hold() {
+        let mut typing = Typing::within(3);
+        let mut line = String::from("hé");
+        let mut press = |key| typing.press(key, &mut line);
+        let keys = [
+            Key::Char('l'),
+            Key::Char('l'),
+            Key::Space,
+            Key::Back,
+        ];
+        let done = keys.map(&mut press);
+        assert_eq!(done[..2], [Typed::Changed, Typed::Nothing]);
+        assert_eq!(done[2..], [Typed::Nothing, Typed::Changed]);
+        assert_eq!(press(Key::Action), Typed::Done);
+        assert_eq!(line, "hé");
     }
 
     #[test]

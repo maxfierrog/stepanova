@@ -9,6 +9,7 @@
 use std::hash::Hash;
 
 use stepanova_core::spaces::HOME;
+use stepanova_core::spaces::LONG;
 use stepanova_ui::geom::Area;
 use stepanova_ui::keyboard::Key;
 use stepanova_ui::scene::Scene;
@@ -73,6 +74,7 @@ impl Opened {
     /// The card of the space `id`, hanging from `from`.
     pub(crate) fn new(id: u16, from: Area) -> Self {
         Self {
+            naming: Naming::within(LONG),
             from,
             id,
             ..Self::default()

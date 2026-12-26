@@ -125,6 +125,11 @@ impl Map {
         }
     }
 
+    /// Whether it is to move things with.
+    pub(crate) fn moves(&self) -> bool {
+        self.moving.is_some()
+    }
+
     /// The same, open where the person is on a `size` screen.
     pub(crate) fn sought(self, stock: &Stock<'_>, size: (i32, i32)) -> Self {
         let leaves = self.leaves(stock, size);

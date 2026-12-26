@@ -1355,16 +1355,18 @@ impl App {
     fn chart(&mut self) -> Damage {
         self.quick = false;
         let spaces = &self.settings.profile.spaces;
-        let at = match self.view {
+        let here = self.shelf.here();
+        let elsewhere = match self.view {
             View::Note => {
                 let doc = self.desk.doc();
                 let at = doc.map(|doc| spaces.at(&doc));
-                self.begun.or(at)
+                Some(self.begun.or(at).unwrap_or(here))
             },
-            View::Settings | View::Library | View::Picker => None,
+            View::Settings | View::Picker => Some(here),
+            View::Library => None,
         };
-        let at = at.unwrap_or(self.shelf.here());
-        self.shelf.chart(at, self.size);
+        self.shelf
+            .chart(elsewhere, self.size);
         None
     }
 

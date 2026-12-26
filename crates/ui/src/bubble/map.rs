@@ -385,7 +385,7 @@ impl<'a> Map<'a> {
         rows.iter().for_each(|row| {
             let gap = if row.id == HOME { 0.0 } else { APART * em };
             let y = object.laid.height + gap;
-            let place = (row.depth, y);
+            let place = (row.id, (row.depth, y));
             let x = branches.add(&mut object.laid, place, row.lit);
             object.told(row, (x, y, room), (most, em));
         });
@@ -418,7 +418,7 @@ impl<'a> Map<'a> {
             let y = object.laid.height + gap;
             let count = held.get(&row.id).copied();
             let count = count.unwrap_or_default();
-            let place = (row.depth, y);
+            let place = (row.id, (row.depth, y));
             let x = branches.add(&mut object.laid, place, row.lit);
             let load = loads
                 .iter()

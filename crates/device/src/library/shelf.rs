@@ -315,11 +315,10 @@ impl Shelf {
         let at = elsewhere.unwrap_or(self.here.id);
         let select = self.select.as_ref();
         let map = match select.filter(|_| own) {
-            None => Map::new(&self.here.spaces, Some(at)),
+            None => Map::new(Some(at)),
             Some(select) if select.stays() => {
                 let moving = select.spaces().collect();
-                Map::new(&self.here.spaces, self.together(select))
-                    .moving(moving)
+                Map::new(self.together(select)).moving(moving)
             },
             Some(_) => return,
         };

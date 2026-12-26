@@ -4,6 +4,8 @@
 //! shows: each a folder, joined by a line to the one it is in; all of them in
 //! the library itself, which has its own icon.
 
+use stepanova_core::spaces::HOME;
+
 use crate::bubble::laid::Frame;
 use crate::bubble::laid::Laid;
 use crate::bubble::laid::Lit;
@@ -23,7 +25,7 @@ pub const TALL: f32 = 1.55;
 const FOLDER: f32 = 1.45;
 const LIBRARY: f32 = 1.1;
 /// The gap between the folder of a space and its name.
-pub const BESIDE: f32 = 0.6;
+const BESIDE: f32 = 0.6;
 /// How far a space is to the right of the one it is in.
 pub const STEP: f32 = 2.2;
 /// How far below its middle a folder ends, as a part of its size.
@@ -49,13 +51,13 @@ impl Branches {
         }
     }
 
-    /// Adds to `laid` the folder of a space `depth` spaces deep, the top of
-    /// its line at `y`, that stands out as `lit` does, and the line to it from
-    /// the one it is in, if that was drawn: where its name goes.
+    /// Adds to `laid` the folder of the space `id`, `depth` spaces deep, the
+    /// top of its line at `y`, that stands out as `lit` does, and the line to
+    /// it from the one it is in, if that was drawn: where its name goes.
     pub fn add(
         &mut self,
         laid: &mut Laid,
-        (depth, y): (usize, f32),
+        (id, (depth, y)): (u16, (usize, f32)),
         lit: Lit,
     ) -> f32 {
         let x = depth as f32 * STEP * self.em;
@@ -70,8 +72,8 @@ impl Branches {
         self.ends.resize(depth, None);
         self.ends
             .push(Some((x + wide / 2.0, middle + FOOT * wide)));
-        let (icon, size) = match (depth, lit) {
-            (0, _) => (Icon::Library, LIBRARY * self.em),
+        let (icon, size) = match (id, lit) {
+            (HOME, _) => (Icon::Library, LIBRARY * self.em),
             (_, Lit::Ghost) => (Icon::Unmade, wide),
             _ => (Icon::Folder, wide),
         };
@@ -79,8 +81,14 @@ impl Branches {
         let frame: Frame = (x + aside, middle - size / 2.0, size, size);
         let color = lit.line();
         laid.put(Look::Icon { icon, color }, frame);
-        x + wide + BESIDE * self.em
+        name(depth, self.em)
     }
+}
+
+/// How far right the name of a space `depth` spaces deep goes, `em` pixels to
+/// the em.
+pub fn name(depth: usize, em: f32) -> f32 {
+    (depth as f32 * STEP + FOLDER + BESIDE) * em
 }
 
 /* Utilities for Branches */

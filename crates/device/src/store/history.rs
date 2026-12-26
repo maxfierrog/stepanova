@@ -270,21 +270,16 @@ impl Store {
             })
     }
 
-    /// Whether the latest version says how the tablet is set: the time zone
-    /// too, if a job goes by that for want of its own. One that does not read
-    /// says nothing.
+    /// Whether the latest version says how the tablet is set, and the time
+    /// zone it is in, which the server goes by. One that does not read says
+    /// nothing.
     fn said(&self) -> Result<bool> {
         let profile = self.profile()?;
         let latest = self
             .config()?
             .and_then(|refs| self.steps(refs.head).next());
-        let timeless = profile
-            .routines
-            .iter()
-            .all(|routine| !routine.zone.is_empty());
         Ok(latest.is_some_and(|Past { profile: past, .. }| {
-            past.changes(&profile).is_empty()
-                && (timeless || past.zone == profile.zone)
+            past.changes(&profile).is_empty() && past.zone == profile.zone
         }))
     }
 
@@ -343,13 +338,6 @@ impl Store {
 #[cfg(test)]
 mod test {
     use super::*;
-
-    use stepanova_core::hash::DocID;
-    use stepanova_core::routine::DAILY;
-    use stepanova_core::routine::Days;
-    use stepanova_core::routine::Hours;
-    use stepanova_core::routine::Routine;
-    use stepanova_core::session::Params;
 
     use std::fs;
     use std::fs::Permissions;
@@ -442,35 +430,20 @@ mod test {
     }
 
     #[test]
-    fn where_the_tablet_is_makes_a_version_once_something_runs_by_it() {
+    fn where_the_tablet_is_makes_a_version() {
         let (_dir, mut store) = store();
-        let mut profile = Profile::default();
-        let mut settle = |zone: &str, routines: &[Routine]| {
-            profile.zone = zone.into();
-            profile.routines = routines.to_vec();
-            store.task(Task::Profile(profile.clone()));
+        let mut settle = |zone: &str| {
+            let profile = Profile {
+                zone: zone.into(),
+                ..Profile::default()
+            };
+            store.task(Task::Profile(profile));
             store.task(Task::Snapshot);
             told(&store).len()
         };
-        assert_eq!(settle("Europe/Lisbon", &[]), 1);
-        assert_eq!(settle("Asia/Tokyo", &[]), 1, "nothing goes by it");
-        let news = Routine {
-            on: Some(DeviceID::new([1; 16])),
-            session: DocID::new([2; 16]),
-            params: Params::default(),
-            words: "News?".into(),
-            title: "News".into(),
-            hours: Hours::At(vec![420]),
-            zone: String::new(),
-            days: Days::Week(DAILY),
-            id: 1,
-        };
-        let runs = [news];
-        assert_eq!(settle("Asia/Tokyo", &runs), 2);
-        assert_eq!(settle("Europe/Lisbon", &runs), 3);
-        assert_eq!(settle("Europe/Lisbon", &runs), 3, "as it was");
-        let runs = runs.map(|news| news.settled("Europe/Lisbon"));
-        assert_eq!(settle("Asia/Tokyo", &runs), 3, "it keeps its own");
+        assert_eq!(settle("Europe/Lisbon"), 1);
+        assert_eq!(settle("Asia/Tokyo"), 2, "the server is to know");
+        assert_eq!(settle("Asia/Tokyo"), 2, "as it was");
     }
 
     #[test]

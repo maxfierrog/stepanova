@@ -78,7 +78,6 @@ use tiny_skia::Pixmap;
 use crate::canvas::focus::Focus;
 use crate::canvas::layout::Layout;
 use crate::canvas::preview;
-use crate::canvas::preview::screen;
 use crate::os::clock::instant;
 use crate::ports::Goal;
 use crate::ports::Ports;
@@ -559,7 +558,7 @@ impl Turns {
             .bands(bubble)
             .into_iter()
             .for_each(|(_, band)| Shape::bands(&band, &view).paint(px));
-        screen(&strip.pixels, (w, h))
+        strip.picture()
     }
 
     /// The runs of the answers' text that lead to documents: where each

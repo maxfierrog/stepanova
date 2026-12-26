@@ -24,24 +24,23 @@ use stepanova_ui::geom::Point;
 use stepanova_ui::ink::Shape;
 use stepanova_ui::paint::Class;
 use stepanova_ui::paint::Strip;
+use stepanova_ui::paint::inside;
+use stepanova_ui::paint::line;
+use stepanova_ui::print::Ink;
 use stepanova_ui::scene::Picture;
 use stepanova_ui::text::Face;
 use stepanova_ui::text::Line;
+use stepanova_ui::token::Type;
 use stepanova_ui::viewport::Viewport;
 use stepanova_ui::widget::PREVIEW;
-use tiny_skia::BlendMode;
+use stepanova_ui::widget::wrap;
 use tiny_skia::Color;
 use tiny_skia::FillRule;
 use tiny_skia::FilterQuality;
-use tiny_skia::IntSize;
-use tiny_skia::LineCap;
-use tiny_skia::LineJoin;
-use tiny_skia::Mask;
 use tiny_skia::Paint;
 use tiny_skia::PathBuilder;
 use tiny_skia::Pixmap;
 use tiny_skia::PixmapPaint;
-use tiny_skia::Stroke;
 use tiny_skia::Transform;
 
 use std::collections::HashMap;
@@ -55,13 +54,13 @@ use crate::ports::Ports;
 /* CONSTANTS */
 
 const SPAN: i32 = 1380;
-/// The sizes of the title and the author on a cover made for a book, in
-/// pixels to the em, and how far apart their lines are, in ems.
-const TITLE: f32 = 27.0;
-const AUTHOR: f32 = 19.0;
+/// How the title and the author on a cover made for a book are set, and how
+/// far apart their lines are, in ems.
+const TITLE: Type = serif(27.0);
+const AUTHOR: Type = serif(19.0);
 const LEADING: f32 = 1.25;
 /// The room beside them.
-const BESIDE: f32 = 28.0;
+const BESIDE: i32 = 28;
 /// How small a quotation may be drawn and its first words still be read.
 const LEGIBLE: f32 = 0.42;
 /// The zooms an image of a part of a document is taken at, if it may, and at
@@ -108,21 +107,7 @@ pub(crate) fn session(
     let mut strip = Strip::new(area, Class::Page);
     turns.paint(&note.view(), &mut strip);
     note.paint(&mut strip.pixels());
-    shrunk(&strip.pixels, size)
-}
-
-/// A screen painted as `pixels`, opaque RGB32 values row by row, `size`
-/// pixels wide and tall.
-pub(crate) fn screen(pixels: &[u32], size: (i32, i32)) -> Option<Pixmap> {
-    let bytes: Vec<u8> = pixels
-        .iter()
-        .flat_map(|px| {
-            let [_, r, g, b] = px.to_be_bytes();
-            [r, g, b, 255]
-        })
-        .collect();
-    let screen = IntSize::from_wh(size.0 as u32, size.1 as u32)?;
-    Pixmap::from_vec(bytes, screen)
+    shrunk(&strip.picture()?)
 }
 
 /// What an image of just `region` of a document, in its space, is seen from,
@@ -156,13 +141,11 @@ pub(crate) fn images(tree: &Tree, ports: &Ports) -> Images {
         .collect()
 }
 
-/// The preview of a screen painted as `pixels`, `size` pixels wide and
-/// tall, as [`screen`] has it, shrunk to the thumbnail's width.
-fn shrunk(pixels: &[u32], size: (i32, i32)) -> Option<Picture> {
-    let screen = screen(pixels, size)?;
+/// The preview of what `screen` shows, shrunk to the thumbnail's width.
+fn shrunk(screen: &Pixmap) -> Option<Picture> {
     let (w, h) = PREVIEW;
     let mut pixmap = Pixmap::new(w as u32, h as u32)?;
-    let scale = w as f32 / size.0 as f32;
+    let scale = w as f32 / screen.width() as f32;
     let paint = PixmapPaint {
         quality: FilterQuality::Bicubic,
         ..PixmapPaint::default()
@@ -244,12 +227,13 @@ fn bound(tome: &Tome) -> Option<Picture> {
 /// Sets `title` on `pixmap`, in the middle, over `author`.
 fn titled(pixmap: &mut Pixmap, (title, author): (String, String)) {
     let (wide, tall) = (pixmap.width() as f32, pixmap.height() as f32);
-    let lines: Vec<(String, f32)> = [(title, TITLE), (author, AUTHOR)]
+    let room = pixmap.width() as i32 - 2 * BESIDE;
+    let lines: Vec<(String, Type)> = [(title, TITLE), (author, AUTHOR)]
         .into_iter()
-        .flat_map(|(said, size)| {
-            wrapped(&said, size, wide - 2.0 * BESIDE)
+        .flat_map(|(said, kind)| {
+            wrap(&said, kind, room, usize::MAX)
                 .into_iter()
-                .map(move |line| (line, size))
+                .map(move |line| (line, kind))
         })
         .collect();
     let black = Paint {
@@ -258,33 +242,23 @@ fn titled(pixmap: &mut Pixmap, (title, author): (String, String)) {
     };
     lines
         .into_iter()
-        .fold(0.3 * tall, |y, (said, size)| {
-            let line = Line::set(Face::Serif, &said, size, 400.0);
+        .fold(0.3 * tall, |y, (said, kind)| {
+            let line = Line::set(kind.face, &said, kind.size, kind.weight);
             let at = Transform::from_translate((wide - line.width) / 2.0, y);
             if let Some(path) = line.path {
                 pixmap.fill_path(&path, &black, FillRule::Winding, at, None);
             }
-            y + size * LEADING
+            y + kind.size * LEADING
         });
 }
 
-/// `said` in lines no wider than `room`, at `size` pixels to the em, as
-/// long as its words let them be.
-fn wrapped(said: &str, size: f32, room: f32) -> Vec<String> {
-    let fits =
-        |line: &str| Line::measure(Face::Serif, line, size, 400.0) <= room;
-    said.split_whitespace()
-        .fold(Vec::new(), |mut lines, word| {
-            let longer = lines
-                .last()
-                .map(|line| format!("{line} {word}"))
-                .filter(|line| fits(line));
-            match (longer, lines.last_mut()) {
-                (Some(longer), Some(line)) => *line = longer,
-                _ => lines.push(word.to_owned()),
-            }
-            lines
-        })
+/// The reading face at `size` pixels to the em.
+const fn serif(size: f32) -> Type {
+    Type {
+        face: Face::Serif,
+        weight: 400.0,
+        size,
+    }
 }
 
 /// The miniature of `entry`, a portal: what it holds, as a note would show
@@ -420,7 +394,7 @@ fn spread(
     at: Transform,
 ) {
     let size = (pixmap.width(), pixmap.height());
-    let clip = mask.and_then(|mask| cut(mask, raster, image, size, at));
+    let clip = mask.and_then(|mask| inside((raster, mask), image, (size, at)));
     let paint = PixmapPaint {
         quality: FilterQuality::Bilinear,
         ..PixmapPaint::default()
@@ -428,54 +402,7 @@ fn spread(
     pixmap.draw_pixmap(0, 0, image.as_ref(), &paint, at, clip.as_ref());
 }
 
-/// The mask that cuts `sheet`, the image of `raster`, drawn on a `size`
-/// pixmap through `at`, to `shape`, in the raster's space.
-fn cut(
-    shape: &geom::Shape,
-    raster: &Raster,
-    sheet: &Pixmap,
-    size: (u32, u32),
-    at: Transform,
-) -> Option<Mask> {
-    let sx = sheet.width() as f32 / raster.width.0.max(1) as f32;
-    let sy = sheet.height() as f32 / raster.height.0.max(1) as f32;
-    let point = |p: &geom::Point| (p.x.0 as f32 * sx, p.y.0 as f32 * sy);
-    let corners = match shape {
-        geom::Shape::Lasso(points) => points.iter().map(point).collect(),
-        geom::Shape::Rect(rect) => {
-            let (a, b) = (point(&rect.min), point(&rect.max));
-            vec![a, (b.0, a.1), b, (a.0, b.1)]
-        },
-    };
-    let mut path = PathBuilder::new();
-    corners
-        .iter()
-        .enumerate()
-        .for_each(|(n, (x, y))| match n {
-            0 => path.move_to(*x, *y),
-            _ => path.line_to(*x, *y),
-        });
-    path.close();
-    let path = path.finish()?;
-    let mut mask = Mask::new(size.0, size.1)?;
-    mask.fill_path(&path, FillRule::Winding, true, at);
-    Some(mask)
-}
-
 /* Utilities for preview */
-
-/// Draws `shapes`, highlights under the rest, at `scale`.
-fn layers(pixmap: &mut Pixmap, shapes: &[&Shape], scale: f32, at: Transform) {
-    let under = shapes
-        .iter()
-        .filter(|s| s.paint.under());
-    let over = shapes
-        .iter()
-        .filter(|s| !s.paint.under());
-    under
-        .chain(over)
-        .for_each(|shape| draw(pixmap, shape, scale, at));
-}
 
 /// Lays the highlights on page `page` of `doc` on `image`, which shows
 /// `region` of that page.
@@ -489,16 +416,13 @@ pub(crate) fn highlight(
     let from = view.px(region.min);
     let wide = view.length(region.max.x - region.min.x);
     let scale = image.width() as f32 / wide.max(1) as f32;
-    let shapes: Vec<Shape> = doc
-        .kids(page)
+    let at = Transform::from_translate(-from.x as f32, -from.y as f32)
+        .post_scale(scale, scale);
+    doc.kids(page)
         .iter()
         .filter_map(|id| Shape::glyph(doc.body(*id)?, &view))
         .filter(|shape| shape.apart)
-        .collect();
-    let shapes: Vec<&Shape> = shapes.iter().collect();
-    let at = Transform::from_translate(-from.x as f32, -from.y as f32)
-        .post_scale(scale, scale);
-    layers(image, &shapes, scale, at);
+        .for_each(|shape| draw(image, &shape, scale, at));
 }
 
 fn draw(pixmap: &mut Pixmap, shape: &Shape, scale: f32, at: Transform) {
@@ -524,20 +448,9 @@ fn draw(pixmap: &mut Pixmap, shape: &Shape, scale: f32, at: Transform) {
         .map(|(_, r)| r)
         .sum();
     let mean = total as f32 / shape.dots.len().max(1) as f32;
-    let stroke = Stroke {
-        width: (2.0 * mean).max(1.0 / scale),
-        line_join: LineJoin::Round,
-        line_cap: LineCap::Round,
-        ..Stroke::default()
-    };
-    let [b, g, r, _] = shape.paint.shown().to_le_bytes();
-    let mut paint = Paint::default();
-    paint.set_color(Color::from_rgba8(r, g, b, 255));
-    paint.anti_alias = true;
-    if shape.paint.under() {
-        paint.blend_mode = BlendMode::Darken;
-    }
-    pixmap.stroke_path(&path, &paint, &stroke, at, None);
+    let width = ((2.0 * mean).max(1.0 / scale), None);
+    let ink = Ink::from(shape.paint);
+    line(&mut pixmap.as_mut(), &path, width, ink, at);
 }
 
 #[cfg(test)]

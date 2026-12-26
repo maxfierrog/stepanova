@@ -28,10 +28,6 @@ use stepanova_ui::widget::cut;
 use stepanova_ui::widget::measure;
 use tiny_skia::Pixmap;
 
-use std::sync::Arc;
-
-use crate::canvas::preview;
-
 /* CONSTANTS */
 
 /// How many pixels a panel pixel is drawn as, across and down.
@@ -69,17 +65,7 @@ pub(super) fn picture(
         true => Vec::new(),
     };
     let set = flow(&blocks, WIDE as f32, SIZE);
-    let across = set
-        .marks
-        .iter()
-        .filter_map(|mark| match mark {
-            Mark::Text { path, at, .. } => {
-                Some((at.0 + path.bounds().width()).ceil() as i32)
-            },
-            Mark::Figure { .. } | Mark::Bar { .. } => None,
-        })
-        .max()
-        .unwrap_or(0);
+    let across = set.reach().ceil() as i32;
     let wide = across.max((measure(cite, kind) + 2).min(WIDE));
     let tall = match blocks.is_empty() {
         false => set.height.ceil() as i32 + GAP,
@@ -97,7 +83,7 @@ pub(super) fn picture(
     let rule = Look::fill(ICON_DEFAULT, 0.0);
     scene.push((), fine(0, 0, RULE, size.1), rule);
     set.marks
-        .into_iter()
+        .iter()
         .for_each(|mark| word(&mut scene, mark));
     let color = match words {
         Some(_) => TEXT_SECONDARY,
@@ -109,9 +95,11 @@ pub(super) fn picture(
     scene.push((), at, look);
     let mut strip = Strip::new(fine(0, 0, size.0, size.1), Class::Page);
     strip.draw(&scene);
-    let image = preview::screen(&strip.pixels, strip.area.size())?;
     let sp = |px: i32| Scale::PANEL.sp(i64::from(px));
-    Some((image, Point::new(sp(size.0), sp(size.1))))
+    Some((
+        strip.picture()?,
+        Point::new(sp(size.0), sp(size.1)),
+    ))
 }
 
 /// `title` and then `place` in it, on one line of `kind`: a title too long
@@ -126,25 +114,17 @@ fn cited((title, place): (&str, &str), kind: Type) -> String {
 }
 
 /// Adds `mark`, a word of the text, beside the rule.
-fn word(scene: &mut Scene<()>, mark: Mark) {
-    let Mark::Text { path, at, tone, .. } = mark else {
-        return;
-    };
+fn word(scene: &mut Scene<()>, mark: &Mark) {
     let fine = FINE as f32;
-    let (x, y) = (at.0 + (RULE + ROOM) as f32, at.1 + EDGE as f32);
-    let bounds = path.bounds();
-    let area = Area::sized(
-        (x * fine) as i32,
-        (y * fine) as i32,
-        (bounds.width() * fine).ceil() as i32 + 1,
-        (bounds.height() * fine).ceil() as i32 + 1,
-    );
-    let look = Look::Path {
-        path: Arc::clone(&path),
-        color: tone,
-        scale: fine,
-    };
-    scene.push((), area, look);
+    if let Some((look, (x, y, wide, tall))) = mark.look(fine, |_| None) {
+        let area = Area::sized(
+            ((x + (RULE + ROOM) as f32) * fine) as i32,
+            ((y + EDGE as f32) * fine) as i32,
+            (wide * fine).ceil() as i32 + 1,
+            (tall * fine).ceil() as i32 + 1,
+        );
+        scene.push((), area, look);
+    }
 }
 
 /// `text` as it reads in one piece: a word a line's end broke with a hyphen

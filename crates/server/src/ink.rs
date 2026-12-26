@@ -17,20 +17,14 @@ use stepanova_core::geom::Rect;
 use stepanova_core::geom::Shape;
 use stepanova_core::geom::Sp;
 use stepanova_core::glyph::Raster;
+use stepanova_ui::paint;
 use stepanova_ui::print::Mark as Drawn;
 use stepanova_ui::print::Printed;
-use tiny_skia::BlendMode;
 use tiny_skia::Color;
-use tiny_skia::FillRule;
 use tiny_skia::FilterQuality;
-use tiny_skia::LineCap;
-use tiny_skia::LineJoin;
 use tiny_skia::Mask;
-use tiny_skia::Paint;
-use tiny_skia::PathBuilder;
 use tiny_skia::Pixmap;
 use tiny_skia::PixmapPaint;
-use tiny_skia::Stroke;
 use tiny_skia::Transform;
 
 /* CONSTANTS */
@@ -166,24 +160,12 @@ fn lay(out: &mut Pixmap, (pixels, area): (&Pixmap, Rect), to: Transform) {
 
 /// Draws `line` on `out`, where `to` takes it, a pixel wide at least.
 fn trace(out: &mut Pixmap, line: &Printed, to: Transform) {
-    let Drawn::Line(path, (width, _), ink) = &line.mark else {
+    let Drawn::Line(path, (width, dash), ink) = &line.mark else {
         return;
     };
     let at = to.pre_concat(line.at);
-    let [b, g, r, _] = ink.rgb.to_le_bytes();
-    let mut fill = Paint::default();
-    fill.set_color_rgba8(r, g, b, u8::MAX);
-    fill.anti_alias = true;
-    if ink.under {
-        fill.blend_mode = BlendMode::Darken;
-    }
-    let stroke = Stroke {
-        width: width.max(1.0 / at.sx),
-        line_join: LineJoin::Round,
-        line_cap: LineCap::Round,
-        ..Stroke::default()
-    };
-    out.stroke_path(path, &fill, &stroke, at, None);
+    let width = (width.max(1.0 / at.sx), *dash);
+    paint::line(&mut out.as_mut(), path, width, *ink, at);
 }
 
 /// What of `pixels`, which are what `raster` shows, `mask` lets show.
@@ -192,28 +174,12 @@ pub(crate) fn inside(
     mask: &Shape,
     pixels: &Pixmap,
 ) -> Option<Mask> {
-    let (wide, tall) = (pixels.width(), pixels.height());
-    let part = |at: Sp, of: Sp, count: u32| {
-        (at.0 as f64 / of.0.max(1) as f64 * f64::from(count)) as f32
-    };
-    let mut path = PathBuilder::new();
-    mask.corners()
-        .into_iter()
-        .map(|corner| {
-            let x = part(corner.x, raster.width, wide);
-            (x, part(corner.y, raster.height, tall))
-        })
-        .enumerate()
-        .for_each(|(n, (x, y))| match n {
-            0 => path.move_to(x, y),
-            _ => path.line_to(x, y),
-        });
-    path.close();
-    let path = path.finish()?;
-    let mut mask = Mask::new(wide, tall)?;
-    let rule = FillRule::Winding;
-    mask.fill_path(&path, rule, true, Transform::identity());
-    Some(mask)
+    let size = (pixels.width(), pixels.height());
+    paint::inside(
+        (raster, mask),
+        pixels,
+        (size, Transform::identity()),
+    )
 }
 
 /// What `mark` covers.
@@ -239,6 +205,7 @@ mod test {
     use stepanova_core::glyph::Paint as Pen;
     use stepanova_core::hash::Hash;
     use stepanova_ui::print::Ink;
+    use tiny_skia::PathBuilder;
 
     const BLACK: Pen = Pen { color: 0, tone: 0 };
 

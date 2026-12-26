@@ -919,8 +919,10 @@ impl Desk {
                 Some((redone.join(self.sheet.unchoose()), Class::Mark))
             },
             _ => {
-                self.kit.tap(id)?;
-                Some((self.sheet.unchoose(), Class::Mark))
+                let held = self.kit.held;
+                self.kit.tap(id);
+                let other = self.kit.held != held;
+                other.then(|| (self.sheet.unchoose(), Class::Mark))
             },
         }
     }
@@ -1921,6 +1923,7 @@ pub(crate) mod test {
 
     use crate::canvas::buffer::test::taken;
     use crate::canvas::panels::Paging;
+    use crate::canvas::panels::Param;
     use crate::canvas::preview;
     use crate::canvas::reading::Reading;
     use crate::canvas::selection::Kind;
@@ -3051,7 +3054,7 @@ pub(crate) mod test {
         desk.kit
             .tap(panels::Id::Tool(Tool::Highlighter));
         desk.kit
-            .tap(panels::Id::Free(true));
+            .tap(panels::Id::Param(Param::Free(true)));
         marked(&mut desk, LINE, &ports);
         assert_eq!(
             (highlights(&desk), desk.len()),
@@ -3059,7 +3062,7 @@ pub(crate) mod test {
             "a stroke"
         );
         desk.kit
-            .tap(panels::Id::Free(false));
+            .tap(panels::Id::Param(Param::Free(false)));
         marked(&mut desk, LINE, &ports);
         assert_eq!(highlights(&desk), 1, "and of the text again");
     }
@@ -3797,7 +3800,7 @@ pub(crate) mod test {
             SIZE,
         );
         desk.kit
-            .tap(panels::Id::Tier(Tier::Strongest));
+            .tap(panels::Id::Param(Param::Tier(Tier::Strongest)));
         desk.panel(panels::Id::Prompt, &ports, SIZE);
         assert_eq!(
             desk.kit.cut,
@@ -4204,7 +4207,7 @@ pub(crate) mod test {
             "changed by a bubble above it"
         );
         desk.kit
-            .tap(panels::Id::Tier(Tier::Strongest));
+            .tap(panels::Id::Param(Param::Tier(Tier::Strongest)));
         let own = desk.kit.cut;
         suit(&mut desk, before);
         assert_eq!(desk.kit.cut, own, "chosen for it");
@@ -4218,7 +4221,7 @@ pub(crate) mod test {
         let mut desk = session(&ports);
         written(&mut desk, &ports);
         desk.kit
-            .tap(panels::Id::Tier(Tier::Strongest));
+            .tap(panels::Id::Param(Param::Tier(Tier::Strongest)));
         desk.panel(panels::Id::Prompt, &ports, SIZE);
         let tree = trees.recv().unwrap();
         let Turn::Ask(Stage::Cut(cut)) = turn(&tree) else {
@@ -4248,7 +4251,7 @@ pub(crate) mod test {
         desk.kit
             .tap(panels::Id::Tool(Tool::Cutoff));
         desk.kit
-            .tap(panels::Id::Tier(Tier::Strongest));
+            .tap(panels::Id::Param(Param::Tier(Tier::Strongest)));
         desk.retire(3, (line(&desk, 1200), None), &ports, SIZE);
         desk.arrange();
         assert_eq!(

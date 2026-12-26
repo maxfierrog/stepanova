@@ -3011,6 +3011,7 @@ mod test {
     use crate::canvas::desk::test::commands;
     use crate::canvas::panels::Item;
     use crate::canvas::panels::Paging;
+    use crate::canvas::panels::Param;
     use crate::canvas::panels::Tool;
     use crate::canvas::reading::Reading;
     use crate::library::content::Sought;
@@ -6177,11 +6178,15 @@ mod test {
         let ink = line(200).moved(view.sp(Point::new(0, 0)));
         act(&mut app, Report::Pen(Pen::Stroke(9, ink)));
         let eraser = panels::Id::Tool(Tool::Eraser);
-        [eraser, eraser, panels::Id::Free(true)]
-            .into_iter()
-            .for_each(|id| {
-                tap(&mut app, id);
-            });
+        [
+            eraser,
+            eraser,
+            panels::Id::Param(Param::Free(true)),
+        ]
+        .into_iter()
+        .for_each(|id| {
+            tap(&mut app, id);
+        });
         let down = Pen::Down(app.leaf);
         act(&mut app, Report::Pen(down));
         [150, 260]

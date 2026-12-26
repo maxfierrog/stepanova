@@ -54,6 +54,7 @@ use stepanova_core::wire::JobState;
 use stepanova_core::wire::Response;
 use stepanova_core::wire::Spent;
 use stepanova_core::wire::TierState;
+use stepanova_draw::drawing::Drawing;
 use tiny_skia::Pixmap;
 
 use crate::Service;
@@ -68,6 +69,7 @@ use crate::db::Db;
 use crate::locked;
 use crate::log;
 use crate::prices::name;
+use crate::prose::spelled;
 use crate::reply::Tex;
 use crate::reply::convert;
 use crate::reply::shown;
@@ -652,11 +654,13 @@ impl Service {
         let image = |png: &Hash| Pixmap::decode_png(&read(png)?).ok();
         let stored = |context: &Hash| kept(context, &read);
         let links = |tie: &Tie| self.tell(tie);
+        let words = |applet: &Applet| self.words(applet);
         let now = |value: &Applied| self.now(value, device);
         let look = Lookups {
             stored: &stored,
             image: &image,
             links: &links,
+            words: &words,
             now: &now,
         };
         let drawn = draw(&look);
@@ -664,6 +668,15 @@ impl Service {
             Some(e) => Err(e),
             None => Ok(drawn),
         }
+    }
+
+    /// The words that `applet` shows or hides.
+    pub(crate) fn words(&self, applet: &Applet) -> String {
+        let source = |drawn: &Hash| {
+            let drawn = self.objects.read(drawn);
+            Drawing::source(&drawn.ok()?)
+        };
+        spelled(applet, &source)
     }
 
     /// Stores `parts`, a question as the model reads it: each image as an

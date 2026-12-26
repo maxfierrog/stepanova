@@ -15,13 +15,12 @@ use stepanova_ui::scene::Look;
 use stepanova_ui::scene::Picture;
 use stepanova_ui::scene::Scene;
 use stepanova_ui::token::BODY_STRONG;
+use stepanova_ui::token::GROUND;
 use stepanova_ui::token::HEADING;
-use stepanova_ui::token::ICON_DEFAULT;
-use stepanova_ui::token::LINE_DEFAULT;
+use stepanova_ui::token::PAPER;
+use stepanova_ui::token::RADIUS_L;
 use stepanova_ui::token::RADIUS_S;
 use stepanova_ui::token::SMALL;
-use stepanova_ui::token::STROKE_DEFAULT;
-use stepanova_ui::token::STROKE_THIN;
 use stepanova_ui::token::TEXT_PRIMARY;
 use stepanova_ui::token::TEXT_SECONDARY;
 use stepanova_ui::widget;
@@ -45,6 +44,8 @@ use crate::library::select::Thing;
 const GAP: (i32, i32) = (56, 72);
 /// How large a preview is in the thumbnail of a space.
 pub(crate) const QUARTER: (i32, i32) = (129, 172);
+/// How round the corners of the tray are that a space is shown as.
+const TRAY: f32 = 36.0;
 /// How far down a section its documents start.
 const TOP: i32 = 149;
 
@@ -205,6 +206,9 @@ pub(crate) fn view(
                 let id = Id::Doc(card.doc);
                 let under = about::credits(card.meta, PREVIEW.0);
                 thumbnail(scene, id, (card, &under), area);
+                let (x, y, _, _) = area.bounds().unwrap_or_default();
+                let at = (x + 2, y + PREVIEW.1 - 50);
+                widget::badge(scene, id, at, about::icon(card.meta));
             },
             (Tile::Doc(card), true) => {
                 let id = Id::Doc(card.doc);
@@ -233,15 +237,15 @@ fn tick<I>(
     }
 }
 
-/// Adds the space `nest` as a thumbnail at the top left of `area`: a frame
-/// with the documents opened last in it, two by two, its name, and how many
-/// there are.
+/// Adds the space `nest` as a tile at the top left of `area`: a tray with the
+/// documents opened last in it, two by two, its name, and how many there are.
 fn folder(scene: &mut Scene<Id>, nest: &Nest<'_>, area: Area) {
     let id = Id::Space(nest.id);
     let (x, y, _, _) = area.bounds().unwrap_or_default();
+    let tray = Area::sized(x, y, PREVIEW.0, PREVIEW.1);
+    scene.push(id, tray, Look::fill(GROUND, TRAY));
     let count = [select::counted(nest.count)];
-    let words = (nest.name, &count[..]);
-    widget::thumbnail(scene, id, (x, y), None, words);
+    widget::caption(scene, id, (x, y), (nest.name, None, &count));
     let (wide, tall) = QUARTER;
     let (over, under) = (
         (PREVIEW.0 - 2 * wide) / 3,
@@ -254,42 +258,31 @@ fn folder(scene: &mut Scene<Id>, nest: &Nest<'_>, area: Area) {
             let x = x + over + n % 2 * (wide + over);
             let y = y + under + n / 2 * (tall + under);
             let frame = Area::sized(x, y, wide, tall);
-            let line = Look::ring(LINE_DEFAULT, STROKE_THIN, RADIUS_S);
-            if let Some(mini) = mini {
-                scene.push(id, frame, Look::Image(mini.clone()));
-            }
-            scene.push(id, frame, line);
+            let face = match mini {
+                Some(mini) => Look::Image(mini.clone()),
+                None => Look::fill(PAPER, RADIUS_S),
+            };
+            scene.push(id, frame, face);
         });
-    if nest.minis.is_empty() {
-        let side = 72;
-        let x = x + (PREVIEW.0 - side) / 2;
-        let y = y + (PREVIEW.1 - side) / 2;
-        let icon = Icon::Library;
-        let look = Look::Icon {
-            color: LINE_DEFAULT,
-            icon,
-        };
-        scene.push(id, Area::sized(x, y, side, side), look);
-    }
     tick(scene, id, nest.chosen, (area, (THUMB.0 - 52, 12)));
 }
 
-/// Adds the space `nest` as a row in `area`: its icon in a frame, its name,
-/// and how many documents are in it.
+/// Adds the space `nest` as a row in `area`: a tray with as many pages in it as
+/// it has documents, up to four, its name, and how many those are.
 fn shelved(scene: &mut Scene<Id>, nest: &Nest<'_>, area: Area) {
     let id = Id::Space(nest.id);
     let (x, y, _, _) = area.bounds().unwrap_or_default();
     let (width, _) = area.size();
     let (wide, tall) = MINI;
-    let frame = Area::sized(x, y + 20, wide, tall);
-    let ring = Look::ring(LINE_DEFAULT, STROKE_DEFAULT, RADIUS_S);
-    scene.push(id, frame, ring);
-    let icon = Look::Icon {
-        icon: Icon::Library,
-        color: ICON_DEFAULT,
-    };
-    let (dx, dy) = ((wide - 36) / 2, (tall - 36) / 2);
-    scene.push(id, Area::sized(x + dx, y + 20 + dy, 36, 36), icon);
+    let tray = Area::sized(x, y + 20, wide, tall);
+    scene.push(id, tray, Look::fill(GROUND, RADIUS_L));
+    let (page, gap) = ((24, 32), (8, 11));
+    (0..nest.count.min(4) as i32).for_each(|n| {
+        let x = x + gap.0 + n % 2 * (page.0 + gap.0);
+        let y = y + 20 + gap.1 + n / 2 * (page.1 + gap.1);
+        let area = Area::sized(x, y, page.0, page.1);
+        scene.push(id, area, Look::fill(PAPER, 3.0));
+    });
     let count = select::counted(nest.count);
     let side = widget::measure(&count, SMALL);
     let middle = y + 20 + tall / 2;
@@ -321,25 +314,21 @@ pub(crate) fn thumbnail<I>(
 {
     let meta = card.meta;
     let (x, y, _, _) = area.bounds().unwrap_or_default();
-    let words = (meta.title.as_str(), under);
+    let told = meta.news.then_some("New answer");
+    let words = (meta.title.as_str(), told, under);
     widget::thumbnail(scene, id, (x, y), card.preview.clone(), words);
     let away = match meta.home {
         Home::Wanted => Some(Icon::Sync),
         Home::Server => Some(Icon::Server),
         Home::Device => None,
     };
-    [
-        meta.news.then_some(Icon::Agent),
-        meta.locked.then_some(Icon::Lock),
-        away,
-    ]
-    .into_iter()
-    .flatten()
-    .zip(0..)
-    .for_each(|(icon, n)| {
-        let told = icon == Icon::Agent;
-        widget::badge(scene, id, (x + 12 + 56 * n, y + 12), (icon, told));
-    });
+    [meta.locked.then_some(Icon::Lock), away]
+        .into_iter()
+        .flatten()
+        .zip(0..)
+        .for_each(|(icon, n)| {
+            widget::badge(scene, id, (x + 2 + 48 * n, y + 2), icon);
+        });
     tick(scene, id, card.chosen, (area, (THUMB.0 - 52, 12)));
 }
 
@@ -347,6 +336,7 @@ pub(crate) fn thumbnail<I>(
 mod test {
     use super::*;
 
+    use stepanova_core::meta::Root;
     use stepanova_core::shelves::Shelves;
     use stepanova_core::version::Stamp;
     use stepanova_ui::geom::Point;
@@ -384,6 +374,57 @@ mod test {
         assert_eq!(scene.hit(Point::new(100, 900)), doc(4));
         assert_eq!(scene.hit(Point::new(1300, 1600)), doc(11));
         assert_eq!(scene.hit(Point::new(420, 200)), None);
+    }
+
+    #[test]
+    fn a_tile_says_what_it_is_and_tells_of_a_new_answer_in_words() {
+        let shown = |root, news| {
+            let meta = Meta {
+                news,
+                root,
+                ..Meta::new("Note".into(), Stamp(1))
+            };
+            let card = Card {
+                doc: DocID::new([1; 16]),
+                preview: None,
+                chosen: None,
+                meta: &meta,
+                mini: None,
+            };
+            let mut scene = Scene::new();
+            let area = Area::sized(0, 0, 1620, 2160);
+            let shelves = Shelves::default();
+            let (plots, _) = plots(&shelves, area.size());
+            view(&mut scene, &plots[0], &[Tile::Doc(card)], false);
+            let looks = scene.nodes().iter();
+            let icons: Vec<Icon> = looks
+                .clone()
+                .filter_map(|node| match node.look {
+                    Look::Icon { icon, .. } => Some(icon),
+                    _ => None,
+                })
+                .collect();
+            let told = looks
+                .clone()
+                .any(|node| match &node.look {
+                    Look::Label { text, .. } => text == "New answer",
+                    _ => false,
+                });
+            (icons, told)
+        };
+        assert_eq!(
+            shown(Root::Session, true),
+            (vec![Icon::Agent], true)
+        );
+        assert_eq!(
+            shown(Root::Canvas, false),
+            (vec![Icon::Note], false)
+        );
+        assert_eq!(
+            shown(Root::Epub, false),
+            (vec![Icon::Book], false)
+        );
+        assert_eq!(shown(Root::Pdf, false), (vec![Icon::File], false));
     }
 
     #[test]

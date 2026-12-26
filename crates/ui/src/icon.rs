@@ -308,6 +308,23 @@ const INPUT: &[&str] = &[
     "M7.52941 22.5882L21.6471 8.47059L24.4706 11.2941L10.3529 \
      25.4118L6.58824 26.3529L7.52941 22.5882Z",
 ];
+/// A pencil over the line it draws.
+const NOTE: &[&str] = &[
+    "M7.5 21.5L20.5 8.5L24 12L11 25L6.5 26L7.5 21.5Z",
+    "M17.5 11.5L21 15M17 26H26",
+];
+/// A page with a corner turned down, and lines on it.
+const FILE: &[&str] = &[
+    "M18 5H9.5C8.12 5 7 6.12 7 7.5V24.5C7 25.88 8.12 27 9.5 27H22.5C23.88 27 \
+     25 25.88 25 24.5V12L18 5Z",
+    "M18 5V12H25M11.5 17H20.5M11.5 22H20.5",
+];
+/// A book, open.
+const BOOK: &[&str] = &[
+    "M16 9.5C13.5 7.5 9.5 6.5 5 6.5V23.5C9.5 23.5 13.5 24.5 16 26.5C18.5 24.5 \
+     22.5 23.5 27 23.5V6.5C22.5 6.5 18.5 7.5 16 9.5Z",
+    "M16 9.5V26.5",
+];
 const LIBRARY: &[&str] = &[
     "M4.57143 4.57143H13.7143V13.7143H4.57143V4.57143Z",
     "M18.2857 4.57143H27.4286V13.7143H18.2857V4.57143Z",
@@ -475,6 +492,11 @@ pub enum Icon {
     Power,
     About,
     Boost,
+    /// What a document is: a note, a PDF, or an EPUB. A session is
+    /// [`Icon::Agent`].
+    Note,
+    File,
+    Book,
     Exit,
     Next,
     Last,
@@ -583,6 +605,7 @@ impl Icon {
             Icon::Display | Icon::Library | Icon::Storage => 32.0,
             Icon::Server | Icon::Input | Icon::Agent => 32.0,
             Icon::Power | Icon::About => 32.0,
+            Icon::Note | Icon::File | Icon::Book => 32.0,
             Icon::Previous | Icon::First | Icon::Contents => 32.0,
             Icon::Next | Icon::Last => 32.0,
             Icon::Parameters | Icon::Network | Icon::Sync => 32.0,
@@ -607,6 +630,7 @@ impl Icon {
         match self {
             Icon::Display | Icon::Storage | Icon::Server => 2.2,
             Icon::Agent | Icon::Power | Icon::About => 2.2,
+            Icon::Note | Icon::File | Icon::Book => 2.2,
             Icon::Airplane => 3.125,
             Icon::Shutdown | Icon::Restart => 2.0625,
             Icon::Wave(width) => f32::from(width),
@@ -723,6 +747,9 @@ impl Icon {
             Icon::Agent => AGENT,
             Icon::Power => POWER,
             Icon::About => ABOUT,
+            Icon::Note => NOTE,
+            Icon::File => FILE,
+            Icon::Book => BOOK,
             Icon::Exit => EXIT,
             Icon::Next => NEXT,
             Icon::Last => LAST,
@@ -796,6 +823,9 @@ mod test {
             Icon::Agent,
             Icon::Power,
             Icon::About,
+            Icon::Note,
+            Icon::File,
+            Icon::Book,
             Icon::Exit,
             Icon::Airplane,
             Icon::LampOff,

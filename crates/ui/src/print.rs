@@ -652,7 +652,7 @@ fn fit(text: &str, kind: Type, width: f32) -> Line {
 }
 
 /// The outline of `at` with its corners rounded, as far as it has room.
-fn rounded(at: Rect, radius: f32) -> Option<Path> {
+pub(crate) fn rounded(at: Rect, radius: f32) -> Option<Path> {
     let r = radius
         .min(at.width() / 2.0)
         .min(at.height() / 2.0);

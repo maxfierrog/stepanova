@@ -7,10 +7,13 @@
 
 use stepanova_draw::drawing::Drawing;
 use tiny_skia::Color;
+use tiny_skia::FillRule;
 use tiny_skia::FilterQuality;
+use tiny_skia::Mask;
 use tiny_skia::Path;
 use tiny_skia::Pixmap;
 use tiny_skia::PixmapPaint;
+use tiny_skia::Rect;
 use tiny_skia::Transform;
 
 use std::collections::HashMap;
@@ -21,6 +24,7 @@ use std::sync::Arc;
 use crate::geom::Area;
 use crate::geom::Point;
 use crate::icon::Icon;
+use crate::print::rounded;
 use crate::token::Type;
 
 /* ENUMERATIONS */
@@ -408,6 +412,20 @@ impl Picture {
         pixmap.draw_pixmap(0, 0, source, &paint, at, None);
         Some(Picture::new(pixmap))
     }
+
+    /// This with its corners rounded by `radius`, for a frame whose are, and
+    /// clear outside them.
+    pub fn rounded(&self, radius: f32) -> Option<Picture> {
+        let mut pixmap = Pixmap::clone(&self.0);
+        let (wide, tall) = (pixmap.width(), pixmap.height());
+        let all = Rect::from_xywh(0.0, 0.0, wide as f32, tall as f32)?;
+        let path = rounded(all, radius)?;
+        let mut mask = Mask::new(wide, tall)?;
+        let at = Transform::identity();
+        mask.fill_path(&path, FillRule::Winding, true, at);
+        pixmap.apply_mask(&mask);
+        Some(Picture::new(pixmap))
+    }
 }
 
 impl PartialEq for Picture {
@@ -452,6 +470,26 @@ mod test {
         assert_eq!((pixels.width(), pixels.height()), (72, 96));
         let middle = pixels.pixel(36, 48).unwrap();
         assert_eq!((middle.red(), middle.alpha()), (0, 255));
+    }
+
+    #[test]
+    fn a_rounded_picture_is_clear_in_its_corners_alone() {
+        let mut pixmap = Pixmap::new(40, 60).unwrap();
+        pixmap.fill(Color::BLACK);
+        let round = Picture::new(pixmap)
+            .rounded(10.0)
+            .unwrap();
+        let alpha = |(x, y)| {
+            round
+                .pixmap()
+                .pixel(x, y)
+                .unwrap()
+                .alpha()
+        };
+        let corners = [(0, 0), (39, 0), (0, 59), (39, 59)];
+        assert_eq!(corners.map(alpha), [0; 4]);
+        let sides = [(20, 0), (0, 30), (39, 30), (5, 5)];
+        assert_eq!(sides.map(alpha), [255; 4]);
     }
 
     #[test]

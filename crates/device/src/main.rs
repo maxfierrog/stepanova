@@ -33,6 +33,7 @@ mod canvas {
     pub(crate) mod selection;
     pub(crate) mod session;
     pub(crate) mod sheet;
+    mod sides;
     mod tabs;
     pub(crate) mod trail;
 }

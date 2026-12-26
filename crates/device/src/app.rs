@@ -2235,10 +2235,6 @@ impl App {
                 self.grant(wish);
                 return self.go(View::Settings);
             },
-            quick::Id::Tile(quick::Tile::Sync) => {
-                self.settings.server.sync();
-                self.ports.sync();
-            },
             quick::Id::Tile(quick::Tile::Rotation) => return self.lock(),
             quick::Id::Card => {},
             quick::Id::Outside => self.quick = false,
@@ -2862,7 +2858,12 @@ impl App {
         if self.quick {
             let facts = self.facts();
             let wifi = self.settings.told(&facts);
-            let named = ((wifi.0.as_str(), wifi.1), self.library());
+            let name = self
+                .settings
+                .profile
+                .spaces
+                .name(HOME);
+            let named = ((wifi.0.as_str(), wifi.1), (name, facts.server));
             scene.nest(|scene| quick::view(scene, size, &facts, named));
         }
         scene

@@ -19,7 +19,6 @@ use stepanova_core::config::Piece;
 use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
 use stepanova_core::profile::Profile;
-use stepanova_core::shelves::Page;
 use stepanova_core::spaces::HOME;
 use stepanova_core::spaces::LONG;
 use stepanova_core::spaces::Spaces;
@@ -128,15 +127,11 @@ pub(crate) fn set(
         .map(divided)
         .transpose()?;
     let mut parts = vec![Part::Spaces];
-    match pages {
-        Some(pages) if id == HOME => {
-            profile.put(Piece::Pages(pages));
-            parts.push(Part::Pages);
-        },
-        Some(pages) => builder.spaces.divide(id, pages),
-        None => {},
-    }
     profile.put(Piece::Spaces(builder.spaces));
+    if let Some(pages) = pages {
+        parts.extend((id == HOME).then_some(Part::Pages));
+        profile.divide(id, pages);
+    }
     Ok(parts)
 }
 
@@ -149,15 +144,7 @@ pub(crate) fn told(profile: &Profile, docs: &[DocID]) -> String {
         .below(HOME)
         .into_iter()
         .map(|id| {
-            let undivided = [Page::default()];
-            let pages = match id {
-                HOME => &profile.pages,
-                id => spaces.pages(id),
-            };
-            let pages = match pages {
-                [] => &undivided,
-                pages => pages,
-            };
+            let pages = profile.divided(id);
             let pages: Vec<Value> = pages.iter().map(paged).collect();
             let count = counts
                 .get(&id)

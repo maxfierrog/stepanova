@@ -1412,7 +1412,7 @@ pub(crate) mod test {
                 .map(|tag| page(tag))
                 .collect();
             let pages = [&first[..], &pages].concat();
-            assert_eq!(world.profile.pages, pages);
+            assert_eq!(world.profile.divided(HOME), pages);
         };
         turn(&older, 1, &["Rivers"]);
         turn(&newer, 1, &["Rivers", "Lakes"]);
@@ -1422,6 +1422,11 @@ pub(crate) mod test {
         turn(&older, 1, &["Rivers", "Lakes"]);
         turn(&newer, 0, &["Rivers"]);
         turn(&older, 0, &[]);
+        assert_eq!(
+            world.profile,
+            Profile::default(),
+            "as never divided"
+        );
     }
 
     #[test]

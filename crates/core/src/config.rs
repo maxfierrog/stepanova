@@ -185,10 +185,7 @@ impl Profile {
             Part::Answers => Piece::Answers(settings.answers),
             Part::Locked => Piece::Locked(settings.locked),
             Part::Thumbs => Piece::Thumbs(settings.thumbs),
-            Part::Pages => Piece::Pages(match self.pages.is_empty() {
-                true => vec![Page::default()],
-                false => self.pages.clone(),
-            }),
+            Part::Pages => Piece::Pages(self.divided(HOME)),
             Part::Spaces => Piece::Spaces(self.spaces.tidy()),
             Part::Clock => Piece::Clock(settings.clock),
             Part::Uses => Piece::Uses(self.uses.clone()),
@@ -248,10 +245,36 @@ impl Profile {
                 self.spent = self.spent.max(spaces.highest());
                 self.spaces = spaces.tidy();
             },
-            Piece::Pages(pages) => self.pages = pages,
+            Piece::Pages(pages) => self.divide(HOME, pages),
             Piece::Open(open) => settings.open = open,
             Piece::Hand(hand) => settings.hand = hand,
             Piece::Uses(uses) => self.uses = uses,
+        }
+    }
+
+    /// The pages the space `id` is divided into, one at least.
+    pub fn divided(&self, id: u16) -> Vec<Page> {
+        let pages = match id {
+            HOME => &self.pages[..],
+            id => self.spaces.pages(id),
+        };
+        match pages {
+            [] => vec![Page::default()],
+            pages => pages.to_vec(),
+        }
+    }
+
+    /// Divides the space `id` into `pages`: one, undivided, is none.
+    pub fn divide(&mut self, id: u16, mut pages: Vec<Page>) {
+        if pages == [Page::default()] {
+            pages.clear();
+        }
+        match id {
+            HOME => self.pages = pages,
+            id => {
+                self.spaces.divide(id, pages);
+                self.spaces = self.spaces.tidy();
+            },
         }
     }
 

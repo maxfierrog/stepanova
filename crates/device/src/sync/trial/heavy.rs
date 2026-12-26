@@ -1,10 +1,11 @@
-//! One large book, and a link that does not carry it in one go, or carries it
-//! slowly: everything else goes on.
+//! One large book, and a link that goes down before it is through, or carries
+//! it slowly: everything else goes on, and it comes in the end.
 
 use super::*;
 
 use std::net::Shutdown;
 use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -19,6 +20,9 @@ use crate::sync::test::asking;
 use crate::sync::test::held;
 use crate::sync::test::until;
 
+/// How many bytes a link carries in all until it is down.
+type Rest = Arc<AtomicU64>;
+
 /// A tablet with a note its server has, whose agent notes when it is asked.
 struct Setting {
     asked: Arc<Mutex<Vec<Instant>>>,
@@ -26,6 +30,8 @@ struct Setting {
     tablet: Tablet,
     direct: Address,
     dir: TempDir,
+    /// What the link of the last passes still carries.
+    rest: Rest,
 }
 
 impl Setting {
@@ -51,6 +57,7 @@ impl Setting {
         assert!(tablet.synced());
         Self {
             service,
+            rest: Rest::default(),
             tablet,
             direct,
             asked,
@@ -66,10 +73,17 @@ impl Setting {
         self.tablet.heard = heard;
     }
 
-    /// Passes of the tablet, as the sync thread makes them, that nothing but
-    /// the link ends early.
-    fn passes(&self) {
-        (0..6)
+    /// `n` passes of the tablet over a link that is down after 3 MB of each,
+    /// which nothing else ends early.
+    fn passes(&mut self, n: usize) {
+        let (link, rest) = link(&self.direct, u64::MAX);
+        self.through(&link);
+        self.rest = rest;
+        (0..n)
+            .inspect(|_| {
+                self.rest
+                    .store(3 << 20, Ordering::SeqCst)
+            })
             .filter_map(|_| {
                 self.tablet
                     .mirror
@@ -86,6 +100,8 @@ impl Setting {
         until(|| {
             let asked = self.asked.lock().unwrap().len();
             if asked == 0 {
+                self.rest
+                    .store(3 << 20, Ordering::SeqCst);
                 let _ = self
                     .tablet
                     .mirror
@@ -101,11 +117,12 @@ impl Setting {
     }
 }
 
-/// A link to `to` whose connections are each lost after `most` bytes, and
-/// carry at most `rate` of them a second.
-fn link(to: &Address, most: u64, rate: u64) -> Address {
+/// A link to `to` that carries at most `rate` bytes a second.
+fn link(to: &Address, rate: u64) -> (Address, Rest) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let at = listener.local_addr().unwrap();
+    let rest = Rest::new(AtomicU64::new(u64::MAX));
+    let given = Rest::clone(&rest);
     let secure = to.secure;
     let to = format!("{}:{}", to.host, to.port);
     thread::spawn(move || {
@@ -113,34 +130,41 @@ fn link(to: &Address, most: u64, rate: u64) -> Address {
             .incoming()
             .map_while(Result::ok)
             .for_each(|near| {
-                let far = TcpStream::connect(&to).unwrap();
-                let (near, far) = (Arc::new(near), Arc::new(far));
+                let near = Arc::new(near);
+                let far = Arc::new(TcpStream::connect(&to).unwrap());
                 [(&near, &far), (&far, &near)]
-                    .into_iter()
                     .map(|(from, to)| (Arc::clone(from), Arc::clone(to)))
+                    .into_iter()
                     .for_each(|ends| {
-                        thread::spawn(move || carry(&ends, most, rate));
+                        let rest = Rest::clone(&given);
+                        thread::spawn(move || carry(&ends, &rest, rate));
                     });
             });
     });
-    Address {
+    let address = Address {
         secure,
         ..Address::from(at)
-    }
+    };
+    (address, rest)
 }
 
 /// Carries what comes from the one of `ends` to the other, as [`link`] says.
-fn carry(ends: &(Arc<TcpStream>, Arc<TcpStream>), most: u64, rate: u64) {
+fn carry(ends: &(Arc<TcpStream>, Arc<TcpStream>), rest: &Rest, rate: u64) {
     let (mut from, mut to) = (&*ends.0, &*ends.1);
     let mut bytes = vec![0; 16 << 10];
-    let mut left = most;
     while let Ok(n @ 1..) = from.read(&mut bytes) {
-        left = left.saturating_sub(n as u64);
+        let n = n as u64;
+        let less = |rest: u64| Some(rest.saturating_sub(n));
+        let left = rest.try_update(Ordering::SeqCst, Ordering::SeqCst, less);
         if n > 4096 {
-            let nap = n as u64 * 1_000_000 / rate;
-            thread::sleep(Duration::from_micros(nap));
+            thread::sleep(Duration::from_micros(n * 1_000_000 / rate));
         }
-        if left == 0 || to.write_all(&bytes[..n]).is_err() {
+        let up = left.is_ok_and(|left| left > n);
+        if !up
+            || to
+                .write_all(&bytes[..n as usize])
+                .is_err()
+        {
             break;
         }
     }
@@ -155,9 +179,8 @@ fn heavy(size: usize) -> Vec<u8> {
 }
 
 #[test]
-fn a_book_the_link_cannot_carry_out_holds_up_no_note_nor_question() {
+fn a_book_that_does_not_go_through_holds_up_no_note_nor_question() {
     let mut set = Setting::new();
-    set.through(&link(&set.direct, 2 << 20, u64::MAX));
     let big = set
         .tablet
         .note("Big", &heavy(8 << 20));
@@ -168,7 +191,7 @@ fn a_book_the_link_cannot_carry_out_holds_up_no_note_nor_question() {
         })
         .collect();
     asking(&set.tablet.tasks);
-    set.passes();
+    set.passes(4);
     assert!(!set.has(big), "or the link carries it");
     assert!(
         notes
@@ -179,7 +202,7 @@ fn a_book_the_link_cannot_carry_out_holds_up_no_note_nor_question() {
 }
 
 #[test]
-fn a_book_the_link_cannot_bring_back_holds_up_no_note_nor_question() {
+fn a_book_wanted_back_holds_up_nothing_and_comes_bit_by_bit() {
     let mut set = Setting::new();
     let big = set
         .tablet
@@ -187,42 +210,53 @@ fn a_book_the_link_cannot_bring_back_holds_up_no_note_nor_question() {
     assert!(set.tablet.synced());
     set.tablet.unload(big);
     assert!(set.tablet.synced());
-    set.through(&link(&set.direct, 2 << 20, u64::MAX));
     set.tablet.want(big);
     let note = set
         .tablet
         .note("Note", b"written since");
     asking(&set.tablet.tasks);
-    set.passes();
+    set.passes(4);
     assert!(set.has(note));
     assert_eq!(set.asked(), 1);
+    let landed = |told| matches!(told, Report::News(News::Landed(doc, Ok(()))) if doc == big);
+    assert!(
+        set.tablet
+            .heard
+            .try_iter()
+            .any(landed)
+    );
 }
 
 #[test]
-fn a_new_book_the_link_cannot_bring_holds_up_no_other() {
+fn a_new_book_holds_up_no_other_and_comes_bit_by_bit() {
     let mut set = Setting::new();
-    set.through(&link(&set.direct, 2 << 20, u64::MAX));
     let other = Tablet::new(&set.dir.path().join("other"), &set.direct);
     let mut docs: Vec<DocID> = (0..12)
         .map(|n| other.note(&format!("Book {n}"), &letter(n + 1)))
         .collect();
     docs.sort();
-    let big = docs.remove(3);
+    let big = docs.remove(0);
     other.write(big, &heavy(8 << 20));
     assert!(other.synced());
-    set.passes();
+    set.passes(2);
     let here = set.tablet.docs();
     assert!(!here.contains_key(&big), "or the link carries it");
     assert!(
         docs.iter()
             .all(|doc| here.contains_key(doc))
     );
+    set.passes(4);
+    assert!(
+        set.tablet
+            .docs()
+            .contains_key(&big)
+    );
 }
 
 #[test]
 fn a_question_does_not_wait_for_a_book_that_is_coming() {
     let mut set = Setting::new();
-    set.through(&link(&set.direct, u64::MAX, 2 << 20));
+    set.through(&link(&set.direct, 2 << 20).0);
     let other = Tablet::new(&set.dir.path().join("other"), &set.direct);
     let big = other.note("Big", &heavy(12 << 20));
     assert!(other.synced());

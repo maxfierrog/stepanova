@@ -5,8 +5,8 @@
 //! atomic and durable (write a temporary file, sync it, rename it into
 //! place, sync the directory), and writing an object twice is harmless.
 //! An object too large to hold in memory is staged instead: streamed into
-//! a temporary file, hashed as it is written, and adopted into place
-//! later by whoever owns the objects. Beside them, the files the device and
+//! a temporary file, hashed as it is written, in one go or several, and
+//! adopted into place later by whoever owns the objects. Beside them, the files the device and
 //! the server each keep whole, their identities among them. This is the only
 //! file I/O in `core`.
 
@@ -48,10 +48,21 @@ pub struct Objects {
 #[derive(Debug)]
 pub struct Staged(PathBuf);
 
+/// A file that is being staged: as much of it as has come, which goes when
+/// this does.
+#[derive(Debug)]
+pub struct Stage {
+    hasher: blake3::Hasher,
+    staged: Staged,
+    file: File,
+    held: u64,
+    hash: Hash,
+}
+
 /* STRUCTURES */
 
-/// Writes go to a file and a hasher both.
-struct Tee<'a>(&'a mut File, &'a mut blake3::Hasher);
+/// Writes go to a file and a hasher both, and are counted.
+struct Tee<'a>(&'a mut File, &'a mut blake3::Hasher, &'a mut u64);
 
 /* IMPLEMENTATIONS */
 
@@ -104,23 +115,26 @@ impl Objects {
         hash: Hash,
         from: &mut impl io::Read,
     ) -> io::Result<Staged> {
+        let mut stage = self.begin(hash)?;
+        stage.fill(from)?;
+        stage.done()
+    }
+
+    /// Begins to stage what is to be object `hash`, for its bytes to come in
+    /// several goes.
+    pub fn begin(&self, hash: Hash) -> io::Result<Stage> {
         let n = WRITES.fetch_add(1, Ordering::Relaxed);
         let tmp = self
             .root
             .join("tmp")
             .join(format!("{hash}.{}.{n}", process::id()));
-        let mut file = File::create(&tmp)?;
-        let staged = Staged(tmp);
-        let mut hasher = blake3::Hasher::new();
-        io::copy(from, &mut Tee(&mut file, &mut hasher))?;
-        file.set_permissions(Permissions::from_mode(READONLY))?;
-        file.sync_all()?;
-        let got = Hash::new(*hasher.finalize().as_bytes());
-        if got != hash {
-            let why = format!("bytes of {got} sent as {hash}");
-            return Err(io::Error::new(ErrorKind::InvalidData, why));
-        }
-        Ok(staged)
+        Ok(Stage {
+            hasher: blake3::Hasher::new(),
+            file: File::create(&tmp)?,
+            staged: Staged(tmp),
+            held: 0,
+            hash,
+        })
     }
 
     /// Stores the file [`Objects::stage`] staged as `staged` as object
@@ -196,6 +210,47 @@ impl Staged {
     }
 }
 
+impl Stage {
+    /// Streams the rest of the file, or some of it, from `from`: what came
+    /// before that failed is held.
+    pub fn fill(&mut self, from: &mut impl io::Read) -> io::Result<()> {
+        let Self {
+            hasher, file, held, ..
+        } = self;
+        io::copy(from, &mut Tee(file, hasher, held)).map(drop)
+    }
+
+    /// The file, whole and durable. Refused if its bytes are not the object
+    /// it was to be.
+    pub fn done(self) -> io::Result<Staged> {
+        let Self {
+            hasher,
+            staged,
+            file,
+            hash,
+            ..
+        } = self;
+        file.set_permissions(Permissions::from_mode(READONLY))?;
+        file.sync_all()?;
+        let got = Hash::new(*hasher.finalize().as_bytes());
+        if got != hash {
+            let why = format!("bytes of {got} sent as {hash}");
+            return Err(io::Error::new(ErrorKind::InvalidData, why));
+        }
+        Ok(staged)
+    }
+
+    /// The object this is to be.
+    pub fn hash(&self) -> Hash {
+        self.hash
+    }
+
+    /// How many of its bytes have come.
+    pub fn held(&self) -> u64 {
+        self.held
+    }
+}
+
 impl Drop for Staged {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
@@ -206,6 +261,7 @@ impl Write for Tee<'_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         let n = self.0.write(bytes)?;
         self.1.update(&bytes[..n]);
+        *self.2 += n as u64;
         Ok(n)
     }
 

@@ -929,11 +929,11 @@ impl Desk {
             },
             panels::Id::Undo => {
                 let undone = self.sheet.note.undo();
-                Some((undone.join(self.sheet.unchoose()), Class::Mark))
+                Some(self.sheet.reverted(undone, size))
             },
             panels::Id::Redo => {
                 let redone = self.sheet.note.redo();
-                Some((redone.join(self.sheet.unchoose()), Class::Mark))
+                Some(self.sheet.reverted(redone, size))
             },
             _ => {
                 let held = self.kit.held;

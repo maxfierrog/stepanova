@@ -46,7 +46,7 @@ const MEASURE: f32 = 12.0 * 65_536.0;
 const GAP: f32 = 1.1;
 /// The gap above a heading and the one below it, in ems: it belongs to what
 /// it is over.
-const HEADED: (f32, f32) = (2.0, 0.7);
+pub(crate) const HEADED: (f32, f32) = (2.0, 0.7);
 /// What a figure has above it besides, in ems: a line of text has as much
 /// above its letters, so that the gaps look even.
 const BARE: f32 = 0.3;
@@ -68,7 +68,7 @@ const ITEMS: f32 = 0.6;
 /// The weight of strong text.
 const HEAVY: f32 = 650.0;
 /// The weight of headings.
-const HEADING: f32 = 700.0;
+pub(crate) const HEADING: f32 = 700.0;
 /// The weight of the rest.
 const REGULAR: f32 = 400.0;
 /// How many spaces wide a tab's gap is.

@@ -17,6 +17,7 @@ pub mod agent;
 mod allowance;
 pub mod apart;
 mod bubble;
+pub mod catalog;
 pub mod claude;
 pub mod confine;
 mod db;

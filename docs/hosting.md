@@ -147,11 +147,12 @@ On the tablet, open *Settings*, *Server*, choose *Another address*, and type
 the machine's address with `:443` after it. Then, on the machine:
 
 ```sh
-docker compose exec stepanova stepanova-server pair --dir /library
+docker compose exec stepanova stepanova-server pair
 ```
 
 Type the code it prints on the tablet within ten minutes. A lost tablet is cut
-off with `revoke` in place of `pair`; `devices` lists them.
+off with `revoke` in place of `pair`; `devices` lists them, and `list` what
+the library holds.
 
 ### Another library
 

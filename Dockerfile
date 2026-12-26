@@ -18,9 +18,10 @@ RUN apt-get update \
     && useradd --uid 1000 --create-home stepanova \
     && install -d -o stepanova -g stepanova -m 700 /library
 COPY --from=build /src/target/release/stepanova-server /usr/local/bin/
+ENV STEPANOVA_DIR=/library
 USER stepanova
 VOLUME /library
 EXPOSE 7830
 STOPSIGNAL SIGTERM
 ENTRYPOINT ["stepanova-server"]
-CMD ["serve", "--dir=/library", "--address=0.0.0.0:7830", "--mathjax=/usr/local/lib/stepanova"]
+CMD ["serve", "--address=0.0.0.0:7830", "--mathjax=/usr/local/lib/stepanova"]

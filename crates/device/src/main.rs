@@ -93,11 +93,6 @@ mod overlay {
     pub(crate) mod typography;
 }
 mod reader {
-    mod breaks;
-    mod compose;
-    pub(crate) mod edition;
-    pub(crate) mod setting;
-    pub(crate) mod tome;
     pub(crate) mod volume;
     pub(crate) mod worker;
 }

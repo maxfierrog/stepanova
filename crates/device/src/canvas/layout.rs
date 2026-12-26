@@ -15,8 +15,7 @@ use stepanova_core::geom::Rect;
 use stepanova_core::geom::Sp;
 use stepanova_core::glyph::GlyphID;
 use stepanova_core::path::Span;
-
-use crate::reader::edition::Edition;
+use stepanova_ui::book::edition::Edition;
 
 /* CONSTANTS */
 

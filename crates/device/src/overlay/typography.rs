@@ -10,6 +10,8 @@
 use std::hash::Hash;
 
 use stepanova_core::epub::Setting;
+use stepanova_ui::book::setting::Dial;
+use stepanova_ui::book::setting::Measure;
 use stepanova_ui::geom::Area;
 use stepanova_ui::scene::Align;
 use stepanova_ui::scene::Look;
@@ -25,9 +27,6 @@ use stepanova_ui::token::TEXT_DISABLED;
 use stepanova_ui::token::TEXT_PRIMARY;
 use stepanova_ui::token::Type;
 use stepanova_ui::widget;
-
-use crate::reader::setting::Dial;
-use crate::reader::setting::Measure;
 
 /* CONSTANTS */
 

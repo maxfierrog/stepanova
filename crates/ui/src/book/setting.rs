@@ -6,7 +6,8 @@
 //! steps, so a scale may be drawn anew without a word of a book changing.
 
 use stepanova_core::epub::Setting;
-use stepanova_ui::text::Face;
+
+use crate::text::Face;
 
 /* CONSTANTS */
 
@@ -26,7 +27,7 @@ const FACES: [(Face, Option<Face>); 2] = [
 
 /// A scale a book is set on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Dial {
+pub enum Dial {
     /// How far apart its lines are.
     Leading,
     /// How wide its margins are.
@@ -41,21 +42,22 @@ pub(crate) enum Dial {
 
 /// A setting, measured.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Measure {
-    pub(crate) faces: (Face, Option<Face>),
+pub struct Measure {
+    /// Its typeface, upright and in italics, if it has any.
+    pub faces: (Face, Option<Face>),
     /// The distance between lines, in ems.
-    pub(crate) leading: f32,
+    pub leading: f32,
     /// The room beside the text, in pixels.
-    pub(crate) margin: f32,
+    pub margin: f32,
     /// Pixels to the em.
-    pub(crate) size: f32,
+    pub size: f32,
 }
 
 /* IMPLEMENTATIONS */
 
 impl Measure {
     /// What `setting` comes to.
-    pub(crate) fn of(setting: &Setting) -> Self {
+    pub fn of(setting: &Setting) -> Self {
         let step = |dial: Dial| usize::from(dial.at(setting));
         Self {
             leading: LEADINGS[step(Dial::Leading)],
@@ -68,7 +70,7 @@ impl Measure {
 
 impl Dial {
     /// How many steps it has.
-    pub(crate) fn steps(self) -> u8 {
+    pub fn steps(self) -> u8 {
         let steps = match self {
             Dial::Leading => LEADINGS.len(),
             Dial::Margin => MARGINS.len(),
@@ -79,7 +81,7 @@ impl Dial {
     }
 
     /// The step `setting` has it at: its last, if past that.
-    pub(crate) fn at(self, setting: &Setting) -> u8 {
+    pub fn at(self, setting: &Setting) -> u8 {
         let step = match self {
             Dial::Leading => setting.leading,
             Dial::Margin => setting.margin,
@@ -90,7 +92,7 @@ impl Dial {
     }
 
     /// `setting` with it at `step`, or its last, if that is past it.
-    pub(crate) fn turned(self, setting: &Setting, step: u8) -> Setting {
+    pub fn turned(self, setting: &Setting, step: u8) -> Setting {
         let step = step.min(self.steps() - 1);
         let mut setting = *setting;
         match self {

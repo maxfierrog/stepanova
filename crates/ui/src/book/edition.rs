@@ -37,9 +37,6 @@ use stepanova_epub::text::Lead;
 use stepanova_epub::text::READER;
 use stepanova_pdf::book::Bitmap;
 use stepanova_pdf::text::Layer;
-use stepanova_ui::text::Face;
-use stepanova_ui::text::Sort;
-use stepanova_ui::token::TEXT_SECONDARY;
 use tiny_skia::Color;
 use tiny_skia::FillRule;
 use tiny_skia::FilterQuality;
@@ -49,7 +46,10 @@ use tiny_skia::PixmapPaint;
 use tiny_skia::Rect as Frame;
 use tiny_skia::Transform;
 
-use crate::reader::tome::Tome;
+use crate::book::tome::Tome;
+use crate::text::Face;
+use crate::text::Sort;
+use crate::token::TEXT_SECONDARY;
 
 /* CONSTANTS */
 
@@ -93,13 +93,15 @@ type Leads = Vec<(Rect, u32)>;
 
 /// What a book is set for: its setting, and the screen it is read on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct Spec {
-    pub(crate) setting: Setting,
-    pub(crate) size: (i32, i32),
+pub struct Spec {
+    /// How its text is set.
+    pub setting: Setting,
+    /// How large the screen is, in pixels.
+    pub size: (i32, i32),
 }
 
 /// An EPUB, set.
-pub(crate) struct Edition {
+pub struct Edition {
     /// What it was set for; none while it is not.
     spec: Option<Spec>,
     /// Those of each page, looked for once.
@@ -153,7 +155,7 @@ pub(crate) struct Look {
 }
 
 /// An edition's pages being rendered one after another, sharing its type.
-pub(crate) struct Galley<'a> {
+pub struct Galley<'a> {
     sorts: Vec<OnceCell<Sort>>,
     edition: &'a Edition,
 }
@@ -232,7 +234,7 @@ impl Edition {
     }
 
     /// `tome` before it is set: one blank page, of a `size` screen.
-    pub(crate) fn blank(tome: Arc<Tome>, size: (i32, i32)) -> Self {
+    pub fn blank(tome: Arc<Tome>, size: (i32, i32)) -> Self {
         Self {
             leaves: vec![Leaf::default()],
             found: Mutex::default(),
@@ -246,17 +248,17 @@ impl Edition {
     }
 
     /// What it was set for; none while it is not.
-    pub(crate) fn spec(&self) -> Option<Spec> {
+    pub fn spec(&self) -> Option<Spec> {
         self.spec
     }
 
     /// The book.
-    pub(crate) fn tome(&self) -> &Arc<Tome> {
+    pub fn tome(&self) -> &Arc<Tome> {
         &self.tome
     }
 
     /// What tells it from any other.
-    pub(crate) fn key(&self) -> Hash {
+    pub fn key(&self) -> Hash {
         self.key
     }
 
@@ -273,20 +275,20 @@ impl Edition {
     }
 
     /// Each page's width and height, in page space.
-    pub(crate) fn sizes(&self) -> Vec<(Sp, Sp)> {
+    pub fn sizes(&self) -> Vec<(Sp, Sp)> {
         let (w, h) = (self.size.0 as f32, self.size.1 as f32);
         vec![(sp(w), sp(h)); self.leaves.len()]
     }
 
     /// The page character `at` is on.
-    pub(crate) fn leaf(&self, at: u32) -> usize {
+    pub fn leaf(&self, at: u32) -> usize {
         self.leaves
             .partition_point(|leaf| leaf.from <= at)
             .saturating_sub(1)
     }
 
     /// The characters of page `n`, up to the first of the next.
-    pub(crate) fn range(&self, n: usize) -> Range<u32> {
+    pub fn range(&self, n: usize) -> Range<u32> {
         let from = |n: usize| {
             self.leaves
                 .get(n)
@@ -297,14 +299,14 @@ impl Edition {
     }
 
     /// The heading character `at` comes under, if any.
-    pub(crate) fn chapter(&self, at: u32) -> Option<&str> {
+    pub fn chapter(&self, at: u32) -> Option<&str> {
         let heads = &self.tome.text().heads;
         Some(&heads[under(heads, at)?].title)
     }
 
     /// The text of page `n`, and which character of the book each of its
     /// is: of one the page adds, such as a line's end, the one after it.
-    pub(crate) fn layer(&self, n: usize) -> (Layer, Vec<u32>) {
+    pub fn layer(&self, n: usize) -> (Layer, Vec<u32>) {
         let (mut layer, mut places) = (Layer::default(), Vec::new());
         let rows = self
             .leaves
@@ -329,7 +331,7 @@ impl Edition {
     /// `chars` without the words at its ends that are mostly outside it,
     /// and with all of those that are mostly in it; or, if no word is, with
     /// all of the words it touches.
-    pub(crate) fn whole(&self, chars: Range<u32>) -> Range<u32> {
+    pub fn whole(&self, chars: Range<u32>) -> Range<u32> {
         let plain = &self.tome.text().plain;
         let (start, end) = (chars.start as usize, chars.end as usize);
         let first = word(plain, start);
@@ -358,7 +360,7 @@ impl Edition {
     }
 
     /// The span of the characters `chars`, with their words.
-    pub(crate) fn span(&self, chars: Range<u32>) -> Span {
+    pub fn span(&self, chars: Range<u32>) -> Span {
         let by = Extractor {
             version: READER,
             engine: BOOK,
@@ -369,7 +371,7 @@ impl Edition {
     /// The characters `span` is of: those it counts, if they say what it
     /// quotes, or else the nearest that do, as when another reader counted
     /// them, or read less of the book; if none do, those it counts.
-    pub(crate) fn find(&self, span: &Span) -> Range<u32> {
+    pub fn find(&self, span: &Span) -> Range<u32> {
         let quote = span.quote.exact.as_str();
         let long = quote.chars().count() as u32;
         match find(&self.tome.text().plain, span.from, quote) {
@@ -380,7 +382,7 @@ impl Edition {
 
     /// Where the characters `span` is of are, as [`Edition::lines`] has it:
     /// looked for once.
-    pub(crate) fn spots(&self, span: &Span) -> Vec<(usize, Rect)> {
+    pub fn spots(&self, span: &Span) -> Vec<(usize, Rect)> {
         let mut found = self
             .found
             .lock()
@@ -395,7 +397,7 @@ impl Edition {
 
     /// Where the characters `chars` are: the page of each line they are on,
     /// and the room they take there.
-    pub(crate) fn lines(&self, chars: &Range<u32>) -> Vec<(usize, Rect)> {
+    pub fn lines(&self, chars: &Range<u32>) -> Vec<(usize, Rect)> {
         if self.spec.is_none() || chars.is_empty() {
             return Vec::new();
         }
@@ -415,7 +417,7 @@ impl Edition {
     }
 
     /// The words of page `n` that lead elsewhere in the book.
-    pub(crate) fn leads(&self, n: usize) -> &[(Rect, u32)] {
+    pub fn leads(&self, n: usize) -> &[(Rect, u32)] {
         let find = || self.led(&self.range(n), n);
         self.leads
             .get(n)
@@ -424,7 +426,7 @@ impl Edition {
 
     /// The characters of page `n` from the first word with its middle in
     /// `shape`, in page space, to the last, if any has.
-    pub(crate) fn within(&self, n: usize, shape: &Shape) -> Option<Range<u32>> {
+    pub fn within(&self, n: usize, shape: &Shape) -> Option<Range<u32>> {
         let words: Vec<Range<u32>> = self
             .words(n)
             .filter(|(_, area)| {
@@ -441,7 +443,7 @@ impl Edition {
 
     /// The paragraph of the line of page `n` that `at`, in page space, is
     /// on, if it is on one.
-    pub(crate) fn para(&self, n: usize, at: Point) -> Option<Range<u32>> {
+    pub fn para(&self, n: usize, at: Point) -> Option<Range<u32>> {
         let (x, y) = (px(at.x), px(at.y));
         let row = self
             .leaves
@@ -460,7 +462,7 @@ impl Edition {
     }
 
     /// A galley for rendering its pages one after another.
-    pub(crate) fn galley(&self) -> Galley<'_> {
+    pub fn galley(&self) -> Galley<'_> {
         Galley {
             sorts: self
                 .looks
@@ -475,7 +477,7 @@ impl Edition {
 impl Galley<'_> {
     /// The window `(x, y, w, h)` of page `n` at `scale` pixels per point,
     /// as [`stepanova_pdf::book::Press::render`] has it.
-    pub(crate) fn render(
+    pub fn render(
         &self,
         n: usize,
         scale: f32,
@@ -822,11 +824,7 @@ fn px(length: Sp) -> f32 {
 }
 
 /// `sheet` as the window at `at` of a page moved by `shift`.
-pub(super) fn bitmap(
-    sheet: &Pixmap,
-    at: (i32, i32),
-    shift: (f32, f32),
-) -> Bitmap {
+pub fn bitmap(sheet: &Pixmap, at: (i32, i32), shift: (f32, f32)) -> Bitmap {
     let pixels = sheet
         .data()
         .as_chunks::<4>()
@@ -843,49 +841,12 @@ pub(super) fn bitmap(
 }
 
 #[cfg(test)]
-pub(crate) mod test {
+mod test {
     use super::*;
 
-    use stepanova_epub::pack;
-    use stepanova_pdf::book::Bytes;
-    use stepanova_ui::geom::PANEL;
-
-    /// The book of `pages`, by Ann, set at step `size` for an upright
-    /// screen.
-    pub(crate) fn set(pages: &[&str], size: u8) -> Edition {
-        let bytes = pack::book(("A Book", "Ann"), pages, &[]);
-        let tome = Tome::open(Bytes::new(bytes), Hash::of(b"t")).unwrap();
-        let setting = Setting {
-            size,
-            ..Setting::default()
-        };
-        let spec = Spec {
-            size: PANEL,
-            setting,
-        };
-        tome.want(spec);
-        tome.set(spec).unwrap()
-    }
-
-    /// Words enough for some pages, no two of them alike.
-    pub(crate) fn counted(words: usize) -> String {
-        (0..words)
-            .map(|n| format!("word{n} "))
-            .collect()
-    }
-
-    /// Where `said` is in the text of `edition`.
-    pub(crate) fn sought(edition: &Edition, said: &str) -> Range<u32> {
-        let plain: String = edition
-            .tome()
-            .text()
-            .plain
-            .iter()
-            .collect();
-        let at = plain.find(said).unwrap();
-        let from = plain[..at].chars().count() as u32;
-        from..from + said.chars().count() as u32
-    }
+    use crate::book::pack::counted;
+    use crate::book::pack::set;
+    use crate::book::pack::sought;
 
     #[test]
     fn a_passage_is_found_on_whichever_page_it_is_set() {

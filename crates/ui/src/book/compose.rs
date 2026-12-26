@@ -22,18 +22,18 @@ use stepanova_epub::text::Kind;
 use stepanova_epub::text::Para;
 use stepanova_epub::text::Style;
 use stepanova_epub::text::Text;
-use stepanova_ui::text::Face;
-use stepanova_ui::text::Sort;
 
-use crate::reader::breaks::Bit;
-use crate::reader::breaks::breaks;
-use crate::reader::edition::Held;
-use crate::reader::edition::Leaf;
-use crate::reader::edition::Look;
-use crate::reader::edition::Row;
-use crate::reader::edition::Spec;
-use crate::reader::edition::Word;
-use crate::reader::setting::Measure;
+use crate::book::breaks::Bit;
+use crate::book::breaks::breaks;
+use crate::book::edition::Held;
+use crate::book::edition::Leaf;
+use crate::book::edition::Look;
+use crate::book::edition::Row;
+use crate::book::edition::Spec;
+use crate::book::edition::Word;
+use crate::book::setting::Measure;
+use crate::text::Face;
+use crate::text::Sort;
 
 /* CONSTANTS */
 
@@ -966,8 +966,8 @@ mod test {
     use stepanova_pdf::book::Bytes;
     use tiny_skia::Color;
 
-    use crate::reader::edition::Edition;
-    use crate::reader::tome::Tome;
+    use crate::book::edition::Edition;
+    use crate::book::tome::Tome;
 
     const UPRIGHT: (i32, i32) = (1620, 2160);
     const SIDEWAYS: (i32, i32) = (2160, 1620);

@@ -2923,6 +2923,8 @@ mod test {
     use stepanova_pdf::book::Book;
     use stepanova_pdf::book::Bytes;
     use stepanova_pdf::pack::letter;
+    use stepanova_ui::book::pack::counted;
+    use stepanova_ui::book::setting::Dial;
     use stepanova_ui::ink::Ink;
     use stepanova_ui::ink::Mark;
     use stepanova_ui::ink::Nib;
@@ -2949,8 +2951,6 @@ mod test {
     use crate::os::wifi::Network;
     use crate::ports::Goal;
     use crate::ports::Input;
-    use crate::reader::edition::test::counted;
-    use crate::reader::setting::Dial;
     use crate::reader::worker::Job;
     use crate::settings::sidebar::Group;
     use crate::store::docs::Loaded;

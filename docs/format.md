@@ -395,7 +395,7 @@ then a file's `hash`; any other value is `Range`.
 
 `Epub`: a book whose text is set for the screen it is read on, so it has no
 pages of its own. Size, margin, leading and face are how it is set, each a
-step from 0 on a scale of the reader's own (`device::reader::setting`); a
+step from 0 on a scale of the reader's own (`ui::book::setting`); a
 step past the end of a scale is its last. A frame of kind 12 that does not
 name exactly one file is `Range`.
 

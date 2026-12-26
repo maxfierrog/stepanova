@@ -1,8 +1,9 @@
 //! # Stepanova UI
 //!
 //! What the interface is made of: type, icons, shapes and scenes, and the
-//! interactive bubbles laid out of them. The device shows it, and the server
-//! draws the same for the agent, which so sees a bubble as the person will.
+//! interactive bubbles laid out of them; and the pages a document has when it
+//! brings none. The device shows it, and the server draws the same, for the
+//! agent, which so sees what the person will, and for files of it.
 
 pub mod case;
 pub mod column;
@@ -24,6 +25,17 @@ pub mod text;
 pub mod token;
 pub mod viewport;
 pub mod widget;
+pub mod book {
+    //! The pages of an EPUB: its text, set for a screen.
+
+    mod breaks;
+    mod compose;
+    pub mod edition;
+    #[cfg(any(test, feature = "pack"))]
+    pub mod pack;
+    pub mod setting;
+    pub mod tome;
+}
 pub mod bubble {
     //! Interactive bubbles, laid out and drawn.
 

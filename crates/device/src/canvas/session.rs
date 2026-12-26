@@ -73,6 +73,7 @@ use tiny_skia::Pixmap;
 
 use crate::canvas::focus::Focus;
 use crate::canvas::layout::Layout;
+use crate::canvas::pages::level;
 use crate::canvas::preview;
 use crate::os::clock::instant;
 use crate::ports::Goal;
@@ -432,16 +433,30 @@ impl Turns {
                     return None;
                 };
                 let (id, flow) = (*id, &flow.0);
+                let words: Vec<(Rect, (u32, u32))> = self
+                    .column
+                    .words(bubble, flow)
+                    .collect();
+                let lines: Vec<(&Rect, Sp)> = words
+                    .iter()
+                    .map(|(rect, _)| (rect, rect.min.y))
+                    .collect();
+                let on = |at: &geom::Point| {
+                    lines
+                        .iter()
+                        .find(|(rect, _)| rect.holds(*at))
+                        .map(|(_, line)| *line)
+                };
+                let spots = level(spots.clone(), &lines, on);
                 let hit = |rect: &Rect| {
                     spots
                         .iter()
                         .any(|at| rect.holds(*at))
                 };
-                let hits: Vec<(u32, u32)> = self
-                    .column
-                    .words(bubble, flow)
+                let hits: Vec<(u32, u32)> = words
+                    .iter()
                     .filter(|(rect, _)| hit(rect))
-                    .map(|(_, chars)| chars)
+                    .map(|(_, chars)| *chars)
                     .collect();
                 let from = hits
                     .iter()
@@ -1505,6 +1520,52 @@ pub(crate) mod test {
         let kept = turns.kept(&grown, &view);
         assert_ne!(kept, view, "the answer above it is longer");
         assert_eq!(row(&grown, &kept), row(&turns, &view));
+    }
+
+    #[test]
+    fn a_highlighter_aslant_along_a_line_of_an_answer_marks_it_alone() {
+        let words = "Cover the set with open intervals. ".repeat(12);
+        let doc = answered(&pending(), words.trim());
+        let turns = drawn(&doc);
+        let sheet = &turns.column.bubbles[1];
+        let (_, flow) = held(sheet);
+        let words: Vec<(Rect, (u32, u32))> = turns
+            .column
+            .words(sheet, flow)
+            .collect();
+        let lines: Vec<&[(Rect, (u32, u32))]> = words
+            .chunk_by(|(one, _), (next, _)| one.min.y == next.min.y)
+            .collect();
+        let (from, to) = (lines[1][0], *lines[1].last().unwrap());
+        let tall = from.0.max.y.0 - from.0.min.y.0;
+        let brush = Brush {
+            version: 1,
+            min: Sp(1 << 16),
+            max: Sp(2 << 16),
+        };
+        let paint = Paint { tone: 1, color: 0 };
+        [-14, -12, 0, 12, 14]
+            .into_iter()
+            .for_each(|lean| {
+                let along: Vec<Spot> = (0..=40)
+                    .map(|n| {
+                        let x = (to.0.max.x.0 - from.0.min.x.0) * n / 40;
+                        let y = tall / 2 + tall * lean * (n - 20) / 400;
+                        let (x, y) = (from.0.min.x.0 + x, from.0.min.y.0 + y);
+                        Spot {
+                            at: geom::Point::new(Sp(x), Sp(y)),
+                            pressure: 30_000,
+                        }
+                    })
+                    .collect();
+                let stroke = Stroke::new(brush, paint, &along).unwrap();
+                let marks = turns.highlight(&stroke, &doc);
+                let spans: Vec<(u32, u32)> = marks
+                    .iter()
+                    .map(|(_, mark)| (mark.span.from, mark.span.to))
+                    .collect();
+                assert_eq!(spans, [(from.1.0, to.1.1)], "leaning {lean}");
+            });
     }
 
     #[test]

@@ -224,16 +224,7 @@ impl Pages {
                 .min_by_key(|(r, _)| gap(r, p))
                 .map(|(_, line)| *line)
         };
-        let row = middle(&spots).and_then(|y| {
-            let level = spots
-                .iter()
-                .map(|p| near(&geom::Point::new(p.x, y)));
-            along(&spots, &glyphs, level.collect())
-        });
-        let spots: Vec<geom::Point> = spots
-            .iter()
-            .map(|p| geom::Point::new(p.x, row.unwrap_or(p.y)))
-            .collect();
+        let spots = level(spots, &glyphs, near);
         let nearest: Vec<Option<usize>> = spots.iter().map(near).collect();
         let hit = |line: usize, r: &Rect| {
             spots
@@ -291,6 +282,29 @@ impl Pages {
 
 /* Utilities for Pages: text */
 
+/// `spots` of a stroke, moved to the middle of the line of text it goes along,
+/// if it does: hands sway. The line is one of those of `glyphs`, each its box
+/// and its line, and `near` tells which a place is on.
+pub(super) fn level<L: Copy + PartialEq>(
+    spots: Vec<geom::Point>,
+    glyphs: &[(&Rect, L)],
+    near: impl Fn(&geom::Point) -> Option<L>,
+) -> Vec<geom::Point> {
+    let row = middle(&spots).and_then(|y| {
+        let level = spots
+            .iter()
+            .map(|p| near(&geom::Point::new(p.x, y)));
+        along(&spots, glyphs, level.collect())
+    });
+    let Some(row) = row else {
+        return spots;
+    };
+    spots
+        .into_iter()
+        .map(|p| geom::Point::new(p.x, row))
+        .collect()
+}
+
 /// The height a stroke through `spots` keeps to, on the whole: each part
 /// counts for how far across it goes. None if it goes nowhere across.
 fn middle(spots: &[geom::Point]) -> Option<Sp> {
@@ -308,11 +322,11 @@ fn middle(spots: &[geom::Point]) -> Option<Sp> {
 
 /// The middle of the line of text a stroke through `spots` goes along, if
 /// it does: the one most of them are `near`, made of its `glyphs`. It goes
-/// one way, and strays no further than to the next line.
-fn along(
+/// across, one way, and strays no further than to the next line.
+fn along<L: Copy + PartialEq>(
     spots: &[geom::Point],
-    glyphs: &[(&Rect, usize)],
-    near: Vec<Option<usize>>,
+    glyphs: &[(&Rect, L)],
+    near: Vec<Option<L>>,
 ) -> Option<Sp> {
     let most = near
         .iter()
@@ -341,7 +355,8 @@ fn along(
     let (wide, tall) = (span(|p| p.x.0), span(|p| p.y.0));
     let level = 2 * tall <= 3 * (line.max.y.0 - line.min.y.0);
     let once = 2 * travel <= 3 * wide;
-    (level && once).then_some(Sp((line.min.y.0 + line.max.y.0) / 2))
+    (level && once && wide > tall)
+        .then_some(Sp((line.min.y.0 + line.max.y.0) / 2))
 }
 
 /* Utilities for Pages */

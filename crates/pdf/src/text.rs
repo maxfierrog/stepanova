@@ -191,7 +191,8 @@ impl Layer {
     /// space at either end of each left out: one span for each run of
     /// lines where every line has a hit, from its first hit to its last, so
     /// lines drawn between two hit lines but never touched (another column,
-    /// another table cell) are never covered.
+    /// another table cell) are never covered. What a formula draws off its
+    /// line, as a root, is, between two hits on that line.
     pub fn spans(
         &self,
         page: u32,
@@ -215,6 +216,7 @@ impl Layer {
         let breaks = hits
             .windows(2)
             .filter(|pair| lines[pair[1]] > lines[pair[0]] + 1)
+            .filter(|pair| !self.level(pair[0], pair[1]))
             .map(|pair| (pair[0], pair[1]));
         let starts = hits
             .first()
@@ -270,6 +272,26 @@ impl Layer {
             .filter(|(_, area)| area.max.x > spot.x && area.max.y > spot.y)
             .min_by_key(|(_, area)| far(area))
             .map_or(self.text.len(), |(n, _)| n)
+    }
+
+    /// Whether characters `from` and `to` stand on one line as it is seen,
+    /// with all that is read between them there too, or just off that line.
+    fn level(&self, from: usize, to: usize) -> bool {
+        let (first, last) = (self.boxes[from], self.boxes[to]);
+        let tall = |r: Rect| r.max.y.0 - r.min.y.0;
+        let off = |r: Rect| {
+            (r.min.y.0 + r.max.y.0 - first.min.y.0 - first.max.y.0).abs()
+        };
+        let most = tall(first).max(tall(last));
+        let between = |r: Rect| {
+            let middle = (r.min.x.0 + r.max.x.0) / 2;
+            (first.min.x.0..=last.max.x.0).contains(&middle)
+        };
+        off(last) <= most
+            && (from..to)
+                .filter(|n| !self.text[*n].is_whitespace())
+                .map(|n| self.boxes[n])
+                .all(|r| between(r) && off(r) <= 3 * most)
     }
 
     /// The box around each line's characters from `from` up to `to`.
@@ -712,6 +734,29 @@ mod test {
             .for_each(|b| w.put(b));
         let read = Hash::of(&w.finish()).to_string();
         assert_eq!((EXTRACTOR, read.as_str()), READ);
+    }
+
+    #[test]
+    fn a_line_with_a_root_in_it_is_covered_by_one_span() {
+        let root = "BT /F1 10 Tf 1 0 0 1 72 700 Tm (divide each by) Tj \
+                    1 0 0 1 137 708 Tm (V) Tj \
+                    1 0 0 1 146 700 Tm (d, and apply it) Tj ET";
+        let cells = "BT /F1 10 Tf 1 0 0 1 72 700 Tm (one) Tj \
+                     1 0 0 1 137 600 Tm (two) Tj \
+                     1 0 0 1 146 700 Tm (three) Tj ET";
+        let covered = |content: &str| -> Vec<String> {
+            let line = Sp((792 - 703) << 16);
+            layer(content)
+                .spans(0, |_, r| r.min.y <= line && line <= r.max.y)
+                .into_iter()
+                .map(|span| span.quote.exact)
+                .collect()
+        };
+        assert_eq!(
+            covered(root),
+            ["divide each by V d, and apply it"]
+        );
+        assert_eq!(covered(cells), ["one", "three"]);
     }
 
     #[test]

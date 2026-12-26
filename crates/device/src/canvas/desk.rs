@@ -3610,6 +3610,22 @@ pub(crate) mod test {
     }
 
     #[test]
+    fn a_highlighter_along_a_part_of_a_row_set_sideways_marks_that() {
+        let (ports, _cmds, _tasks) = ports();
+        let mut desk = opened(page(
+            "BT /F1 11 Tf 0 1 -1 0 216 150 Tm \
+             [(Barley, late) -2900 (Mean yield per field)] TJ ET",
+        ));
+        let view = desk.sheet.note.view();
+        let at = |x: i64, y: i64| {
+            view.px(geom::Point::new(Sp(x << 16), Sp((792 - y) << 16)))
+        };
+        let stroke = highlighter(&desk, at(212, 150), at(213, 205));
+        desk.retire(1, (stroke, None), &ports, SIZE);
+        assert_eq!(quoted(&mut desk), ["Barley, late"]);
+    }
+
+    #[test]
     fn a_held_highlight_marks_the_text_under_the_line_it_became() {
         let (ports, _cmds, _tasks) = ports();
         let mut desk = opened(page(LINES));

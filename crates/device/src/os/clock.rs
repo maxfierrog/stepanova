@@ -91,6 +91,8 @@ pub(crate) fn stamp() -> Stamp {
     let since = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
+    #[cfg(test)]
+    let since = since + PASSED.get();
     Stamp(since.as_millis() as i64)
 }
 
@@ -102,7 +104,7 @@ pub(crate) fn instant() -> Instant {
     Instant::now()
 }
 
-/// Has `time` pass at once, for whatever waits on this thread.
+/// Has `time` pass at once, for whatever this thread has wait or stamps.
 #[cfg(test)]
 pub(crate) fn pass(time: Duration) {
     PASSED.set(PASSED.get() + time);

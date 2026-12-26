@@ -81,8 +81,6 @@ use crate::os::battery;
 use crate::os::battery::Charge;
 use crate::os::clock;
 use crate::os::clock::Now;
-use crate::os::clock::ago;
-use crate::os::clock::hour;
 use crate::os::clock::stamp;
 use crate::os::input::EDGE;
 use crate::os::input::Event;
@@ -858,13 +856,11 @@ impl App {
             },
             News::Synced(key, theirs) => {
                 let clock = self.chosen().clock;
-                let copied = |seconds| {
-                    let at = Stamp(1000 * seconds);
-                    format!("{} {}", hour(at, clock), ago(at))
-                };
                 self.settings.server.synced(Last {
                     print: key.as_ref().map(Hash::fingerprint),
-                    vaulted: theirs.vaulted.map(copied),
+                    vaulted: theirs
+                        .vaulted
+                        .map(|seconds| Stamp(1000 * seconds)),
                     time: clock::now().time(clock),
                     version: theirs.version,
                 });

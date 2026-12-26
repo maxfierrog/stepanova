@@ -2243,7 +2243,7 @@ mod test {
     }
 
     #[test]
-    fn deleting_much_of_a_long_note_takes_no_time() {
+    fn deleting_much_of_a_long_note_and_undoing_it_takes_no_time() {
         let stroke = |n: i32| {
             let at = (n % 1_500, n / 1_500 * 40);
             let stroke = line(black(), at, (at.0 + 9, at.1));
@@ -2261,6 +2261,11 @@ mod test {
         note.remove(&ids);
         let took = since.elapsed();
         assert_eq!(note.len(), 19_000);
+        assert!(took < Duration::from_secs(1), "{took:?}");
+        let since = Instant::now();
+        note.undo();
+        let took = since.elapsed();
+        assert_eq!(note.len(), 20_000);
         assert!(took < Duration::from_secs(1), "{took:?}");
     }
 }

@@ -713,8 +713,9 @@ impl Doc {
                 .ok_or(Refusal::Missing(parent))?,
         };
         let placed = placed(&tree.body, (parent, &host.body)) && unplaced(tree);
-        let shifted = host
-            .kids
+        let ranked = matches!(host.body, Body::Turn(_) | Body::Portal(_));
+        let later = if ranked { host.kids.as_slice() } else { &[] };
+        let shifted = later
             .iter()
             .enumerate()
             .skip(at as usize)

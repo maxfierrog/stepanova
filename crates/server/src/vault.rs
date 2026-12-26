@@ -114,6 +114,8 @@ const REFUSED: i32 = 12;
 const OFTEN: Duration = Duration::from_secs(5 * 60);
 const HOURLY: Duration = Duration::from_secs(60 * 60);
 const DAILY: Duration = Duration::from_secs(24 * 60 * 60);
+/// How soon it is looked again until the vault first says whose turn it is.
+const AGAIN: Duration = Duration::from_secs(20);
 /// How long a look may take, a copy of what the agent left, which goes on
 /// from there the next time, and anything else.
 const SOON: Duration = Duration::from_secs(30);
@@ -131,6 +133,9 @@ const TAKEN: &str = "Another server started from the vault and keeps this \
 
 /// The vault of a library.
 pub struct Vault {
+    /// The server that asks what is to be asked at set times once the vault
+    /// says that it is its turn: until then another may be asking it.
+    waits: Option<Arc<Service>>,
     watch: Option<Watch>,
     /// The tables' state that was last copied.
     seen: Option<i64>,
@@ -253,6 +258,7 @@ impl Vault {
             place: place.to_owned(),
             looked: Instant::now(),
             tidied: Instant::now(),
+            waits: None,
             watch: None,
             known: None,
             lent: false,
@@ -299,9 +305,12 @@ impl Vault {
 
     /// Copies what the server keeping the library changes, soon after it
     /// does, until that ends, or another took the library over. Until the
-    /// first copy, `service` tells of the last that was made.
+    /// first copy, `service` tells of the last that was made. It asks what is
+    /// to be asked at set times once the vault says that it is its turn, or
+    /// said nothing for an hour.
     pub fn attend(mut self, service: &Arc<Service>) -> Keeping {
         let service = Arc::clone(service);
+        self.waits = Some(Arc::clone(&service));
         service.vaulted(self.held.whole);
         let (stop, stopped) = channel();
         let (told, taken) = oneshot::channel();
@@ -425,6 +434,7 @@ impl Vault {
                 taken: false,
                 whole: 0,
             },
+            waits: None,
             watch: None,
             known: None,
             seen: None,
@@ -437,8 +447,8 @@ impl Vault {
     fn keep(&mut self, service: &Service, stopped: &Receiver<()>) -> bool {
         let mut wrong = String::new();
         let mut wait = Duration::ZERO;
+        let began = Instant::now();
         while stopped.recv_timeout(wait) == Err(RecvTimeoutError::Timeout) {
-            wait = OFTEN;
             let said = match self.look(service) {
                 Err(e) => format!("{e:#}"),
                 Ok(true) => String::new(),
@@ -452,11 +462,25 @@ impl Vault {
                 log(format_args!("the vault: {said}"));
             }
             wrong = said;
+            if began.elapsed() > HOURLY {
+                self.start();
+            }
+            wait = match self.waits {
+                Some(_) => AGAIN,
+                None => OFTEN,
+            };
         }
         if let Err(e) = self.look(service) {
             log(format_args!("the vault, at the end: {e:#}"));
         }
         true
+    }
+
+    /// Has the server that waits for its turn, if it still does, begin.
+    fn start(&mut self) {
+        if let Some(service) = self.waits.take() {
+            service.attend();
+        }
     }
 
     /// Copies what changed since the last copy, if anything did, or if that
@@ -478,6 +502,7 @@ impl Vault {
             if !self.leads(last.as_ref())? {
                 return Ok(false);
             }
+            self.start();
             if last < self.known {
                 log("the vault lost copies it had: making another");
                 due = true;
@@ -1084,6 +1109,29 @@ mod test {
             taken.is_err_and(|e| e.is::<Taken>()),
             "and out of reach"
         );
+    }
+
+    #[test]
+    fn nothing_is_asked_at_a_set_time_until_the_vault_says_whose_turn_it_is() {
+        if !ready() {
+            return;
+        }
+        let trial = Trial::new();
+        let (first, mut vault) = trial.server("first", None);
+        assert!(vault.look(&first).unwrap());
+        let key = trial.key("first");
+        drop((first, vault));
+        let (second, mut next) = trial.server("second", Some(&key));
+        next.waits = Some(Arc::clone(&second));
+        let (place, away) = (trial.at("place"), trial.at("away"));
+        fs::rename(&place, &away).unwrap();
+        let (first, mut vault) = trial.server("first", None);
+        vault.waits = Some(Arc::clone(&first));
+        assert!(vault.look(&first).is_err() && vault.waits.is_some());
+        fs::rename(&away, &place).unwrap();
+        assert!(!vault.look(&first).unwrap() && vault.waits.is_some());
+        assert!(next.look(&second).unwrap() && next.waits.is_none());
+        second.halt();
     }
 
     #[test]

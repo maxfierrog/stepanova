@@ -270,14 +270,10 @@ fn read_at_once(gone: bool) -> usize {
     let (tasks, inbox) = channel();
     let store = mem::replace(&mut one.mirror.store, tasks);
     let counting = thread::spawn(move || {
-        let read = || made(&store, |store| Ok(store.learned())).unwrap();
-        let mut before = read();
         inbox
             .iter()
             .map(|task| {
-                store.send(task).unwrap();
-                let now = read();
-                now - mem::replace(&mut before, now)
+                made(&store, move |store| Ok(store.learning(task))).unwrap()
             })
             .max()
     });
@@ -288,7 +284,7 @@ fn read_at_once(gone: bool) -> usize {
 }
 
 #[test]
-fn no_task_of_the_first_pass_reads_more_than_one_note() {
+fn no_task_of_the_first_pass_reads_more_than_one_version() {
     let most = [true, false].map(read_at_once);
-    assert!(most.iter().all(|read| *read <= 4), "{most:?}");
+    assert!(most.iter().all(|read| *read <= 1), "{most:?}");
 }

@@ -7,6 +7,7 @@
 //! bubble does. Words from the document never read as Markdown, but for an
 //! answer's own.
 
+use std::collections::BTreeMap;
 use std::iter;
 
 use stepanova_core::applet::Applet;
@@ -16,6 +17,7 @@ use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Highlight;
+use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::meta::Card;
 use stepanova_core::path::Heading;
@@ -32,6 +34,7 @@ use stepanova_ui::print::Space;
 
 use crate::agent::highlighted;
 use crate::agent::snapped;
+use crate::reply::SCHEME;
 use crate::reply::coded;
 use crate::reply::lowered;
 use crate::reply::shown;
@@ -46,6 +49,8 @@ const SPECIAL: [char; 13] = [
 ];
 /// What it does only where a line starts.
 const LEADING: [char; 3] = ['-', '+', '='];
+/// What stands for itself in an address, but letters and digits.
+const PLAIN: [char; 5] = ['/', '.', '-', '_', '~'];
 /// The level of the highest heading of an answer: under its turn's.
 const UNDER: usize = 3;
 /// How far the picture of a box reaches past it, for its line, in points.
@@ -55,6 +60,8 @@ const RIM: f32 = 1.0;
 
 /// What there is to know of a document to put it in words.
 pub(crate) struct Source<'a> {
+    /// Where documents leaving with it are.
+    pub(crate) beside: &'a BTreeMap<DocID, String>,
     /// Its turns and what they left, laid out, if it is a session.
     pub(crate) column: Option<&'a Column>,
     /// What it shows, page by page.
@@ -213,7 +220,7 @@ impl Source<'_> {
                     let name = format!("Answer {said}");
                     prose.add(&format!("## {name}"));
                     if let Some(reply) = answer(self.doc, *id) {
-                        prose.reply(reply);
+                        prose.reply(reply, &self.said(reply));
                     }
                     prose.add(&format!("*{}*", plain(label)));
                     self.lit(*id, prose);
@@ -279,10 +286,44 @@ impl Source<'_> {
             .for_each(|kid| match self.doc.body(*kid) {
                 Some(Body::Highlight(mark)) => {
                     let words = &mark.span.quote.exact;
-                    prose.quote(words, Some(&portal.origin));
+                    prose.quote(words, Some(&self.cited(&portal.origin)));
                 },
                 _ => self.quoted(*kid, prose),
             });
+    }
+
+    /// `origin`, where something was pasted from, in Markdown: a link, if that
+    /// leaves with it.
+    fn cited(&self, origin: &Origin) -> String {
+        let page = origin
+            .path
+            .chain
+            .first()
+            .and_then(|id| id.number())
+            .map(|n| format!(", page {}", n + 1))
+            .unwrap_or_default();
+        let title = format!("*{}*", plain(&origin.cite));
+        match self.beside.get(&origin.path.doc) {
+            Some(path) => format!("[{title}]({}){page}", way(path)),
+            None => format!("{title}{page}"),
+        }
+    }
+
+    /// What `reply` says, in Markdown, its links leading to the documents that
+    /// leave with it.
+    fn said(&self, reply: &Reply) -> String {
+        let known = |doc| {
+            self.beside
+                .contains_key(&doc)
+                .then_some(doc)
+        };
+        let text = shown(&reply.source, &known);
+        self.beside
+            .iter()
+            .fold(lowered(&text, UNDER), |text, (doc, path)| {
+                let link = format!("]({SCHEME}{doc})");
+                text.replace(&link, &format!("]({})", way(path)))
+            })
     }
 
     /// Where `bubble` is, with all that is written in it, past its edges too.
@@ -305,19 +346,11 @@ impl Prose {
             .extend(["\n", block, "\n"]);
     }
 
-    /// Adds `words` as a quotation, from `origin` if it is known.
-    fn quote(&mut self, words: &str, origin: Option<&Origin>) {
-        let cited = origin.map(|origin| {
-            let page = origin
-                .path
-                .chain
-                .first()
-                .and_then(|id| id.number())
-                .map(|n| format!(", page {}", n + 1))
-                .unwrap_or_default();
-            format!("\n>\n> — *{}*{page}", plain(&origin.cite))
-        });
-        let cited = cited.unwrap_or_default();
+    /// Adds `words` as a quotation, `cited`, if it is of something else.
+    fn quote(&mut self, words: &str, cited: Option<&str>) {
+        let cited = cited
+            .map(|cited| format!("\n>\n> \u{2014} {cited}"))
+            .unwrap_or_default();
         self.add(&format!("> {}{cited}", plain(words)));
     }
 
@@ -332,9 +365,8 @@ impl Prose {
         self.pictures.push((file, area));
     }
 
-    /// Adds what `reply` says, its drawings as files.
-    fn reply(&mut self, reply: &Reply) {
-        let text = lowered(&shown(&reply.source, &|_| None), UNDER);
+    /// Adds `text`, what `reply` says, its drawings as files.
+    fn reply(&mut self, reply: &Reply, text: &str) {
         let from = self.drawings.len();
         let mut drawings = Vec::new();
         let code: Vec<Option<String>> = drawn(&reply.blocks)
@@ -347,7 +379,7 @@ impl Prose {
                 Some(shown)
             })
             .collect();
-        match coded(&text, &code) {
+        match coded(text, &code) {
             Some(text) => {
                 self.add(text.trim());
                 self.drawings.extend(drawings);
@@ -412,7 +444,19 @@ fn worded(part: &Part) -> Vec<String> {
 
 /// The picture in `file`, described as `told`, a line of Markdown.
 fn named(told: &str, file: &str) -> String {
-    format!("![{told}]({})", file.replace(' ', "%20"))
+    format!("![{told}]({})", way(file))
+}
+
+/// `path` as the address of a link.
+fn way(path: &str) -> String {
+    path.chars()
+        .map(
+            |c| match c.is_alphanumeric() || PLAIN.contains(&c) {
+                false if c.is_ascii() => format!("%{:02X}", u32::from(c)),
+                _ => c.to_string(),
+            },
+        )
+        .collect()
 }
 
 /// `text` on one line, which Markdown reads as nothing but that: a formula in

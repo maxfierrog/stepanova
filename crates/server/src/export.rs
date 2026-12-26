@@ -7,6 +7,7 @@
 //! folder, and through a pipe a folder leaves as a tar. Nothing there is
 //! written over, unless it is one file, named to be.
 
+use std::collections::BTreeMap;
 use std::collections::HashSet;
 use std::fmt;
 use std::fmt::Display;
@@ -34,6 +35,7 @@ use clap::ValueEnum;
 use stepanova_core::glyph::Body;
 use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Tree;
+use stepanova_core::hash::DocID;
 use stepanova_core::meta::Root;
 use tar::Builder;
 use tar::Header;
@@ -65,6 +67,8 @@ const APART: [char; 3] = ['/', '\\', ':'];
 
 /* TYPE ALIASES */
 
+/// Where documents leaving together are, each to the others.
+type Beside = BTreeMap<DocID, String>;
 /// The files of a folder, each with its name, as they are made.
 type Files = Box<dyn Iterator<Item = Result<(String, Data)>>>;
 
@@ -178,9 +182,13 @@ impl Wanted {
         );
         let catalog = Catalog::of(dir)?;
         let found = self.among(&catalog)?;
+        let beside = match self.all {
+            true => beside(&found),
+            false => Beside::new(),
+        };
         let mut made = found
             .iter()
-            .map(|held| (*held, self.made(&catalog, held)));
+            .map(|held| (*held, self.made((&catalog, &beside), held)));
         if self.all {
             return self.outlet(pipe)?.fill(made);
         }
@@ -201,14 +209,18 @@ impl Wanted {
         })
     }
 
-    /// The file `held` of `catalog` leaves as.
-    fn made(&self, catalog: &Catalog, held: &Held) -> Result<Leaf> {
+    /// What `held` of `catalog` leaves as, `beside` the others.
+    fn made(
+        &self,
+        (catalog, beside): (&Catalog, &Beside),
+        held: &Held,
+    ) -> Result<Leaf> {
         match self.target {
             Target::Stepanova => native(catalog, held, self.linked),
             Target::Original => original(catalog, held),
             Target::Pdf => printed(catalog, held),
             Target::Png => pictured(catalog, held),
-            Target::Md => worded(catalog, held),
+            Target::Md => worded((catalog, beside), held),
         }
     }
 
@@ -313,7 +325,10 @@ impl Outlet<'_> {
         for (held, leaf) in made {
             let title = held.title();
             match leaf {
-                Err(why) => missed.push(format!("{title}: {why:#}")),
+                Err(why) => {
+                    named((&title, ""), &mut self.taken, |_| false);
+                    missed.push(format!("{title}: {why:#}"));
+                },
                 Ok(leaf) => {
                     let less = leaf
                         .less
@@ -345,16 +360,16 @@ impl Outlet<'_> {
             Shape::File(end, _) => format!(".{end}"),
             Shape::Folder(_) => String::new(),
         };
-        let name = called(title);
         let name = match &self.place {
-            Place::Pipe(_) | Place::File(_) => format!("{name}{end}"),
-            Place::Folder(folder) => free(&name, &end, |name| {
-                self.untaken(name) && !folder.join(name).exists()
-            }),
-            Place::Tar(..) => free(&name, &end, |name| self.untaken(name)),
+            Place::Pipe(_) | Place::File(_) => {
+                format!("{}{end}", called(title))
+            },
+            Place::Folder(folder) => {
+                let there = |name: &str| folder.join(name).exists();
+                named((title, &end), &mut self.taken, there)
+            },
+            Place::Tar(..) => named((title, &end), &mut self.taken, |_| false),
         };
-        self.taken
-            .insert(name.to_lowercase());
         match leaf.shape {
             Shape::Folder(files) => self.folder(name, files),
             Shape::File(_, data) => self.file(name, data),
@@ -400,13 +415,6 @@ impl Outlet<'_> {
             },
         }
         Ok(name)
-    }
-
-    /// Whether nothing was put there under `name`, however large its letters.
-    fn untaken(&self, name: &str) -> bool {
-        !self
-            .taken
-            .contains(&name.to_lowercase())
     }
 
     /// Ends what goes through the pipe. Returns where all of it is.
@@ -487,7 +495,7 @@ fn printed(catalog: &Catalog, held: &Held) -> Result<Leaf> {
         _ => {},
     }
     let bubbles = applets(&doc).len();
-    let drawn = Drawn::of(&Order::of(catalog, held, (doc, false)))?;
+    let drawn = Drawn::of(&Order::of(catalog, held, (doc, None)))?;
     let about = dated(catalog, held, (paged(drawn.pages), bubbles));
     let data = Data {
         len: drawn.len,
@@ -506,7 +514,7 @@ fn pictured(catalog: &Catalog, held: &Held) -> Result<Leaf> {
     let epub = matches!(doc.body(GlyphID::ROOT), Some(Body::Epub(_)));
     ensure!(!epub, UNPAGED);
     let bubbles = applets(&doc).len();
-    let mut drawn = Drawn::of(&Order::of(catalog, held, (doc, false)))?;
+    let mut drawn = Drawn::of(&Order::of(catalog, held, (doc, None)))?;
     let about = dated(catalog, held, (paged(drawn.pages), bubbles));
     let wide = drawn.pages.to_string().len();
     let files = (0..drawn.pages).map(move |n| {
@@ -524,10 +532,14 @@ fn pictured(catalog: &Catalog, held: &Held) -> Result<Leaf> {
 }
 
 /// `held` of `catalog` in words, with the pictures and the drawings they name.
-fn worded(catalog: &Catalog, held: &Held) -> Result<Leaf> {
+fn worded((catalog, beside): (&Catalog, &Beside), held: &Held) -> Result<Leaf> {
     let doc = catalog.opened(held)?;
     let bubbles = applets(&doc).len();
-    let mut drawn = Drawn::of(&Order::of(catalog, held, (doc, true)))?;
+    let mut drawn = Drawn::of(&Order::of(
+        catalog,
+        held,
+        (doc, Some(beside.clone())),
+    ))?;
     let mut text = Vec::new();
     drawn.read_to_end(&mut text)?;
     let names = mem::take(&mut drawn.names);
@@ -596,6 +608,37 @@ fn called(title: &str) -> String {
         "" => "Untitled".into(),
         title => title.to_owned(),
     }
+}
+
+/// Where each of `found`, in words, is to each other, all being in one folder.
+fn beside(found: &[&Held]) -> Beside {
+    let mut taken = HashSet::new();
+    found
+        .iter()
+        .map(|held| {
+            let title = held.title();
+            let folder = named((&title, ""), &mut taken, |_| false);
+            (
+                held.id,
+                format!("../{folder}/{}.md", called(&title)),
+            )
+        })
+        .collect()
+}
+
+/// What a document titled `title` is called, with `end` after that, where the
+/// names in `taken` are, however large their letters, and those that are
+/// `there`: one of those taken, now.
+fn named(
+    (title, end): (&str, &str),
+    taken: &mut HashSet<String>,
+    there: impl Fn(&str) -> bool,
+) -> String {
+    let name = free(&called(title), end, |name| {
+        !taken.contains(&name.to_lowercase()) && !there(name)
+    });
+    taken.insert(name.to_lowercase());
+    name
 }
 
 /// `name` with `end` after it, or, if that is not `untaken`, the first of
@@ -868,6 +911,33 @@ mod test {
             })
             .collect();
         assert_eq!(paths, [Path::new("On Ponds/Page 1.png")]);
+    }
+
+    #[test]
+    fn documents_in_words_know_where_those_beside_them_are() {
+        let (dir, _) = library();
+        let to = tempdir().unwrap();
+        let out = to.path().join("all");
+        let all = Wanted {
+            target: Target::Md,
+            ..wanted("", Some(out.clone()))
+        };
+        all.export(dir.path(), &mut Vec::new())
+            .unwrap();
+        let catalog = Catalog::of(dir.path()).unwrap();
+        let there = beside(&all.among(&catalog).unwrap());
+        assert_eq!(there.len(), 4);
+        there
+            .iter()
+            .for_each(|(id, path)| {
+                let path = out.join("On Ponds").join(path);
+                let title = catalog.holds(*id).unwrap().title();
+                let text = fs::read_to_string(path).unwrap();
+                assert!(
+                    text.starts_with(&format!("# {title}\n")),
+                    "{text}"
+                );
+            });
     }
 
     #[test]

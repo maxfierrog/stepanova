@@ -8,6 +8,7 @@
 //! answer's own.
 
 use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::iter;
 
 use stepanova_core::applet::Applet;
@@ -113,20 +114,19 @@ impl Source<'_> {
     /// quoted there.
     fn note(&self, prose: &mut Prose) {
         let kids = self.doc.kids(GlyphID::ROOT);
+        let spots = self.leaves.spots();
         (1..)
             .zip(&self.leaves.leaves)
             .for_each(|(n, leaf)| {
                 let shows = |id: &GlyphID| {
-                    self.leaves
-                        .spot(*id)
+                    spots
+                        .get(id)
                         .is_some_and(|spot| spot.meets(leaf))
                 };
                 let starts = |id: &GlyphID| {
-                    self.leaves
-                        .spot(*id)
-                        .is_some_and(|spot| {
-                            leaf.top <= spot.top && spot.top < leaf.foot
-                        })
+                    spots.get(id).is_some_and(|spot| {
+                        leaf.top <= spot.top && spot.top < leaf.foot
+                    })
                 };
                 if kids.iter().any(shows) {
                     prose.picture(&format!("Page {n}"), "", *leaf);
@@ -195,6 +195,8 @@ impl Source<'_> {
     /// Adds the turns of a session: each question as a picture, each answer
     /// as the agent wrote it, and each bubble as it stands.
     fn session(&self, prose: &mut Prose) {
+        let spots = self.leaves.spots();
+        let around = |bubble| self.around(bubble, &spots);
         let boxes = self
             .column
             .map_or(&[][..], |column| &column.bubbles);
@@ -209,7 +211,7 @@ impl Source<'_> {
                     let id = bubble
                         .turn
                         .unwrap_or(GlyphID::ROOT);
-                    prose.picture(&name, "", self.around(bubble));
+                    prose.picture(&name, "", around(bubble));
                     self.doc
                         .kids(id)
                         .iter()
@@ -230,14 +232,14 @@ impl Source<'_> {
                         .iter()
                         .any(|kid| self.ink(*kid))
                     {
-                        prose.picture(&name, "", self.around(bubble));
+                        prose.picture(&name, "", around(bubble));
                     }
                 },
                 Inside::Applet(posed) => {
                     left += 1;
                     let says = says(&posed.applet);
                     let name = format!("Bubble {left}");
-                    prose.picture(&name, &says, self.around(bubble));
+                    prose.picture(&name, &says, around(bubble));
                 },
                 Inside::Waiting { .. } | Inside::Failed { .. } => {},
             });
@@ -326,15 +328,20 @@ impl Source<'_> {
             })
     }
 
-    /// Where `bubble` is, with all that is written in it, past its edges too.
-    fn around(&self, bubble: &Bubble) -> Bounds {
+    /// Where `bubble` is, with all that is written in it, past its edges too,
+    /// where `spots` say that is.
+    fn around(
+        &self,
+        bubble: &Bubble,
+        spots: &HashMap<GlyphID, Bounds>,
+    ) -> Bounds {
         let area = Space::of(Point::default()).rect(bubble.rect);
         let kids = bubble
             .turn
             .filter(|_| !matches!(bubble.inside, Inside::Applet(_)))
             .map_or(&[][..], |id| self.doc.kids(id));
         kids.iter()
-            .filter_map(|id| self.leaves.spot(*id))
+            .filter_map(|id| spots.get(id).copied())
             .fold(area.grown(RIM), Bounds::join)
     }
 }

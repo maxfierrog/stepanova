@@ -151,6 +151,11 @@ impl Leaves {
         }
     }
 
+    /// Where each glyph that shows does.
+    pub fn spots(&self) -> HashMap<GlyphID, Bounds> {
+        spots(&self.marks)
+    }
+
     /// Where glyph `id` shows, if it does.
     pub fn spot(&self, id: GlyphID) -> Option<Bounds> {
         self.marks
@@ -271,16 +276,7 @@ impl Walk<'_> {
             .map(|(id, place)| (*id, place.min))
             .collect();
         self.written(&frames);
-        let ink: HashMap<GlyphID, Bounds> = self
-            .marks
-            .iter()
-            .map(|(id, printed)| (*id, printed.area))
-            .fold(HashMap::new(), |mut ink, (id, area)| {
-                ink.entry(id)
-                    .and_modify(|all| *all = all.join(area))
-                    .or_insert(area);
-                ink
-            });
+        let ink = spots(&self.marks);
         let leaf = |(id, area): (GlyphID, Bounds)| {
             self.doc
                 .kids(id)
@@ -474,6 +470,20 @@ impl Walk<'_> {
         })
         .collect()
     }
+}
+
+/// Where each glyph is that any of `marks` is of.
+fn spots(marks: &[(GlyphID, Printed)]) -> HashMap<GlyphID, Bounds> {
+    marks
+        .iter()
+        .map(|(id, printed)| (*id, printed.area))
+        .fold(HashMap::new(), |mut spots, (id, area)| {
+            spots
+                .entry(id)
+                .and_modify(|all: &mut Bounds| *all = all.join(area))
+                .or_insert(area);
+            spots
+        })
 }
 
 /// What is written or pasted in `doc` where `tops` are, each a glyph and the

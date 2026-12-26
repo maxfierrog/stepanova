@@ -2376,25 +2376,20 @@ pub(crate) fn versions(
 }
 
 /// The versions of how `device` was set that the server at `remote` holds
-/// from version `from` on, with what each says, or why there are none.
+/// from version `from` on, with what each says.
 pub(crate) fn older(
     remote: &Remote,
     device: DeviceID,
     from: Hash,
-) -> Result<Vec<Past>, String> {
+) -> Result<Vec<Past>> {
     let line = Line::Config(device);
-    let read = |(_, head): (Hash, Head)| {
-        let profile = open(&remote.get(head.tree)?).map_err(newer)?;
-        anyhow::Ok(Past { profile, head })
-    };
-    greet(remote, device, None)
-        .and_then(|_| versions(remote, line, Some(from)))
-        .and_then(|held| {
-            held.into_iter()
-                .map(read)
-                .collect()
+    versions(remote, line, Some(from))?
+        .into_iter()
+        .map(|(_, head)| {
+            let profile = open(&remote.get(head.tree)?).map_err(newer)?;
+            Ok(Past { profile, head })
         })
-        .map_err(|e| told(&e))
+        .collect()
 }
 
 /// Runs `offer` until it says there is no more, a few times at most.
@@ -2451,25 +2446,21 @@ pub(crate) fn greet(
     Ok(theirs)
 }
 
-/// The answer of the server at `remote` to `request` from `device`, asked
-/// after a hello, or why there is none, as a person reads it.
-pub(crate) fn query(
+/// What `ask` has of the server at `remote`, once it said hello to `device`,
+/// or why nothing, as a person reads it.
+pub(crate) fn aside<T>(
     remote: &Remote,
     device: DeviceID,
-    request: Request,
-) -> Result<Response, String> {
-    greet(remote, device, None).map_err(|e| told(&e))?;
-    remote.answer(request)
+    ask: impl FnOnce(&Remote) -> Result<T>,
+) -> Result<T, String> {
+    greet(remote, device, None)
+        .and_then(|_| ask(remote))
+        .map_err(|e| told(&e))
 }
 
-/// What the server at `remote` finds, for `device`, of what is `sought`: in
-/// every document, if it is too old to be told in which.
-pub(crate) fn find(
-    remote: &Remote,
-    device: DeviceID,
-    sought: &Sought,
-) -> Result<Response, String> {
-    greet(remote, device, None).map_err(|e| told(&e))?;
+/// What the server at `remote`, once it said hello, finds of what is `sought`:
+/// in every document, if it is too old to be told in which.
+pub(crate) fn find(remote: &Remote, sought: &Sought) -> Result<Response> {
     let text = sought.words.clone();
     let of = |docs: &Vec<DocID>| Request::Find {
         text: text.clone(),
@@ -2481,7 +2472,7 @@ pub(crate) fn find(
         .map(of)
         .filter(|request| remote.speaks(request))
         .unwrap_or(Request::Search(text));
-    remote.answer(request)
+    remote.ask(request)
 }
 
 #[cfg(test)]
@@ -3667,7 +3658,9 @@ pub(crate) mod test {
                 Some(Response::Hits(Vec::new()))
             });
             let device = DeviceID::new([4; 16]);
-            let found = find(&Remote::new(&address), device, &sought);
+            let found = aside(&Remote::new(&address), device, |remote| {
+                find(remote, &sought)
+            });
             assert_eq!(found, Ok(Response::Hits(Vec::new())));
             heard.recv().unwrap()
         };
@@ -3681,8 +3674,7 @@ pub(crate) mod test {
     fn a_server_too_old_for_the_tablet_is_said_to_be() {
         let address = faked(|_, _| Some(hello((3, LEAST - 1))));
         let device = DeviceID::new([4; 16]);
-        let search = Request::Search("x".into());
-        let found = query(&Remote::new(&address), device, search);
+        let found = aside(&Remote::new(&address), device, |_| Ok(()));
         let why = "The server needs a newer Stepanova.";
         assert_eq!(found, Err(why.to_owned()));
     }
@@ -4455,7 +4447,7 @@ pub(crate) mod test {
         assert_eq!(pinned, service.key(), "the one it showed");
         let other = Some(Hash::of(b"another certificate"));
         let stranger = Remote::keyed(&base, Arc::new(Mutex::new(other)));
-        let refused = query(&stranger, device, Request::Search("x".into()));
+        let refused = aside(&stranger, device, |_| Ok(()));
         assert_eq!(
             refused,
             Err(UNTRUSTED.to_owned()),

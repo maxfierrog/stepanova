@@ -2342,10 +2342,7 @@ impl App {
 
     /// Takes in which libraries the tablet holds.
     fn stock(&mut self) {
-        let inside = self.ports.device();
-        self.settings
-            .rack
-            .fill(self.ports.libraries(), inside);
+        self.settings.rack.libraries = self.ports.libraries();
     }
 
     /// What the library Stepanova is inside is called, if the tablet holds
@@ -3630,6 +3627,7 @@ mod test {
         let libraries = Arc::new(Libraries::open(dir.path()).unwrap());
         app.ports = app
             .ports
+            .reporting(channel().0, DeviceID::new([1; 16]))
             .within(Arc::clone(&libraries));
         act(&mut app, Report::Pen(Pen::Stroke(1, stroke())));
         app.ask(Aim::Change);

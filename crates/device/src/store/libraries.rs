@@ -84,28 +84,21 @@ pub(crate) struct Libraries {
     _lock: File,
 }
 
-/// A library, as its folder tells without its store being opened: the id the
-/// device has in it, its name, its server's address, if it has one, how much
-/// that had yet to take as it was left, which build wrote it last, and whether
-/// it is the first, which stays.
+/// A library, as its folder tells without its store being opened: the server
+/// it is backed up to, or was, its name, how much that server had yet to take
+/// as it was left, the id the device has in it, which build wrote it last,
+/// whether Stepanova is inside it, whether it is the first, which stays, and
+/// whether it holds nothing, nor has anything deleted from it to tell of.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Library {
-    pub(crate) address: Option<Address>,
+    pub(crate) bond: Option<Bond>,
     pub(crate) name: String,
     pub(crate) waits: usize,
     pub(crate) id: DeviceID,
+    pub(crate) inside: bool,
     pub(crate) first: bool,
-    pub(crate) form: Form,
-}
-
-/// How a library stands with servers: the id the device has in it, the one
-/// it is backed up to, or was, and whether it holds nothing, nor has anything
-/// deleted from it to tell of.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Stand {
-    pub(crate) bond: Option<Bond>,
     pub(crate) blank: bool,
-    pub(crate) id: DeviceID,
+    pub(crate) form: Form,
 }
 
 /// A library being made, one of none until it is [`Draft::found`].
@@ -117,7 +110,12 @@ pub(crate) struct Draft<'a> {
 
 /* IMPLEMENTATIONS */
 
-impl Stand {
+impl Library {
+    /// Whether it can be removed.
+    pub(crate) fn goes(&self) -> bool {
+        !self.first && !self.inside
+    }
+
     /// Whether the server that shows certificate `key` at `address` is the
     /// one the library was backed up to last.
     pub(crate) fn knows(&self, key: Hash, address: &Address) -> bool {
@@ -230,12 +228,12 @@ impl Libraries {
         let mut others: Vec<Library> = self
             .others()
             .filter(there)
-            .map(|id| self.library(id))
+            .map(|id| self.library(id, inside))
             .collect();
         others.sort_by(|a, b| (&a.name, a.id).cmp(&(&b.name, b.id)));
         Some(self.first)
             .filter(there)
-            .map(|id| self.library(id))
+            .map(|id| self.library(id, inside))
             .into_iter()
             .chain(others)
             .fold(Vec::new(), |mut named, library| {
@@ -243,29 +241,6 @@ impl Libraries {
                 named.push(Library { name, ..library });
                 named
             })
-    }
-
-    /// What the library `id` is called where Stepanova is `inside`.
-    pub(crate) fn name(&self, id: DeviceID, inside: DeviceID) -> String {
-        self.list(inside)
-            .into_iter()
-            .find(|library| library.id == id)
-            .map_or(NAMELESS.into(), |library| library.name)
-    }
-
-    /// How each library there is stands with servers.
-    pub(crate) fn stands(&self) -> Vec<Stand> {
-        iter::once(self.first)
-            .chain(self.others())
-            .map(|id| {
-                let root = self.root(id);
-                Stand {
-                    blank: !holds(&root) && !owes(&root),
-                    bond: bonded(&root),
-                    id,
-                }
-            })
-            .collect()
     }
 
     /// A library to be, empty and set as none is yet, in place of any that
@@ -385,18 +360,18 @@ impl Libraries {
         Store::open(&root)
     }
 
-    /// The library `id`, as its folder has it.
-    fn library(&self, id: DeviceID) -> Library {
+    /// The library `id`, as its folder has it, Stepanova being `inside` one.
+    fn library(&self, id: DeviceID, inside: DeviceID) -> Library {
         let root = self.root(id);
-        let address = bonded(&root).map(|bond| bond.address);
+        let bond = bonded(&root);
         let name = match stored::<Profile>(&root.join(PROFILE)) {
             Ok(profile) => {
                 let spaces = profile.unwrap_or_default().spaces;
                 spaces.name(HOME).to_owned()
             },
-            Err(_) => address
+            Err(_) => bond
                 .as_ref()
-                .map_or(NAMELESS.into(), Address::shown),
+                .map_or(NAMELESS.into(), |bond| bond.address.shown()),
         };
         Library {
             waits: fs::read_to_string(root.join(WAITS))
@@ -404,8 +379,10 @@ impl Libraries {
                 .and_then(|text| text.trim().parse().ok())
                 .unwrap_or_default(),
             form: formed(&root).unwrap_or(Form::Other),
+            blank: !holds(&root) && !owes(&root),
             first: id == self.first,
-            address,
+            inside: id == inside,
+            bond,
             name,
             id,
         }
@@ -582,11 +559,11 @@ pub(crate) mod test {
         assert!(libraries.remove(other).is_err(), "it is inside");
         libraries.arrive(first).unwrap();
         libraries.remove(other).unwrap();
-        assert_eq!(libraries.stands().len(), 1);
+        assert_eq!(libraries.others().count(), 0);
         assert_eq!(left(), 1);
         drop(libraries);
         let libraries = Libraries::open(dir.path()).unwrap();
-        assert_eq!(libraries.stands().len(), 1);
+        assert_eq!(libraries.others().count(), 0);
         libraries.swept().unwrap();
         assert_eq!(left(), 0);
     }

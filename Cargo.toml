@@ -20,7 +20,7 @@ anyhow = "1"
 icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 thiserror = "2.0.21"
 derive_more = { version = "2", default-features = false, features = ["from"] }
-rusqlite = { version = "0.41.1", features = ["backup", "bundled", "fallible_uint"] }
+rusqlite = { version = "0.44.0", features = ["backup", "bundled", "fallible_uint"] }
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = { version = "0.1", features = ["channel"] }
@@ -35,13 +35,13 @@ mermaid-rs-renderer = { version = "0.3.1", default-features = false }
 krilla = { version = "0.8.2", default-features = false, features = ["pdf", "raster-images"] }
 usvg = { version = "0.51", default-features = false, features = ["text"] }
 svgtypes = "0.16.2"
-base64 = "0.22"
+base64 = "0.23"
 native-tls = "0.2"
 tiny-skia = { version = "0.12.0", default-features = false, features = ["std", "simd", "png-format"] }
 ureq = { version = "2", default-features = false }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
-rcgen = { version = "0.13", default-features = false, features = ["ring", "crypto"] }
+rcgen = { version = "0.14", default-features = false, features = ["ring", "crypto"] }
 
 [workspace.lints.rust]
 missing_docs = "warn"

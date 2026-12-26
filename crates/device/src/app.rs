@@ -344,7 +344,7 @@ impl App {
         }
     }
 
-    /// The same app, its Server pane as `server` has it, never drawing the
+    /// The same app, its server as `server` has it, never drawing the
     /// previews of `docs`, and with `kept` as the selection buffer.
     pub(crate) fn resuming(
         mut self,
@@ -1880,7 +1880,7 @@ impl App {
         self.turned(self.felt)
     }
 
-    /// Applies a tap on the Server pane's widget `id`, pairing, unpairing
+    /// Applies a tap on the server's widget `id`, pairing, unpairing
     /// or pairing again as it asks.
     fn serve(&mut self, id: server::Id) -> Damage {
         match self.settings.server.tap(id)? {
@@ -1920,16 +1920,13 @@ impl App {
     /// for by `door`, and steps into it if that is still being waited for.
     fn founded(&mut self, library: DeviceID, door: Door) {
         let asks = match door {
-            Door::Moved | Door::This => self.settings.group == Group::Server,
+            Door::Moved | Door::This => self.settings.group == Group::Library,
             Door::New => self.settings.rack.steps.is_some(),
         };
         if !asks || self.view != View::Settings || self.covered() {
             return;
         }
-        let wish = self
-            .settings
-            .choose(Group::Library);
-        self.grant(wish);
+        self.settings.server.leave();
         self.pane();
         self.enter(library);
     }
@@ -2294,8 +2291,8 @@ impl Readings {
 impl App {
     /// Fills the shown settings pane with what it shows from elsewhere:
     /// what answers on the server for Agent, the store's footprint for
-    /// Storage, the versions of the settings for History. Server says how
-    /// that is reached, which only trying tells.
+    /// Storage, the versions of the settings for History. Library says how
+    /// its server is reached, which only trying tells.
     fn pane(&mut self) {
         if self.settings.group == Group::Agent {
             self.ports.query(Query::Agent);
@@ -2303,15 +2300,13 @@ impl App {
         if self.settings.group == Group::Network {
             self.ports.wifi(Errand::Look);
         }
-        if self.settings.group == Group::Server {
-            self.ports.sync();
-        }
         if self.settings.group == Group::History {
             self.ports.snapshot();
             let past = self.ports.past();
             self.settings.history.open(past);
         }
         if self.settings.group == Group::Library {
+            self.ports.sync();
             self.stock();
         }
         if self.settings.group == Group::Storage {
@@ -2348,11 +2343,11 @@ impl App {
         }
     }
 
-    /// Counts again what waits to be sent, if the Server pane is the one
+    /// Counts again what waits to be sent, if the Library pane is the one
     /// chosen: the count has the store read every entry, so it is asked
     /// for only as the pane shows.
     fn count(&mut self) {
-        if self.settings.group == Group::Server {
+        if self.settings.group == Group::Library {
             let waiting = self.ports.waiting();
             let server = &mut self.settings.server;
             server.waiting(waiting);
@@ -3557,7 +3552,7 @@ mod test {
         app.frame(Vec::new());
         tap(&mut app, sidebar::Id::Group(Group::About));
         assert_eq!(asked(), 0, "nor for what does not say");
-        tap(&mut app, sidebar::Id::Group(Group::Server));
+        tap(&mut app, sidebar::Id::Group(Group::Library));
         assert_eq!(asked(), 1, "the server's own page");
     }
 
@@ -4800,9 +4795,9 @@ mod test {
         let left = panes::Id::Set(config::Part::Hand, 1);
         choose(Group::Input, left, |s| s.hand = Hand::Left);
         let thumbs = panes::Id::Set(config::Part::Thumbs, 1);
-        choose(Group::Library, thumbs, |s| s.thumbs = Open::Last);
+        choose(Group::Display, thumbs, |s| s.thumbs = Open::Last);
         let opens = panes::Id::Set(config::Part::Open, 0);
-        choose(Group::Library, opens, |s| s.open = Open::First);
+        choose(Group::Display, opens, |s| s.open = Open::First);
         let tier = panes::Id::Set(config::Part::Tier, 0);
         choose(Group::Agent, tier, |s| s.asks.tier = Tier::Fast);
         let letter = panes::Id::Set(config::Part::Answers, 2);
@@ -4853,7 +4848,7 @@ mod test {
         let history = sidebar::Id::Group(Group::History);
         tap(&mut app, sidebar::Id::Group(Group::Input));
         tap(&mut app, panes::Id::Set(config::Part::Hand, 1));
-        tap(&mut app, sidebar::Id::Group(Group::Library));
+        tap(&mut app, sidebar::Id::Group(Group::Display));
         tap(&mut app, panes::Id::Set(config::Part::Thumbs, 1));
         tap(&mut app, history);
         let shown = recounted(&app);
@@ -5291,7 +5286,7 @@ mod test {
     fn a_sync_done_counts_what_waits_only_while_the_server_pane_shows() {
         let (mut app, _rx, tasks) = note();
         app.settings
-            .choose(sidebar::Group::Server);
+            .choose(sidebar::Group::Library);
         while tasks.try_recv().is_ok() {}
         act(
             &mut app,
@@ -5471,7 +5466,7 @@ mod test {
         );
         act(&mut app, Event::Power.into());
         tap(&mut app, libraries::Id::Library(1));
-        tap(&mut app, sidebar::Id::Group(Group::Server));
+        tap(&mut app, sidebar::Id::Group(Group::Agent));
         app.due();
         assert_eq!(app.after, None, "so does leaving the page");
         tap(&mut app, sidebar::Id::Group(Group::Library));
@@ -5532,12 +5527,19 @@ mod test {
         tap(&mut app, libraries::Id::New);
         act(&mut app, made(Door::New));
         assert_eq!(app.settings.rack.ready(), Some(other));
-        tap(&mut app, sidebar::Id::Group(Group::Server));
+        tap(&mut app, sidebar::Id::Group(Group::Agent));
         assert_eq!(
             app.settings.rack.ready(),
             None,
             "the pane is left"
         );
+        act(&mut app, made(Door::This));
+        assert_eq!(
+            app.settings.rack.ready(),
+            None,
+            "nor from elsewhere"
+        );
+        tap(&mut app, sidebar::Id::Group(Group::Library));
         act(&mut app, made(Door::This));
         assert_eq!(app.settings.group, Group::Library);
         app.due();

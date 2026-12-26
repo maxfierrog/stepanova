@@ -133,7 +133,7 @@ cargo run -p stepanova-server -- serve --dir ~/stepanova-library --address 10.11
 ```
 
 The server answers only the devices paired with it. To pair one, open
-*Settings → Server* on the device, choose the server, make a code on the
+*Settings → Library* on the device, choose the server, make a code on the
 server's computer, and type it:
 
 ```sh
@@ -160,7 +160,7 @@ in `tls.key`, readable by its owner alone); it prints the certificate's
 fingerprint as it starts. No authority signs it: pairing proves to the
 device that the server showing it knows the code, and the device then pins
 it, refuses any other after ("not the one paired with"), and shows its
-fingerprint under Settings, Server.
+fingerprint under Settings, Library.
 Deleting `tls.der` and `tls.key` makes a new certificate, which paired
 devices then refuse. The certificate is also how a device tells one server
 from another: with a new one it is another server, for which a device that

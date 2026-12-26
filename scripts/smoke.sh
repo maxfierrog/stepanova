@@ -81,7 +81,7 @@ step() {
     rmemu wait --idle 500 >/dev/null
     rmemu tap 170 390 >/dev/null
     rmemu wait --idle 500 >/dev/null
-    rmemu tap 600 272 >/dev/null
+    rmemu tap 700 1064 >/dev/null
 }
 
 launch

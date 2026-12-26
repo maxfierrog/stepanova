@@ -632,15 +632,20 @@ impl Control {
         })
     }
 
-    /// Whether the library has room for the pages of each state, `is` being
-    /// how the thing at `at` is now.
+    /// Whether the thing at `at`, which is as `is` now, can be had as each
+    /// state says: the library has room for its pages, and the spaces that
+    /// things go into.
     fn fits(&self, at: usize, is: &Value) -> bool {
-        let (Some(graft), Value::Config(Piece::Pages(now))) =
-            (self.graft(at), is)
-        else {
-            return true;
-        };
-        (0..self.states.len()).all(|to| graft.moved(to, now).len() <= PAGES)
+        match (self.graft(at), is) {
+            (Some(graft), Value::Config(Piece::Pages(now))) => {
+                let mut states = 0..self.states.len();
+                states.all(|to| graft.moved(to, now).len() <= PAGES)
+            },
+            (_, Value::Config(Piece::Spaces(now))) => self
+                .ways(at)
+                .is_none_or(|ways| Spaces::open(&ways, now)),
+            _ => true,
+        }
     }
 
     /// The library's pages as its states have them, if those are what is at

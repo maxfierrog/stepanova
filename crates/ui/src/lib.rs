@@ -5,6 +5,7 @@
 //! draws the same for the agent, which so sees a bubble as the person will.
 
 pub mod case;
+pub mod column;
 pub mod flow;
 pub mod geom;
 pub mod icon;

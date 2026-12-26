@@ -3,6 +3,7 @@
 
 use super::*;
 
+use std::iter;
 use std::net::Shutdown;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
@@ -287,5 +288,54 @@ fn a_question_does_not_wait_for_a_book_that_is_coming() {
         told,
         Some(true),
         "answered before the book was there"
+    );
+}
+
+#[test]
+fn a_document_tapped_amid_another_comes_right_after_it() {
+    let set = Setting::new();
+    let docs = [1, 2, 3].map(|n| {
+        set.tablet
+            .note(&format!("Book {n}"), &heavy((1 << 20) + n))
+    });
+    assert!(set.tablet.synced());
+    docs.iter()
+        .for_each(|doc| set.tablet.unload(*doc));
+    assert!(set.tablet.synced());
+    let (link, rest) = link(&set.direct, 1 << 19);
+    let device = set.tablet.mirror.device;
+    let (mirror, heard) = hearing(&link, &set.tablet.tasks, device);
+    let commands = mirror.spawn();
+    let hears = |what: &dyn Fn(&News) -> bool| {
+        let wait = Duration::from_secs(30);
+        iter::from_fn(|| heard.recv_timeout(wait).ok())
+            .any(|told| matches!(told, Report::News(news) if what(&news)))
+    };
+    let lands = |doc: DocID| {
+        hears(&|news| matches!(news, News::Landed(on, Ok(())) if *on == doc))
+    };
+    let tap = |doc: DocID| {
+        set.tablet.want(doc);
+        commands
+            .send(Command::Look)
+            .unwrap();
+    };
+    let amid = || {
+        rest.store(u64::MAX, Ordering::SeqCst);
+        let gone = || u64::MAX - rest.load(Ordering::SeqCst);
+        until(|| (gone() > 1 << 19).then_some(()));
+    };
+    assert!(hears(&|news| matches!(news, News::Synced(..))));
+    let [first, second, third] = docs;
+    tap(first);
+    amid();
+    tap(second);
+    assert!(lands(first));
+    amid();
+    tap(third);
+    assert!(lands(second));
+    assert!(
+        lands(third),
+        "not only once something else is to be done"
     );
 }

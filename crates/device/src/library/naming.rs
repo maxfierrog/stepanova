@@ -18,6 +18,7 @@ use stepanova_ui::scene::Scene;
 use stepanova_ui::token::FILL_INVERSE;
 use stepanova_ui::token::ICON_DEFAULT;
 use stepanova_ui::token::LINE_STRONG;
+use stepanova_ui::token::LINE_SUBTLE;
 use stepanova_ui::token::TEXT_INVERSE;
 use stepanova_ui::token::TEXT_PRIMARY;
 use stepanova_ui::token::TITLE;
@@ -25,8 +26,11 @@ use stepanova_ui::widget;
 
 /* CONSTANTS */
 
-/// How large the pencil after the name is.
+/// The margin of the card on either side.
+pub(crate) const SIDE: i32 = 40;
+/// How large the pencil after the name is, and how far from it.
 const PENCIL: i32 = 36;
+const BESIDE: i32 = 16;
 
 /* API STRUCTURES */
 
@@ -83,8 +87,9 @@ impl Naming {
     }
 
     /// Adds `name` as widget `id` of a card `width` wide at (`x`, `y`), with
-    /// a pencil after it, or, while it is typed, what is typed, in a box:
-    /// white on black while the next key replaces it.
+    /// a pencil after it, over the line that parts it from the rest of the
+    /// card. As it is typed it stays where it is, and that line is black: the
+    /// name is white on black while the next key replaces it.
     pub(crate) fn view<I>(
         &self,
         scene: &mut Scene<I>,
@@ -94,25 +99,32 @@ impl Naming {
     ) where
         I: Copy + Eq + Hash,
     {
-        let field = Area::sized(x + 16, y + 16, width - 128, 84);
-        let wide = widget::measure(name, TITLE).min(width - 200);
-        let words = Area::sized(x + 40, y + 30, wide, 53);
+        let (left, across) = (x + SIDE, width - 2 * SIDE);
+        let room = across - widget::CLOSE;
+        let field = Area::sized(left, y + 16, room, 100);
+        let most = room - 2 * BESIDE - PENCIL;
+        let wide = widget::measure(name, TITLE).min(most);
+        let words = Area::sized(left, y + 30, wide, 53);
         scene.target(id, field);
+        let (color, tall) = match self.typed {
+            Some(_) => (LINE_STRONG, 3),
+            None => (LINE_SUBTLE, 2),
+        };
+        let under = Area::sized(left, y + 116, across, tall);
+        scene.push(id, under, Look::fill(color, 0.0));
         let color = match &self.typed {
             Some(typed) if !self.whole => {
-                let line = Area::sized(x + 40, y + 30, width - 176, 53);
-                widget::boxed(scene, id, field, LINE_STRONG);
+                let line = Area::sized(left, y + 30, room - BESIDE, 53);
                 widget::line(scene, id, line, (typed, "Title"), TITLE, true);
                 return;
             },
             Some(_) => {
                 let chosen = Look::fill(FILL_INVERSE, 0.0);
-                widget::boxed(scene, id, field, LINE_STRONG);
                 scene.push(id, words.grow(4), chosen);
                 TEXT_INVERSE
             },
             None => {
-                let at = (x + 56 + wide, y + 39);
+                let at = (left + BESIDE + wide, y + 39);
                 let pencil = Look::Icon {
                     color: ICON_DEFAULT,
                     icon: Icon::Pen,

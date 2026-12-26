@@ -543,7 +543,10 @@ fn glyph(
         Body::Portal(portal) => held(doc, id)
             .into_iter()
             .flat_map(|kid| glyph(doc, kid, own, portal.mask.first()))
-            .chain([(id, framed(portal, &own))])
+            .chain([(
+                id,
+                [framed(portal, &own), quoted(doc, id, own)].concat(),
+            )])
             .collect(),
         _ => Vec::new(),
     }
@@ -639,6 +642,27 @@ fn framed(portal: &Portal, own: &Space) -> Vec<Printed> {
     };
     iter::once(way)
         .chain(line)
+        .collect()
+}
+
+/// The words that the picture portal `id` of `doc` holds is of, if it is of
+/// some, `own` being its own space.
+fn quoted(doc: &Doc, id: GlyphID, own: Space) -> Vec<Printed> {
+    let Some(Body::Portal(portal)) = doc.body(id) else {
+        return Vec::new();
+    };
+    let area = portal
+        .frame()
+        .map(|rect| own.rect(rect));
+    held(doc, id)
+        .into_iter()
+        .filter_map(|kid| match doc.body(kid) {
+            Some(Body::Highlight(of)) => Some(&of.span),
+            _ => None,
+        })
+        .filter(|span| span.quads.is_empty())
+        .zip(area)
+        .flat_map(|(span, area)| print::said(&span.quote.exact, area))
         .collect()
 }
 

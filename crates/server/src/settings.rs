@@ -74,12 +74,23 @@ pub(crate) fn set(
         Value::String(to) => to.trim().to_owned(),
         to => to.to_string(),
     };
-    let piece = read(part, &to).with_context(|| {
+    put(profile, (part, name), &to)?;
+    Ok(Some(part))
+}
+
+/// Has `profile` say that `part`, which the agent calls `name`, is `to`, or
+/// tells what else it may be.
+pub(crate) fn put(
+    profile: &mut Profile,
+    (part, name): (Part, &str),
+    to: &str,
+) -> Result<()> {
+    let piece = read(part, to).with_context(|| {
         let may = may(part).join("\", \"");
         format!("{name} may be \"{may}\", and not \"{to}\".")
     })?;
     profile.put(piece);
-    Ok(Some(part))
+    Ok(())
 }
 
 /// The ways to pick from of the setting `args` name, each by what Settings

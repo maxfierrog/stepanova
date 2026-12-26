@@ -656,11 +656,13 @@ impl Service {
 
     /// What turn `turn` of session `session` links to, for the model to
     /// start from: each piece with the text around it in its source, and,
-    /// in a line each, what the turns before linked to.
+    /// in a line each, what the turns before linked to; for what no turn
+    /// asks, as a routine does, what every turn that is over did.
     pub(crate) fn linked(&self, session: &Doc, turn: GlyphID) -> Option<Part> {
-        let kept = match session.turn(turn)? {
-            Turn::Ask(stage) => above(session, turn, stage),
-            Turn::Reply { .. } => return None,
+        let kept = match session.turn(turn) {
+            Some(Turn::Ask(stage)) => above(session, turn, stage),
+            Some(Turn::Reply { .. }) => return None,
+            None => Vec::new(),
         };
         let tied = ties(session, &kept, 0);
         let pieces: Vec<String> = tied
@@ -679,6 +681,11 @@ impl Service {
             .kids(GlyphID::ROOT)
             .iter()
             .take_while(|id| **id != turn)
+            .filter(|id| {
+                session
+                    .turn(**id)
+                    .is_some_and(Turn::closed)
+            })
             .flat_map(|id| ties(session, session.kids(*id), 0))
             .map(|tie| format!("- {}", self.tell(&tie)))
             .collect();
@@ -1051,10 +1058,13 @@ pub(crate) mod test {
     use stepanova_core::path::Extractor;
     use stepanova_core::path::Quote;
     use stepanova_core::portal::Stamped;
+    use stepanova_core::session::Answer;
     use stepanova_core::session::PLAIN;
     use stepanova_core::session::Reply;
     use stepanova_core::session::Session;
     use stepanova_core::session::Turn;
+    use stepanova_core::session::answer;
+    use stepanova_core::session::send;
     use stepanova_core::version::Bump;
     use stepanova_core::version::Mint;
     use stepanova_core::version::Semver;
@@ -1231,6 +1241,42 @@ pub(crate) mod test {
         assert!(!given.contains("After it."), "{given}");
         let bare = self::session(&service);
         assert_eq!(service.linked(&bare, GlyphID(1)), None);
+    }
+
+    #[test]
+    fn a_scheduled_job_is_told_what_the_session_links_to() {
+        let (_dir, service) = served();
+        let book = service
+            .file(
+                &printed(&["Every river ends."]),
+                ("On Rivers", Work::default()),
+            )
+            .unwrap();
+        let entry = quoting(&service, book, 0, "Every river ends.");
+        let mut session = pasted(session(&service), GlyphID(1), &entry);
+        let unsent = service.linked(&session, GlyphID::ROOT);
+        assert_eq!(unsent, None, "not asked yet");
+        let (id, version) = (DocID::new([5; 16]), Hash::of(b"sent"));
+        let (asked, sent) = send(&session, id, version, 1).unwrap();
+        session.apply(&sent).unwrap();
+        let said = Answer {
+            context: Hash::of(b"context"),
+            reply: Reply {
+                source: "To the sea.".into(),
+                blocks: Vec::new(),
+            },
+            applets: Vec::new(),
+            label: "Fast".into(),
+        };
+        let answered = answer(&session, &asked.ticket, said).unwrap();
+        session.apply(&answered).unwrap();
+        let given = service.linked(&session, GlyphID::ROOT);
+        let Some(Part::Text(given)) = given else {
+            panic!("it is told: {given:?}");
+        };
+        let link = format!("- [On Rivers](stepanova:{book}), PDF, page 1");
+        let earlier = format!("Linked earlier in the session:\n{link}");
+        assert!(given.starts_with(&earlier), "{given}");
     }
 
     #[test]

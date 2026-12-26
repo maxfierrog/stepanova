@@ -259,9 +259,11 @@ fn heard(
     let (mut heard, mut theirs) = (Vec::new(), Vec::new());
     let mut here = false;
     turns.iter().for_each(|id| {
-        let context = match doc.turn(*id) {
-            Some(Turn::Ask(Stage::Answered { context, .. })) => Some(context),
-            Some(Turn::Reply { context, .. }) => context.as_ref(),
+        let (context, reply) = match doc.turn(*id) {
+            Some(Turn::Ask(Stage::Answered { context, .. })) => {
+                (Some(context), false)
+            },
+            Some(Turn::Reply { context, .. }) => (context.as_ref(), true),
             Some(Turn::Ask(_)) => {
                 heard.extend(said(doc, *id, look));
                 return;
@@ -278,8 +280,9 @@ fn heard(
             return;
         }
         heard.extend(asked.flatten());
-        let answer = said(doc, *id, look);
-        heard.extend(answer.filter(|said| said.speaker == Speaker::Agent));
+        if reply {
+            heard.extend(said(doc, *id, look));
+        }
     });
     (heard, theirs)
 }
@@ -908,9 +911,13 @@ pub(crate) mod test {
             source: "Four.".into(),
         }));
         let leaf = |id, body| Tree::leaf(GlyphID(id), body);
+        let link = Tree {
+            kids: vec![leaf(10, Body::Snap)],
+            ..leaf(9, quoted().body)
+        };
         let turns = [
             Tree {
-                kids: vec![leaf(2, ink((10, 10), (90, 40)))],
+                kids: vec![leaf(2, ink((10, 10), (90, 40))), link],
                 ..leaf(1, turn(Turn::Ask(answered.clone())))
             },
             Tree {
@@ -977,6 +984,7 @@ pub(crate) mod test {
             named.then(|| vec![Part::Text("As it was read.".into())])
         };
         let look = Lookups {
+            facts: &|_| panic!("told of again"),
             stored: &kept,
             ..look
         };
@@ -1041,6 +1049,7 @@ pub(crate) mod test {
             "{told}"
         );
         let look = Lookups {
+            facts: &same,
             stored: &nothing,
             ..look
         };

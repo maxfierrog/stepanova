@@ -13,6 +13,7 @@ use anyhow::bail;
 use anyhow::ensure;
 use serde_json::Map;
 use serde_json::Value;
+use stepanova_core::config::Part;
 use stepanova_core::config::Piece;
 use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
@@ -32,13 +33,12 @@ use stepanova_core::routine::WORK;
 use stepanova_core::routine::day;
 use stepanova_core::routine::length;
 use stepanova_core::routine::told as named;
-use stepanova_core::session::Effort;
-use stepanova_core::session::Tier;
 use stepanova_core::words::alike;
 
 use crate::Service;
 use crate::routines::now;
 use crate::routines::today;
+use crate::settings::put;
 use crate::settings::zoned;
 use crate::tools::Kind;
 use crate::tools::fits;
@@ -261,25 +261,12 @@ fn altered(
     (device, _): (DeviceID, DocID),
 ) -> Result<Routine> {
     let named = |name: &str| said(args, name);
-    let tier = named("model")
-        .map(|to| {
-            Tier::ALL
-                .into_iter()
-                .find(|tier| tier.name() == to)
-                .with_context(|| format!("has no model {to:?}."))
-        })
-        .transpose()?;
-    let effort = named("effort")
-        .map(|to| {
-            Effort::ALL
-                .into_iter()
-                .find(|effort| effort.name() == to)
-                .with_context(|| format!("has no effort {to:?}."))
-        })
-        .transpose()?;
-    let mut params = routine.params;
-    params.tier = tier.unwrap_or(params.tier);
-    params.effort = effort.unwrap_or(params.effort);
+    let mut asks = Profile::default();
+    asks.settings.asks = routine.params;
+    [(Part::Tier, "model"), (Part::Effort, "effort")]
+        .into_iter()
+        .filter_map(|(part, name)| Some(((part, name), named(name)?)))
+        .try_for_each(|(part, to)| put(&mut asks, part, to))?;
     let zone = match named("zone") {
         Some(name) => zoned(name).with_context(|| {
             format!("has no time zone {name:?}: \"Europe/Paris\" is one.")
@@ -302,7 +289,7 @@ fn altered(
             Some(on) => on.then_some(device),
             None => routine.on,
         },
-        params,
+        params: asks.settings.asks,
         zone,
         ..routine
     };
@@ -600,8 +587,11 @@ mod test {
     use super::*;
 
     use serde_json::json;
+    use stepanova_core::session::Effort;
+    use stepanova_core::session::Tier;
 
     use crate::tools::test::spells;
+    use crate::tools::test::tells;
 
     const ASKER: (DeviceID, DocID) =
         (DeviceID::new([1; 16]), DocID::new([2; 16]));
@@ -609,6 +599,12 @@ mod test {
     #[test]
     fn the_agent_is_told_every_word_a_job_is_made_of() {
         assert!(spells("bubble", &SAYS));
+        assert!(tells(
+            "bubble",
+            &Tier::ALL.map(|tier| (tier.name(), ()))
+        ));
+        let efforts = Effort::ALL.map(|effort| (effort.name(), ()));
+        assert!(tells("bubble", &efforts));
     }
 
     #[test]

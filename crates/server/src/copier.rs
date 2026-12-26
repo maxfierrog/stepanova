@@ -57,6 +57,7 @@ use crate::apart::given;
 use crate::catalog::Catalog;
 use crate::catalog::Held;
 use crate::eye::things;
+use crate::press::Paper;
 use crate::press::Source;
 
 /* CONSTANTS */
@@ -258,7 +259,7 @@ pub(crate) fn applets(doc: &Doc) -> Vec<&Applet> {
 fn opened(
     bytes: Vec<u8>,
     media: Hash,
-) -> Result<(PdfDocument, Vec<(GlyphID, Rect)>)> {
+) -> Result<(Paper, Vec<(GlyphID, Rect)>)> {
     let bytes = Bytes::new(bytes);
     let book = Book::open(Arc::clone(&bytes), media)
         .context("Its PDF cannot be read.")?;
@@ -276,7 +277,16 @@ fn opened(
         .collect();
     let pdf = Pdf::new(bytes)
         .map_err(|why| anyhow!("Its PDF cannot be copied: {why:?}"))?;
-    Ok((PdfDocument::new(Arc::new(pdf)), pages))
+    let paper = Paper {
+        pdf: PdfDocument::new(Arc::new(pdf)),
+        leads: book.leads(),
+        contents: book
+            .outline()
+            .into_iter()
+            .zip(book.starts())
+            .collect(),
+    };
+    Ok((paper, pages))
 }
 
 /* Utilities for Task */
@@ -329,7 +339,9 @@ mod test {
     use stepanova_core::session::Stage;
     use stepanova_core::session::Turn;
     use stepanova_core::version::Stamp;
+    use stepanova_pdf::pack::document;
     use stepanova_pdf::pack::printed;
+    use stepanova_pdf::pack::sheet;
 
     fn point(x: i64, y: i64) -> Point {
         Point::new(Sp(x * BP), Sp(y * BP))
@@ -417,6 +429,97 @@ mod test {
             [false, true, false, false],
             "on its page alone"
         );
+    }
+
+    /// The PDF `file`, a line written on its first page, drawn and read back,
+    /// and as it was.
+    fn copied(file: Vec<u8>, ink: Tree) -> [Book; 2] {
+        let media = Hash::of(&file);
+        let mut doc = Doc::new(Body::pdf(media));
+        let page = Tree {
+            kids: vec![ink],
+            ..Tree::leaf(GlyphID::page(0), Body::Page)
+        };
+        doc.apply(&Edit::insert(GlyphID::ROOT, 0, page))
+            .unwrap();
+        let made = drawn(doc, [(media, file.clone())].into());
+        [made, Book::open(Bytes::new(file), media).unwrap()]
+    }
+
+    #[test]
+    fn the_links_and_the_contents_of_a_book_still_lead_where_they_did() {
+        let catalog = "/Outlines 7 0 R";
+        let extra = [
+            "<< /Type /Outlines /First 8 0 R /Last 11 0 R /Count 4 >>",
+            "<< /Title (Part) /Parent 7 0 R /Next 11 0 R /First 9 0 R \
+             /Last 10 0 R >>",
+            "<< /Title (One) /Parent 8 0 R /Next 10 0 R \
+             /Dest [5 0 R /XYZ 0 500 null] >>",
+            "<< /Title (Two) /Parent 8 0 R /Dest [6 0 R /Fit] >>",
+            "<< /Title (End) /Parent 7 0 R /Dest [6 0 R /FitH 92] >>",
+        ];
+        let file = document(3, (612, 792), catalog, &extra);
+        let inside = line(1, [point(100, 300), point(200, 300)]);
+        let [made, came] = copied(file, inside);
+        assert_eq!(made.outline()[1..], came.outline()[1..]);
+        assert_eq!(made.starts()[1..], came.starts()[1..]);
+        let part = (made.outline()[0].at, made.starts()[0]);
+        assert_eq!(part, (Some(1), came.starts()[1]), "as its first");
+
+        let notes = "/Annots [<< /Subtype /Link /Rect [72 700 172 712] \
+                     /Dest [3 0 R /XYZ 100 500 null] >> \
+                     << /Subtype /Link /Rect [72 600 172 612] \
+                     /A << /S /URI /URI (https://example.org/) >> >>]";
+        let inside = line(1, [point(100, 300), point(200, 300)]);
+        let [made, came] = copied(sheet("", notes), inside);
+        assert_eq!(made.leads(), came.leads());
+        assert_eq!(made.leads()[0].len(), 2);
+        let aside = line(1, [point(-100, 300), point(200, 300)]);
+        let [made, came] = copied(sheet("", notes), aside);
+        let moved = |book: &Book| book.leads()[0][0].area.min.x;
+        let wider = made.sizes()[0].0 - came.sizes()[0].0;
+        assert!(wider > Sp(100 * BP), "room for the ink");
+        let off = moved(&made) - moved(&came) - wider;
+        assert!(off.0.abs() < 10, "{off:?}");
+    }
+
+    #[test]
+    fn a_page_turned_or_cropped_is_drawn_as_it_shows() {
+        let content = "0 g 100 100 200 50 re f";
+        let boxes = "/CropBox [50 60 500 700]";
+        [
+            "",
+            "/Rotate 90",
+            "/Rotate 180",
+            "/Rotate 270",
+            boxes,
+        ]
+        .map(str::to_owned)
+        .into_iter()
+        .chain([format!("/Rotate 90 {boxes}")])
+        .for_each(|extra| {
+            let ink = line(1, [point(9, 9), point(10, 9)]);
+            let books = copied(sheet(content, &extra), ink);
+            let [made, came] = books.map(|book| {
+                let below = Point::new(Sp(0), Sp(20 * BP));
+                let page = Rect {
+                    min: below,
+                    ..book.area(0).unwrap()
+                };
+                let seen = book.picture(0, page, 0.5).unwrap();
+                let size = (seen.width(), seen.height());
+                (size, seen.take())
+            });
+            assert_eq!(made.0, came.0, "{extra}");
+            let far = made
+                .1
+                .iter()
+                .zip(&came.1)
+                .filter(|(a, b)| a.abs_diff(**b) > 40)
+                .count();
+            assert!(came.1.contains(&0), "{extra}");
+            assert!(far < 400, "{extra}: {far} differ");
+        });
     }
 
     #[test]

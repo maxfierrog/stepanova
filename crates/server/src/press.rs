@@ -13,13 +13,14 @@ use anyhow::Result;
 use anyhow::anyhow;
 use krilla::Document;
 use krilla::action::Action;
+use krilla::action::LinkAction;
 use krilla::annotation::LinkAnnotation;
 use krilla::annotation::Target as Way;
 use krilla::blend::BlendMode;
 use krilla::color::rgb::Color;
 use krilla::destination::XyzDestination;
-use krilla::geom::Path as Outline;
-use krilla::geom::PathBuilder as Outliner;
+use krilla::geom::Path as Trace;
+use krilla::geom::PathBuilder as Tracer;
 use krilla::geom::Point;
 use krilla::geom::Rect;
 use krilla::geom::Size;
@@ -28,6 +29,8 @@ use krilla::graphic::Graphic;
 use krilla::image::Image;
 use krilla::metadata::Metadata;
 use krilla::num::NormalizedF32;
+use krilla::outline::Outline;
+use krilla::outline::OutlineNode;
 use krilla::page::PageSettings;
 use krilla::paint::Fill;
 use krilla::paint::FillRule as Rule;
@@ -42,15 +45,20 @@ use krilla::text::GlyphId;
 use krilla::text::KrillaGlyph;
 use krilla::text::Tag;
 use stepanova_core::backdrop::Again;
+use stepanova_core::geom::BP;
 use stepanova_core::geom::Point as PagePoint;
 use stepanova_core::geom::Shape;
 use stepanova_core::geom::Sp;
+use stepanova_core::glyph::GlyphID;
 use stepanova_core::glyph::Raster;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::meta::Card;
+use stepanova_core::path::Heading;
 use stepanova_core::path::Path as Target;
 use stepanova_draw::drawing::Drawing;
+use stepanova_pdf::outline::Goal;
+use stepanova_pdf::outline::Lead;
 use stepanova_ui::leaf::Leaves;
 use stepanova_ui::print::Bounds;
 use stepanova_ui::print::Ink;
@@ -79,12 +87,21 @@ type Key = (Face, u32, u32);
 
 /* API STRUCTURES */
 
+/// A PDF that pages are taken from.
+pub(crate) struct Paper {
+    /// Its table of contents, and where on its page each entry goes.
+    pub(crate) contents: Vec<(Heading, Option<(u32, PagePoint)>)>,
+    /// The links on each of its pages.
+    pub(crate) leads: Vec<Vec<Lead>>,
+    pub(crate) pdf: PdfDocument,
+}
+
 /// What a PDF is made from.
 pub(crate) struct Source<'a> {
     /// The stored files the document names.
     pub(crate) file: &'a dyn Fn(Hash) -> Option<Vec<u8>>,
-    /// The PDF it is written on, if it is a book.
-    pub(crate) book: Option<PdfDocument>,
+    /// The PDF it is written on, if it is a book: a leaf for each page.
+    pub(crate) book: Option<Paper>,
     pub(crate) leaves: &'a Leaves,
     pub(crate) card: &'a Card,
     pub(crate) id: DocID,
@@ -113,10 +130,12 @@ impl Source<'_> {
         };
         let mut document = Document::new();
         document.set_metadata(self.about());
+        document.set_outline(self.contents());
         self.leaves
             .leaves
             .iter()
-            .try_for_each(|leaf| {
+            .enumerate()
+            .try_for_each(|(n, leaf)| {
                 let size = leaf.size();
                 let settings = PageSettings::from_wh(size.0, size.1)
                     .context("A page of it has no size.")?;
@@ -131,6 +150,7 @@ impl Source<'_> {
                 surface.finish();
                 self.on(leaf)
                     .filter_map(|printed| self.way(printed, leaf))
+                    .chain(self.kept(n))
                     .for_each(|way| page.add_annotation(way.into()));
                 page.finish();
                 anyhow::Ok(())
@@ -150,6 +170,73 @@ impl Source<'_> {
             false => about.authors(work.authors.clone()),
             true => about,
         }
+    }
+
+    /// The contents of the book it is written on, but what leads nowhere is
+    /// put where the next goes.
+    fn contents(&self) -> Outline {
+        let known = self
+            .book
+            .as_ref()
+            .map_or(&[][..], |book| &book.contents);
+        let mut next = None;
+        let mut entries: Vec<(&Heading, XyzDestination)> = known
+            .iter()
+            .rev()
+            .filter_map(|(heading, goal)| {
+                let place = goal.and_then(|(n, at)| self.spot(n as usize, at));
+                next = place.or_else(|| next.take());
+                Some((heading, next.clone()?))
+            })
+            .collect();
+        entries.reverse();
+        let mut outline = Outline::new();
+        nested(&entries)
+            .into_iter()
+            .for_each(|entry| outline.push_child(entry));
+        outline
+    }
+
+    /// The links of page `n` of the book it is written on.
+    fn kept(&self, n: usize) -> impl Iterator<Item = LinkAnnotation> {
+        self.book
+            .iter()
+            .filter_map(move |book| book.leads.get(n))
+            .flatten()
+            .filter_map(move |lead| {
+                let ends = [lead.area.min, lead.area.max];
+                let [from, to] = ends.map(|end| self.at(n, end));
+                let (from, to) = (from?, to?);
+                let area = Rect::from_ltrb(from.x, from.y, to.x, to.y)?;
+                let way = match &lead.goal {
+                    Goal::Web(address) => {
+                        LinkAction::new(address.clone()).into()
+                    },
+                    Goal::Page(n, spot) => Action::Goto(
+                        self.spot(*n as usize, *spot)?
+                            .into(),
+                    ),
+                };
+                Some(LinkAnnotation::new(area, Way::Action(way)))
+            })
+    }
+
+    /// Where `spot` of page `n` of the book it is written on is in the file.
+    fn spot(&self, n: usize, spot: PagePoint) -> Option<XyzDestination> {
+        Some(XyzDestination::new(n, self.at(n, spot)?))
+    }
+
+    /// Where `spot` of page `n` of the book it is written on is on its leaf.
+    fn at(&self, n: usize, spot: PagePoint) -> Option<Point> {
+        let leaf = self.leaves.leaves.get(n)?;
+        let page = self
+            .leaves
+            .spot(GlyphID::page(n as u32))?;
+        let points = |v: Sp| v.0 as f32 / BP as f32;
+        Some(Point::from_xy(
+            page.left - leaf.left + points(spot.x),
+            page.top - leaf.top + points(spot.y),
+        ))
     }
 
     /// What shows on `leaf`.
@@ -206,6 +293,27 @@ impl Source<'_> {
     }
 }
 
+/* Utilities for Source */
+
+/// `entries` as the parts of an outline, each with those under it.
+fn nested(entries: &[(&Heading, XyzDestination)]) -> Vec<OutlineNode> {
+    let top = entries
+        .first()
+        .map_or(0, |(heading, _)| heading.depth);
+    entries
+        .chunk_by(|_, (next, _)| next.depth > top)
+        .map(|part| {
+            let (heading, place) = &part[0];
+            let title = heading.title.clone();
+            let mut entry = OutlineNode::new(title, place.clone());
+            nested(&part[1..])
+                .into_iter()
+                .for_each(|under| entry.push_child(under));
+            entry
+        })
+        .collect()
+}
+
 impl Press<'_> {
     /// Prints `printed` on `surface`, whose points are the document's, as far
     /// as `leaf` has it.
@@ -219,7 +327,7 @@ impl Press<'_> {
         match &printed.mark {
             Mark::Fill(path, rule, ink) => {
                 fill(surface, *ink, *rule);
-                if let Some(path) = outline(path, printed.at) {
+                if let Some(path) = trace(path, printed.at) {
                     drawn(surface, *ink, &path);
                 }
             },
@@ -227,7 +335,7 @@ impl Press<'_> {
                 let scale = printed.at.sx;
                 surface.set_fill(None);
                 surface.set_stroke(Some(line(*ink, *width, *dash, scale)));
-                if let Some(path) = outline(path, printed.at) {
+                if let Some(path) = trace(path, printed.at) {
                     drawn(surface, *ink, &path);
                 }
             },
@@ -278,7 +386,7 @@ impl Press<'_> {
                 if let Some((book, size)) = self.source.book.as_ref().zip(size)
                 {
                     surface.push_transform(&place);
-                    surface.draw_pdf_page(book, size, *n);
+                    surface.draw_pdf_page(&book.pdf, size, *n);
                     surface.pop();
                 }
             },
@@ -443,7 +551,7 @@ fn line(ink: Ink, width: f32, dash: Option<[f32; 2]>, scale: f32) -> Stroke {
 
 /// Draws `path` as `surface` was told to, only darkening what is there if
 /// `ink` does.
-fn drawn(surface: &mut Surface, ink: Ink, path: &Outline) {
+fn drawn(surface: &mut Surface, ink: Ink, path: &Trace) {
     if ink.under {
         surface.push_blend_mode(BlendMode::Darken);
     }
@@ -464,7 +572,7 @@ fn plate(drawing: &Drawing, surface: &mut Surface) {
                 rgb: shape.rgb,
             };
             fill(surface, ink, shape.rule);
-            if let Some(path) = outline(&shape.path, Transform::identity()) {
+            if let Some(path) = trace(&shape.path, Transform::identity()) {
                 surface.draw_path(&path);
             }
         });
@@ -509,8 +617,8 @@ fn shown(raster: &Raster, mask: &Shape, pixels: &Pixmap) -> Option<Mask> {
 }
 
 /// `path` where `at` takes it.
-fn outline(path: &Path, at: Transform) -> Option<Outline> {
-    let mut outline = Outliner::new();
+fn trace(path: &Path, at: Transform) -> Option<Trace> {
+    let mut outline = Tracer::new();
     path.clone()
         .transform(at)?
         .segments()
@@ -529,8 +637,8 @@ fn outline(path: &Path, at: Transform) -> Option<Outline> {
 }
 
 /// The edge of an area of `size`.
-fn around((wide, tall): (f32, f32)) -> Option<Outline> {
-    let mut path = Outliner::new();
+fn around((wide, tall): (f32, f32)) -> Option<Trace> {
+    let mut path = Tracer::new();
     path.push_rect(Rect::from_xywh(0.0, 0.0, wide, tall)?);
     path.finish()
 }

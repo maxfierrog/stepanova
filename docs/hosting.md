@@ -240,7 +240,8 @@ preset or a job beside them, whatever they are called.
 From anywhere to anywhere, whichever system each runs: a Mac at home, a rented
 machine, another company's.
 
-1. End the server that runs. It brings the vault up to date first.
+1. End the server that runs. It brings the vault up to date first. If the
+   machine starts it by itself, have it do so no more: remove what tells it to.
 2. Start one on the new machine with the same two lines, and an empty library
    folder. It fills that from the vault, and goes on as the same server.
 3. On the tablet, open *Settings*, *Server*, *Change address*, and type the

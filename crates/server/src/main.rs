@@ -69,6 +69,7 @@ use stepanova_server::revoke;
 use stepanova_server::vault;
 use stepanova_server::vault::Keeping;
 use stepanova_server::vault::PLACE;
+use stepanova_server::vault::Taken;
 use stepanova_server::vault::Vault;
 use stepanova_server::vault::copied;
 use stepanova_server::vault::recovery;
@@ -367,10 +368,17 @@ impl Export {
 }
 
 impl Serve {
-    /// Keeps the library and answers devices, until told to end.
+    /// Keeps the library and answers devices, until told to end, or another
+    /// server keeps it: that is no failure, for nobody to start it again.
     async fn serve(self) -> Result<()> {
         ensure!(!self.open || near(self.address.ip()), OPEN);
-        let vault = self.vaulted()?;
+        let vault = match self.vaulted() {
+            Err(e) if e.is::<Taken>() => {
+                eprintln!("stepanova-server: {e}");
+                return Ok(());
+            },
+            vault => vault?,
+        };
         let service = Service::open(&self.dir)?;
         settle(&self.dir.canonicalize()?);
         let service = match self.open {

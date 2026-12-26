@@ -18,6 +18,10 @@
 //! made: a server that finds a copy of a later turn than its own ends, and
 //! copies nothing over what the later one does.
 
+use std::error;
+use std::fmt;
+use std::fmt::Display;
+use std::fmt::Formatter;
 use std::fs;
 use std::fs::DirBuilder;
 use std::fs::Permissions;
@@ -150,6 +154,10 @@ pub struct Keeping {
     stop: Sender<()>,
 }
 
+/// Why a server does not start, or ends: another took its library over.
+#[derive(Debug)]
+pub struct Taken;
+
 /* STRUCTURES */
 
 /// What a server knows the vault by: where it is, whose turn it is there,
@@ -160,6 +168,8 @@ struct Held {
     place: String,
     whole: i64,
     turn: Turn,
+    /// Whether another server took the library over.
+    taken: bool,
 }
 
 /// A server's turn at keeping the library: the later one keeps it, and of
@@ -232,6 +242,10 @@ impl Vault {
                     .as_ref()
                     .filter(|held| held.at(place))
                     .map_or(0, |held| held.whole),
+                taken: known
+                    && held
+                        .as_ref()
+                        .is_some_and(|held| held.taken),
                 turn: held.map_or_else(Turn::first, |held| Ok(held.turn))?,
                 place: place.to_owned(),
             },
@@ -245,6 +259,7 @@ impl Vault {
             seen: None,
             dir,
         };
+        ensure!(fresh || !vault.held.taken, Taken);
         vault.usable()?;
         let there = match vault.copies(LIBRARY) {
             Ok(None) if known && !fresh => Err(vault.gone()),
@@ -274,7 +289,10 @@ impl Vault {
             Some(_) => {},
         }
         vault.library = identity(&vault.dir.join(ID))?;
-        ensure!(vault.leads(last.flatten().as_ref())?, TAKEN);
+        ensure!(
+            vault.leads(last.flatten().as_ref())?,
+            vault.over()?
+        );
         vault.kept()?;
         Ok(vault)
     }
@@ -315,6 +333,14 @@ impl Keeping {
         let _ = self.thread.join();
     }
 }
+
+impl Display for Taken {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(TAKEN)
+    }
+}
+
+impl error::Error for Taken {}
 
 /// The vault's `place` as it may be told: without the password that one can
 /// be written with.
@@ -396,6 +422,7 @@ impl Vault {
             held: Held {
                 turn: Turn::first()?,
                 place: place.to_owned(),
+                taken: false,
                 whole: 0,
             },
             watch: None,
@@ -416,7 +443,8 @@ impl Vault {
                 Err(e) => format!("{e:#}"),
                 Ok(true) => String::new(),
                 Ok(false) => {
-                    log(TAKEN);
+                    let _ = self.over();
+                    log(Taken);
                     return false;
                 },
             };
@@ -511,11 +539,29 @@ impl Vault {
         }
         let ran = self
             .copy(WORK, 0, &names, SPELL)
+            .inspect_err(|_| self.named())
             .context("What the agent left is not all copied")?;
         match ran.code {
             PARTLY => Ok(()),
             _ => ran.well(),
         }
+    }
+
+    /// Has the vault name what it was sent by a copy that was cut short, for
+    /// the next to go on from there.
+    fn named(&self) {
+        let ran = self.run(&["repair", "index"], SPELL);
+        if let Err(e) = ran.and_then(|ran| ran.well()) {
+            log(format_args!("the vault: {e:#}"));
+        }
+    }
+
+    /// Notes that another server took the library over, for this one to know
+    /// it even when it cannot ask the vault.
+    fn over(&mut self) -> Result<Taken> {
+        self.held.taken = true;
+        self.kept()?;
+        Ok(Taken)
     }
 
     /// What is there of what is kept so.
@@ -789,6 +835,7 @@ impl Held {
                 keeper: held["keeper"].as_str()?.to_owned(),
                 number: held["turn"].as_u64()?,
             },
+            taken: held["taken"] == true,
         })
     }
 
@@ -799,6 +846,7 @@ impl Held {
             "turn": self.turn.number,
             "place": self.place,
             "whole": self.whole,
+            "taken": self.taken,
         })
         .to_string()
     }
@@ -1029,7 +1077,13 @@ mod test {
         assert!(next.look(&second).unwrap());
         drop((first, vault));
         let taken = trial.open("first", None);
-        assert!(taken.is_err_and(|e| e.to_string() == TAKEN));
+        assert!(taken.is_err_and(|e| e.is::<Taken>()));
+        fs::rename(trial.at("place"), trial.at("away")).unwrap();
+        let taken = trial.open("first", None);
+        assert!(
+            taken.is_err_and(|e| e.is::<Taken>()),
+            "and out of reach"
+        );
     }
 
     #[test]

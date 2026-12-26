@@ -10,15 +10,10 @@
 //! asked carries the model parameters.
 
 use stepanova_core::applet::Now;
-use stepanova_core::geom::Place;
 use stepanova_core::geom::Point;
-use stepanova_core::geom::Rect;
-use stepanova_core::geom::Shape;
-use stepanova_core::geom::Sp;
 use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::GlyphID;
-use stepanova_core::glyph::Stroke;
 use stepanova_core::hash::Hash;
 use stepanova_core::path::Span;
 use stepanova_core::portal::Origin;
@@ -26,13 +21,16 @@ use stepanova_core::session::Params;
 use stepanova_core::session::Stage;
 use stepanova_core::session::Turn;
 use stepanova_core::session::beneath;
+use stepanova_ui::leaf::shown;
+use stepanova_ui::print::Mark as Drawn;
+use stepanova_ui::print::Space;
 use tiny_skia::Pixmap;
 
 use std::iter;
 
 use crate::bubble::told;
-use crate::ink::Dab;
 use crate::ink::Mark;
+use crate::ink::inside;
 use crate::ink::pictures;
 use crate::shelf::clipped;
 use crate::work::flat;
@@ -490,9 +488,7 @@ pub(crate) fn asked(doc: &Doc, id: GlyphID, image: Images) -> Vec<Mark> {
         Some(Turn::Ask(stage)) => above(doc, id, stage),
         Some(Turn::Reply { .. }) | None => Vec::new(),
     };
-    kept.iter()
-        .flat_map(|kid| mark(doc, *kid, (&[], None), image))
-        .collect()
+    marks(doc, &kept, image)
 }
 
 /// What question `id` of `doc`, at `stage`, holds above its cut: what lies
@@ -566,95 +562,27 @@ pub(crate) fn words(doc: &Doc, snap: &[GlyphID]) -> Option<String> {
         })
 }
 
-/// What the kids of glyph `id` of `doc` show, in the space `chain` takes
-/// them to (the places of the portals they are in, innermost first), their
-/// images cut to `mask`, the mask of the portal holding them, if any.
-pub(crate) fn marks(
-    doc: &Doc,
-    id: GlyphID,
-    (chain, mask): (&[Place], Option<&Shape>),
-    image: Images,
-) -> Vec<Mark> {
-    doc.kids(id)
+/// What glyphs `ids` of `doc`, and all they hold, show, the lowest first.
+pub(crate) fn marks(doc: &Doc, ids: &[GlyphID], image: Images) -> Vec<Mark> {
+    let root = Space::of(Point::default());
+    let tops: Vec<(GlyphID, Space)> = ids
         .iter()
-        .flat_map(|kid| mark(doc, *kid, (chain, mask), image))
-        .collect()
-}
-
-/// What glyph `id` of `doc` shows, taken out through `chain`, an image cut
-/// to `mask`, the mask of the portal holding it, as the device shows it:
-/// a portal's mask cuts its images, never its ink.
-fn mark(
-    doc: &Doc,
-    id: GlyphID,
-    (chain, mask): (&[Place], Option<&Shape>),
-    image: Images,
-) -> Vec<Mark> {
-    let place = doc
-        .place(id)
-        .unwrap_or(Place::IDENTITY);
-    let outer: Vec<Place> = [place]
-        .into_iter()
-        .chain(chain.iter().copied())
+        .map(|id| (*id, root))
         .collect();
-    match doc.body(id) {
-        Some(Body::Stroke(stroke)) => {
-            vec![Mark::Ink(dabs(stroke, &outer), stroke.paint)]
-        },
-        Some(Body::Raster(raster)) => {
-            let corner = Point::new(raster.width, raster.height);
-            let area = Rect {
-                min: through(Point::new(Sp(0), Sp(0)), &outer),
-                max: through(corner, &outer),
-            };
-            let mask = mask.map(|shape| {
-                shape
-                    .corners()
-                    .into_iter()
-                    .map(|point| through(point, chain))
-                    .collect()
-            });
-            let pixels = image(&raster.png);
-            pixels
-                .map(|pixels| Mark::Image { pixels, area, mask })
-                .into_iter()
-                .collect()
-        },
-        Some(Body::Portal(portal)) => {
-            marks(doc, id, (&outer, portal.mask.first()), image)
-        },
-        Some(Body::Snap) => marks(doc, id, (&outer, mask), image),
-        _ => Vec::new(),
-    }
-}
-
-/// The spots of `stroke`, taken out through `chain`, each with the width
-/// its pressure gives it there: twice the radius the brush gives it.
-fn dabs(stroke: &Stroke, chain: &[Place]) -> Vec<Dab> {
-    let (num, den) = chain
-        .iter()
-        .map(Place::scale)
-        .fold((1i128, 1i128), |(n, d), (num, den)| {
-            (n * i128::from(num), d * i128::from(den))
-        });
-    stroke
-        .spots()
-        .map(|spot| {
-            let pressed = 2 * stroke
-                .brush
-                .radius(spot.pressure)
-                .0;
-            let width = (i128::from(pressed) * num / den.max(1)) as i64;
-            (through(spot.at, chain), Sp(width))
+    shown(doc, &tops)
+        .into_iter()
+        .filter_map(|(_, printed)| match &printed.mark {
+            Drawn::Raster(raster, cut) => {
+                let mut pixels = image(&raster.png)?;
+                if let Some(cut) = cut {
+                    pixels.apply_mask(&inside(raster, cut, &pixels)?);
+                }
+                Some(Mark::Image(pixels, printed.area.into()))
+            },
+            Drawn::Line(..) => Some(Mark::Line(printed)),
+            _ => None,
         })
         .collect()
-}
-
-/// `point` taken out through each place of `chain` in turn.
-fn through(point: Point, chain: &[Place]) -> Point {
-    chain
-        .iter()
-        .fold(point, |at, place| place.apply(at))
 }
 
 #[cfg(test)]
@@ -672,6 +600,10 @@ pub(crate) mod test {
     use stepanova_core::capture;
     use stepanova_core::capture::Source;
     use stepanova_core::edit::Edit;
+    use stepanova_core::geom::Place;
+    use stepanova_core::geom::Rect;
+    use stepanova_core::geom::Shape;
+    use stepanova_core::geom::Sp;
     use stepanova_core::glyph::Arrange;
     use stepanova_core::glyph::Brush;
     use stepanova_core::glyph::Highlight;
@@ -679,6 +611,7 @@ pub(crate) mod test {
     use stepanova_core::glyph::Pdf;
     use stepanova_core::glyph::Raster;
     use stepanova_core::glyph::Spot;
+    use stepanova_core::glyph::Stroke;
     use stepanova_core::glyph::Tree;
     use stepanova_core::hash::DocID;
     use stepanova_core::path::Extractor;
@@ -696,6 +629,8 @@ pub(crate) mod test {
     use stepanova_core::version::Bump;
     use stepanova_core::version::Semver;
     use stepanova_core::version::Stamp;
+    use stepanova_ui::print::Printed;
+    use tiny_skia::Color;
 
     /// A stroke between two points, in pixels at 65536 sp each.
     pub(crate) fn ink(from: (i64, i64), to: (i64, i64)) -> Body {
@@ -727,6 +662,58 @@ pub(crate) mod test {
             doc: DocID::new([4; 16]),
             when: Stamp(1),
         }
+    }
+
+    /// A book with words highlighted on its third page.
+    fn highlighted() -> Doc {
+        let mut source = Doc::new(Body::Pdf(Pdf {
+            arrange: Arrange::Column,
+            media: Hash::of(b"book"),
+        }));
+        let quote = Quote {
+            exact: "Every set has an outer measure".into(),
+            ..Quote::default()
+        };
+        let span = Span {
+            extractor: Extractor {
+                version: 1,
+                engine: 1,
+            },
+            quads: vec![(
+                2,
+                Rect {
+                    max: Point::new(Sp(90 << 16), Sp(12 << 16)),
+                    min: Point::new(Sp(0), Sp(0)),
+                },
+            )],
+            from: 0,
+            to: 30,
+            quote,
+        };
+        let highlight = Highlight {
+            paint: Paint { tone: 1, color: 0 },
+            span,
+        };
+        source
+            .apply(&Edit::insert(
+                GlyphID::page(2),
+                0,
+                Tree::leaf(GlyphID(1), Body::Highlight(highlight)),
+            ))
+            .unwrap();
+        source
+    }
+
+    /// Those words, taken with a picture of them.
+    fn quoted() -> Tree {
+        let picture = Raster {
+            width: Sp(400 << 16),
+            height: Sp(40 << 16),
+            png: Hash::of(b"set"),
+            px: (400, 40),
+        };
+        let of = (GlyphID(1), None);
+        capture::quote(&highlighted(), of, picture, &taken(), true).unwrap()
     }
 
     /// What the model is told of `entry`, pasted in a question, its source
@@ -771,55 +758,49 @@ pub(crate) mod test {
 
     #[test]
     fn a_quoted_highlight_is_told_in_words() {
-        let mut source = Doc::new(Body::Pdf(Pdf {
-            arrange: Arrange::Column,
-            media: Hash::of(b"book"),
-        }));
-        let quote = Quote {
-            exact: "Every set has an outer measure".into(),
-            ..Quote::default()
-        };
-        let span = Span {
-            extractor: Extractor {
-                version: 1,
-                engine: 1,
-            },
-            quads: vec![(
-                2,
-                Rect {
-                    max: Point::new(Sp(90 << 16), Sp(12 << 16)),
-                    min: Point::new(Sp(0), Sp(0)),
-                },
-            )],
-            from: 0,
-            to: 30,
-            quote,
-        };
-        let highlight = Highlight {
-            paint: Paint { tone: 1, color: 0 },
-            span,
-        };
-        source
-            .apply(&Edit::insert(
-                GlyphID::page(2),
-                0,
-                Tree::leaf(GlyphID(1), Body::Highlight(highlight)),
-            ))
-            .unwrap();
-        let picture = Raster {
-            width: Sp(400 << 16),
-            height: Sp(40 << 16),
-            png: Hash::of(b"set"),
-            px: (400, 40),
-        };
-        let of = (&source, GlyphID(1));
-        let entry = capture::quote(of.0, (of.1, None), picture, &taken(), true);
         assert_eq!(
-            told(&entry.unwrap()),
+            told(&quoted()),
             "The page above quotes:\n- \"Billingsley, Probability and \
              Measure\", version 0.1.0, page 3. It has changed since. It \
              reads: \"Every set has an outer measure\""
         );
+    }
+
+    #[test]
+    fn what_is_highlighted_is_drawn_and_what_is_pasted_covers_ink_before_it() {
+        let write = |doc: &mut Doc, (on, id), at| {
+            let ink = Tree::leaf(GlyphID(id), ink((0, 6), (80, 6)));
+            doc.apply(&Edit::insert(on, at, ink))
+                .unwrap();
+        };
+        let (root, page) = (GlyphID::ROOT, GlyphID::page(2));
+        let mut book = highlighted();
+        write(&mut book, (page, 2), 0);
+        let mut note = Doc::new(Body::Canvas);
+        write(&mut note, (root, 1), 0);
+        write(&mut note, (root, 2), 1);
+        let paste = capture::paste(&note, root, 1, &quoted(), Place::IDENTITY);
+        note.apply(&paste).unwrap();
+        let image = |_: &Hash| {
+            let mut pixels = Pixmap::new(400, 40)?;
+            pixels.fill(Color::WHITE);
+            Some(pixels)
+        };
+        let order = |doc: &Doc, on| -> Vec<&str> {
+            marks(doc, doc.kids(on), &image)
+                .iter()
+                .map(|mark| match mark {
+                    Mark::Line(Printed {
+                        mark: Drawn::Line(_, _, ink),
+                        ..
+                    }) if ink.under => "highlight",
+                    Mark::Image(..) => "picture",
+                    _ => "ink",
+                })
+                .collect()
+        };
+        assert_eq!(order(&book, page), ["highlight", "ink"]);
+        assert_eq!(order(&note, root), ["ink", "picture", "ink"]);
     }
 
     #[test]

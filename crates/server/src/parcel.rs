@@ -30,7 +30,6 @@ use stepanova_core::config::Piece;
 use stepanova_core::geom::Place;
 use stepanova_core::geom::Point;
 use stepanova_core::geom::Shape;
-use stepanova_core::geom::Sp;
 use stepanova_core::glyph::Doc;
 use stepanova_core::glyph::Raster;
 use stepanova_core::hash::DocID;
@@ -44,7 +43,7 @@ use tiny_skia::PremultipliedColorU8;
 
 use crate::catalog::Catalog;
 use crate::catalog::Held;
-use crate::ink::clip;
+use crate::ink::inside;
 use crate::offer::Named;
 use crate::reply::shown;
 use crate::work::several;
@@ -204,20 +203,8 @@ impl Shears<'_> {
             .read(&raster.png)
             .ok()?;
         let mut pixels = Pixmap::decode_png(&png).ok()?;
-        let corner = place.apply(Point::default());
-        let far = place.apply(Point::new(raster.width, raster.height));
-        let across = |at: Sp, from: Sp, to: Sp, pixels: u32| {
-            let part = (at - from).0 as f64 / (to - from).0.max(1) as f64;
-            (part * f64::from(pixels)) as f32
-        };
-        let (wide, high) = (pixels.width(), pixels.height());
-        let at = |point: Point| {
-            (
-                across(point.x, corner.x, far.x, wide),
-                across(point.y, corner.y, far.y, high),
-            )
-        };
-        let through = clip(&mask.corners(), &at, &pixels)?;
+        let back = -place.apply(Point::default());
+        let through = inside(&raster, &mask.moved(back), &pixels)?;
         let blank = PremultipliedColorU8::from_rgba(255, 255, 255, 255)?;
         let hidden: Vec<&mut PremultipliedColorU8> = pixels
             .pixels_mut()
@@ -377,6 +364,7 @@ pub(crate) mod test {
     use stepanova_core::capture::paste;
     use stepanova_core::codec::open;
     use stepanova_core::geom::BP;
+    use stepanova_core::geom::Sp;
     use stepanova_core::glyph::Body;
     use stepanova_core::glyph::GlyphID;
     use stepanova_core::glyph::Tree;

@@ -319,84 +319,13 @@ impl Walk<'_> {
                 None => vec![(*id, root)],
             })
             .collect();
-        let mut drawn: HashMap<GlyphID, Vec<Printed>> = tops
-            .iter()
-            .flat_map(|(id, space)| self.glyph(*id, *space, None))
-            .collect();
-        let areas: HashMap<GlyphID, Area> = drawn
-            .iter()
-            .filter_map(|(id, marks)| {
-                let all = marks
-                    .iter()
-                    .map(|printed| printed.area);
-                Some((*id, pixels(all.reduce(Bounds::join)?)))
-            })
-            .collect();
-        let ids: Vec<GlyphID> = tops
-            .iter()
-            .map(|(id, _)| *id)
-            .collect();
-        let marks: Vec<(GlyphID, Printed)> =
-            stacked(self.doc, &ids, &|id| areas.get(&id).copied())
-                .into_iter()
-                .filter_map(|id| Some((id, drawn.remove(&id)?)))
-                .flat_map(|(id, marks)| {
-                    marks
-                        .into_iter()
-                        .map(move |mark| (id, mark))
-                })
-                .collect();
+        let marks = shown(self.doc, &tops);
         self.keeps.extend(
             marks
                 .iter()
                 .map(|(_, printed)| reach(printed.area)),
         );
         self.marks.extend(marks);
-    }
-
-    /// The marks of glyph `id`, its parent's space being `space`, and of what
-    /// it holds, by glyph: a picture shows only inside `mask`, the shape its
-    /// portal was cut to, in that space.
-    fn glyph(
-        &self,
-        id: GlyphID,
-        space: Space,
-        mask: Option<&geom::Shape>,
-    ) -> Vec<(GlyphID, Vec<Printed>)> {
-        let Some((body, place)) = self
-            .doc
-            .body(id)
-            .zip(self.doc.place(id))
-        else {
-            return Vec::new();
-        };
-        let own = space.within(place);
-        match body {
-            Body::Highlight(highlight) => {
-                vec![(id, print::bands(highlight, &space))]
-            },
-            Body::Stroke(stroke) => vec![(id, print::stroke(stroke, &space))],
-            Body::Raster(raster) => {
-                let back = -place.apply(geom::Point::default());
-                let cut = mask.map(|mask| mask.moved(back));
-                let whole = geom::Rect {
-                    max: geom::Point::new(raster.width, raster.height),
-                    min: geom::Point::default(),
-                };
-                let picture = Printed {
-                    mark: Mark::Raster(*raster, cut),
-                    area: own.rect(whole),
-                    at: own.points(),
-                };
-                vec![(id, vec![picture])]
-            },
-            Body::Portal(portal) => held(self.doc, id)
-                .into_iter()
-                .flat_map(|kid| self.glyph(kid, own, portal.mask.first()))
-                .chain([(id, framed(portal, &own))])
-                .collect(),
-            _ => Vec::new(),
-        }
     }
 
     /// Adds the box `bubble` of `column`, with what is printed in it.
@@ -544,6 +473,79 @@ impl Walk<'_> {
             ended(&free, (*end, foot), tall)
         })
         .collect()
+    }
+}
+
+/// What is written or pasted in `doc` where `tops` are, each a glyph and the
+/// space it is in, as the panel stacks it, the lowest first, and the glyph
+/// each mark is of.
+pub fn shown(doc: &Doc, tops: &[(GlyphID, Space)]) -> Vec<(GlyphID, Printed)> {
+    let mut drawn: HashMap<GlyphID, Vec<Printed>> = tops
+        .iter()
+        .flat_map(|(id, space)| glyph(doc, *id, *space, None))
+        .collect();
+    let areas: HashMap<GlyphID, Area> = drawn
+        .iter()
+        .filter_map(|(id, marks)| {
+            let all = marks
+                .iter()
+                .map(|printed| printed.area);
+            Some((*id, pixels(all.reduce(Bounds::join)?)))
+        })
+        .collect();
+    let ids: Vec<GlyphID> = tops
+        .iter()
+        .map(|(id, _)| *id)
+        .collect();
+    stacked(doc, &ids, &|id| areas.get(&id).copied())
+        .into_iter()
+        .filter_map(|id| Some((id, drawn.remove(&id)?)))
+        .flat_map(|(id, marks)| {
+            marks
+                .into_iter()
+                .map(move |mark| (id, mark))
+        })
+        .collect()
+}
+
+/// The marks of glyph `id` of `doc`, its parent's space being `space`, and of
+/// what it holds, by glyph: a picture shows only inside `mask`, the shape its
+/// portal was cut to, in that space.
+fn glyph(
+    doc: &Doc,
+    id: GlyphID,
+    space: Space,
+    mask: Option<&geom::Shape>,
+) -> Vec<(GlyphID, Vec<Printed>)> {
+    let Some((body, place)) = doc.body(id).zip(doc.place(id)) else {
+        return Vec::new();
+    };
+    let own = space.within(place);
+    match body {
+        Body::Highlight(highlight) => {
+            vec![(id, print::bands(highlight, &space))]
+        },
+        Body::Stroke(stroke) => vec![(id, print::stroke(stroke, &space))],
+        Body::Raster(raster) => {
+            let back = -place.apply(geom::Point::default());
+            let cut = mask.map(|mask| mask.moved(back));
+            let whole = geom::Rect {
+                max: geom::Point::new(raster.width, raster.height),
+                min: geom::Point::default(),
+            };
+            let picture = Printed {
+                mark: Mark::Raster(*raster, cut),
+                area: own.rect(whole),
+                at: own.points(),
+            };
+            vec![(id, vec![picture])]
+        },
+        Body::Portal(portal) => held(doc, id)
+            .into_iter()
+            .flat_map(|kid| glyph(doc, kid, own, portal.mask.first()))
+            .chain([(id, framed(portal, &own))])
+            .collect(),
+        _ => Vec::new(),
     }
 }
 

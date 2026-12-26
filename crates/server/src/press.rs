@@ -70,13 +70,12 @@ use stepanova_ui::print::Printed;
 use stepanova_ui::text::Face;
 use stepanova_ui::text::Run;
 use tiny_skia::FillRule;
-use tiny_skia::Mask;
 use tiny_skia::Path;
 use tiny_skia::PathSegment;
 use tiny_skia::Pixmap;
 use tiny_skia::Transform;
 
-use crate::ink::clip;
+use crate::ink::inside;
 
 /* CONSTANTS */
 
@@ -607,7 +606,7 @@ impl Press<'_> {
                 let png = file(raster.png)?;
                 let mut pixels = Pixmap::decode_png(&png).ok()?;
                 if let Some(mask) = mask {
-                    let shown = shown(raster, mask, &pixels)?;
+                    let shown = inside(raster, mask, &pixels)?;
                     pixels.apply_mask(&shown);
                 }
                 Some(image(&pixels))
@@ -701,19 +700,6 @@ fn image(pixels: &Pixmap) -> Image {
         })
         .collect();
     Image::from_rgba8(data, pixels.width(), pixels.height())
-}
-
-/// What of `pixels`, which are what `raster` shows, `mask` lets show.
-fn shown(raster: &Raster, mask: &Shape, pixels: &Pixmap) -> Option<Mask> {
-    let part = |at: Sp, of: Sp| at.0 as f64 / of.0.max(1) as f64;
-    let (wide, tall) = (pixels.width(), pixels.height());
-    let at = |point: PagePoint| {
-        (
-            (part(point.x, raster.width) * f64::from(wide)) as f32,
-            (part(point.y, raster.height) * f64::from(tall)) as f32,
-        )
-    };
-    clip(&mask.corners(), &at, pixels)
 }
 
 /// `path` where `at` takes it.

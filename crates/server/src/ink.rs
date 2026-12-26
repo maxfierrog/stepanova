@@ -1,28 +1,32 @@
 //! # Ink Module
 //!
 //! Pictures of what a turn holds, for the agent to read: handwriting is sent
-//! as an image, never transcribed. Strokes are drawn on white in their
-//! colours, each segment as wide as its spots' pressure makes it, over
-//! highlights, over images laid where they sit, over pages, which are drawn
-//! only as they are shown. What is drawn is read in frames: cut to what it
-//! shows, with a margin, at about a hundred dots per inch, its width never
-//! past what the model reads well, and, if it is taller, cut into frames
-//! that high, top first, so every turn reaches the model at the same
-//! density. Any other part of it can be drawn as well, as sharp as asked.
+//! as an image, never transcribed. It is drawn on white, from the marks an
+//! export is made of, the lowest first: pages, which are drawn only as they
+//! are shown, and on them pictures, highlights and strokes, a pixel wide at
+//! least. What is drawn is read in frames: cut to what it shows, with a
+//! margin, at about a hundred dots per inch, its width never past what the
+//! model reads well, and, if it is taller, cut into frames that high, top
+//! first, so every turn reaches the model at the same density. Any other part
+//! of it can be drawn as well, as sharp as asked.
 
 use std::iter;
 
 use stepanova_core::geom::Point;
 use stepanova_core::geom::Rect;
+use stepanova_core::geom::Shape;
 use stepanova_core::geom::Sp;
-use stepanova_core::glyph::Paint;
+use stepanova_core::glyph::Raster;
+use stepanova_ui::print::Mark as Drawn;
+use stepanova_ui::print::Printed;
 use tiny_skia::BlendMode;
 use tiny_skia::Color;
 use tiny_skia::FillRule;
 use tiny_skia::FilterQuality;
 use tiny_skia::LineCap;
+use tiny_skia::LineJoin;
 use tiny_skia::Mask;
-use tiny_skia::Paint as Fill;
+use tiny_skia::Paint;
 use tiny_skia::PathBuilder;
 use tiny_skia::Pixmap;
 use tiny_skia::PixmapPaint;
@@ -42,10 +46,6 @@ pub const POINT: f64 = 65_536.0;
 
 /* TYPE ALIASES */
 
-/// A spot of a stroke, in a picture's space, with the width it is drawn
-/// at there.
-pub type Dab = (Point, Sp);
-
 /// Draws what lies in an area of a page, at so many pixels to the point: its
 /// pixels, and the area they fill, which may be larger.
 pub type Painter = Box<dyn Fn(Rect, f64) -> Option<(Pixmap, Rect)>>;
@@ -54,20 +54,12 @@ pub type Painter = Box<dyn Fn(Rect, f64) -> Option<(Pixmap, Rect)>>;
 
 /// Something a picture shows, in its space.
 pub enum Mark {
-    /// An image.
-    Image {
-        /// What shows of it: inside this polygon, if any.
-        mask: Option<Vec<Point>>,
-        /// Its pixels, decoded.
-        pixels: Pixmap,
-        /// Where it is laid.
-        area: Rect,
-    },
-    /// A stroke: its spots, each with the width it is drawn at there, and
-    /// what it lays down.
-    Ink(Vec<Dab>, Paint),
     /// A page, drawn as it is shown: what draws it, and where it is laid.
     Page(Painter, Rect),
+    /// Pixels, and where they are laid.
+    Image(Pixmap, Rect),
+    /// A line, as all that is written is drawn.
+    Line(Printed),
 }
 
 /* IMPLEMENTATIONS */
@@ -92,7 +84,7 @@ pub fn pictures(marks: &[Mark]) -> Vec<Vec<u8>> {
 pub fn frames(marks: &[Mark]) -> Vec<Rect> {
     let Some(shown) = marks
         .iter()
-        .filter_map(bounds)
+        .map(bounds)
         .reduce(Rect::join)
     else {
         return Vec::new();
@@ -135,225 +127,174 @@ pub fn drawn(marks: &[Mark], frame: Rect, scale: f64) -> Option<Pixmap> {
         size(frame.min.y, frame.max.y),
     )?;
     out.fill(Color::WHITE);
-    let at = |p: Point| {
-        let x = (p.x - frame.min.x).0 as f64 / POINT * scale;
-        let y = (p.y - frame.min.y).0 as f64 / POINT * scale;
-        (x as f32, y as f32)
-    };
-    let mut layers: Vec<&Mark> = marks
+    let to = Transform::from_translate(-pt(frame.min.x), -pt(frame.min.y))
+        .post_scale(scale as f32, scale as f32);
+    marks
         .iter()
-        .filter(|mark| {
-            bounds(mark).is_some_and(|area| area.meet(frame).is_some())
-        })
-        .collect();
-    layers.sort_by_key(|mark| match mark {
-        Mark::Ink(_, paint) if paint.under() => 2,
-        Mark::Image { .. } => 1,
-        Mark::Page(..) => 0,
-        Mark::Ink(..) => 3,
-    });
-    layers
-        .into_iter()
+        .filter(|mark| bounds(mark).meet(frame).is_some())
         .for_each(|mark| match mark {
-            Mark::Image { pixels, area, mask } => {
-                let clip = mask
-                    .as_deref()
-                    .and_then(|points| clip(points, &at, &out));
-                lay(&mut out, (pixels, *area), &at, clip.as_ref());
-            },
             Mark::Page(painter, area) => {
                 let page = area
                     .meet(frame)
                     .and_then(|shown| painter(shown, scale));
                 if let Some((pixels, area)) = page {
-                    lay(&mut out, (&pixels, area), &at, None);
+                    lay(&mut out, (&pixels, area), to);
                 }
             },
-            Mark::Ink(spots, paint) => {
-                ink(&mut out, (spots, *paint), &at, scale);
-            },
+            Mark::Image(pixels, area) => lay(&mut out, (pixels, *area), to),
+            Mark::Line(line) => trace(&mut out, line, to),
         });
     Some(out)
 }
 
-/// Lays `pixels` on `out` over `area`, mapped by `at`, where `clip`, if any,
-/// lets them through.
-fn lay(
-    out: &mut Pixmap,
-    (pixels, area): (&Pixmap, Rect),
-    at: &dyn Fn(Point) -> (f32, f32),
-    clip: Option<&Mask>,
-) {
-    let (x0, y0) = at(area.min);
-    let (x1, y1) = at(area.max);
-    let sx = (x1 - x0) / pixels.width().max(1) as f32;
-    let sy = (y1 - y0) / pixels.height().max(1) as f32;
-    let place = Transform::from_scale(sx, sy).post_translate(x0, y0);
+/// Lays `pixels` on `out` over `area`, where `to` takes it.
+fn lay(out: &mut Pixmap, (pixels, area): (&Pixmap, Rect), to: Transform) {
+    let part =
+        |from: Sp, to: Sp, count: u32| pt(to - from) / count.max(1) as f32;
+    let at = to
+        .pre_translate(pt(area.min.x), pt(area.min.y))
+        .pre_scale(
+            part(area.min.x, area.max.x, pixels.width()),
+            part(area.min.y, area.max.y, pixels.height()),
+        );
     let paint = PixmapPaint {
         quality: FilterQuality::Bilinear,
         ..PixmapPaint::default()
     };
-    out.draw_pixmap(0, 0, pixels.as_ref(), &paint, place, clip);
+    out.draw_pixmap(0, 0, pixels.as_ref(), &paint, at, None);
 }
 
-/// The mask letting through the inside of the polygon through `points`,
-/// mapped by `at`, over `out`.
-pub(crate) fn clip(
-    points: &[Point],
-    at: &dyn Fn(Point) -> (f32, f32),
-    out: &Pixmap,
+/// Draws `line` on `out`, where `to` takes it, a pixel wide at least.
+fn trace(out: &mut Pixmap, line: &Printed, to: Transform) {
+    let Drawn::Line(path, (width, _), ink) = &line.mark else {
+        return;
+    };
+    let at = to.pre_concat(line.at);
+    let [b, g, r, _] = ink.rgb.to_le_bytes();
+    let mut fill = Paint::default();
+    fill.set_color_rgba8(r, g, b, u8::MAX);
+    fill.anti_alias = true;
+    if ink.under {
+        fill.blend_mode = BlendMode::Darken;
+    }
+    let stroke = Stroke {
+        width: width.max(1.0 / at.sx),
+        line_join: LineJoin::Round,
+        line_cap: LineCap::Round,
+        ..Stroke::default()
+    };
+    out.stroke_path(path, &fill, &stroke, at, None);
+}
+
+/// What of `pixels`, which are what `raster` shows, `mask` lets show.
+pub(crate) fn inside(
+    raster: &Raster,
+    mask: &Shape,
+    pixels: &Pixmap,
 ) -> Option<Mask> {
+    let (wide, tall) = (pixels.width(), pixels.height());
+    let part = |at: Sp, of: Sp, count: u32| {
+        (at.0 as f64 / of.0.max(1) as f64 * f64::from(count)) as f32
+    };
     let mut path = PathBuilder::new();
-    points
-        .iter()
+    mask.corners()
+        .into_iter()
+        .map(|corner| {
+            let x = part(corner.x, raster.width, wide);
+            (x, part(corner.y, raster.height, tall))
+        })
         .enumerate()
-        .for_each(|(n, point)| {
-            let (x, y) = at(*point);
-            if n == 0 {
-                path.move_to(x, y);
-            } else {
-                path.line_to(x, y);
-            }
+        .for_each(|(n, (x, y))| match n {
+            0 => path.move_to(x, y),
+            _ => path.line_to(x, y),
         });
     path.close();
     let path = path.finish()?;
-    let mut mask = Mask::new(out.width(), out.height())?;
-    mask.fill_path(
-        &path,
-        FillRule::Winding,
-        true,
-        Transform::identity(),
-    );
+    let mut mask = Mask::new(wide, tall)?;
+    let rule = FillRule::Winding;
+    mask.fill_path(&path, rule, true, Transform::identity());
     Some(mask)
 }
 
-/// Draws `spots` on `out` in `paint`, mapped by `at`, `scale` pixels to the
-/// point.
-fn ink(
-    out: &mut Pixmap,
-    (spots, paint): (&[Dab], Paint),
-    at: &dyn Fn(Point) -> (f32, f32),
-    scale: f64,
-) {
-    let [b, g, r, a] = paint.shown().to_le_bytes();
-    let mut fill = Fill::default();
-    fill.set_color_rgba8(r, g, b, a);
-    fill.anti_alias = true;
-    if paint.under() {
-        fill.blend_mode = BlendMode::Darken;
+/// What `mark` covers.
+pub fn bounds(mark: &Mark) -> Rect {
+    match mark {
+        Mark::Page(_, area) | Mark::Image(_, area) => *area,
+        Mark::Line(line) => line.area.into(),
     }
-    let pairs: Vec<(&Dab, &Dab)> = match spots {
-        [only] => vec![(only, only)],
-        _ => spots
-            .windows(2)
-            .map(|pair| (&pair[0], &pair[1]))
-            .collect(),
-    };
-    pairs
-        .into_iter()
-        .for_each(|((a, wa), (b, wb))| {
-            let ((x0, y0), (x1, y1)) = (at(*a), at(*b));
-            let mut path = PathBuilder::new();
-            path.move_to(x0, y0);
-            path.line_to(x1 + 0.01, y1);
-            let width = (wa.0 + wb.0) as f64 / 2.0 / POINT * scale;
-            let stroke = Stroke {
-                width: width.max(1.0) as f32,
-                line_cap: LineCap::Round,
-                ..Stroke::default()
-            };
-            if let Some(path) = path.finish() {
-                out.stroke_path(
-                    &path,
-                    &fill,
-                    &stroke,
-                    Transform::identity(),
-                    None,
-                );
-            }
-        });
 }
 
-/// What `mark` covers, its strokes' widths included.
-pub fn bounds(mark: &Mark) -> Option<Rect> {
-    match mark {
-        Mark::Image { area, .. } | Mark::Page(_, area) => Some(*area),
-        Mark::Ink(spots, _) => spots
-            .iter()
-            .map(|(at, width)| {
-                let half = Sp(width.0 / 2 + 1);
-                Rect {
-                    min: Point::new(Sp(at.x.0 - half.0), Sp(at.y.0 - half.0)),
-                    max: Point::new(Sp(at.x.0 + half.0), Sp(at.y.0 + half.0)),
-                }
-            })
-            .reduce(Rect::join),
-    }
+/// `sp` in points.
+fn pt(sp: Sp) -> f32 {
+    (sp.0 as f64 / POINT) as f32
 }
 
 #[cfg(test)]
 mod test {
     use super::*;
 
+    use std::sync::Arc;
+
     use stepanova_core::color::Color as Hue;
+    use stepanova_core::glyph::Paint as Pen;
+    use stepanova_core::hash::Hash;
+    use stepanova_ui::print::Ink;
 
-    const BLACK: Paint = Paint { color: 0, tone: 0 };
+    const BLACK: Pen = Pen { color: 0, tone: 0 };
 
-    fn pt(x: i64, y: i64) -> Point {
-        Point::new(Sp(x * 65_536), Sp(y * 65_536))
+    /// A line from one point to another, `width` points wide.
+    fn line(from: (f32, f32), to: (f32, f32), width: f32, paint: Pen) -> Mark {
+        let mut path = PathBuilder::new();
+        path.move_to(from.0, from.1);
+        path.line_to(to.0, to.1);
+        let path = path.finish().unwrap();
+        let half = width / 2.0;
+        let bounds = path
+            .bounds()
+            .outset(half, half)
+            .unwrap();
+        let mark = Drawn::Line(Arc::new(path), (width, None), Ink::from(paint));
+        let at = Transform::identity();
+        Mark::Line(Printed::new(mark, bounds, at).unwrap())
+    }
+
+    fn dark(png: &[u8]) -> usize {
+        Pixmap::decode_png(png)
+            .unwrap()
+            .pixels()
+            .iter()
+            .filter(|pixel| pixel.red() < 64)
+            .count()
     }
 
     #[test]
     fn ink_is_drawn_black_on_white_cut_to_what_it_shows() {
-        let width = Sp(4 * 65_536);
-        let stroke = Mark::Ink(
-            vec![(pt(100, 100), width), (pt(300, 200), width)],
-            BLACK,
-        );
+        let stroke = line((100.0, 100.0), (300.0, 200.0), 4.0, BLACK);
         let pages = pictures(&[stroke]);
         assert_eq!(pages.len(), 1);
         let pixels = Pixmap::decode_png(&pages[0]).unwrap();
         let expect = |extent: f64| (extent * DENSITY + 2.0 * MARGIN) as u32;
-        assert!(
-            pixels
-                .width()
-                .abs_diff(expect(204.0))
-                <= 1,
-            "{}",
-            pixels.width()
-        );
-        assert!(
-            pixels
-                .height()
-                .abs_diff(expect(104.0))
-                <= 1
-        );
-        let dark = pixels
-            .pixels()
-            .iter()
-            .filter(|p| p.red() < 64)
-            .count();
-        assert!(dark > 300, "{dark} dark pixels");
+        let size = [pixels.width(), pixels.height()];
+        let off = [
+            size[0].abs_diff(expect(204.0)),
+            size[1].abs_diff(expect(104.0)),
+        ];
+        assert!(off.iter().all(|off| *off <= 1), "{size:?}");
+        assert!(dark(&pages[0]) > 300);
         assert!(pictures(&[]).is_empty(), "nothing to show");
     }
 
     #[test]
     fn a_highlight_colours_what_it_covers_and_leaves_it_legible() {
-        let line = |y, width: i64, paint| {
-            let width = Sp(width * 65_536);
-            Mark::Ink(
-                vec![(pt(0, y), width), (pt(200, y), width)],
-                paint,
-            )
-        };
-        let paint = |tone, color: Hue| Paint {
+        let across = |y, width, paint| line((0.0, y), (200.0, y), width, paint);
+        let paint = |tone, color: Hue| Pen {
             color: color.code(),
             tone,
         };
         let marks = [
-            line(50, 4, paint(0, Hue::Blue)),
-            line(50, 30, paint(1, Hue::Yellow)),
-            line(90, 4, BLACK),
+            across(50.0, 4.0, paint(0, Hue::Blue)),
+            across(50.0, 30.0, paint(1, Hue::Yellow)),
+            across(90.0, 4.0, BLACK),
         ];
         let page = &pictures(&marks)[0];
         let pixels = Pixmap::decode_png(page).unwrap();
@@ -365,58 +306,58 @@ mod test {
                 .filter(|p| (p.red(), p.green(), p.blue()) == (r, g, b))
                 .count()
         };
-        let [blue, yellow, black] = [
-            Hue::Blue.rgb(),
-            Hue::Yellow.tint(),
-            Hue::Black.rgb(),
-        ]
-        .map(count);
-        assert!(blue > 1000, "the ink, though laid first: {blue}");
-        assert!(yellow > 4 * blue, "the band round it: {yellow}");
-        assert!(black > 1000, "{black}");
+        let yellow = count(Hue::Yellow.tint());
+        let black = count(Hue::Black.rgb());
+        assert!(yellow > 5_000, "the band: {yellow}");
+        assert!(black > 1_000, "{black}");
+        let (x, y) = (100.0 * DENSITY + MARGIN, MARGIN + 15.0 * DENSITY);
+        let within = pixels
+            .pixel(x as u32, y as u32)
+            .unwrap();
+        let (r, g) = (within.red(), within.green());
+        let blue = Hue::Blue.rgb().to_le_bytes();
+        assert!(
+            r <= blue[2] && g <= blue[1],
+            "ink under it: {r} {g}"
+        );
     }
 
     #[test]
-    fn a_masked_image_shows_only_inside_its_mask() {
-        let mut pixels = Pixmap::new(100, 100).unwrap();
-        pixels.fill(Color::BLACK);
-        let area = Rect {
-            min: pt(0, 0),
-            max: pt(100, 100),
+    fn a_picture_shows_only_inside_what_it_was_cut_to() {
+        let sp = |v: i64| Sp(v * 65_536);
+        let raster = Raster {
+            png: Hash::of(b"picture"),
+            height: sp(50),
+            width: sp(50),
+            px: (100, 100),
         };
-        let mask = Some(vec![pt(0, 0), pt(50, 0), pt(50, 100), pt(0, 100)]);
-        let image = Mark::Image { pixels, area, mask };
-        let pages = pictures(&[image]);
-        let page = Pixmap::decode_png(&pages[0]).unwrap();
-        let shade = |x: f64, y: f64| {
-            let at = |v: f64| (v * DENSITY + MARGIN) as u32;
-            page.pixel(at(x), at(y))
-                .unwrap()
-                .red()
+        let left = Rect {
+            max: Point::new(sp(25), sp(50)),
+            min: Point::default(),
         };
-        assert!(shade(25.0, 50.0) < 32, "inside: the image");
-        assert!(shade(75.0, 50.0) > 224, "outside: the page");
+        let pixels = Pixmap::new(100, 100).unwrap();
+        let mask = inside(&raster, &Shape::Rect(left), &pixels).unwrap();
+        let at = |x: usize| mask.data()[50 * 100 + x];
+        assert_eq!([at(10), at(48), at(52), at(90)], [255, 255, 0, 0]);
     }
 
     #[test]
     fn a_wide_picture_keeps_its_width_within_bounds() {
-        let width = Sp(65_536);
-        let stroke = Mark::Ink(
-            vec![(pt(0, 0), width), (pt(5000, 100), width)],
-            BLACK,
-        );
+        let stroke = line((0.0, 0.0), (5_000.0, 100.0), 1.0, BLACK);
         let pages = pictures(&[stroke]);
         let pixels = Pixmap::decode_png(&pages[0]).unwrap();
-        assert!(pixels.width() as f64 <= LONGEST + 1.0);
+        assert!(f64::from(pixels.width()) <= LONGEST + 1.0);
+        let shows = pixels
+            .pixels()
+            .iter()
+            .filter(|pixel| pixel.red() < 200)
+            .count();
+        assert!(shows > 1_000, "as thin as it is: {shows}");
     }
 
     #[test]
     fn a_tall_turn_is_cut_into_pages_at_the_same_density() {
-        let width = Sp(4 * 65_536);
-        let stroke = Mark::Ink(
-            vec![(pt(0, 0), width), (pt(300, 2500), width)],
-            BLACK,
-        );
+        let stroke = line((0.0, 0.0), (300.0, 2_500.0), 4.0, BLACK);
         let pages = pictures(&[stroke]);
         let tall = (2504.0 * DENSITY + 2.0 * MARGIN).ceil();
         assert_eq!(pages.len(), (tall / LONGEST).ceil() as usize);
@@ -424,14 +365,6 @@ mod test {
         assert_eq!(f64::from(first.height()), LONGEST, "a full page");
         let expect = (304.0 * DENSITY + 2.0 * MARGIN) as u32;
         assert!(first.width().abs_diff(expect) <= 1, "not shrunk");
-        let dark = |png: &[u8]| {
-            let pixels = Pixmap::decode_png(png).unwrap();
-            pixels
-                .pixels()
-                .iter()
-                .filter(|p| p.red() < 64)
-                .count()
-        };
         assert!(
             pages
                 .iter()

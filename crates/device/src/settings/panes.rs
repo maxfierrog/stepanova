@@ -542,11 +542,12 @@ impl Settings {
         scene.nest(|scene| fresh = self.rack.fresh(scene, (y, right)));
         if !fresh {
             let name = self.profile.spaces.name(HOME);
+            let clock = self.profile.settings.clock;
             let mut end = y;
             scene.nest(|scene| {
                 end = self
                     .server
-                    .view(scene, (y, right), name);
+                    .view(scene, (y, right), (name, clock));
             });
             let y = rule(scene, Id::Pane, (end, right)) + GAP;
             scene.nest(|scene| self.rack.view(scene, (y, right)));

@@ -10,6 +10,8 @@
 //! once and offers Undo while the pane shows.
 
 use derive_more::From;
+use stepanova_core::profile::Clock;
+use stepanova_core::version::Stamp;
 use stepanova_core::wire::Address;
 use stepanova_ui::geom::Area;
 use stepanova_ui::icon::Icon;
@@ -22,6 +24,8 @@ use stepanova_ui::token::TEXT_SECONDARY;
 use stepanova_ui::token::TITLE;
 use stepanova_ui::widget;
 
+use crate::os::clock::ago;
+use crate::os::clock::hour;
 use crate::pair::Ask;
 use crate::pair::Door;
 use crate::ports::Reach;
@@ -94,7 +98,7 @@ pub(crate) struct Last {
     /// TLS.
     pub(crate) print: Option<String>,
     /// When the server's vault last had all it holds, if it has one.
-    pub(crate) vaulted: Option<String>,
+    pub(crate) vaulted: Option<Stamp>,
     /// The server's version, if it said.
     pub(crate) version: String,
     /// When it was, as the clock reads it.
@@ -229,16 +233,19 @@ impl Server {
     }
 
     /// Adds the library called `name`, and its server, from `y` down to
-    /// `right`. Returns where what follows starts.
+    /// `right`, the time told as `clock` has it. Returns where what follows
+    /// starts.
     pub(crate) fn view(
         &self,
         scene: &mut Scene<Id>,
         (y, right): (i32, i32),
-        name: &str,
+        (name, clock): (&str, Clock),
     ) -> i32 {
         match &self.paired {
             None => self.pairing(scene, (y, right), name),
-            Some(bond) => self.connected(scene, (y, right), (name, bond)),
+            Some(bond) => {
+                self.connected(scene, (y, right), (name, bond), clock)
+            },
         }
     }
 
@@ -290,6 +297,7 @@ impl Server {
         scene: &mut Scene<Id>,
         (y, right): (i32, i32),
         (name, bond): (&str, &Bond),
+        clock: Clock,
     ) -> i32 {
         let line = match (&self.reach, &self.stuck, &self.synced) {
             (Reach::Up, ..) if self.syncing => "Syncing…".to_owned(),
@@ -305,7 +313,7 @@ impl Server {
         let state = (self.reach == Reach::Up, name, line.as_str());
         let does = Some((Id::Sync, "Sync now"));
         let y = status(scene, (y, right), state, does);
-        let y = self.facts(scene, (y + 8, right), bond) + 16;
+        let y = self.facts(scene, (y + 8, right), bond, clock) + 16;
         let x = match bond.pin {
             Some(_) => {
                 let label = "Change address";
@@ -347,6 +355,7 @@ impl Server {
         scene: &mut Scene<Id>,
         (y, right): (i32, i32),
         bond: &Bond,
+        clock: Clock,
     ) -> i32 {
         let pane = Id::Pane;
         let address = bond.address.authority();
@@ -356,16 +365,16 @@ impl Server {
             .map(|pin| pin.fingerprint());
         let shown = last.and_then(|last| last.print.clone());
         let print = pinned.or(shown);
+        let vaulted = last
+            .and_then(|last| last.vaulted)
+            .map(|at| format!("{} {}", hour(at, clock), ago(at)));
         let version = last
             .map(|last| last.version.as_str())
             .filter(|version| !version.is_empty());
         let rows = [
             ("Server", Some(address.as_str())),
             ("Version", version),
-            (
-                "Backup",
-                last.and_then(|last| last.vaulted.as_deref()),
-            ),
+            ("Backup", vaulted.as_deref()),
             ("Fingerprint", print.as_deref()),
         ];
         let rows = rows
@@ -435,8 +444,12 @@ fn status(
 mod test {
     use super::*;
 
+    use std::time::Duration;
+
     use stepanova_core::hash::Hash as Pin;
     use stepanova_ui::keyboard::Key;
+
+    use crate::os::clock;
 
     /// The bond with the server at `address`, holding `token`, if any, and
     /// trusting the certificate `pin` names, if any.
@@ -450,10 +463,10 @@ mod test {
 
     /// A sync at `time` with a server whose vault had it all when `vaulted`
     /// says.
-    fn last(time: &str, vaulted: Option<&str>) -> Last {
+    fn last(time: &str, vaulted: Option<Stamp>) -> Last {
         Last {
             print: Some("ab12 cd34 ef56 0789".to_owned()),
-            vaulted: vaulted.map(str::to_owned),
+            vaulted,
             version: "0.1.0".to_owned(),
             time: time.to_owned(),
         }
@@ -462,7 +475,7 @@ mod test {
     /// The pane as it shows.
     fn shown(server: &Server) -> Scene<Id> {
         let mut scene = Scene::new();
-        server.view(&mut scene, (153, 1540), "Home");
+        server.view(&mut scene, (153, 1540), ("Home", Clock::Full));
         server.keys(&mut scene, (1620, 2160));
         scene
     }
@@ -535,8 +548,15 @@ mod test {
     fn pairing_anew_forgets_the_last_server_and_shows_the_pin() {
         let old = bond(usb(), Some("old"), None);
         let mut server = Server::new(Some(old));
-        server.synced(last("14:02", Some("14:01 today")));
-        assert!(told(&server, "14:01 today"), "the backup");
+        let at = clock::stamp();
+        let backup = |day| format!("{} {day}", hour(at, Clock::Full));
+        server.synced(last("14:02", Some(at)));
+        assert!(told(&server, &backup("today")));
+        clock::pass(Duration::from_secs(24 * 60 * 60));
+        assert!(
+            told(&server, &backup("yesterday")),
+            "with none since, a day later"
+        );
         server.tap(Id::Unpair);
         let other = Address::parse("192.168.1.20").unwrap();
         let pin = Pin::of(b"the other server's certificate");

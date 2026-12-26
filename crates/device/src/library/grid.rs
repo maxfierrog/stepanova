@@ -1,15 +1,17 @@
 //! # Grid Module
 //!
-//! A section of the library under its title: its spaces, each a folder with
-//! its name, in a band of low rows; then its documents, as thumbnails in a
-//! grid, or as rows, one below the other, if it says so or has no room for a
-//! thumbnail; or, while it has none, words to that effect, with a page peeking
-//! in from the right edge, where new documents come from, if it is the whole
-//! library. All of it is chrome, so the pen only taps here.
+//! A section of the library under its title: what it shows, spaces among the
+//! documents, as thumbnails in a grid, or as rows, one below the other, if it
+//! says so or has no room for a thumbnail; or, while it has nothing, words to
+//! that effect, with a page peeking in from the right edge, where new documents
+//! come from, if it is the whole library. A space has as much room as a
+//! document and goes where one would; only it is a folder, with how many
+//! documents are in it. All of it is chrome, so the pen only taps here.
 
 use stepanova_core::hash::DocID;
 use stepanova_core::meta::Home;
 use stepanova_core::meta::Meta;
+use stepanova_core::shelves::Filter;
 use stepanova_ui::geom::Area;
 use stepanova_ui::icon::Icon;
 use stepanova_ui::list;
@@ -20,21 +22,23 @@ use stepanova_ui::scene::Scene;
 use stepanova_ui::token::BODY_STRONG;
 use stepanova_ui::token::HEADING;
 use stepanova_ui::token::ICON_DEFAULT;
-use stepanova_ui::token::SMALL_STRONG;
+use stepanova_ui::token::SMALL;
 use stepanova_ui::token::TEXT_PRIMARY;
+use stepanova_ui::token::TEXT_SECONDARY;
+use stepanova_ui::token::TITLE;
 use stepanova_ui::widget;
 use stepanova_ui::widget::PREVIEW;
 use stepanova_ui::widget::THUMB;
-use stepanova_ui::widget::wrap;
 
 use std::hash::Hash;
-use std::iter;
 
 use crate::library::about;
 use crate::library::plots::Plot;
+use crate::library::search::MINI;
 use crate::library::search::RESULT;
 use crate::library::search::row;
 use crate::library::select::Thing;
+use crate::library::select::counted;
 
 /* CONSTANTS */
 
@@ -43,21 +47,24 @@ use crate::library::select::Thing;
 /// other where one more fits so.
 const GAP: (i32, i32) = (56, 72);
 const CLOSE: i32 = 12;
-/// How much room the name of a space has with its folder, how tall both are,
-/// and the gap below them.
-const SPACE: (i32, i32) = (THUMB.0 + 40, 72);
-const BELOW: i32 = 28;
-/// The gap from the folder of a space to its name, how tall a line of that
-/// is, and how far below the middle of the folder its front has its own.
-const BESIDE: i32 = 16;
-const LINE: i32 = 34;
-const FRONT: i32 = 5;
-/// How large the checkbox on a folder is.
+/// How wide the folder of a space is in place of a thumbnail with the bare
+/// edge around it, which is as much wider, how tall that makes it, and how far
+/// below its middle the middle of its front is.
+const FOLDER: i32 = PREVIEW.0 + 2 * EDGE;
+const EDGE: i32 = 10;
+const DEEP: i32 = FOLDER * 45 / 62;
+const FRONT: (i32, i32) = (22, 5);
+/// How large a tile is where there are only folders.
+const LOW: (i32, i32) = (THUMB.0, THUMB.1 - PREVIEW.1 + DEEP);
+/// How large the checkbox on the folder of a row is.
 const TICK: i32 = 30;
-/// How far down a section its tiles start, and the gap between its spaces and
-/// its documents; and both where one more row of those fits so.
-const TOP: (i32, i32) = (149, 56);
-const HIGH: (i32, i32) = (130, 32);
+/// The folder of a space.
+const FOLDED: Look = Look::Icon {
+    icon: Icon::Folder,
+    color: ICON_DEFAULT,
+};
+/// How far down a section its tiles start.
+const TOP: i32 = 149;
 /// How far up the tiles end, for the card of the pages to be below them.
 const FOOT: i32 = 116;
 
@@ -76,7 +83,7 @@ pub(crate) enum Id {
 
 /* API STRUCTURES */
 
-/// What a section shows: spaces before documents.
+/// What a section shows.
 #[derive(Clone, Debug)]
 pub(crate) enum Tile<'a> {
     Space(Nest<'a>),
@@ -105,21 +112,17 @@ pub(crate) struct Card<'a> {
     pub(crate) doc: DocID,
 }
 
-/// How the spaces and documents of a section are laid out in its room.
+/// How the tiles of a section are laid out in its room.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Grid {
-    /// How many documents go side by side, and how many below each other
-    /// where there are no spaces.
+    /// How many tiles go side by side, and how many below each other.
     pub(crate) fits: (usize, usize),
-    /// How many spaces go side by side, and how many there are.
-    nested: (usize, usize),
-    /// How far a document is below the last.
-    step: i32,
-    /// How far one is beside the last.
+    /// How far a tile is beside the last.
     along: i32,
-    /// How far down the section the first of all is, and the gap between the
-    /// spaces and the documents.
-    ends: (i32, i32),
+    /// How large one is.
+    tile: (i32, i32),
+    /// How far one is below the last.
+    step: i32,
     rows: bool,
     room: Area,
 }
@@ -138,42 +141,43 @@ impl Id {
 }
 
 impl Grid {
-    /// The layout of `plot`, with `nested` spaces before its documents.
-    pub(crate) fn of(plot: &Plot<'_>, nested: usize) -> Self {
+    /// The layout of `plot`.
+    pub(crate) fn of(plot: &Plot<'_>) -> Self {
         let room = plot.inner;
         let (wide, tall) = room.size();
-        let short = tall < TOP.0 + THUMB.1 || wide < THUMB.0;
+        let tile = match plot.section.filter {
+            Filter::Spaces => LOW,
+            _ => THUMB,
+        };
+        let short = tall < TOP + tile.1 || wide < tile.0;
         let rows = plot.section.rows || short;
         let (x, y, right, foot) = room.bounds().unwrap_or_default();
-        let least = if rows { RESULT } else { THUMB.1 };
-        let under = plot.lowest && tall >= TOP.0 + least + FOOT;
+        let tile = if rows { (wide, RESULT) } else { tile };
+        let under = plot.lowest && tall >= TOP + tile.1 + FOOT;
         let room = match under {
             true => Area::new(x, y, right, foot - FOOT),
             false => room,
         };
-        Self::within(room, rows, nested)
+        Self::laid(room, tile, rows)
     }
 
-    /// The layout of `nested` spaces and then documents in `room`, in `rows`
-    /// or as thumbnails.
-    pub(crate) fn within(room: Area, rows: bool, nested: usize) -> Self {
+    /// The layout of thumbnails in `room`.
+    pub(crate) fn within(room: Area) -> Self {
+        Self::laid(room, THUMB, false)
+    }
+
+    /// The layout in `room` of tiles as large as `tile`, in `rows` or as many
+    /// side by side as go there.
+    fn laid(room: Area, tile: (i32, i32), rows: bool) -> Self {
         let (wide, tall) = room.size();
+        let deep = tall - TOP;
         let columns = ((wide + GAP.0) / (THUMB.0 + GAP.0)).max(1);
-        let band = (nested as i32 + columns - 1) / columns;
-        let deep = |(top, after): (i32, i32)| match band {
-            0 => tall - TOP.0,
-            _ => tall - top - band * (SPACE.1 + BELOW) + BELOW - after,
-        };
-        let down = |deep: i32| (deep + CLOSE) / (THUMB.1 + CLOSE);
-        let close = !rows && down(deep(HIGH)) > down(deep(TOP));
-        let ends = if close { HIGH } else { TOP };
-        let deep = deep(ends);
         let (across, down, step) = match rows {
-            true => (1, deep / RESULT, RESULT),
+            true => (1, deep / tile.1, tile.1),
             false => {
-                let down = down(deep);
-                let gap = (deep - down * THUMB.1) / (down - 1).max(1);
-                (columns, down, THUMB.1 + gap.clamp(CLOSE, GAP.1))
+                let down = (deep + CLOSE) / (tile.1 + CLOSE);
+                let gap = (deep - down * tile.1) / (down - 1).max(1);
+                (columns, down, tile.1 + gap.clamp(CLOSE, GAP.1))
             },
         };
         let along = match columns {
@@ -182,59 +186,34 @@ impl Grid {
         };
         Self {
             fits: (across as usize, down.max(0) as usize),
-            nested: (columns as usize, nested),
             along,
             room,
-            ends,
             step,
+            tile,
             rows,
         }
     }
 
     /// The row tile `n` is in.
     pub(crate) fn row(&self, n: usize) -> usize {
-        let (columns, nested) = self.nested;
-        match n.checked_sub(nested) {
-            Some(doc) => self.spaces() + doc / self.fits.0,
-            None => n / columns,
-        }
+        n / self.fits.0
     }
 
     /// The first tile of `row`.
     pub(crate) fn start(&self, row: usize) -> usize {
-        let (columns, nested) = self.nested;
-        match row.checked_sub(self.spaces()) {
-            Some(row) => nested + row * self.fits.0,
-            None => row * columns,
-        }
-    }
-
-    /// How many rows of spaces there are.
-    fn spaces(&self) -> usize {
-        let (columns, nested) = self.nested;
-        nested.div_ceil(columns)
+        row * self.fits.0
     }
 
     /// How tall each row of `count` tiles is, with the gap below it.
     fn heights(&self, count: usize) -> Vec<i32> {
-        let docs = (count - self.nested.1).div_ceil(self.fits.0);
-        let spaces = self.spaces();
-        (1..=spaces)
-            .map(|n| if n == spaces { self.ends.1 } else { BELOW })
-            .map(|gap| SPACE.1 + gap)
-            .chain(iter::repeat_n(self.step, docs))
-            .collect()
+        vec![self.step; count.div_ceil(self.fits.0)]
     }
 
     /// The first row of the last screenful of `count` tiles.
     pub(crate) fn last(&self, count: usize) -> usize {
         let (_, tall) = self.room.size();
-        let gap = match (self.rows, count == self.nested.1) {
-            (_, true) => self.ends.1,
-            (true, false) => 0,
-            (false, false) => self.step - THUMB.1,
-        };
-        list::last(&self.heights(count), tall - self.ends.0 + gap)
+        let gap = self.step - self.tile.1;
+        list::last(&self.heights(count), tall - TOP + gap)
     }
 
     /// The row a drag of `dy` pixels down from row `first` of `count` tiles
@@ -254,42 +233,21 @@ impl Grid {
             .room
             .bounds()
             .unwrap_or_default();
-        let (columns, nested) = self.nested;
-        self.heights(count)
-            .into_iter()
-            .enumerate()
-            .skip(first)
-            .scan(y + self.ends.0, |y, (row, height)| {
-                let at = *y;
-                *y += height;
-                Some((row, at))
-            })
-            .flat_map(|(row, y)| {
-                let (to, across, size) = match row < self.spaces() {
-                    false => (count, self.fits.0, self.size()),
-                    true => (nested, columns, SPACE),
-                };
-                let from = self.start(row);
-                (from..to.min(from + across))
-                    .zip(0..)
-                    .map(move |(n, column)| {
-                        let x = x + column * self.along;
-                        (n, Area::sized(x, y, size.0, size.1))
-                    })
+        let (wide, tall) = self.tile;
+        let across = self.fits.0;
+        (self.start(first)..count)
+            .zip(0..)
+            .map(|(n, place)| {
+                let (row, column) = (place / across, place % across);
+                let x = x + column as i32 * self.along;
+                let y = y + TOP + row as i32 * self.step;
+                (n, Area::sized(x, y, wide, tall))
             })
             .take_while(|(_, area)| {
                 area.bounds()
                     .is_some_and(|(.., end)| end <= foot)
             })
             .collect()
-    }
-
-    /// How large a document is.
-    fn size(&self) -> (i32, i32) {
-        match self.rows {
-            true => (self.room.size().0, RESULT),
-            false => THUMB,
-        }
     }
 }
 
@@ -315,11 +273,12 @@ pub(crate) fn view(
     if tiles.is_empty() && whole {
         widget::peek(scene, id, plot.area.size());
     }
-    let rows = Grid::of(plot, 0).rows;
+    let rows = Grid::of(plot).rows;
     tiles
         .iter()
         .for_each(|(tile, area)| match (tile, rows) {
-            (Tile::Space(nest), _) => folder(scene, nest, *area),
+            (Tile::Space(nest), false) => folder(scene, nest, *area),
+            (Tile::Space(nest), true) => named(scene, nest, *area),
             (Tile::Doc(card), false) => {
                 let id = Id::Doc(card.doc);
                 let under = about::credits(card.meta, PREVIEW.0);
@@ -362,39 +321,55 @@ fn tick<I>(
     }
 }
 
-/// Adds the space `nest` in `area`: a folder with how many documents are in
-/// it, or, in multiselect, whether it is selected, and beside that its name,
-/// on two lines at most.
+/// Adds the space `nest` in `area`, where a thumbnail would be: a folder with
+/// how many documents are in it, and its name where a title is.
 fn folder(scene: &mut Scene<Id>, nest: &Nest<'_>, area: Area) {
     let id = Id::Space(nest.id);
-    let (x, y, right, _) = area.bounds().unwrap_or_default();
-    let tall = SPACE.1;
-    let icon = Look::Icon {
-        icon: Icon::Folder,
-        color: ICON_DEFAULT,
-    };
-    let front = Area::sized(x, y + FRONT, tall, tall);
-    scene.push(id, Area::sized(x, y, tall, tall), icon);
-    if nest.chosen.is_none() && nest.count > 0 {
+    let (x, _, _, foot) = area.bounds().unwrap_or_default();
+    let y = foot - THUMB.1;
+    let top = y + PREVIEW.1 - (FOLDER + DEEP) / 2;
+    let square = Area::sized(x - EDGE, top, FOLDER, FOLDER);
+    scene.push(id, square, FOLDED);
+    if nest.count > 0 {
         let count = nest.count.to_string();
-        let count =
-            Look::label(&count, SMALL_STRONG, TEXT_PRIMARY, Align::Center);
+        let count = Look::label(&count, TITLE, TEXT_PRIMARY, Align::Center);
+        let front = square.shift(0, FRONT.0);
         scene.push(id, front, count);
     }
-    let left = x + tall + BESIDE;
-    let named = wrap(nest.name, BODY_STRONG, right - left, 2);
-    let top = y + (tall - LINE * named.len() as i32) / 2;
-    named
-        .iter()
-        .zip(0..)
-        .for_each(|(line, n)| {
-            let at = Area::sized(left, top + LINE * n, right - left, LINE);
-            widget::text(scene, id, at, line, BODY_STRONG, TEXT_PRIMARY);
-        });
-    scene.target(id, area);
+    widget::caption(scene, id, (x, y), (nest.name, None, &[]));
+    let down = area.size().1 - LOW.1 + 2 * FRONT.0 + 12;
+    let place = (area, (THUMB.0 - 52, down));
+    tick(scene, id, nest.chosen, place);
+}
+
+/// Adds the space `nest` in `area` as a row: a folder where the preview of a
+/// document is, its name, and how many documents are in it.
+fn named(scene: &mut Scene<Id>, nest: &Nest<'_>, area: Area) {
+    let id = Id::Space(nest.id);
+    let (x, y, _, _) = area.bounds().unwrap_or_default();
+    let (width, _) = area.size();
+    let middle = y + 20 + MINI.1 / 2;
+    let square = Area::sized(x, middle - MINI.0 / 2, MINI.0, MINI.0);
+    scene.push(id, square, FOLDED);
+    let says = counted(nest.count);
+    let side = widget::measure(&says, SMALL);
+    let left = x + MINI.0 + 32;
+    let title = Area::sized(left, middle - 18, x + width - left - side, 36);
+    widget::text(
+        scene,
+        id,
+        title,
+        nest.name,
+        BODY_STRONG,
+        TEXT_PRIMARY,
+    );
+    let facts = Area::sized(x + width - side, middle - 16, side, 32);
+    widget::text(scene, id, facts, &says, SMALL, TEXT_SECONDARY);
+    scene.target(id, Area::sized(x, y, width, RESULT - 8));
     if let Some(on) = nest.chosen {
-        let front = front.grow((TICK - tall) / 2);
-        widget::checkbox(scene, id, front, on);
+        let front =
+            Area::sized(x, middle - MINI.0 / 2 + FRONT.1, MINI.0, MINI.0);
+        widget::checkbox(scene, id, front.grow((TICK - MINI.0) / 2), on);
     }
 }
 
@@ -443,16 +418,11 @@ mod test {
         Some(Id::Doc(DocID::new([n; 16])))
     }
 
-    /// The section at place `n` of `shelves`, showing `tiles`, `nested` of
-    /// which are spaces.
-    fn drawn(
-        shelves: &Shelves,
-        n: usize,
-        (nested, tiles): (usize, Vec<Tile<'_>>),
-    ) -> Scene<Id> {
+    /// The section at place `n` of `shelves`, showing `tiles`.
+    fn drawn(shelves: &Shelves, n: usize, tiles: Vec<Tile<'_>>) -> Scene<Id> {
         let mut scene = Scene::new();
         let (plots, _) = plots(shelves, (1620, 2160));
-        let grid = Grid::of(&plots[n], nested);
+        let grid = Grid::of(&plots[n]);
         let placed: Vec<(Tile<'_>, Area)> = grid
             .shown(0, tiles.len())
             .into_iter()
@@ -472,7 +442,7 @@ mod test {
             meta: &meta,
             mini: None,
         });
-        drawn(shelves, n, (0, cards.map(Tile::Doc).collect()))
+        drawn(shelves, n, cards.map(Tile::Doc).collect())
     }
 
     #[test]
@@ -486,22 +456,72 @@ mod test {
     }
 
     #[test]
-    fn however_many_spaces_there_are_no_tile_is_below_the_card_of_the_pages() {
-        let shelves = Shelves::default();
-        let sizes = [(1620, 2160), (2160, 1620)];
-        let below = sizes
+    fn a_section_of_spaces_alone_has_no_room_for_covers_above_them() {
+        let mut shelves = Shelves::default();
+        let area = |shelves: &Shelves| {
+            let (plots, _) = plots(shelves, (1620, 2160));
+            let grid = Grid::of(&plots[0]);
+            (grid.shown(0, 9)[4].1, grid.fits.1)
+        };
+        let (among, rows) = area(&shelves);
+        shelves.section(1).unwrap().filter = Filter::Spaces;
+        let (alone, more) = area(&shelves);
+        assert_eq!(
+            among.size().0,
+            alone.size().0,
+            "in line with covers"
+        );
+        assert!(alone.size().1 < among.size().1 && more > rows);
+    }
+
+    #[test]
+    fn a_space_has_the_place_of_a_document_and_looks_like_none() {
+        let meta = Meta::new("Note".into(), Stamp(1));
+        let tiles = |rows| {
+            let mut shelves = Shelves::default();
+            shelves.section(1).unwrap().rows = rows;
+            let card = Card {
+                doc: DocID::new([1; 16]),
+                preview: None,
+                chosen: None,
+                meta: &meta,
+                mini: None,
+            };
+            let nest = Nest {
+                name: "Physics",
+                chosen: None,
+                count: 7,
+                id: 3,
+            };
+            drawn(
+                &shelves,
+                0,
+                vec![Tile::Doc(card), Tile::Space(nest)],
+            )
+        };
+        [(false, "7"), (true, "7 documents")]
             .into_iter()
-            .flat_map(|size| (0..30).map(move |nested| (size, nested)))
-            .find(|(size, nested)| {
-                let (plots, _) = plots(&shelves, *size);
-                let grid = Grid::of(&plots[0], *nested);
-                let shown = grid.shown(0, nested + 50);
-                let feet = shown
-                    .into_iter()
-                    .filter_map(|(_, area)| Some(area.bounds()?.3));
-                feet.max() > Some(size.1 - 116)
+            .for_each(|(rows, says)| {
+                let scene = tiles(rows);
+                let [doc, space] = [doc(1).unwrap(), Id::Space(3)]
+                    .map(|id| scene.find(id).unwrap());
+                let apart = match rows {
+                    false => doc.y - space.y,
+                    true => doc.x - space.x,
+                };
+                assert!(apart.abs() <= EDGE, "{doc:?} {space:?}");
+                let of_space = |look: &dyn Fn(&Look) -> bool| {
+                    scene
+                        .nodes()
+                        .iter()
+                        .any(|node| node.id == Id::Space(3) && look(&node.look))
+                };
+                assert!(of_space(&|look| *look == FOLDED));
+                assert!(of_space(&|look| match look {
+                    Look::Label { text, .. } => text == says,
+                    _ => false,
+                }));
             });
-        assert_eq!(below, None);
     }
 
     #[test]
@@ -519,7 +539,7 @@ mod test {
                 meta: &meta,
                 mini: None,
             };
-            let tiles = (0, vec![Tile::Doc(card)]);
+            let tiles = vec![Tile::Doc(card)];
             let scene = drawn(&Shelves::default(), 0, tiles);
             let looks = scene.nodes().iter();
             let icons: Vec<Icon> = looks
@@ -562,7 +582,7 @@ mod test {
             .for_each(|(shelves, across)| {
                 let (plots, _) = plots(shelves, size);
                 plots.iter().for_each(|plot| {
-                    let grid = Grid::of(plot, 0);
+                    let grid = Grid::of(plot);
                     let shown = grid.shown(0, 14);
                     assert_eq!(grid.fits.0, *across);
                     let (left, _, right, _) = plot.area.bounds().unwrap();
@@ -577,52 +597,40 @@ mod test {
     }
 
     #[test]
-    fn spaces_go_in_low_rows_before_the_documents_which_all_can_be_come_to() {
+    fn all_there_is_can_be_come_to() {
         let shelves = Shelves::default();
         let (plots, _) = plots(&shelves, (1620, 2160));
-        let grid = Grid::of(&plots[0], 6);
-        let tall = |first| -> Vec<(usize, i32)> {
-            grid.shown(first, 40)
-                .into_iter()
-                .map(|(n, area)| (n, area.size().1))
-                .collect()
-        };
-        assert_eq!(tall(0).len(), 6 + 8, "two rows of each");
-        assert_eq!(tall(0)[5..7], [(5, SPACE.1), (6, THUMB.1)]);
-        assert_eq!(
-            [grid.row(5), grid.row(6), grid.row(10)],
-            [1, 2, 3]
-        );
-        let last = grid.last(40);
-        assert_eq!(tall(last).last(), Some(&(39, THUMB.1)));
-        assert_eq!(grid.start(last) % 4, 2, "six spaces before");
-        assert_eq!(grid.dragged(0, -240, 40), 2, "past the spaces");
-        assert_eq!(grid.dragged(2, 240, 40), 0);
-        assert_eq!(grid.dragged(0, -9000, 40), last);
+        let grid = Grid::of(&plots[0]);
+        let last = grid.last(42);
+        assert_eq!(grid.start(last) % 4, 0);
+        let end = grid.shown(last, 42);
+        assert_eq!(end.last().map(|(n, _)| *n), Some(41));
+        assert_eq!(grid.dragged(0, -240, 42), 1);
+        assert_eq!(grid.dragged(1, 240, 42), 0);
+        assert_eq!(grid.dragged(0, -9000, 42), last);
     }
 
     #[test]
     fn a_list_ends_above_the_card_of_the_pages() {
         let mut shelves = Shelves::default();
         shelves.section(1).unwrap().rows = true;
-        let foot = |shelves: &Shelves, nested| {
+        let foot = |shelves: &Shelves| {
             let (plots, _) = plots(shelves, (1620, 2160));
             plots
                 .iter()
                 .map(|plot| {
-                    let shown = Grid::of(plot, nested).shown(0, 40);
+                    let shown = Grid::of(plot).shown(0, 40);
                     let (_, area) = shown.last().unwrap();
                     area.bounds().unwrap().3
                 })
                 .collect::<Vec<_>>()
         };
-        assert!(foot(&shelves, 0)[0] < 2160 - FOOT);
-        assert!(foot(&shelves, 7)[0] < 2160 - FOOT);
+        assert!(foot(&shelves)[0] < 2160 - FOOT);
         shelves.divide(1, true);
         [2, 3]
             .into_iter()
             .for_each(|spot| shelves.section(spot).unwrap().rows = true);
-        let halves = foot(&shelves, 0);
+        let halves = foot(&shelves);
         assert!(halves[1] < 2160 - FOOT, "{halves:?}");
         assert!(
             halves[0] > 1080 - FOOT,

@@ -18,7 +18,6 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 
 use crate::library::grid::Grid;
-use crate::library::plots::Plot;
 use crate::library::plots::plots;
 
 /* CONSTANTS */
@@ -101,31 +100,23 @@ impl Pages {
             })
     }
 
-    /// The section the spaces of the library come first in, with the screen
-    /// `sideways` or upright, by its page and its spot there: the first that
-    /// shows all documents, or else the first of all.
-    pub(crate) fn lead(&self, sideways: bool) -> (usize, u32) {
-        let sections: Vec<(usize, u32, bool)> = self
-            .leaves
-            .iter()
-            .zip(1..)
-            .flat_map(|(leaf, n)| {
-                let (plots, _) = plots(leaf.page.base(sideways), (0, 0));
-                let of = |plot: &Plot<'_>| {
-                    let all = plot.section.filter == Filter::All;
-                    (n, plot.spot, all)
-                };
-                plots
-                    .iter()
-                    .map(of)
-                    .collect::<Vec<(usize, u32, bool)>>()
-            })
-            .collect();
-        sections
-            .iter()
-            .find(|(_, _, all)| *all)
-            .or(sections.first())
-            .map_or((1, 1), |(n, spot, _)| (*n, *spot))
+    /// A section that shows spaces, with the screen `sideways` or upright, by
+    /// its page and its spot there: one of page `n`, if that has one, or else
+    /// the first of all.
+    pub(crate) fn housing(
+        &self,
+        n: usize,
+        sideways: bool,
+    ) -> Option<(usize, u32)> {
+        let on = |n: usize| {
+            let page = &self.leaf(n)?.page;
+            let (plots, _) = plots(page.base(sideways), (0, 0));
+            let plot = plots
+                .iter()
+                .find(|plot| plot.section.filter.houses())?;
+            Some((n, plot.spot))
+        };
+        on(n).or_else(|| (1..=self.count()).find_map(on))
     }
 
     /// Whether the person divided page `n` for a `size` screen, and for one
@@ -280,7 +271,7 @@ fn fewest(shelves: &Shelves, size: (i32, i32)) -> usize {
     plots
         .iter()
         .map(|plot| {
-            let (across, down) = Grid::of(plot, 0).fits;
+            let (across, down) = Grid::of(plot).fits;
             across * down
         })
         .min()

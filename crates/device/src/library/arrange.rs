@@ -48,13 +48,14 @@ use crate::library::tags::Tags;
 
 /* CONSTANTS */
 
-/// The documents a section may show.
-const FILTERS: [(Filter, &str); 6] = [
+/// What a section may show.
+const FILTERS: [(Filter, &str); 7] = [
     (Filter::All, "All"),
     (Filter::Kind(Root::Canvas), "Notes"),
     (Filter::Kind(Root::Pdf), "PDFs"),
     (Filter::Kind(Root::Epub), "EPUBs"),
     (Filter::Kind(Root::Session), "AIS"),
+    (Filter::Spaces, "Spaces"),
     (Filter::Hidden, "Hidden"),
 ];
 /// What its documents may be ordered by.

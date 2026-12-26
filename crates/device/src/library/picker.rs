@@ -132,7 +132,7 @@ fn shelve(
     let (wide, tall) = area.size();
     let (x, y) = (left + MARGIN, top + TOP);
     let room = Area::sized(x, y, wide - 2 * MARGIN, tall - TOP);
-    let grid = Grid::within(room, false, 0);
+    let grid = Grid::within(room);
     let heading = Area::sized(x, y + HEAD, room.size().0 / 2, 41);
     let id = Id::Page;
     widget::text(scene, id, heading, name, HEADING, TEXT_PRIMARY);

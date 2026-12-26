@@ -158,6 +158,12 @@ enum Over {
     Map(Map),
 }
 
+/// What a section can show.
+enum Item<'a> {
+    Doc(DocID, &'a Meta),
+    Space(Within<'a>),
+}
+
 /* API STRUCTURES */
 
 /// The documents in the library.
@@ -202,6 +208,30 @@ struct Undo {
 }
 
 /* IMPLEMENTATIONS */
+
+impl Item<'_> {
+    fn thing(&self) -> Thing {
+        match self {
+            Item::Space(within) => Thing::Space(within.space.id),
+            Item::Doc(doc, _) => Thing::Doc(*doc),
+        }
+    }
+
+    fn title(&self) -> &str {
+        match self {
+            Item::Space(within) => &within.space.name,
+            Item::Doc(_, meta) => &meta.title,
+        }
+    }
+
+    /// When it was created, or of a space the last of what is in it.
+    fn created(&self) -> Option<Stamp> {
+        match self {
+            Item::Space(within) => within.created,
+            Item::Doc(_, meta) => Some(meta.created),
+        }
+    }
+}
 
 impl Preview {
     /// The preview `full`, with its copy for search results, each with the
@@ -475,7 +505,7 @@ impl Shelf {
         let (plots, _) = plots(&shelves, size);
         let docs: Vec<DocID> = plots
             .iter()
-            .flat_map(|plot| self.tiles(plot, size))
+            .flat_map(|plot| self.tiles(plot))
             .filter_map(|(tile, _)| match tile {
                 Tile::Doc(card) => Some(card.doc),
                 Tile::Space(_) => None,
@@ -790,7 +820,7 @@ impl Shelf {
         let plot = plots
             .iter()
             .find(|plot| plot.area.contains(from))?;
-        let (grid, count) = self.laid(plot, size);
+        let (grid, count) = self.laid(plot);
         let before = self.first(plot, (&grid, count));
         let row = grid.dragged(before, dy, count);
         let (spot, area) = (plot.spot, plot.area);
@@ -1268,24 +1298,29 @@ impl Shelf {
         self.reveal(next, size);
     }
 
-    /// Shows the space `id`, right within the one on view, where that shows
-    /// its spaces, on a `size` screen.
+    /// Shows the space `id`, right within the one on view, if a section of that
+    /// has it, on a `size` screen: one of the page on view before any other.
     fn reveal(&mut self, id: u16, size: (i32, i32)) {
-        let (n, spot) = self.pages.lead(sideways(size));
+        let sideways = sideways(size);
+        let Some((n, spot)) = self
+            .pages
+            .housing(self.screen, sideways)
+        else {
+            return;
+        };
         self.screen = n;
         let shelves = self.pages.layout(n, size);
         let (plots, _) = plots(&shelves, size);
-        let at = self
-            .nested()
-            .iter()
-            .position(|within| within.space.id == id);
         let first = plots
             .iter()
             .find(|plot| plot.spot == spot)
-            .zip(at)
-            .map(|(plot, at)| {
-                let grid = Grid::of(plot, at + 1);
-                grid.start(grid.row(at))
+            .and_then(|plot| {
+                let at = self
+                    .stock(plot.section)
+                    .iter()
+                    .position(|item| item.thing() == Thing::Space(id))?;
+                let grid = Grid::of(plot);
+                Some(grid.start(grid.row(at)))
             });
         self.pages
             .scroll(n, spot, first.unwrap_or_default());
@@ -1301,7 +1336,7 @@ impl Shelf {
     fn nested(&self) -> Vec<Within<'_>> {
         let recent = self.catalog.recent().iter();
         self.here
-            .within(recent.map(|(doc, _)| *doc))
+            .within(recent.map(|(doc, meta)| (*doc, meta.created)))
     }
 
     fn grid(&self, scene: &mut Scene<Id>, size: (i32, i32)) {
@@ -1312,7 +1347,7 @@ impl Shelf {
             .layout(self.screen, size);
         let (plots, bars) = plots(&shelves, size);
         plots.iter().for_each(|plot| {
-            let tiles = self.tiles(plot, size);
+            let tiles = self.tiles(plot);
             let whole = plots.len() == 1;
             scene.nest(|scene| grid::view(scene, plot, &tiles, whole));
         });
@@ -1790,21 +1825,9 @@ impl Shelf {
         }
     }
 
-    /// Whether the section of `plot` has the spaces of the library before its
-    /// documents, on a `size` screen.
-    fn leads(&self, plot: &Plot<'_>, size: (i32, i32)) -> bool {
-        self.pages.lead(sideways(size)) == (self.screen, plot.spot)
-    }
-
-    /// How the section of `plot` is laid out on a `size` screen, and how many
-    /// spaces and documents it has.
-    fn laid(&self, plot: &Plot<'_>, size: (i32, i32)) -> (Grid, usize) {
-        let nested = match self.leads(plot, size) {
-            true => self.nested().len(),
-            false => 0,
-        };
-        let count = nested + self.stock(plot.section).len();
-        (Grid::of(plot, nested), count)
+    /// How the section of `plot` is laid out, and how much it has to show.
+    fn laid(&self, plot: &Plot<'_>) -> (Grid, usize) {
+        (Grid::of(plot), self.stock(plot.section).len())
     }
 
     /// The first row the section of `plot` shows of `count` tiles laid out as
@@ -1818,34 +1841,50 @@ impl Shelf {
             .min(grid.last(count))
     }
 
-    /// The documents `section` shows, in its order.
-    fn stock(&self, section: &Section) -> Vec<(DocID, &Meta)> {
+    /// What `section` shows, in its order: a space goes where the first of what
+    /// is in it does, right before that, or first of all while it is empty.
+    fn stock(&self, section: &Section) -> Vec<Item<'_>> {
         let all = match section.filter {
             Filter::Hidden => self.catalog.hidden(),
-            Filter::Tag(_) | Filter::Kind(_) | Filter::All => {
-                self.catalog.recent()
-            },
+            _ => self.catalog.recent(),
         };
-        let mut stock: Vec<(DocID, &Meta)> = all
+        let docs = all
             .iter()
-            .filter(|(doc, meta)| {
+            .enumerate()
+            .filter(|(_, (doc, meta))| {
                 section
                     .filter
                     .shows(meta.root, meta.hidden, &meta.work)
                     && self.here.holds(*doc)
             })
-            .map(|(doc, meta)| (*doc, meta))
+            .map(|(n, (doc, meta))| (Some(n), Item::Doc(*doc, meta)));
+        let spaces = match section.filter.houses() {
+            true => self.nested(),
+            false => Vec::new(),
+        };
+        let mut stock: Vec<(Option<usize>, Item<'_>)> = spaces
+            .into_iter()
+            .map(|within| (within.first, Item::Space(within)))
+            .chain(docs)
             .collect();
         match section.order {
             Order::Created => {
-                stock.sort_by_key(|(_, meta)| Reverse(meta.created));
+                stock.sort_by_key(|(_, item)| {
+                    item.created()
+                        .map_or(Reverse(Stamp(i64::MAX)), Reverse)
+                });
             },
             Order::Title => {
-                stock.sort_by_cached_key(|(_, meta)| meta.title.to_lowercase());
+                stock.sort_by_cached_key(|(_, item)| {
+                    item.title().to_lowercase()
+                });
             },
-            Order::Opened => {},
+            Order::Opened => stock.sort_by_key(|(first, _)| *first),
         }
         stock
+            .into_iter()
+            .map(|(_, item)| item)
+            .collect()
     }
 
     /// Applies a tap on widget `id` while the sections are arranged.
@@ -1881,32 +1920,21 @@ impl Shelf {
         }
     }
 
-    /// The spaces and documents the section of `plot` shows on a `size`
-    /// screen, each where it goes.
-    fn tiles(
-        &self,
-        plot: &Plot<'_>,
-        size: (i32, i32),
-    ) -> Vec<(Tile<'_>, Area)> {
-        let (grid, count) = self.laid(plot, size);
-        let nested = match self.leads(plot, size) {
-            true => self.nested(),
-            false => Vec::new(),
-        };
+    /// What the section of `plot` shows, each where it goes.
+    fn tiles(&self, plot: &Plot<'_>) -> Vec<(Tile<'_>, Area)> {
+        let grid = Grid::of(plot);
         let stock = self.stock(plot.section);
+        let count = stock.len();
         let first = self.first(plot, (&grid, count));
         grid.shown(first, count)
             .into_iter()
             .filter_map(|(n, area)| {
-                let tile = match n.checked_sub(nested.len()) {
-                    None => Tile::Space(self.nest(nested.get(n)?)),
-                    Some(n) => {
-                        let (doc, meta) = stock.get(n)?;
-                        Tile::Doc(Card {
-                            chosen: self.picked(Thing::Doc(*doc)),
-                            ..self.card(*doc, meta)
-                        })
-                    },
+                let tile = match stock.get(n)? {
+                    Item::Space(within) => Tile::Space(self.nest(within)),
+                    Item::Doc(doc, meta) => Tile::Doc(Card {
+                        chosen: self.picked(Thing::Doc(*doc)),
+                        ..self.card(*doc, meta)
+                    }),
                 };
                 Some((tile, area))
             })
@@ -2018,7 +2046,6 @@ mod test {
     use stepanova_core::glyph::Pdf;
     use stepanova_core::hash::Hash as Digest;
     use stepanova_core::shelves::Shelves;
-    use stepanova_core::version::Stamp;
     use stepanova_pdf::pack::letter;
     use stepanova_ui::keyboard::Key;
     use tempfile::tempdir;
@@ -2571,6 +2598,45 @@ mod test {
         tapped((all.0, all.1), grid::Id::Space(2), &ports);
         assert_eq!(seen(all.0), (vec![2], Vec::new()));
         assert_eq!(all.0.pages().len(), 1, "with pages of its own");
+    }
+
+    #[test]
+    fn a_section_has_spaces_among_documents_or_alone_or_not_at_all() {
+        let (mut shelf, mut profile, ..) = housed();
+        profile
+            .spaces
+            .seat(3, "Empty", HOME);
+        profile
+            .spaces
+            .seat(4, "Note 5a", HOME);
+        profile.spaces.file(note(6), 4);
+        shelf.learn(&profile);
+        let told = |filter, order| {
+            let section = Section {
+                filter,
+                order,
+                ..Section::default()
+            };
+            shelf
+                .stock(&section)
+                .iter()
+                .map(|item| item.title().to_owned())
+                .collect::<Vec<String>>()
+                .join(", ")
+        };
+        let recent = "Empty, Physics, Note 0, Note 1, Note 2, Note 3, Note 4, \
+                      Note 5, Note 5a, Note 6, Note 7, Note 8, Note 9";
+        assert_eq!(told(Filter::All, Order::Opened), recent);
+        assert_eq!(told(Filter::All, Order::Created), recent);
+        assert_eq!(
+            told(Filter::All, Order::Title),
+            "Empty, Note 0, Note 1, Note 2, Note 3, Note 4, Note 5, Note 5a, \
+             Note 6, Note 7, Note 8, Note 9, Physics"
+        );
+        let alone = told(Filter::Spaces, Order::Title);
+        assert_eq!(alone, "Empty, Note 5a, Physics");
+        let notes = told(Filter::Kind(Root::Canvas), Order::Opened);
+        assert_eq!(notes.split(", ").count(), 10, "no space: {notes}");
     }
 
     #[test]

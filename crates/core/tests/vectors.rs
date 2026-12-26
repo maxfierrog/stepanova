@@ -46,7 +46,10 @@ use stepanova_core::profile::Profile;
 use stepanova_core::routine::Days;
 use stepanova_core::routine::Hours;
 use stepanova_core::routine::LAST;
+use stepanova_core::shelves::Filter;
 use stepanova_core::shelves::Page;
+use stepanova_core::shelves::Section;
+use stepanova_core::shelves::Shelves;
 use stepanova_core::spaces::HOME;
 use stepanova_core::spaces::Spaces;
 use stepanova_core::version::Head;
@@ -59,7 +62,7 @@ use stepanova_core::wire::Response;
 /* CONSTANTS */
 
 /// The revision these samples were written at.
-const PINNED: u32 = 32;
+const PINNED: u32 = 33;
 
 /// Each sample's name, encoding in hex and BLAKE3 hash, one per line.
 const VECTORS: &str = include_str!("vectors.txt");
@@ -287,6 +290,17 @@ fn added() -> Vec<(&'static str, Vec<u8>)> {
             "spaces profile",
             changed("routine profile", |profile: &mut Profile| {
                 profile.spaces = housed();
+            }),
+        ),
+        (
+            "spaces shelved",
+            changed("spaces profile", |profile: &mut Profile| {
+                profile.pages =
+                    vec![Page::Upright(Shelves::Section(Section {
+                        title: "Spaces".into(),
+                        filter: Filter::Spaces,
+                        ..Section::default()
+                    }))];
             }),
         ),
         (

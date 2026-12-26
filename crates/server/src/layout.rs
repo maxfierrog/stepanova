@@ -309,8 +309,10 @@ fn section(given: &Value) -> Result<Section> {
         (Some(tag), None) => Filter::Tag(clipped(tag, SHORT)),
         (None, Some("all")) => Filter::All,
         (None, Some("hidden")) => Filter::Hidden,
+        (None, Some("spaces")) => Filter::Spaces,
         (None, Some(kind)) => Filter::Kind(
-            meant(&KINDS, kind).context("show is all, hidden or a kind")?,
+            meant(&KINDS, kind)
+                .context("show is all, spaces, hidden or a kind")?,
         ),
         _ => bail!(
             "is neither columns, nor rows, nor a section, which shows \
@@ -356,6 +358,7 @@ fn told_of(shelves: &Shelves) -> Value {
             let (shows, what) = match &section.filter {
                 Filter::Tag(tag) => ("tag", &**tag),
                 Filter::Hidden => ("show", "hidden"),
+                Filter::Spaces => ("show", "spaces"),
                 Filter::All => ("show", "all"),
                 Filter::Kind(root) => ("show", word(&KINDS, root)),
             };
@@ -689,6 +692,7 @@ mod test {
             select(KINDS.to_vec()).prop_map(|(_, root)| Filter::Kind(root)),
             words(1).prop_map(Filter::Tag),
             Just(Filter::Hidden),
+            Just(Filter::Spaces),
             Just(Filter::All),
         ];
         let order = select(ORDERS.to_vec());

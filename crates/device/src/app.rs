@@ -551,9 +551,7 @@ impl App {
         self.quick = false;
         self.loosen();
         self.settings.rack.stay();
-        self.desk
-            .sheet
-            .checkpoint(&self.ports);
+        self.desk.sheet.rest(&self.ports);
         self.ports.snapshot();
         self.ports.flush();
         light::set(0.0);
@@ -2928,6 +2926,7 @@ mod test {
     mod pages;
     mod person;
     mod places;
+    mod rests;
     mod twice;
 
     use super::*;

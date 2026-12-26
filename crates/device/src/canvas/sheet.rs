@@ -828,6 +828,14 @@ impl Sheet {
         self.entry
             .checkpoint(self.note.doc(), ports);
     }
+
+    /// Keeps the note as it is, and where the person is in it, as the tablet
+    /// is put down: its battery may be empty before it is taken up again.
+    pub(crate) fn rest(&mut self, ports: &Ports) {
+        self.checkpoint(ports);
+        self.entry
+            .place(self.last(), ports);
+    }
 }
 
 /* Utilities for Sheet: links and their regions */
@@ -1667,6 +1675,16 @@ impl Entry {
             ports.checkpoint(doc, content, self.seq);
         }
         self.kept();
+    }
+
+    /// Keeps `last` as the screen to come back to, if it is another than the
+    /// one kept and the note is in the store.
+    fn place(&mut self, last: Last, ports: &Ports) {
+        let last = Some(last);
+        if let (Some(doc), true) = (self.doc, self.meta.last != last) {
+            self.meta.last = last;
+            ports.change(doc, vec![Change::Fact(Fact::Last(last))]);
+        }
     }
 
     /// Takes the count of the turns `content`, its session, has, if that is

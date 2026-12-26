@@ -201,6 +201,24 @@ fn the_map_is_pulled_down_over_a_document_and_leads_to_a_space() {
 }
 
 #[test]
+fn the_map_moves_nothing_left_selected_out_of_sight() {
+    let (_dir, mut app, _, soup) = housed();
+    visit(&mut app, &[5]);
+    let at = find(&app, grid::Id::Doc(soup)).unwrap();
+    act(&mut app, Event::Press(at).into());
+    tap(&mut app, select::Id::About);
+    act(&mut app, swiped(Side::Right));
+    act(&mut app, swiped(Side::Top));
+    tap(&mut app, shelf::Id::Map(map::Id::Space(1)));
+    assert_eq!((app.view, app.shelf.here()), (View::Library, 1));
+    assert!(
+        shows(&app, grid::Id::Space(3)),
+        "and no card over it"
+    );
+    assert_eq!(place(&app, soup), 5, "not on view, so not moved");
+}
+
+#[test]
 fn an_empty_space_is_made_from_the_new_screen() {
     let (_dir, mut app, ..) = housed();
     visit(&mut app, &[1]);

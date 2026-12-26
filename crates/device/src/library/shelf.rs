@@ -313,16 +313,23 @@ impl Shelf {
             .is_some()
     }
 
-    /// Opens the map of the spaces on a `size` screen, for the person to go
-    /// from the space `at` to another, or for what is selected to be moved;
-    /// or closes it. Not over another card.
-    pub(crate) fn chart(&mut self, at: u16, size: (i32, i32)) {
-        if self.map.take().is_some() || self.about.is_some() {
+    /// Opens the map of the spaces on a `size` screen, or closes it. From
+    /// `elsewhere`, a space that is not the library's but of what is on view
+    /// in its place, it is for the person to go to another. Over the library
+    /// it is that too, or for what is selected there to be moved, but not
+    /// over another card.
+    pub(crate) fn chart(&mut self, elsewhere: Option<u16>, size: (i32, i32)) {
+        let own = elsewhere.is_none();
+        if self.map.take().is_some() || (own && self.about.is_some()) {
             return;
         }
-        self.tags = None;
+        if own {
+            self.tags = None;
+        }
         self.rest();
-        let map = match &self.select {
+        let at = elsewhere.unwrap_or(self.here.id);
+        let select = self.select.as_ref();
+        let map = match select.filter(|_| own) {
             None => Map::new(&self.here.spaces, Some(at)),
             Some(select) if select.stays() => {
                 let moving = select.spaces().collect();
@@ -335,8 +342,10 @@ impl Shelf {
     }
 
     /// Goes to the space `id`, wherever it is: to its first page, or, if it
-    /// is around the one on view, to where it was left.
+    /// is around the one on view, to where it was left. A card left open is
+    /// closed.
     pub(crate) fn enter(&mut self, id: u16) {
+        self.about = None;
         self.rest();
         let pages = mem::take(&mut self.pages);
         let screen = self
@@ -1404,7 +1413,7 @@ impl Shelf {
                 sorted
             },
             select::Id::Move => {
-                self.chart(self.here.id, size);
+                self.chart(None, size);
                 false
             },
             id => self.choose(id, ports),
@@ -1497,13 +1506,17 @@ impl Shelf {
         let Some(mut map) = self.map.take() else {
             return Outcome::Drawn(None);
         };
-        let all = self.select.as_ref();
+        let moves = map.moves();
+        let all = self
+            .select
+            .as_ref()
+            .filter(|_| moves);
         let there = all.and_then(|select| self.together(select));
         match map.tap(id, &self.stock_of(), size) {
             map::Upshot::Chosen(to) if there == Some(to) => {
                 Outcome::Drawn(None)
             },
-            map::Upshot::Chosen(to) if self.selecting() => {
+            map::Upshot::Chosen(to) if moves => {
                 let spaces = self.here.spaces.clone();
                 match self.apply(ports, (Some(to), spaces)) {
                     true => Outcome::Shelve(None),
@@ -2755,7 +2768,7 @@ mod test {
         shelf.show(2);
         shelf.enter(2);
         assert_eq!((shelf.here(), shelf.screen), (2, 1));
-        shelf.chart(2, UPRIGHT);
+        shelf.chart(None, UPRIGHT);
         let mut scene = Scene::new();
         shelf.overlay(&mut scene, UPRIGHT);
         assert!(

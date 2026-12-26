@@ -602,12 +602,9 @@ impl Control {
             (Some(graft), Value::Config(Piece::Pages(now))) => {
                 graft.stands(now)
             },
-            (_, Value::Config(Piece::Spaces(now))) => {
-                self.ways(at).map_or_else(
-                    || vec![false; self.states.len()],
-                    |ways| Spaces::stands(&ways, now),
-                )
-            },
+            (_, Value::Config(Piece::Spaces(now))) => self
+                .ways(at, now, |ways| Spaces::stands(ways, now))
+                .unwrap_or_else(|| vec![false; self.states.len()]),
             _ => self
                 .states
                 .iter()
@@ -625,7 +622,8 @@ impl Control {
                 Value::Config(Piece::Pages(graft.moved(to, now)))
             },
             (_, Value::Config(Piece::Spaces(now))) => {
-                let moved = Spaces::moved(&self.ways(at)?, to, now);
+                let moved = |ways: &[&Spaces]| Spaces::moved(ways, to, now);
+                let moved = self.ways(at, now, moved)?;
                 Value::Config(Piece::Spaces(moved))
             },
             _ => says.clone(),
@@ -642,8 +640,8 @@ impl Control {
                 states.all(|to| graft.moved(to, now).len() <= PAGES)
             },
             (_, Value::Config(Piece::Spaces(now))) => self
-                .ways(at)
-                .is_none_or(|ways| Spaces::open(&ways, now)),
+                .ways(at, now, |ways| Spaces::open(ways, now))
+                .unwrap_or(true),
             _ => true,
         }
     }
@@ -662,16 +660,30 @@ impl Control {
         Graft::new(lists, Page::kin)
     }
 
-    /// The library's spaces as its states have them, if those are what is at
-    /// `at`.
-    fn ways(&self, at: usize) -> Option<Vec<&Spaces>> {
-        self.states
+    /// What `tell` says of the library's spaces as its states have them, if
+    /// those are what is at `at`; `now` being how they are, which may have a
+    /// space that a state makes.
+    fn ways<T>(
+        &self,
+        at: usize,
+        now: &Spaces,
+        tell: impl Fn(&[&Spaces]) -> T,
+    ) -> Option<T> {
+        let ways = self
+            .states
             .iter()
             .map(|state| match state.says.get(at) {
                 Some(Value::Config(Piece::Spaces(spaces))) => Some(spaces),
                 _ => None,
             })
-            .collect()
+            .collect::<Option<Vec<&Spaces>>>()?;
+        Some(match Spaces::met(&ways, now) {
+            Some(met) => tell(
+                &met.iter()
+                    .collect::<Vec<&Spaces>>(),
+            ),
+            None => tell(&ways),
+        })
     }
 
     /// The things it is of, in the order its states say them, each as it is

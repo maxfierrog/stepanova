@@ -167,6 +167,32 @@ fn a_bubble_files_nothing_where_its_space_was_removed() {
 }
 
 #[test]
+fn two_bubbles_that_make_the_same_space_file_into_one() {
+    let into = |id: u16| {
+        move |doc: DocID| {
+            let was = Spaces::default();
+            let mut then = was.clone();
+            then.seat(id, "Journal", HOME);
+            then.file(doc, id);
+            let says = [was, then]
+                .map(|spaces| vec![Value::Config(Piece::Spaces(spaces))]);
+            vec![control(applet::Look::Button, says.into())]
+        }
+    };
+    let (_dir, mut app, doc, bubble) = bubbled(into(4));
+    let mut made = Spaces::default();
+    made.seat(2, "Journal", HOME);
+    app.change(&[Value::Config(Piece::Spaces(made.clone()))]);
+    app.step([]);
+    choose(&mut app, bubble, 1);
+    let spaces = |app: &App| app.settings.profile.spaces.clone();
+    assert_eq!(spaces(&app).within(HOME).len(), 1);
+    assert_eq!(place(&app, doc), 2);
+    choose(&mut app, bubble, 0);
+    assert_eq!(spaces(&app), made, "it was there before");
+}
+
+#[test]
 fn a_blank_left_unwritten_in_a_space_moves_no_other_document_there() {
     let (_dir, mut app, _, soup) = housed();
     visit(&mut app, &[1]);

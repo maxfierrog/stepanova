@@ -629,6 +629,13 @@ impl Person {
             taps || self.app.view == View::Note,
             "the pen taps"
         );
+        self.shows();
+    }
+
+    /// The panel shows what the app would draw anew, but for what the pen
+    /// writes yet.
+    fn shows(&mut self) {
+        let screen = self.app.area();
         let Some(shown) = self.slate.shown() else {
             return;
         };
@@ -770,6 +777,69 @@ fn odd(anew: &[u32], shown: &[u32]) -> Vec<(usize, usize)> {
         .filter(|&n| !around(shown, n, anew[n]) || !around(anew, n, shown[n]))
         .map(|n| (n % wide, n / wide))
         .collect()
+}
+
+/// Someone at the letter, who does `first` and writes a line across the
+/// panel at `y` before what the app shows of that is on it.
+fn hasty(first: impl FnOnce(&App) -> Report, y: i32) -> Person {
+    let mut person = Person::new(1);
+    let opened = person.app.open(LETTER.into());
+    person
+        .app
+        .frame(opened.into_iter().collect());
+    person.act([]);
+    let was = person.app.desk.seen();
+    let first = first(&person.app);
+    person.app.step([first]);
+    assert_ne!(person.app.desk.seen(), was, "it moved");
+    (0..=STEPS).for_each(|n| {
+        let at = Point::new(400 + 60 * n, y);
+        let time = Duration::from_millis(5);
+        person
+            .slate
+            .touch(at, (n < STEPS, false), time);
+    });
+    person.act([]);
+    person.shows();
+    person
+}
+
+/// Whether the eraser takes something at `at` on the panel.
+fn rubs(person: &mut Person, at: Point) -> bool {
+    let desk = &mut person.app.desk;
+    let before = desk.len();
+    let at = desk.seen().sp(at);
+    desk.erase(at);
+    desk.len() < before
+}
+
+#[test]
+fn what_is_written_as_a_page_turns_is_on_the_page_in_view() {
+    let mut person = hasty(
+        |app| {
+            let next = panels::Id::Paging(Paging::Next);
+            let next = app
+                .scene
+                .find(Id::Canvas(next.into()))
+                .unwrap();
+            Report::Pen(Pen::Tap(next))
+        },
+        1200,
+    );
+    assert!(
+        rubs(&mut person, Point::new(500, 1200)),
+        "where the pen was"
+    );
+}
+
+#[test]
+fn what_is_written_as_a_page_scrolls_stays_with_what_is_under_it() {
+    let (from, to) = (Point::new(800, 1500), Point::new(800, 1100));
+    let mut person = hasty(|_| Event::Drag { from, to }.into(), 1200);
+    assert!(
+        rubs(&mut person, Point::new(500, 800)),
+        "moved along"
+    );
 }
 
 /// Has someone made of `seed` do `turns` things.

@@ -517,7 +517,7 @@ impl Screen {
             self.tell(Pen::Tap(here));
             return;
         }
-        self.tell(Pen::Down(self.leaf.number));
+        self.tell(Pen::Down(self.leaf));
         self.go(sample);
     }
 
@@ -1064,7 +1064,8 @@ pub(crate) mod test {
         slate.pen(400, true);
         slate.pen(400, false);
         let told: Vec<Report> = slate.heard.try_iter().collect();
-        assert!(matches!(told[0], Report::Pen(Pen::Down(7))));
+        let on = Leaf { number: 7, view };
+        assert!(matches!(told[0], Report::Pen(Pen::Down(leaf)) if leaf == on));
         let Report::Pen(Pen::Stroke(_, stroke)) = &told[1] else {
             panic!("a stroke");
         };

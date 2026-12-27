@@ -62,8 +62,8 @@ pub fn words(text: &str) -> Vec<(String, Range<usize>)> {
 }
 
 /// Where `text` says `quote`: each range of its characters, in order. A word
-/// the end of a line parts is read both ways, whole and as it stands, as its
-/// hyphen may be its own.
+/// the end of a line parts at a hyphen is read as it stands, whole, and with
+/// that hyphen, which may be its own.
 pub fn found(text: &[char], quote: &str) -> Vec<Range<usize>> {
     let quote: Vec<char> = quote.trim().chars().collect();
     let (quote, _) = flat(&quote);
@@ -77,12 +77,12 @@ pub fn found(text: &[char], quote: &str) -> Vec<Range<usize>> {
             .map(|(at, _)| places[at]..places[at + quote.len() - 1] + 1)
             .collect::<Vec<Range<usize>>>()
     };
-    let broken = (0..text.len()).any(|at| parted(text, at));
+    let ways: [fn(&[char], usize) -> bool; 2] = [split, hyphened];
     let mut all = said(flat(text));
-    if broken {
-        all.extend(said(whole(text)));
-        all.sort_unstable_by_key(|range| (range.start, range.end));
-    }
+    ways.into_iter()
+        .filter(|gone| (0..text.len()).any(|at| gone(text, at)))
+        .for_each(|gone| all.extend(said(without(text, gone))));
+    all.sort_unstable_by_key(|range| (range.start, range.end));
     all.dedup();
     all
 }
@@ -142,15 +142,18 @@ fn flat(text: &[char]) -> (Vec<char>, Vec<usize>) {
         .unzip()
 }
 
-/// As [`flat`] has it, with the words that the ends of lines part whole.
-fn whole(text: &[char]) -> (Vec<char>, Vec<usize>) {
-    let (places, joined): (Vec<usize>, Vec<char>) = text
+/// As [`flat`] has it, without the characters that are `gone`.
+fn without(
+    text: &[char],
+    gone: fn(&[char], usize) -> bool,
+) -> (Vec<char>, Vec<usize>) {
+    let (places, left): (Vec<usize>, Vec<char>) = text
         .iter()
         .enumerate()
-        .filter(|(at, _)| !split(text, *at))
+        .filter(|(at, _)| !gone(text, *at))
         .map(|(at, c)| (at, *c))
         .unzip();
-    let (flat, at) = flat(&joined);
+    let (flat, at) = flat(&left);
     let places = at
         .into_iter()
         .map(|at| places[at])
@@ -179,16 +182,31 @@ fn split(text: &[char], at: usize) -> bool {
 /// Whether character `at` of `text` is a hyphen at the end of a line, inside
 /// a word.
 fn parted(text: &[char], at: usize) -> bool {
-    let Some([before, hyphen, end, after]) = at
-        .checked_sub(1)
-        .and_then(|from| text.get(from..from + 4))
-    else {
-        return false;
-    };
-    before.is_alphabetic()
-        && HYPHENS.contains(hyphen)
-        && *end == '\n'
-        && after.is_lowercase()
+    broken(text, at).is_some_and(|(before, after)| {
+        before.is_alphabetic() && after.is_lowercase()
+    })
+}
+
+/// Whether character `at` of `text` is the end of a line after a hyphen, with
+/// a letter or a digit on either side.
+fn hyphened(text: &[char], at: usize) -> bool {
+    at.checked_sub(1)
+        .and_then(|at| broken(text, at))
+        .is_some_and(|(before, after)| {
+            before.is_alphanumeric() && after.is_alphanumeric()
+        })
+}
+
+/// What is before and after character `at` of `text` and the end of a line,
+/// if it is a hyphen there.
+fn broken(text: &[char], at: usize) -> Option<(char, char)> {
+    let from = at.checked_sub(1)?;
+    match text.get(from..from + 4)? {
+        [before, hyphen, '\n', after] if HYPHENS.contains(hyphen) => {
+            Some((*before, *after))
+        },
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -275,5 +293,27 @@ mod test {
         assert_eq!(told(&text[11..]), "measure, wellknown");
         assert_eq!(told(&['a', ' ', '\n', 'b']), "a b");
         assert_eq!(found(&['a', '-', '\n'], "a").len(), 1);
+    }
+
+    #[test]
+    fn a_word_whose_own_hyphen_ends_a_line_is_found_as_it_is_written() {
+        let text = "a state-of-the-\nart net, self-\nattention; R-\nCNN, \
+                    Cauchy-\nSchwarz, 1914-\n1918";
+        let text: Vec<char> = text.chars().collect();
+        [
+            ("state-of-the-art", 1),
+            ("self-attention", 1),
+            ("selfattention", 1),
+            ("self- attention", 1),
+            ("R-CNN", 1),
+            ("cauchy-schwarz", 1),
+            ("1914-1918", 1),
+            ("19141918", 0),
+            ("net", 1),
+        ]
+        .into_iter()
+        .for_each(|(word, times)| {
+            assert_eq!(found(&text, word).len(), times, "{word}");
+        });
     }
 }

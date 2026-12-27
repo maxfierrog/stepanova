@@ -148,6 +148,16 @@ pub(crate) enum Id {
     Indicator,
 }
 
+/// A card over the library, of which one shows at a time.
+enum Over {
+    /// What is known of a document or a space.
+    About(Opened),
+    /// The tags of the documents selected.
+    Tags(Tags),
+    /// The map of the spaces: over the library, or over anything else.
+    Map(Map),
+}
+
 /* API STRUCTURES */
 
 /// The documents in the library.
@@ -158,12 +168,8 @@ pub(crate) struct Shelf {
     failed: HashSet<DocID>,
     /// Whether a document is waited for, which the foot of the screen says.
     pub(crate) awaits: bool,
-    about: Option<Opened>,
-    /// The card of tags for the documents selected, while it is open.
-    tags: Option<Tags>,
-    /// The map of the spaces, while it is open: over the library, or over
-    /// anything else.
-    map: Option<Map>,
+    /// The card over it, while one is open.
+    over: Option<Over>,
     undo: Option<Undo>,
     search: Search,
     screen: usize,
@@ -242,9 +248,7 @@ impl Shelf {
             failed: HashSet::new(),
             awaits: false,
             search: Search::default(),
-            about: None,
-            tags: None,
-            map: None,
+            over: None,
             undo: None,
             screen: 1,
             catalog: Catalog::new(catalog),
@@ -299,7 +303,7 @@ impl Shelf {
         let around = self
             .here
             .around()
-            .filter(|_| !self.selecting() && self.about.is_none());
+            .filter(|_| !self.selecting() && self.over.is_none());
         around
             .inspect(|id| self.climb(*id, size))
             .is_some()
@@ -312,11 +316,10 @@ impl Shelf {
     /// over another card.
     pub(crate) fn chart(&mut self, elsewhere: Option<u16>, size: (i32, i32)) {
         let own = elsewhere.is_none();
-        if self.map.take().is_some() || (own && self.about.is_some()) {
-            return;
-        }
-        if own {
-            self.tags = None;
+        match &self.over {
+            Some(Over::Map(_)) => return self.over = None,
+            Some(Over::About(_)) if own => return,
+            _ => {},
         }
         self.rest();
         let at = elsewhere.unwrap_or(self.here.id);
@@ -329,14 +332,15 @@ impl Shelf {
             },
             Some(_) => return,
         };
-        self.map = Some(map.sought(&self.stock_of(), size));
+        let map = map.sought(&self.stock_of(), size);
+        self.over = Some(Over::Map(map));
     }
 
     /// Goes to the space `id`, wherever it is: to its first page, or, if it
     /// is around the one on view, to where it was left. A card left open is
     /// closed.
     pub(crate) fn enter(&mut self, id: u16) {
-        self.about = None;
+        self.over = None;
         self.rest();
         let pages = mem::take(&mut self.pages);
         let screen = self
@@ -374,7 +378,8 @@ impl Shelf {
     /// map, and lets go of a page in hand.
     pub(crate) fn settle(&mut self) {
         self.arranging = None;
-        self.map = None;
+        self.over
+            .take_if(|over| matches!(over, Over::Map(_)));
         self.moving = None;
     }
 
@@ -680,7 +685,7 @@ impl Shelf {
         let arranging = self
             .arranging
             .as_ref()
-            .filter(|_| self.about.is_none());
+            .filter(|_| self.over.is_none());
         let layout = self
             .pages
             .layout(self.screen, size);
@@ -699,16 +704,15 @@ impl Shelf {
         size: (i32, i32),
     ) -> Outcome {
         let next = to.x < from.x || to.y < from.y;
-        if let Some(mut map) = self.map.take() {
-            map.tap(map::Id::Turn(next), &self.stock_of(), size);
-            self.map = Some(map);
-            return Outcome::Drawn(None);
-        }
-        if self.about.is_some() {
-            return Outcome::Drawn(None);
-        }
-        if let Some(tags) = &mut self.tags {
-            tags.turn(next, size);
+        if let Some(mut over) = self.over.take() {
+            match &mut over {
+                Over::Map(map) => {
+                    map.tap(map::Id::Turn(next), &self.stock_of(), size);
+                },
+                Over::Tags(tags) => tags.turn(next, size),
+                Over::About(_) => {},
+            }
+            self.over = Some(over);
             return Outcome::Drawn(None);
         }
         if let Some(arranging) = &mut self.arranging {
@@ -808,7 +812,7 @@ impl Shelf {
 
     /// Whether the map of the spaces is open.
     pub(crate) fn charted(&self) -> bool {
-        self.map.is_some()
+        matches!(self.over, Some(Over::Map(_)))
     }
 
     /// Whether Done can still be undone.
@@ -846,17 +850,14 @@ impl Shelf {
                 }
             },
             select::Id::About => {
-                self.about = self
-                    .select
-                    .as_ref()
-                    .and_then(Selection::single)
-                    .map(Opened::new);
+                let select = self.select.as_ref();
+                let open = select.and_then(Selection::single);
+                self.over = open.map(|of| Over::About(Opened::new(of)));
             },
             select::Id::Tags => {
-                self.tags = self
-                    .select
-                    .as_ref()
-                    .map(|select| Tags::new(select.tags(&self.catalog), true));
+                let select = self.select.as_ref();
+                let tags = select.map(|select| select.tags(&self.catalog));
+                self.over = tags.map(|tags| Over::Tags(Tags::new(tags, true)));
             },
             select::Id::Done => {
                 let spaces = self.here.spaces.clone();
@@ -874,7 +875,7 @@ impl Shelf {
     /// Gives what the About card is of the title typed over its own, if one
     /// is. Returns whether it is a space.
     pub(crate) fn name(&mut self, ports: &Ports) -> bool {
-        let Some(open) = &mut self.about else {
+        let Some(Over::About(open)) = &mut self.over else {
             return false;
         };
         let (of, Some(title)) = (open.of, open.naming.named()) else {
@@ -911,11 +912,6 @@ impl Shelf {
                     .iter()
                     .for_each(|change| meta.apply(change));
             });
-    }
-
-    /// Closes the About card, back to multiselect.
-    pub(crate) fn close(&mut self) {
-        self.about = None;
     }
 
     /// How many documents the grid shows.
@@ -1111,19 +1107,18 @@ impl Shelf {
         let busy = typing
             || self.awaits
             || self.select.is_some()
-            || self.map.is_some()
-            || self.about.is_some();
-        if let Some(open) = &self.about
+            || self.over.is_some();
+        if let Some(Over::About(open)) = &self.over
             && let Some(about) = self.card_of(open.of)
         {
             scene.nest(|scene| about::view(scene, size, (&about, open)));
         } else if let Some(selection) = &self.select
-            && self.map.is_none()
+            && !self.charted()
         {
             scene.nest(|scene| select::bar(scene, size, selection));
-            if let Some(tags) = &self.tags {
-                scene.nest(|scene| tags.view(scene, size));
-            }
+        }
+        if let Some(Over::Tags(tags)) = &self.over {
+            scene.nest(|scene| tags.view(scene, size));
         }
         if let Some(undo) = &self.undo {
             scene.nest(|scene| select::undo(scene, size, &undo.summary));
@@ -1134,7 +1129,7 @@ impl Shelf {
 
     /// Adds the map of the spaces on a `size` screen, if it is open.
     pub(crate) fn overlay(&self, scene: &mut Scene<Id>, size: (i32, i32)) {
-        if let Some(map) = &self.map {
+        if let Some(Over::Map(map)) = &self.over {
             let stock = self.stock_of();
             scene.nest(|scene| map.view(scene, &stock, size));
         }
@@ -1328,13 +1323,14 @@ impl Shelf {
     /// neither a key nor the title. Returns whether a space is called
     /// something else for it.
     fn retitle(&mut self, id: about::Id, ports: &Ports) -> bool {
-        let title = self
-            .about
-            .as_ref()
-            .and_then(|open| self.card_of(open.of))
-            .map(|about| about.title);
-        let (Some(open), Some(title)) = (&mut self.about, title) else {
-            self.about = None;
+        let title = match &self.over {
+            Some(Over::About(open)) => self.card_of(open.of),
+            _ => None,
+        }
+        .map(|about| about.title);
+        let (Some(Over::About(open)), Some(title)) = (&mut self.over, title)
+        else {
+            self.over = None;
             return false;
         };
         let renamed = match id {
@@ -1346,7 +1342,7 @@ impl Shelf {
             _ => self.name(ports),
         };
         if matches!(id, about::Id::Close | about::Id::Outside) {
-            self.close();
+            self.over = None;
         }
         renamed
     }
@@ -1354,13 +1350,14 @@ impl Shelf {
     /// Applies a tap on the card of tags, on a `size` screen: what it says
     /// the documents selected are to have waits for Done with the toggles.
     fn label(&mut self, id: tags::Id, size: (i32, i32)) {
-        let (Some(card), Some(select)) = (&mut self.tags, &mut self.select)
+        let (Some(Over::Tags(card)), Some(select)) =
+            (&mut self.over, &mut self.select)
         else {
             return;
         };
         match card.tap(id, size) {
             tags::Upshot::Tag(tag, on) => select.tag(tag, on),
-            tags::Upshot::Closed => self.tags = None,
+            tags::Upshot::Closed => self.over = None,
             tags::Upshot::Drawn => {},
         }
     }
@@ -1408,16 +1405,18 @@ impl Shelf {
     /// Lets go of what is not in the library any more: it is selected no
     /// longer, and its card closes.
     fn check(&mut self) {
-        let about = self.about.take();
-        self.about = about.filter(|open| self.there(open.of));
+        let over = self.over.take();
+        self.over = over.filter(|over| match over {
+            Over::Tags(_) | Over::Map(_) => true,
+            Over::About(open) => self.there(open.of),
+        });
         let Some(mut select) = self.select.take() else {
             return;
         };
         select.keep(|thing| self.there(thing), &self.catalog);
         self.select = Some(select).filter(|select| !select.empty());
         if self.select.is_none() {
-            self.tags = None;
-            self.map = None;
+            self.over = None;
         }
     }
 
@@ -1462,7 +1461,7 @@ impl Shelf {
 
     /// Opens the About card of the space `id`.
     fn unfold(&mut self, id: u16) -> Outcome {
-        self.about = Some(Opened::new(Thing::Space(id)));
+        self.over = Some(Over::About(Opened::new(Thing::Space(id))));
         Outcome::Drawn(None)
     }
 
@@ -1474,7 +1473,8 @@ impl Shelf {
         ports: &Ports,
         size: (i32, i32),
     ) -> Outcome {
-        let Some(mut map) = self.map.take() else {
+        let map = |over: &mut Over| matches!(over, Over::Map(_));
+        let Some(Over::Map(mut map)) = self.over.take_if(map) else {
             return Outcome::Drawn(None);
         };
         let moves = map.moves();
@@ -1497,7 +1497,7 @@ impl Shelf {
             map::Upshot::Chosen(to) => Outcome::Enter(to),
             map::Upshot::Closed => Outcome::Drawn(None),
             map::Upshot::Drawn => {
-                self.map = Some(map);
+                self.over = Some(Over::Map(map));
                 Outcome::Drawn(None)
             },
         }
@@ -1582,9 +1582,7 @@ impl Shelf {
         let Some(selection) = self.select.take() else {
             return false;
         };
-        self.about = None;
-        self.tags = None;
-        self.map = None;
+        self.over = None;
         let what = self.called(&selection);
         let folders = selection.spaces().next().is_some();
         let batch = Batch {
@@ -2329,7 +2327,7 @@ mod test {
         });
         tap(&mut shelf, tags::Id::Key(Key::Action));
         tap(&mut shelf, tags::Id::Close);
-        assert!(shelf.tags.is_none());
+        assert!(shelf.over.is_none());
         assert_eq!(
             tags(&shelf),
             ["Lakes"],
@@ -2647,7 +2645,7 @@ mod test {
             .card_of(Thing::Space(HOME))
             .unwrap();
         assert_eq!(about.facts, [["10 documents \u{b7} 2 spaces"]]);
-        assert!(shelf.about.is_none() && !shelf.selecting());
+        assert!(shelf.over.is_none() && !shelf.selecting());
     }
 
     #[test]
@@ -2794,12 +2792,13 @@ mod test {
         let (mut shelf, ports, _tasks) = shelf();
         shelf.press(Thing::Doc(DOC));
         shelf.choose(select::Id::About, &ports);
-        let about = shelf
-            .card_of(shelf.about.as_ref().unwrap().of)
-            .unwrap();
+        let Some(Over::About(open)) = &shelf.over else {
+            panic!("no card");
+        };
+        let about = shelf.card_of(open.of).unwrap();
         assert_eq!(about.title, "Note");
-        shelf.close();
-        assert!(shelf.about.is_none() && shelf.selecting());
+        shelf.tap(about::Id::Close.into(), &ports, UPRIGHT);
+        assert!(shelf.over.is_none() && shelf.selecting());
     }
 
     #[test]
@@ -2839,7 +2838,7 @@ mod test {
             ));
             assert!(shelf.selecting(), "still selected");
             let closes = matches!(end, about::Id::Outside | about::Id::Close);
-            assert_eq!(shelf.about.is_none(), closes, "{end:?}");
+            assert_eq!(shelf.over.is_none(), closes, "{end:?}");
         });
     }
 

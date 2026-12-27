@@ -26,6 +26,7 @@ use stepanova_ui::token::SMALL;
 use stepanova_ui::token::TEXT_PRIMARY;
 use stepanova_ui::token::TEXT_SECONDARY;
 use stepanova_ui::widget;
+use stepanova_ui::widget::BADGE;
 use stepanova_ui::widget::PREVIEW;
 use stepanova_ui::widget::THUMB;
 
@@ -55,8 +56,15 @@ const FOLDED: Look = Look::Icon {
     icon: Icon::Folder,
     color: ICON_DEFAULT,
 };
-/// How far down a section its tiles start.
-const TOP: i32 = 149;
+/// How far down a section the line of its title is, whose capitals are as far
+/// from the top as from the side, and how far down its tiles start: near the
+/// title they are under.
+const TITLE: i32 = 52;
+const TOP: i32 = 117;
+/// How far down a row what it shows starts.
+const WITHIN: i32 = 20;
+/// How far in from a corner of a preview an icon or the checkbox is.
+const IN: i32 = 12;
 /// How far up the tiles end, for the card of the pages to be below them.
 const FOOT: i32 = 116;
 
@@ -117,6 +125,8 @@ pub(crate) struct Grid {
     tile: (i32, i32),
     /// How far one is below the last.
     step: i32,
+    /// How far down the first is.
+    top: i32,
     rows: bool,
     room: Area,
 }
@@ -170,7 +180,8 @@ impl Grid {
     /// side by side as go there.
     fn laid(room: Area, tile: (i32, i32), rows: bool) -> Self {
         let (wide, tall) = room.size();
-        let deep = tall - TOP;
+        let top = if rows { TOP - WITHIN } else { TOP };
+        let deep = tall - top;
         let columns = ((wide + GAP.0) / (THUMB.0 + GAP.0)).max(1);
         let (across, down, step) = match rows {
             true => (1, deep / tile.1, tile.1),
@@ -191,6 +202,7 @@ impl Grid {
             step,
             tile,
             rows,
+            top,
         }
     }
 
@@ -213,7 +225,7 @@ impl Grid {
     pub(crate) fn last(&self, count: usize) -> usize {
         let (_, tall) = self.room.size();
         let gap = self.step - self.tile.1;
-        list::last(&self.heights(count), tall - TOP + gap)
+        list::last(&self.heights(count), tall - self.top + gap)
     }
 
     /// The row a drag of `dy` pixels down from row `first` of `count` tiles
@@ -240,7 +252,7 @@ impl Grid {
             .map(|(n, place)| {
                 let (row, column) = (place / across, place % across);
                 let x = x + column as i32 * self.along;
-                let y = y + TOP + row as i32 * self.step;
+                let y = y + self.top + row as i32 * self.step;
                 (n, Area::sized(x, y, wide, tall))
             })
             .take_while(|(_, area)| {
@@ -260,18 +272,18 @@ pub(crate) fn view(
     whole: bool,
 ) {
     let id = Id::Blank;
-    let (x, y, _, _) = plot
+    let (x, y, _, foot) = plot
         .inner
         .bounds()
         .unwrap_or_default();
-    let heading = Area::sized(x, y + 61, plot.inner.size().0, 41);
+    let heading = Area::sized(x, y + TITLE, plot.inner.size().0, 41);
     let title = &plot.section.title;
     widget::text(scene, id, heading, title, HEADING, TEXT_PRIMARY);
     if tiles.is_empty() {
         widget::empty(scene, id, plot.area);
     }
     if tiles.is_empty() && whole {
-        widget::peek(scene, id, plot.area.size());
+        widget::peek(scene, id, (plot.area.size().0, foot + 1));
     }
     let rows = Grid::of(plot).rows;
     tiles
@@ -284,7 +296,7 @@ pub(crate) fn view(
                 let under = about::credits(card.meta, PREVIEW.0);
                 thumbnail(scene, id, (card, &under), *area);
                 let (x, y, _, _) = area.bounds().unwrap_or_default();
-                let at = (x + 2, y + PREVIEW.1 - 50);
+                let at = (x + IN, y + PREVIEW.1 - IN - BADGE);
                 widget::badge(scene, id, at, about::icon(card.meta));
             },
             (Tile::Doc(card), true) => {
@@ -344,7 +356,7 @@ fn named(scene: &mut Scene<Id>, nest: &Nest<'_>, area: Area) {
     let id = Id::Space(nest.id);
     let (x, y, _, _) = area.bounds().unwrap_or_default();
     let (width, _) = area.size();
-    let middle = y + 20 + MINI.1 / 2;
+    let middle = y + WITHIN + MINI.1 / 2;
     let square = Area::sized(x, middle - MINI.0 / 2, MINI.0, MINI.0);
     scene.push(id, square, FOLDED);
     let says = nest.says();
@@ -394,9 +406,15 @@ pub(crate) fn thumbnail<I>(
         .flatten()
         .zip(0..)
         .for_each(|(icon, n)| {
-            widget::badge(scene, id, (x + 2 + 48 * n, y + 2), icon);
+            let x = x + IN + (BADGE + CLOSE) * n;
+            widget::badge(scene, id, (x, y + IN), icon);
         });
-    tick(scene, id, card.chosen, (area, (THUMB.0 - 52, 12)));
+    tick(
+        scene,
+        id,
+        card.chosen,
+        (area, (THUMB.0 - 40 - IN, IN)),
+    );
 }
 
 #[cfg(test)]
@@ -450,6 +468,24 @@ mod test {
         assert_eq!(scene.hit(Point::new(100, 900)), doc(4));
         assert_eq!(scene.hit(Point::new(1300, 1600)), doc(11));
         assert_eq!(scene.hit(Point::new(420, 200)), None);
+    }
+
+    #[test]
+    fn a_third_over_two_thirds_shows_one_row_over_two() {
+        let mut shelves = Shelves::default();
+        shelves.divide(1, true);
+        let (_, bars) = plots(&shelves, (1620, 2160));
+        shelves.share(1, bars[0].share(Point::new(0, 0)));
+        let (plots, _) = plots(&shelves, (1620, 2160));
+        let laid = [0, 1].map(|n| Grid::of(&plots[n]));
+        assert_eq!(laid.map(|grid| grid.fits), [(4, 1), (4, 2)]);
+        let starts = laid.map(|grid| grid.shown(0, 1)[0].1);
+        let down = |n: usize| {
+            let (_, y, ..) = starts[n].bounds().unwrap();
+            let (_, top, ..) = plots[n].area.bounds().unwrap();
+            y - top
+        };
+        assert_eq!(down(0), down(1), "as far under the top of each");
     }
 
     #[test]

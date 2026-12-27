@@ -4,10 +4,10 @@
 //! around it that they came through. Each of these is kept as it was left,
 //! on the screen the next was opened from, and scrolled as it was, to go
 //! back to. The way to the space on view stands midway between the top of the
-//! screen and the first section's title: a tile for each space, home's with
-//! the library's mark, and the one on view in bold. A tap on a tile goes to its space, and
-//! on the last shows its card. If there is no room for all of them, those in
-//! the middle give way.
+//! screen and the first section's title, each space on it as on the map: its
+//! folder, or the library's mark, beside its name, which is bold for the one on
+//! view. A tap on one goes there, and on the last shows its card. If there is
+//! no room for all of them, those in the middle give way.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -27,28 +27,28 @@ use stepanova_ui::scene::Look;
 use stepanova_ui::scene::Scene;
 use stepanova_ui::token::BODY;
 use stepanova_ui::token::BODY_STRONG;
-use stepanova_ui::token::FILL_QUIET;
 use stepanova_ui::token::ICON_DEFAULT;
 use stepanova_ui::token::TEXT_PRIMARY;
+use stepanova_ui::token::TEXT_SECONDARY;
 use stepanova_ui::widget;
 
 use crate::library::pages::Pages;
 
 /* CONSTANTS */
 
-/// Where the way starts, how far down its tiles are, and how tall.
+/// Where the way starts, and how far down the middle of it is.
 const LEFT: i32 = 60;
-const DOWN: i32 = 28;
-const TALL: i32 = 52;
+const MIDDLE: i32 = 54;
 /// How far down a finger still means it.
 const REACH: i32 = 96;
-/// How far in the name on a tile starts, and how wide home's mark is, with
-/// what is between it and the name.
-const INSET: i32 = 20;
-const MARK: i32 = 28;
+/// How large a folder is, and the library's mark, as on the map, and the gap
+/// to the name beside it.
+const FOLDER: i32 = 42;
+const MARK: i32 = 32;
 const BESIDE: i32 = 12;
-/// How wide what is between two tiles is.
-const BETWEEN: i32 = 36;
+/// How wide what is between two spaces is, and the arrow in the middle of it.
+const BETWEEN: i32 = 56;
+const ARROW: i32 = 26;
 /// How far it stays from the right edge, for the status to be there.
 const RIGHT: i32 = 160;
 /// What stands for the spaces left out.
@@ -317,7 +317,8 @@ impl Here {
     }
 
     /// Adds the way to the space on view, at the top left of a screen `width`
-    /// wide, on tiles that answer taps if it is `live`.
+    /// wide, in grey unless it is `live`, and
+    /// answers taps.
     pub(crate) fn view(&self, scene: &mut Scene<Id>, width: i32, live: bool) {
         let path = self.spaces.path(self.id);
         let room = width - LEFT - RIGHT;
@@ -331,61 +332,63 @@ impl Here {
                     0 => x,
                     _ => between(scene, x),
                 };
-                tile(scene, x, (id, &name), (n == last, live))
+                step(scene, x, (id, &name), (n == last, live))
             });
     }
 }
 
-/// Adds the tile of the space `id`, called `name`, from `x` on: in bold if it is
-/// the one on view, `here`, and on grey, answering taps, if it is `live`.
-/// Returns where it ends.
-fn tile(
+/// Adds the space `space`, called `name`, from `x` on: in bold if it is the one
+/// on view, `here`, and in grey unless it is `live`, and answers taps. Returns
+/// where it ends.
+fn step(
     scene: &mut Scene<Id>,
     x: i32,
     (space, name): (u16, &str),
     (here, live): (bool, bool),
 ) -> i32 {
     let id = Id::Space(space);
-    let area = Area::sized(x, DOWN, broad(space, name), TALL);
-    let (_, _, end, _) = area.bounds().unwrap_or_default();
+    let end = x + broad(space, name);
+    let (icon, side) = mark(space);
+    let color = if live { ICON_DEFAULT } else { TEXT_SECONDARY };
+    let area = Area::sized(x, MIDDLE - side / 2, side, side);
+    scene.push(id, area, Look::Icon { icon, color });
+    let left = x + side + BESIDE;
+    let kind = if here { BODY_STRONG } else { BODY };
+    let tone = if live { TEXT_PRIMARY } else { TEXT_SECONDARY };
+    let line = Area::new(left, MIDDLE - 18, end, MIDDLE + 18);
+    widget::text(scene, id, line, name, kind, tone);
     if live {
-        let round = TALL as f32 / 2.0;
-        scene.push(id, area, Look::fill(FILL_QUIET, round));
         let reach = Area::new(x - BETWEEN / 2, 0, end + BETWEEN / 2, REACH);
         scene.target(id, reach);
         scene.run(id);
     }
-    if space == HOME {
-        let mark = Look::Icon {
-            color: ICON_DEFAULT,
-            icon: Icon::Library,
-        };
-        let top = DOWN + (TALL - MARK) / 2;
-        scene.push(id, Area::sized(x + INSET, top, MARK, MARK), mark);
-    }
-    let x = end - INSET - widget::measure(name, BODY_STRONG);
-    let kind = if here { BODY_STRONG } else { BODY };
-    let at = Area::sized(x, DOWN + (TALL - 36) / 2, end - INSET - x, 36);
-    widget::text(scene, id, at, name, kind, TEXT_PRIMARY);
     end
 }
 
-/// How wide the tile of the space `id`, called `name`, is.
-fn broad(id: u16, name: &str) -> i32 {
-    let mark = if id == HOME { MARK + BESIDE } else { 0 };
-    2 * INSET + mark + widget::measure(name, BODY_STRONG)
+/// What stands beside the name of the space `id`, and how large.
+fn mark(id: u16) -> (Icon, i32) {
+    match id {
+        HOME => (Icon::Library, MARK),
+        _ => (Icon::Folder, FOLDER),
+    }
 }
 
-/// Adds what is between two tiles, the first of which ends at `x`: where the
+/// How wide the space `id`, called `name`, is on the way.
+fn broad(id: u16, name: &str) -> i32 {
+    let (_, side) = mark(id);
+    side + BESIDE + widget::measure(name, BODY_STRONG)
+}
+
+/// Adds what is between two spaces, the first of which ends at `x`: where the
 /// second starts.
 fn between(scene: &mut Scene<Id>, x: i32) -> i32 {
-    let side = BETWEEN - 8;
-    let area = Area::sized(x + 4, DOWN + (TALL - side) / 2, side, side);
-    let chevron = Look::Icon {
-        color: ICON_DEFAULT,
+    let left = x + (BETWEEN - ARROW) / 2;
+    let area = Area::sized(left, MIDDLE - ARROW / 2, ARROW, ARROW);
+    let arrow = Look::Icon {
+        color: TEXT_SECONDARY,
         icon: Icon::Right,
     };
-    scene.push(Id::Between, area, chevron);
+    scene.push(Id::Between, area, arrow);
     x + BETWEEN
 }
 
@@ -474,7 +477,7 @@ mod test {
             told(shown(1200)),
             "Home Science Physics Rivers Papers"
         );
-        let few = shown(720);
+        let few = shown(820);
         assert_eq!(few[1], (2, REST.into()), "to the last left out");
         assert_eq!(told(few), "Home \u{2026} Rivers Papers");
         assert_eq!(

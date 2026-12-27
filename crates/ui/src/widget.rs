@@ -89,6 +89,9 @@ pub const THUMB: (i32, i32) = (314, 576);
 /// The size of a thumbnail's preview.
 pub const PREVIEW: (i32, i32) = (314, 419);
 
+/// The side of an icon's backing on a preview.
+pub const BADGE: i32 = 48;
+
 /// The side of a pager's arrow.
 const ARROW: i32 = 34;
 
@@ -1181,7 +1184,7 @@ where
     I: Copy + Eq + Hash,
 {
     let fill = Look::fill(PAPER, RADIUS_M);
-    scene.push(id, Area::sized(at.0, at.1, 48, 48), fill);
+    scene.push(id, Area::sized(at.0, at.1, BADGE, BADGE), fill);
     let look = Look::Icon {
         color: ICON_DEFAULT,
         icon,

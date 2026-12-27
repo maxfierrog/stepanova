@@ -1,7 +1,8 @@
 //! # Plots Module
 //!
-//! Where the library's sections go on the screen, and the separators
-//! between them, which run from edge to edge of what they divide.
+//! Where the library's sections go on the screen, below the strip where the
+//! way to the space on view and the status are, and the separators between
+//! them, which run from edge to edge of what they divide.
 
 use stepanova_core::shelves::LEAST;
 use stepanova_core::shelves::SHARES;
@@ -18,6 +19,8 @@ use stepanova_ui::geom::Point;
 /// How far a section's documents keep from the screen's sides, and from a
 /// separator beside them.
 const SIDE: i32 = 60;
+/// How tall the strip above the sections is.
+const STRIP: i32 = 48;
 /// How near a separator a finger takes hold of it.
 const HOLD: i32 = 40;
 
@@ -54,12 +57,13 @@ pub(crate) fn plots(
     size: (i32, i32),
 ) -> (Vec<Plot<'_>>, Vec<Bar>) {
     let (mut plots, mut bars) = (Vec::new(), Vec::new());
-    let screen = Area::sized(0, 0, size.0, size.1);
+    let tall = (size.1 - STRIP).max(0);
+    let screen = Area::sized(0, STRIP, size.0, tall);
     let mut left = vec![(shelves, WHOLE, screen)];
     while let Some((part, spot, room)) = left.pop() {
         match part {
             Shelves::Split(split) => {
-                let bar = Bar::new((spot, room), split);
+                let bar = Bar::new((spot, room), split, size.1);
                 let [first, second] = bar.sides();
                 left.push((&split.second, 2 * spot + 1, second));
                 left.push((&split.first, 2 * spot, first));
@@ -96,7 +100,9 @@ impl<'a> Plot<'a> {
 }
 
 impl Bar {
-    fn new((spot, room): (u32, Area), split: &Split) -> Self {
+    /// The separator of `split`, at `spot`, in `room`, on a screen as `high` as
+    /// given: what a part may measure down is of all of it, the strip too.
+    fn new((spot, room): (u32, Area), split: &Split, high: i32) -> Self {
         let below = split.below;
         let (x, y, _, _) = room.bounds().unwrap_or_default();
         let (wide, tall) = room.size();
@@ -104,8 +110,13 @@ impl Bar {
             false => Area::sized(x + split.part(wide), y, THICK, tall),
             true => Area::sized(x, y + split.part(tall), wide, THICK),
         };
+        let (a, b) = split.leasts();
+        let least = |least: i32| match below {
+            true => least * (high - STRIP) / high.max(1),
+            false => least,
+        };
         Self {
-            leasts: split.leasts(),
+            leasts: (least(a), least(b)),
             below,
             room,
             area,
@@ -206,7 +217,7 @@ mod test {
     }
 
     #[test]
-    fn sections_and_separators_cover_the_screen_and_never_meet() {
+    fn sections_and_separators_cover_all_below_the_strip_and_never_meet() {
         let mut shelves = Shelves::default();
         shelves.divide(1, true);
         shelves.divide(3, false);
@@ -229,7 +240,8 @@ mod test {
                     .iter()
                     .map(Area::pixels)
                     .sum();
-                assert_eq!(all, i64::from(size.0) * i64::from(size.1));
+                let tall = size.1 - STRIP;
+                assert_eq!(all, i64::from(size.0) * i64::from(tall));
                 areas
                     .iter()
                     .enumerate()
@@ -250,7 +262,8 @@ mod test {
         let bar = bars[0];
         assert!(bar.held(Point::new(10, 1100)), "near it");
         assert!(!bar.held(Point::new(10, 1300)));
-        assert_eq!(bar.share(Point::new(0, 1080)), 500);
+        let middle = (STRIP + SIZE.1) / 2;
+        assert_eq!(bar.share(Point::new(0, middle)), 500);
         let highest = bar.share(Point::new(0, 0));
         assert!(i32::from(highest) * SIZE.1 / 1000 >= LEAST.1 - 3);
         let (plots, _) = plots(&shelves, SIZE);

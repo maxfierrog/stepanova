@@ -328,10 +328,10 @@ mod test {
         assert_eq!(below(&sideways, [1, 3]), [true, false]);
         let areas = areas(&sideways, SIDEWAYS);
         assert!(
-            areas[0].size().1 >= 725,
+            areas[0].size().1 >= 700,
             "a separator gives way: {areas:?}"
         );
-        assert!(areas[1].size().1 >= 725, "{areas:?}");
+        assert!(areas[1].size().1 >= 700, "{areas:?}");
     }
 
     #[test]

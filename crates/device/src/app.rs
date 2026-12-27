@@ -369,11 +369,16 @@ impl App {
         self
     }
 
+    /// The same app, on a tablet `held` this way.
+    pub(crate) fn held(self, held: Facing) -> Self {
+        Self { felt: held, ..self }
+    }
+
     /// Paints the first frame, then handles reports until an exit gesture or
-    /// Settings ends the app. Leaves the store durable and tells the screen
-    /// to quit. Returns what should happen next, and how many strokes the
+    /// Settings ends the app. Leaves the store durable and, unless it goes on
+    /// in another library, tells the screen to quit. Returns what should happen next, and how many strokes the
     /// open note held.
-    pub(crate) fn run(mut self, reports: Receiver<Report>) -> (After, usize) {
+    pub(crate) fn run(mut self, reports: &Receiver<Report>) -> (After, usize) {
         light::set(self.chosen().lamp.level());
         self.turned(self.felt);
         self.seek();
@@ -383,7 +388,7 @@ impl App {
         self.ports.show(Cmd::Tell);
         self.stock();
         while !self.ports.broken()
-            && let Some(first) = self.wait(&reports)
+            && let Some(first) = self.wait(reports)
         {
             let batch: Vec<Report> = iter::once(first)
                 .chain(reports.try_iter())
@@ -429,10 +434,10 @@ impl App {
         let strokes = self.desk.len();
         self.leave(false);
         self.ports.flush();
-        self.ports.show(Cmd::Quit);
         let after = self.after.unwrap_or(After::Return);
-        if let After::Step(_) = after {
-            self.ports.part();
+        match after {
+            After::Step(_) => self.ports.part(),
+            _ => self.ports.show(Cmd::Quit),
         }
         (after, strokes)
     }
@@ -2958,6 +2963,7 @@ mod test {
     mod person;
     mod places;
     mod rests;
+    mod steps;
     mod twice;
 
     use super::*;
@@ -5326,7 +5332,7 @@ mod test {
         reports
             .send(Event::Leave.into())
             .unwrap();
-        assert_eq!(app.run(inbox), (After::Return, 1));
+        assert_eq!(app.run(&inbox), (After::Return, 1));
         let kept = [
             "create",
             "journal",

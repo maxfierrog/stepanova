@@ -52,6 +52,7 @@ use stepanova_ui::token::LINE_DEFAULT;
 use stepanova_ui::token::LINE_STRONG;
 use stepanova_ui::token::PAPER;
 use stepanova_ui::token::RADIUS_L;
+use stepanova_ui::token::RADIUS_M;
 use stepanova_ui::token::RADIUS_S;
 use stepanova_ui::token::STROKE_DEFAULT;
 use stepanova_ui::token::TEXT_INVERSE;
@@ -197,10 +198,16 @@ struct Undo {
 /* IMPLEMENTATIONS */
 
 impl Preview {
-    /// The preview `full`, with its copy for search results.
+    /// The preview `full`, with its copy for search results, each with the
+    /// corners of its frame.
     fn of(full: Picture) -> Self {
         let (w, h) = search::MINI;
-        let mini = full.shrunk(w as u32, h as u32);
+        let mini = full
+            .shrunk(w as u32, h as u32)
+            .and_then(|mini| mini.rounded(RADIUS_S));
+        let full = full
+            .rounded(RADIUS_M)
+            .unwrap_or(full);
         Self { mini, full }
     }
 }

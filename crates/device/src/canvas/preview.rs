@@ -5,6 +5,7 @@
 //! shows under it; a PDF's is its first page, with what is written on it;
 //! an EPUB's its cover, or its title set in the middle if it has none;
 //! an AI session's is its first screen as painted, ground and all, shrunk.
+//! A page or a cover of another shape is in the middle, and goes on beside it.
 
 use stepanova_core::capture;
 use stepanova_core::geom;
@@ -49,6 +50,7 @@ use std::iter;
 use crate::canvas::note::Layer;
 use crate::canvas::note::Note;
 use crate::canvas::session::Turns;
+use crate::canvas::sides;
 use crate::ports::Ports;
 
 /* CONSTANTS */
@@ -156,23 +158,25 @@ fn shrunk(screen: &Pixmap) -> Option<Picture> {
 }
 
 /// The preview of a PDF, `book`, written on in `note`: page `page` with
-/// what is on it, as wide as the thumbnail.
+/// what is on it, as wide as the thumbnail, and in the middle of it if it is
+/// not as high.
 pub(crate) fn cover(book: &Book, note: &Note, page: usize) -> Option<Picture> {
     let (w, h) = PREVIEW;
-    let (width, _) = *book.sizes().get(page)?;
+    let (width, height) = *book.sizes().get(page)?;
     let scale = w as f32 * 65_536.0 / width.0 as f32;
-    let raster = book.render(page, scale, (0, 0, w, h), (0.0, 0.0))?;
+    let tall = (height.0 as f32 * w as f32 / width.0 as f32) as i32;
+    let tall = tall.clamp(1, h);
+    let top = (h - tall) / 2;
+    let raster = book.render(page, scale, (0, 0, w, tall), (0.0, 0.0))?;
     let mut pixmap = Pixmap::new(w as u32, h as u32)?;
+    pixmap.fill(Color::WHITE);
     let sheet = raster.sheet()?;
     let paint = PixmapPaint::default();
-    pixmap.draw_pixmap(
-        0,
-        0,
-        sheet.as_ref(),
-        &paint,
-        Transform::identity(),
-        None,
-    );
+    let at = Transform::identity();
+    pixmap.draw_pixmap(0, top, sheet.as_ref(), &paint, at, None);
+    let area = Area::sized(0, top, w, tall);
+    let inner = sides::plate(&pixmap, area).unwrap_or(area);
+    sides::extend(&mut pixmap, inner);
     let id = GlyphID::page(page as u32);
     let corner = note
         .layout()
@@ -180,7 +184,7 @@ pub(crate) fn cover(book: &Book, note: &Note, page: usize) -> Option<Picture> {
         .unwrap_or_default();
     let view = Viewport::fit(width, SPAN, Point::new(0, 0)).within(-corner);
     let scale = w as f32 / view.length(width).max(1) as f32;
-    let at = Transform::from_scale(scale, scale);
+    let at = Transform::from_row(scale, 0.0, 0.0, scale, 0.0, top as f32);
     lay(
         &mut pixmap,
         note,
@@ -191,8 +195,8 @@ pub(crate) fn cover(book: &Book, note: &Note, page: usize) -> Option<Picture> {
 }
 
 /// The preview of an EPUB, `tome`: its cover, all of it, as large as it
-/// can be on white, or, if it has none, its title and author. It never
-/// changes, so it is drawn once.
+/// can be, or, if it has none, its title and author. It never changes, so it
+/// is drawn once.
 pub(crate) fn jacket(tome: &Tome) -> Option<Picture> {
     tome.jacket(bound)
 }
@@ -212,15 +216,15 @@ fn bound(tome: &Tome) -> Option<Picture> {
         quality: FilterQuality::Bicubic,
         ..PixmapPaint::default()
     };
-    let at = Transform::from_row(
-        scale,
-        0.0,
-        0.0,
-        scale,
+    let (x, y) = (
         (w as f32 - wide * scale) / 2.0,
         (h as f32 - tall * scale) / 2.0,
     );
+    let at = Transform::from_row(scale, 0.0, 0.0, scale, x, y);
     pixmap.draw_pixmap(0, 0, cover.as_ref(), &paint, at, None);
+    let (x, y) = (x.ceil() as i32, y.ceil() as i32);
+    let inner = Area::new(x, y, w - 1 - x, h - 1 - y);
+    sides::extend(&mut pixmap, inner);
     Some(Picture::new(pixmap))
 }
 
@@ -518,7 +522,7 @@ mod test {
             [200, 0],
             "as wide as there is"
         );
-        assert_eq!(at(&wide, w / 2, 2), [255, 255], "white above it");
+        assert_eq!(at(&wide, w / 2, 2), [200, 0], "it goes on above");
         let titled = shown(&[]);
         let dark = titled
             .pixmap()

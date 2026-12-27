@@ -76,8 +76,6 @@ not supported.
 
 ```sh
 git clone https://github.com/aetherino/rmemu ../rmemu
-cd ../rmemu
-cd ../stepanova
 scripts/emulator.py ../rmemu 3.29.1.0   # downloads firmware (~220 MB), builds the image
 cd ../rmemu
 bin/rmemu start 3.29.1.0
@@ -129,7 +127,7 @@ Notes:
 The server keeps the library in a directory and answers on an address:
 
 ```sh
-cargo run -p stepanova-server -- serve --dir ~/stepanova-library --address 10.11.99.2:7830
+cargo run -p stepanova-server -- serve --dir ~/Stepanova --address 10.11.99.2:7830
 ```
 
 The server answers only the devices paired with it. To pair one, open
@@ -137,7 +135,7 @@ The server answers only the devices paired with it. To pair one, open
 server's computer, and type it:
 
 ```sh
-cargo run -p stepanova-server -- pair --dir ~/stepanova-library
+cargo run -p stepanova-server -- pair --dir ~/Stepanova
 ```
 
 `pair` writes the code's secret to the library's folder, where a running
@@ -179,8 +177,8 @@ it, and lists the device until that is revoked.
 link no one else is on. It starts only at an address of this computer or of a
 private network.
 
-`devices --dir ~/stepanova-library` lists the devices paired with the
-server by identity, and `revoke --dir ~/stepanova-library <start of one>`
+`devices --dir ~/Stepanova` lists the devices paired with the
+server by identity, and `revoke --dir ~/Stepanova <start of one>`
 unpairs one, as for a lost tablet: its token is refused from then on,
 even by the server already running. Unpair on the device keeps its token
 for Undo; revoking is the server's side.
@@ -188,12 +186,12 @@ for Undo; revoking is the server's side.
 The agent answers sessions' questions, and runs what is scheduled in them by
 the tablet's clock while the server is up, when `ANTHROPIC_API_KEY` is set for
 `serve`. The tiers' models are `--strongest`, `--balanced` and `--fast`
-(Claude Opus 5.5, Sonnet 5.5 and Haiku 5.5 unless given). Formulas in its
+(Claude Opus 5.6, Sonnet 5.6 and Haiku 5.5 unless given). Formulas in its
 replies are drawn by MathJax through Node; without it they show as LaTeX:
 
 ```sh
 npm install --prefix ~/stepanova-mathjax mathjax-full@3
-cargo run -p stepanova-server -- serve --dir ~/stepanova-library --mathjax ~/stepanova-mathjax
+cargo run -p stepanova-server -- serve --dir ~/Stepanova --mathjax ~/stepanova-mathjax
 ```
 
 A question reads its session up to about `--budget` tokens (100,000 unless

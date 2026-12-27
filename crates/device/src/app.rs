@@ -1154,6 +1154,9 @@ impl App {
         match id {
             Id::Status => {
                 self.quick ^= true;
+                if self.shelf.charted() {
+                    self.shelf.chart(None, self.size);
+                }
                 self.read();
                 self.air();
                 if self.quick {
@@ -3485,7 +3488,7 @@ mod test {
         tap(&mut app, arrange::Id::Done);
         let find = |app: &App, id: arrange::Id| app.scene.find(id.into());
         assert!(find(&app, arrange::Id::Done).is_none());
-        let titled = Point::new(200, 80);
+        let titled = Point::new(100, 122);
         act(&mut app, Event::Press(titled).into());
         assert!(
             find(&app, arrange::Id::Done).is_some(),

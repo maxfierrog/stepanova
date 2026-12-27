@@ -292,6 +292,15 @@ fn the_map_is_pulled_down_over_a_document_and_leads_to_a_space() {
 }
 
 #[test]
+fn quick_settings_take_the_place_of_the_map() {
+    let (_dir, mut app, ..) = housed();
+    act(&mut app, swiped(Side::Top));
+    assert!(app.shelf.charted());
+    app.touch(Id::Status);
+    assert!(app.quick && !app.shelf.charted());
+}
+
+#[test]
 fn the_map_moves_nothing_left_selected_out_of_sight() {
     let (_dir, mut app, _, soup) = housed();
     visit(&mut app, &[5]);

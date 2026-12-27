@@ -73,6 +73,7 @@ use crate::settings::history::History;
 use crate::settings::jobs::Job;
 use crate::settings::jobs::Spot;
 use crate::settings::libraries;
+use crate::settings::libraries::Here;
 use crate::settings::libraries::Rack;
 use crate::settings::pairing::Steps;
 use crate::settings::server;
@@ -94,6 +95,8 @@ const TOP: i32 = 60;
 const GAP: i32 = 8;
 /// The height of a row of choices.
 pub(super) const CHOICES: i32 = 97;
+/// How wide a tick is.
+const TICK: i32 = 40;
 /// The height of a row of a list, two lines tall: a document to unload, a
 /// scheduled job, a version.
 pub(super) const ROW: i32 = 108;
@@ -522,8 +525,8 @@ impl Settings {
 
 impl Settings {
     /// Library, from `y` down to `right` on a `size` screen: the libraries,
-    /// and under them the server of the one Stepanova is inside; or the steps
-    /// to a new one, if that is asked for.
+    /// and under them what the one Stepanova is inside is called and what it
+    /// is backed up to; or the steps to a new one, if that is asked for.
     fn library(
         &self,
         scene: &mut Scene<Id>,
@@ -533,8 +536,13 @@ impl Settings {
         let mut fresh = false;
         scene.nest(|scene| fresh = self.rack.fresh(scene, (y, right)));
         if !fresh {
+            let name = self.profile.spaces.name(HOME);
             let stands = self.server.stands();
-            let here = (self.profile.spaces.name(HOME), stands.as_str());
+            let here = Here {
+                syncs: self.server.pairs(),
+                stands: &stands,
+                name,
+            };
             let clock = self.profile.settings.clock;
             let mut end = y;
             scene.nest(|scene| {
@@ -545,7 +553,7 @@ impl Settings {
             let y = rule(scene, Id::Pane, (end, right)) + GAP;
             scene.nest(|scene| {
                 self.server
-                    .view(scene, (y, right), clock);
+                    .view(scene, (y, right), (name, clock));
             });
         }
         scene.nest(|scene| self.server.keys(scene, size));
@@ -677,7 +685,7 @@ fn storage(
 
 /// The documents Storage suggests to unload, `idle`, best first, as many as
 /// fit from `y.0` down to `y.1`: each with the bytes that would free, and a
-/// button to do it, or to have it come back once done.
+/// tick to take off for it, or to put back to have it come back.
 fn unloads(scene: &mut Scene<Id>, y: (i32, i32), right: i32, idle: &[Idle]) {
     if idle.is_empty() {
         return;
@@ -685,7 +693,7 @@ fn unloads(scene: &mut Scene<Id>, y: (i32, i32), right: i32, idle: &[Idle]) {
     let pane = Id::Pane;
     let mut top = rule(scene, pane, (y.0, right));
     let heading = Area::sized(LEFT, top + 8, right - LEFT, 41);
-    let name = "Unload to make room";
+    let name = "On this tablet";
     widget::text(scene, pane, heading, name, HEADING, TEXT_PRIMARY);
     top += 64;
     let fits = (y.1 - MARGIN - top) / ROW;
@@ -697,36 +705,35 @@ fn unloads(scene: &mut Scene<Id>, y: (i32, i32), right: i32, idle: &[Idle]) {
         });
 }
 
-/// The row of `idle`, at `y`, up to `right`.
+/// The row of `idle`, at `y`, up to `right`: what it is, the room it takes on
+/// the tablet, and a tick while it is there, or is to come back. All of it
+/// answers taps.
 fn row(scene: &mut Scene<Id>, (y, right): (i32, i32), idle: &Idle) {
-    let pane = Id::Pane;
-    let (id, name) = match idle.home {
-        Home::Wanted => (Id::Unload(idle.doc), "Coming back"),
-        Home::Device => (Id::Unload(idle.doc), "Unload"),
-        Home::Server => (Id::Recall(idle.doc), "Get back"),
+    let id = match idle.home {
+        Home::Wanted | Home::Device => Id::Unload(idle.doc),
+        Home::Server => Id::Recall(idle.doc),
     };
-    let wide = widget::breadth("Coming back");
-    let edge = right - wide;
-    let middle = y + (ROW - widget::BUTTON) / 2;
-    let button = Area::sized(edge, middle, wide, widget::BUTTON);
-    widget::boxed(scene, id, button, LINE_STRONG);
-    let look = Look::label(name, BODY, TEXT_PRIMARY, Align::Center);
-    scene.push(id, button, look);
-    scene.target(id, button);
+    let area = Area::sized(LEFT, y, right - LEFT, ROW);
+    let x = right - TICK;
+    let tick = Area::sized(x, y + (ROW - TICK) / 2, TICK, TICK);
+    widget::checkbox(scene, id, tick, idle.home != Home::Server);
     let freed = device::volume(idle.freed);
     let taken = widget::measure(&freed, BODY_STRONG);
-    let at = Area::sized(edge - 28 - taken, y + (ROW - 36) / 2, taken, 36);
+    let end = x - 28 - taken;
+    let at = Area::sized(end, y + (ROW - 36) / 2, taken, 36);
     let color = match idle.home {
         Home::Server | Home::Wanted => TEXT_SECONDARY,
         Home::Device => TEXT_PRIMARY,
     };
-    widget::text(scene, pane, at, &freed, BODY_STRONG, color);
-    let room = edge - 28 - taken - 32 - LEFT;
-    let words = (&*idle.title, &*idle.facts);
-    let at = Area::sized(LEFT, y, room, ROW);
-    lines(scene, pane, at, words);
-    let area = Area::sized(LEFT, y, right - LEFT, ROW);
-    underline(scene, pane, area);
+    widget::text(scene, id, at, &freed, BODY_STRONG, color);
+    let facts = match idle.home {
+        Home::Wanted => "Coming back",
+        Home::Server | Home::Device => &idle.facts,
+    };
+    let at = Area::sized(LEFT, y, end - 32 - LEFT, ROW);
+    lines(scene, id, at, (&idle.title, facts));
+    underline(scene, id, area);
+    scene.target(id, area);
 }
 
 /// Power: the battery as a filled glyph with its charge and health, then

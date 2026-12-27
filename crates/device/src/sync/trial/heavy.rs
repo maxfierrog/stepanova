@@ -221,6 +221,39 @@ fn a_book_wanted_back_holds_up_nothing_and_comes_bit_by_bit() {
 }
 
 #[test]
+fn a_book_that_comes_back_tells_how_much_of_it_is_here() {
+    let mut set = Setting::new();
+    let big = set
+        .tablet
+        .note("Big", &heavy(3 << 20));
+    assert!(set.tablet.synced());
+    set.tablet.unload(big);
+    assert!(set.tablet.synced());
+    set.through(&link(&set.direct, 1 << 20).0);
+    set.tablet.want(big);
+    set.tablet
+        .mirror
+        .pass(Command::Sync)
+        .unwrap();
+    let told: Vec<(u64, u64)> = set
+        .tablet
+        .heard
+        .try_iter()
+        .filter_map(|told| match told {
+            Report::News(News::Coming(doc, far)) if doc == big => Some(far),
+            _ => None,
+        })
+        .collect();
+    assert!(!told.is_empty());
+    assert!(told.is_sorted(), "{told:?}");
+    assert!(
+        told.iter()
+            .all(|(here, all)| here <= all && *all >= 3 << 20),
+        "{told:?}"
+    );
+}
+
+#[test]
 fn a_new_book_holds_up_no_other_and_comes_bit_by_bit() {
     let mut set = Setting::new();
     let other = Tablet::new(&set.dir.path().join("other"), &set.direct);

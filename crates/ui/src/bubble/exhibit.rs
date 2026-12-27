@@ -18,12 +18,14 @@ use stepanova_core::applet::Sight;
 use stepanova_core::applet::Told;
 use stepanova_core::applet::Value;
 use stepanova_core::applet::View;
+use stepanova_core::config::Piece;
 use stepanova_core::entry::Fact;
 use stepanova_core::hash::DocID;
 use stepanova_core::richtext::Block;
 use stepanova_core::richtext::Inline;
 use stepanova_core::routine::Routine;
 use stepanova_core::session::Params;
+use stepanova_core::shelves::Page;
 
 use crate::bubble::laid::FINE;
 use crate::bubble::laid::Laid;
@@ -91,14 +93,49 @@ impl Exhibit<'_> {
         let (entries, set): (Vec<&Told>, Vec<&Told>) = told
             .iter()
             .partition(|told| !view.words && listed(told));
+        let mapped = match view.words {
+            true => None,
+            false => self.mapped(&set, view),
+        };
+        let own = mapped.is_some();
         let set = set
             .into_iter()
+            .filter(|told| !own || (told.spaces().is_none() && !paged(told)))
             .map(|told| match view.words {
                 true => self.words(told, view.sight),
                 false => self.thing(told, view),
             });
         let entries = self.entries(&entries, view.sight);
-        stacked(set.chain(entries), APART * self.kit.em)
+        let all = mapped
+            .into_iter()
+            .chain(set)
+            .chain(entries);
+        stacked(all, APART * self.kit.em)
+    }
+
+    /// The library's spaces with its own pages on their map, if `all` are of
+    /// both, and what is to be told of its spaces is seen on one.
+    fn mapped(&self, all: &[&Told], view: &View) -> Option<Laid> {
+        let spaces = all
+            .iter()
+            .find(|told| told.spaces().is_some() && !told.slight())?;
+        let pages = all
+            .iter()
+            .find(|told| paged(told))?;
+        let home: Vec<&[Page]> = pages
+            .states
+            .iter()
+            .filter_map(|state| match state {
+                Value::Config(Piece::Pages(pages)) => Some(&pages[..]),
+                _ => None,
+            })
+            .collect();
+        let kit = Kit {
+            home: &home,
+            ..self.kit
+        };
+        let whole = Exhibit { kit, ..*self };
+        Some(whole.thing(spaces, view))
     }
 
     /// The job each of two states of `told` has, if it is of one.
@@ -549,6 +586,14 @@ pub fn stacked(all: impl IntoIterator<Item = Laid>, gap: f32) -> Laid {
         })
 }
 
+/// Whether `told` is of the library's own pages.
+pub fn paged(told: &Told) -> bool {
+    matches!(
+        told.states[..],
+        [Value::Config(Piece::Pages(_)), ..]
+    )
+}
+
 /// The documents `told` are of, each once.
 fn documents(told: &[&Told]) -> Vec<DocID> {
     told.iter()
@@ -595,9 +640,15 @@ mod test {
     use stepanova_core::panels::standard;
     use stepanova_core::profile::Clock;
     use stepanova_core::profile::Preset;
+    use stepanova_core::profile::Size;
     use stepanova_core::session::Effort;
     use stepanova_core::session::Tier;
-    use stepanova_core::shelves::Page;
+    use stepanova_core::shelves::Filter;
+    use stepanova_core::shelves::Section;
+    use stepanova_core::shelves::Shelves;
+    use stepanova_core::shelves::Split;
+    use stepanova_core::spaces::HOME;
+    use stepanova_core::spaces::Spaces;
 
     use crate::bubble::applet::lay;
     use crate::bubble::applet::test::EM;
@@ -618,10 +669,121 @@ mod test {
     use crate::bubble::applet::test::section;
     use crate::bubble::applet::test::tag;
     use crate::bubble::applet::test::view;
+    use crate::bubble::card::ROOM;
     use crate::bubble::laid::Item;
     use crate::bubble::things::Things;
+    use crate::flow::em;
     use crate::scene::Look;
     use crate::token::TEXT_PRIMARY;
+
+    /// What a tap files under three spaces, and how it divides the first page
+    /// of the library: things as they are before it, or after it.
+    fn filed(after: bool) -> Laid {
+        let titles = [
+            (
+                3,
+                "An optimal control perspective on diffusion-based modeling",
+            ),
+            (3, "Auto-Encoding Variational Bayes"),
+            (3, "Layer Normalization"),
+            (3, "Score-based generative modeling"),
+            (3, "What are Langevin dynamics?"),
+            (4, "Beyond Good and Evil"),
+            (4, "The Antichrist"),
+            (4, "Thus Spoke Zarathustra"),
+            (5, "A show of what Claude can do"),
+            (5, "Dot paper"),
+            (5, "Organizing the library"),
+            (5, "Paper notes"),
+            (5, "Pen tests"),
+            (5, "Trying out the tablet assistant"),
+        ];
+        let was = Spaces::default();
+        let mut is = was.clone();
+        [
+            (3, "Machine learning"),
+            (4, "Philosophy"),
+            (5, "Tablet"),
+        ]
+        .into_iter()
+        .for_each(|(id, name)| is.seat(id, name, HOME));
+        (1..)
+            .zip(&titles)
+            .for_each(|(n, (space, _))| is.file(doc(n), *space));
+        let split = |first, second, below| {
+            Shelves::Split(Box::new(Split {
+                share: 500,
+                second,
+                first,
+                below,
+            }))
+        };
+        let papers = section("Papers", false);
+        let old = split(papers, section("Nietzsche", false), false);
+        let spaces = Shelves::Section(Section {
+            filter: Filter::Spaces,
+            title: "Spaces".into(),
+            ..Section::default()
+        });
+        let new = split(spaces, section("Recently opened", true), true);
+        let state = |spaces: Spaces, page| {
+            [
+                Piece::Spaces(spaces),
+                Piece::Pages(vec![Page::upright(page)]),
+            ]
+            .map(Value::Config)
+            .to_vec()
+        };
+        let states = [state(was, old), state(is, new)];
+        let things = Things {
+            values: states[usize::from(after)].clone(),
+            titles: (1..)
+                .zip(titles)
+                .map(|(n, (_, title))| (doc(n), title.to_owned()))
+                .collect(),
+            ..Things::default()
+        };
+        let parts = vec![
+            button(states),
+            Part::Space(250),
+            Part::Line,
+            Part::Space(400),
+            view(&[0, 1], Sight::Now, false),
+        ];
+        lay(&holding(parts), &things, (ROOM, em(Size::Medium)))
+    }
+
+    #[test]
+    fn the_first_page_of_the_library_is_on_the_line_of_its_spaces() {
+        [false, true]
+            .map(filed)
+            .into_iter()
+            .for_each(|laid| {
+                let said = joined(&laid);
+                assert!(!said.contains("Library pages"), "{said}");
+                assert!(
+                    said.contains("What are Langevin dynamics?"),
+                    "open"
+                );
+                assert_eq!(said.matches("+5").count(), 1);
+                assert!(!said.contains("5 +5"), "said once: {said}");
+                let (home, _) = place(&laid, "Home");
+                let (page, _) = place(&laid, "Recently opened");
+                assert!(page.1 > home.1 + home.3);
+                let line = laid
+                    .items
+                    .iter()
+                    .any(|item| match item {
+                        Item::Look(Look::Fill { .. }, (x, y, wide, tall)) => {
+                            *wide <= 4.0
+                                && *x < home.0
+                                && y + tall > home.1 + 200.0
+                        },
+                        _ => false,
+                    });
+                assert!(line, "from the library down to its page");
+            });
+    }
 
     #[test]
     fn a_new_thing_is_dashed_until_it_is_there() {

@@ -219,7 +219,7 @@
           },
           "undo": {
             "type": "string",
-            "description": "What the button reads once the change is made: \"Remove\", \"Put back\". \"Undo\" if you leave it out."
+            "description": "What the button reads once the change is made, only if one word says it better than \"Undo\", which it reads if you leave this out: \"Remove\" after \"Add\"."
           },
           "set": {
             "type": "array",

@@ -110,6 +110,17 @@ impl<'a> Load<'a> {
         self.come.len() + self.gone.len() + self.held.len()
     }
 
+    /// Whether any document comes or leaves.
+    pub fn moves(&self) -> bool {
+        !self.come.is_empty() || !self.gone.is_empty()
+    }
+
+    /// Whether what comes to it is all of the `count` documents it then has,
+    /// so that its mark says how many there are.
+    pub fn fills(&self, count: usize) -> bool {
+        self.gone.is_empty() && self.come.len() == count
+    }
+
     /// How many documents it is, in short.
     fn told(&self) -> String {
         match (self.come.len(), self.gone.len()) {

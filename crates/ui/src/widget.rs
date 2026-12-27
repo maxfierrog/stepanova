@@ -21,6 +21,7 @@ use crate::token::BODY;
 use crate::token::BODY_STRONG;
 use crate::token::CAPTION;
 use crate::token::CAPTION_STRONG;
+use crate::token::FILL_EMPTY;
 use crate::token::FILL_INVERSE;
 use crate::token::FILL_LEVEL;
 use crate::token::ICON_DEFAULT;
@@ -984,6 +985,26 @@ pub fn meter<I>(
     );
 }
 
+/// How far something is, `done` of `all`: a thin line along `area`, dark as
+/// far as it is done.
+pub fn gauge<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    area: Area,
+    (done, all): (u64, u64),
+) where
+    I: Copy + Eq + Hash,
+{
+    let (x, y, _, _) = area.bounds().unwrap_or_default();
+    let (wide, tall) = area.size();
+    let round = tall as f32 / 2.0;
+    let part = done.min(all) as f32 / all.max(1) as f32;
+    let far = ((wide as f32 * part) as i32).max(tall);
+    scene.push(id, area, Look::fill(FILL_EMPTY, round));
+    let done = Area::sized(x, y, far, tall);
+    scene.push(id, done, Look::fill(FILL_INVERSE, round));
+}
+
 /// Radio row: across `row`, 60 pixels tall, a circle `indent` in, filled
 /// if `chosen`, `name` beside it, and `kind` at the right. The whole row
 /// answers taps.
@@ -1411,19 +1432,21 @@ pub fn measure(text: &str, kind: Type) -> i32 {
 
 /// Floater: words and separators in a card at the bottom centre of a `size`
 /// screen, `height` pixels tall. A word filled while on is an active toggle;
-/// a word that is not live is greyed and answers no taps.
+/// a word that is not live is greyed and answers no taps. Returns where it is.
 pub fn floater<I>(
     scene: &mut Scene<I>,
     id: I,
     size: (i32, i32),
     height: i32,
     slots: &[Slot<I>],
-) where
+) -> Area
+where
     I: Copy + Eq + Hash,
 {
     let width = wide(slots);
     let at = ((size.0 - width) / 2, size.1 - FLOAT_FOOT - height);
     bar(scene, id, at, height, slots);
+    Area::sized(at.0, at.1, width, height)
 }
 
 /// How wide a floater or bar of `slots` is.

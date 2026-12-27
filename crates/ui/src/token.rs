@@ -21,6 +21,8 @@ const MID: u8 = 128;
 const LIGHT: u8 = 240;
 /// The grey of the inside of what is open.
 const PALE: u8 = 214;
+/// The grey under what answers taps without standing out.
+const SOFT: u8 = 230;
 const WHITE: u8 = 255;
 
 /// `color/fill/inverse`: the instrument in hand, toggles that are on.
@@ -55,6 +57,9 @@ pub const TEXT_INVERSE: u8 = WHITE;
 
 /// `color/fill/empty`: the empty part of levels and bars.
 pub const FILL_EMPTY: u8 = MID;
+
+/// `color/fill/quiet`: what answers taps without standing out.
+pub const FILL_QUIET: u8 = SOFT;
 
 /// `color/fill/behind`: the back of a folder, behind what is in it.
 pub const FILL_BEHIND: u8 = PALE;

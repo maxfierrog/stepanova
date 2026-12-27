@@ -185,6 +185,9 @@ pub(crate) enum News {
     Filed(DocID, Box<Meta>),
     /// A document deleted elsewhere is gone from the tablet too.
     Gone(DocID),
+    /// How many bytes of a document that is coming back are here, and of how
+    /// many.
+    Coming(DocID, (u64, u64)),
     /// A document came back from the server, or it did not.
     Landed(DocID, Landed),
     /// The agent is done with a question: where its job ended.

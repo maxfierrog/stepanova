@@ -149,6 +149,7 @@ impl Things {
             },
             titles: &self.titles,
             peek: self.peek,
+            home: &[],
             em,
         }
     }

@@ -34,6 +34,7 @@ use stepanova_core::routine::Routine;
 use stepanova_core::routine::begun;
 use stepanova_core::routine::city;
 use stepanova_core::routine::hour;
+use stepanova_core::shelves::Filter;
 use stepanova_core::shelves::Page;
 use stepanova_core::shelves::SCREEN;
 use stepanova_core::shelves::Section;
@@ -55,6 +56,7 @@ use crate::flow::em;
 use crate::icon::Icon;
 use crate::scene::Align;
 use crate::scene::Look;
+use crate::token::GROUND;
 use crate::token::LINE_SUBTLE;
 use crate::token::PAPER;
 use crate::token::STROKE_DEFAULT;
@@ -97,6 +99,8 @@ const ICON: f32 = 0.72;
 const KEEP: f32 = 0.6;
 const BESIDE: f32 = 0.3;
 const SMALL: f32 = 0.8;
+/// How wide the tab of a folder on a page is, next to it, and how high.
+const TAB: (f32, f32) = (0.45, 0.14);
 /// What a text says that shows how large text is.
 const SAMPLE: &str = "Light bends as it enters water, and bends back as it \
                       leaves.";
@@ -170,6 +174,9 @@ pub struct Kit<'a> {
     pub titles: &'a BTreeMap<DocID, String>,
     /// The panels of its notes, or none if they are as the device has them.
     pub notes: Option<&'a [Docked]>,
+    /// The library's own pages in each state of its spaces, if a tap changes
+    /// those too.
+    pub home: &'a [&'a [Page]],
     /// Which space is looked into.
     pub peek: Peek,
     /// How it tells hours.
@@ -896,7 +903,7 @@ fn shelve(
 }
 
 /// Draws a section: its title, and below that as many documents as it has
-/// room for, as rows or as thumbnails.
+/// room for, as rows or as thumbnails, or folders if it shows spaces.
 fn section(
     laid: &mut Laid,
     section: &Section,
@@ -939,6 +946,14 @@ fn section(
             true => {
                 let line = (left, top, own, STROKE_DEFAULT);
                 laid.put(Look::fill(LINE_SUBTLE, 0.0), line);
+            },
+            false if section.filter == Filter::Spaces => {
+                let lower = (TAB.1 * down).round();
+                let tab = (left, top, TAB.0 * own, 2.0 * lower);
+                let front = (left, top + lower, own, down - lower);
+                laid.put(Look::ring(LINE_SUBTLE, 1.0, 0.0), tab);
+                laid.put(Look::fill(GROUND, 0.0), front);
+                laid.put(Look::ring(LINE_SUBTLE, 1.0, 0.0), front);
             },
             false => {
                 let thumb = (left, top, own, down);

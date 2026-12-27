@@ -129,10 +129,12 @@ pub(crate) struct Remote {
 }
 
 /// An object's bytes as the server sends them, read as they arrive: the
-/// byte they begin at, and whether reading them failed, the server lost, not
+/// byte they begin at, how many there are from there on, if it says so, and
+/// whether reading them failed, the server lost, not
 /// the device.
 pub(crate) struct Stream {
     reader: Box<dyn Read + Send>,
+    size: Option<u64>,
     from: u64,
     cut: bool,
 }
@@ -300,6 +302,9 @@ impl Remote {
             .map_err(|e| self.failed(absent(e)))?;
         Ok(Stream {
             from: if reply.status() == PARTIAL { from } else { 0 },
+            size: reply
+                .header("content-length")
+                .and_then(|size| size.parse().ok()),
             reader: reply.into_reader(),
             cut: false,
         })
@@ -406,6 +411,11 @@ impl Stream {
     /// The byte of the object these begin at.
     pub(crate) fn from(&self) -> u64 {
         self.from
+    }
+
+    /// How large the object is, if the server says so.
+    pub(crate) fn whole(&self) -> Option<u64> {
+        Some(self.from + self.size?)
     }
 
     /// Whether reading the bytes failed.

@@ -54,7 +54,7 @@ const BACK: [Corner; 6] = [
 /* TYPE ALIASES */
 
 /// Where a corner is, and how far from it the sides turn into each other.
-type Corner = (f32, f32, f32);
+pub(crate) type Corner = (f32, f32, f32);
 
 /* API STRUCTURES */
 
@@ -131,7 +131,7 @@ fn shape<I>(
 }
 
 /// The way around `corners`, each turned as round as it says.
-fn turned(corners: &[Corner]) -> Option<Path> {
+pub(crate) fn turned(corners: &[Corner]) -> Option<Path> {
     let towards = |(x, y, round): Corner, (to_x, to_y, _): Corner| {
         let (dx, dy) = (to_x - x, to_y - y);
         let share = (round / dx.hypot(dy)).min(0.5);

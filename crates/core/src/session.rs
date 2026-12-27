@@ -365,10 +365,10 @@ impl Effort {
 }
 
 impl Params {
-    /// The grey line under a reply asked with these, such as "balanced ·
+    /// The grey line under a reply asked with these, such as "balanced,
     /// medium".
     pub fn label(self) -> String {
-        format!("{} · {}", self.tier.name(), self.effort.name())
+        format!("{}, {}", self.tier.name(), self.effort.name())
     }
 }
 
@@ -1051,7 +1051,7 @@ mod test {
         }));
         let replied = Body::Turn(Box::new(Turn::Reply {
             context: None,
-            label: "fast · low".into(),
+            label: "fast, low".into(),
         }));
         assert!(
             refused(
@@ -1482,11 +1482,11 @@ mod test {
             }),
             Turn::Reply {
                 context: None,
-                label: "balanced · high".into(),
+                label: "balanced, high".into(),
             },
             Turn::Reply {
                 context: Some(Hash::of(b"context")),
-                label: "balanced · high".into(),
+                label: "balanced, high".into(),
             },
         ];
         let mut w = Writer::new();

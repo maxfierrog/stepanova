@@ -60,6 +60,8 @@ use crate::widget::wrap;
 
 /* CONSTANTS */
 
+/// What was between the words under an answer when servers still wrote dots.
+const DOTTED: &str = " \u{b7} ";
 /// The width of a turn, in pixels, at which the sizes below are given.
 pub const DESIGN: i64 = card::WIDE;
 /// The least height of a question's box while it takes writing.
@@ -631,7 +633,7 @@ fn boxes(
             let inside = Inside::Answer {
                 marks: highlights(doc, id),
                 flow: Laid(Arc::new(flow)),
-                label: label.clone(),
+                label: label.replace(DOTTED, ", "),
                 id,
             };
             vec![sized(height, (inside, Some(id)))]

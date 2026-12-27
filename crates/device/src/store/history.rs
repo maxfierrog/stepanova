@@ -78,6 +78,13 @@ impl Store {
         self.settles = Some(Instant::now() + QUIET);
     }
 
+    /// Has one made of what was set while no store was open, if anything was.
+    pub(crate) fn resettled(&mut self) {
+        if self.root.join(PROFILE).exists() {
+            self.unsettled();
+        }
+    }
+
     /// Makes a version of how the tablet is set, following the latest, and
     /// tells the app, unless the latest says the same. Of settings that are
     /// yet to be saved none is made until they are; and one that cannot be

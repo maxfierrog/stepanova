@@ -242,7 +242,7 @@ fn row(scene: &mut Scene<Id>, (y, right): (i32, i32), job: &Job, going: bool) {
     let id = Id::Job(job.id);
     let room = right - LEFT - CHIPS;
     let area = Area::sized(LEFT, y, room, ROW);
-    let told = format!("{} \u{b7} {}", job.when, job.name);
+    let told = format!("{}, {}", job.when, job.name);
     lines(scene, id, area, (&job.title, &told));
     scene.target(id, area);
     job.chips(

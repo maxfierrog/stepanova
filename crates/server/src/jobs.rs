@@ -595,7 +595,7 @@ impl Service {
             .into_iter()
             .flatten()
             .collect::<Vec<String>>()
-            .join(" · ");
+            .join(", ");
         Ok(Answer {
             applets: job.left(),
             context,
@@ -1281,10 +1281,7 @@ pub(crate) mod test {
         let JobState::Done(answer) = answered(&service, &ask) else {
             panic!("an answer");
         };
-        assert_eq!(
-            answer.label,
-            "model · strongest · high · cut short"
-        );
+        assert_eq!(answer.label, "model, strongest, high, cut short");
         assert_eq!(answer.reply.source, "It is");
     }
 
@@ -1417,7 +1414,7 @@ pub(crate) mod test {
         else {
             panic!("an answer");
         };
-        assert_eq!(answer.label, "Opus 5.5 · strongest · high");
+        assert_eq!(answer.label, "Opus 5.5, strongest, high");
         let object = |name: &Hash| service.objects.read(name).ok();
         let read = kept(&answer.context, &object).unwrap();
         assert!(

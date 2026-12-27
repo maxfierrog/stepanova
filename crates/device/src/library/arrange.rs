@@ -486,7 +486,7 @@ fn section(
     );
     scene.target(id, field);
     let tag = match &section.filter {
-        Filter::Tag(tag) => Some(format!("Tag · {tag}")),
+        Filter::Tag(tag) => Some(format!("Tagged {tag}")),
         _ => None,
     };
     let tagged = (tags || tag.is_some()).then(|| {

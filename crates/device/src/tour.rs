@@ -155,9 +155,10 @@ impl Tour {
         if profile != kept {
             let _ = tasks.send(Task::Profile(profile.clone()));
         }
-        let store = store
+        let mut store = store
             .telling(reports.clone())
             .sparing(ROOM);
+        store.resettled();
         let _keeper = Keeper {
             thread: Some(thread::spawn(move || store.run(queue))),
             tasks: tasks.clone(),
@@ -173,9 +174,10 @@ impl Tour {
         [Cmd::Turn(Facing::Up), Cmd::Nib(Nib::Rest)]
             .into_iter()
             .for_each(|cmd| ports.show(cmd));
+        let stood = self.libraries.stood(device);
         let app = App::new(ports, self.size, catalog, profile)
             .guarded(passcode, open)
-            .resuming(Server::new(bond), buffer)
+            .resuming(Server::new(bond).since(&stood), buffer)
             .held(held);
         let waited: Vec<Report> = self.inbox.try_iter().collect();
         waited

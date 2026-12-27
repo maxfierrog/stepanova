@@ -37,6 +37,7 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::iter;
+use std::path::Path;
 
 use crate::import::Facts;
 use crate::os::clock::stamp;
@@ -185,6 +186,20 @@ impl Bond {
             token,
             pin,
         })
+    }
+
+    /// Keeps it as that of the library in `root`, in place of any before.
+    pub(super) fn keep(&self, root: &Path) -> Result<()> {
+        let token = self
+            .token
+            .as_deref()
+            .unwrap_or_default();
+        let pin = self
+            .pin
+            .map(|pin| pin.to_string())
+            .unwrap_or_default();
+        let text = format!("{}\n{token}\n{pin}\n", self.address);
+        Ok(replace(&root.join(BOND), text.as_bytes())?)
     }
 }
 
@@ -343,16 +358,7 @@ impl Store {
 
     /// Keeps `bond` as the server backed up to, in place of any before.
     pub(super) fn bind(&self, bond: &Bond) -> Result<()> {
-        let token = bond
-            .token
-            .as_deref()
-            .unwrap_or_default();
-        let pin = bond
-            .pin
-            .map(|pin| pin.to_string())
-            .unwrap_or_default();
-        let text = format!("{}\n{token}\n{pin}\n", bond.address);
-        Ok(replace(&self.root.join(BOND), text.as_bytes())?)
+        bond.keep(&self.root)
     }
 
     /// Takes what the server holds of `doc`: stores the objects pulled for

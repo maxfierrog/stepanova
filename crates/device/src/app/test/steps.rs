@@ -32,10 +32,8 @@ fn way() -> [Point; 2] {
     let mut app = App { ports, ..app };
     act(&mut app, swiped(Side::Left));
     let group = tap(&mut app, sidebar::Id::Group(Group::Library));
-    [
-        group,
-        find(&app, libraries::Id::Library(1)).unwrap(),
-    ]
+    let open = find(&app, libraries::Id::Open(1)).unwrap();
+    [group, open]
 }
 
 #[test]

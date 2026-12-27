@@ -8,7 +8,6 @@
 use std::hash::Hash;
 
 use stepanova_ui::geom::Area;
-use stepanova_ui::icon::Icon;
 use stepanova_ui::keyboard::Key;
 use stepanova_ui::keyboard::Typed;
 use stepanova_ui::keyboard::Typing;
@@ -17,13 +16,10 @@ use stepanova_ui::scene::Look;
 use stepanova_ui::scene::Scene;
 use stepanova_ui::token::BODY;
 use stepanova_ui::token::FILL_INVERSE;
-use stepanova_ui::token::ICON_DEFAULT;
 use stepanova_ui::token::LINE_DEFAULT;
 use stepanova_ui::token::LINE_STRONG;
-use stepanova_ui::token::LINE_SUBTLE;
 use stepanova_ui::token::PAPER;
 use stepanova_ui::token::TEXT_INVERSE;
-use stepanova_ui::token::TEXT_PRIMARY;
 use stepanova_ui::token::TITLE;
 use stepanova_ui::widget;
 
@@ -31,9 +27,8 @@ use stepanova_ui::widget;
 
 /// The margin of the card on either side.
 pub(crate) const SIDE: i32 = 40;
-/// How large the pencil after the name is, and how far from it.
-const PENCIL: i32 = 36;
-const BESIDE: i32 = 16;
+/// How far in from the edges of its field a name is.
+const INSET: i32 = 20;
 
 /* API STRUCTURES */
 
@@ -112,10 +107,9 @@ impl Naming {
         (!name.is_empty() && name != self.before).then(|| name.to_owned())
     }
 
-    /// Adds `name` as widget `id` of a card `width` wide at (`x`, `y`), with
-    /// a pencil after it, over the line that parts it from the rest of the
-    /// card. As it is typed it stays where it is, and that line is black: the
-    /// name is white on black while the next key replaces it.
+    /// Adds the field of `name` as widget `id` of a card `width` wide at (`x`,
+    /// `y`). As it is typed it stays where it is: white on black while the next
+    /// key replaces it.
     pub(crate) fn view<I>(
         &self,
         scene: &mut Scene<I>,
@@ -125,45 +119,26 @@ impl Naming {
     ) where
         I: Copy + Eq + Hash,
     {
-        let (left, across) = (x + SIDE, width - 2 * SIDE);
-        let room = across - widget::CLOSE;
-        let field = Area::sized(left, y + 16, room, 100);
-        let most = room - 2 * BESIDE - PENCIL;
-        let wide = widget::measure(name, TITLE).min(most);
-        let words = Area::sized(left, y + 30, wide, 53);
-        scene.target(id, field);
-        let (color, tall) = match self.typed {
-            Some(_) => (LINE_STRONG, 3),
-            None => (LINE_SUBTLE, 2),
+        let left = x + SIDE;
+        let room = width - 2 * SIDE - widget::CLOSE - INSET;
+        let area = Area::sized(left, y + 24, room, 84);
+        let on = self.typed.is_some();
+        let shown = match &self.typed {
+            Some(typed) if !self.whole => typed,
+            _ => name,
         };
-        let under = Area::sized(left, y + 116, across, tall);
-        scene.push(id, under, Look::fill(color, 0.0));
-        let color = match &self.typed {
-            Some(typed) if !self.whole => {
-                let line = Area::sized(left, y + 30, room - BESIDE, 53);
-                widget::line(scene, id, line, (typed, "Title"), TITLE, true);
-                return;
-            },
-            Some(_) => {
-                let chosen = Look::fill(FILL_INVERSE, 0.0);
-                scene.push(id, words.grow(4), chosen);
-                TEXT_INVERSE
-            },
-            None => {
-                let at = (left + BESIDE + wide, y + 39);
-                let pencil = Look::Icon {
-                    color: ICON_DEFAULT,
-                    icon: Icon::Pen,
-                };
-                scene.push(
-                    id,
-                    Area::sized(at.0, at.1, PENCIL, PENCIL),
-                    pencil,
-                );
-                TEXT_PRIMARY
-            },
-        };
-        let look = Look::label(name, TITLE, color, Align::Start);
-        scene.push(id, words, look);
+        let words = (shown, "Title");
+        let caret = (TITLE, on && !self.whole);
+        widget::field(scene, id, area, words, caret);
+        if on && self.whole {
+            widget::boxed(scene, id, area, LINE_STRONG);
+            let most = room - 2 * INSET;
+            let wide = widget::measure(name, TITLE).min(most);
+            let words = Area::sized(left + INSET, y + 40, wide, 53);
+            let chosen = Look::fill(FILL_INVERSE, 0.0);
+            scene.push(id, words.grow(4), chosen);
+            let look = Look::label(name, TITLE, TEXT_INVERSE, Align::Start);
+            scene.push(id, words, look);
+        }
     }
 }

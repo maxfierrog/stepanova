@@ -1,14 +1,15 @@
 //! # Libraries Module
 //!
 //! The libraries the tablet holds, each a store in a folder of its own, and
-//! what is the tablet's rather than any one library's: the lock, which lets
-//! one Stepanova at a time work on them, and the passcode. The first library
-//! is the folder that holds all of this; each of the others is one of
-//! `libraries` in it, by the id the device has in it. A running Stepanova is
-//! inside one of them, and `inside` names the one it was last in. A library is
-//! called what its home is, and a new one's home what its server's address is,
-//! until it is renamed. One removed is put aside at once, and its files are
-//! deleted when there is time.
+//! what is the tablet's rather than any one library's: the lock, which lets one
+//! Stepanova at a time work on them, and the passcode. The first library is the
+//! folder that holds all of this; each of the others is one of `libraries` in
+//! it, by the id the device has in it. A running Stepanova is inside one of
+//! them, and `inside` names the one it was last in. A library is called what
+//! its home is, and a new one's home what its server's address is, until it is
+//! renamed. How it is set and its server can be changed while Stepanova is
+//! inside another, unless another build wrote it. One removed is put aside at
+//! once, and its files are deleted when there is time.
 
 use anyhow::Context;
 use anyhow::Result;
@@ -22,6 +23,7 @@ use stepanova_core::objects::replace;
 use stepanova_core::objects::settled;
 use stepanova_core::profile::Profile;
 use stepanova_core::spaces::HOME;
+use stepanova_core::version::Stamp;
 use stepanova_core::wire::Address;
 
 use std::ffi::OsStr;
@@ -44,6 +46,7 @@ use crate::store::backup::DELETING;
 use crate::store::docs::Form;
 use crate::store::docs::Store;
 use crate::store::docs::formed;
+use crate::store::docs::sealed;
 use crate::store::docs::stored;
 use crate::store::history::PROFILE;
 use crate::store::history::Setup;
@@ -62,6 +65,8 @@ const GONE: &str = "gone-";
 /// The file of a library with how much its server had yet to take as it was
 /// left, if anything.
 const WAITS: &str = "waits";
+/// The file of a library with how it stood as it was left.
+const STOOD: &str = "stood";
 /// What a library is called that cannot be read, and has no server either.
 const NAMELESS: &str = "Library";
 /// The file naming the library Stepanova was last inside: the first, if
@@ -87,18 +92,33 @@ pub(crate) struct Libraries {
 /// A library, as its folder tells without its store being opened: the server
 /// it is backed up to, or was, its name, how much that server had yet to take
 /// as it was left, the id the device has in it, which build wrote it last,
-/// whether Stepanova is inside it, whether it is the first, which stays, and
-/// whether it holds nothing, nor has anything deleted from it to tell of.
+/// whether Stepanova is inside it, whether it is the first, which stays,
+/// whether it holds nothing, nor has anything deleted from it to tell of, what
+/// it was named, if it was, and how it stood as it was left.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Library {
     pub(crate) bond: Option<Bond>,
+    pub(crate) given: String,
     pub(crate) name: String,
     pub(crate) waits: usize,
+    pub(crate) stood: Stood,
     pub(crate) id: DeviceID,
     pub(crate) inside: bool,
     pub(crate) first: bool,
     pub(crate) blank: bool,
     pub(crate) form: Form,
+}
+
+/// How a library stood as it was left: how many documents it held, and how
+/// many of those had their content on its server alone, when it last synced
+/// with that, when that server's vault last had all of it, and its version.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Stood {
+    pub(crate) vaulted: Option<Stamp>,
+    pub(crate) synced: Option<Stamp>,
+    pub(crate) version: String,
+    pub(crate) docs: usize,
+    pub(crate) away: usize,
 }
 
 /// A library being made, one of none until it is [`Draft::found`].
@@ -125,6 +145,42 @@ impl Library {
                 None => bond.address == *address,
                 Some(pin) => pin == key,
             })
+    }
+}
+
+impl Stood {
+    /// What `text` says, a line for each part, if it is that.
+    fn read(text: &str) -> Option<Self> {
+        let mut lines = text.lines().map(str::trim);
+        let mut number = || lines.next()?.parse().ok();
+        let (docs, away) = (number()?, number()?);
+        let mut stamp = || Some(Stamp(lines.next()?.parse().ok()?));
+        Some(Self {
+            synced: stamp(),
+            vaulted: stamp(),
+            version: lines
+                .next()
+                .unwrap_or_default()
+                .to_owned(),
+            docs,
+            away,
+        })
+    }
+
+    /// The text that says it.
+    fn text(&self) -> String {
+        let stamp = |at: Option<Stamp>| {
+            at.map(|at| at.0.to_string())
+                .unwrap_or_default()
+        };
+        let Self {
+            docs,
+            away,
+            version,
+            ..
+        } = self;
+        let (synced, vaulted) = (stamp(self.synced), stamp(self.vaulted));
+        format!("{docs}\n{away}\n{synced}\n{vaulted}\n{version}\n")
     }
 }
 
@@ -311,11 +367,79 @@ impl Libraries {
         Ok(replace(&self.home.join(INSIDE), name.as_bytes())?)
     }
 
-    /// Records that the server of the library `id` has yet to take so much of
-    /// it, as it `waits` when Stepanova leaves it.
-    pub(crate) fn part(&self, id: DeviceID, waits: usize) -> Result<()> {
-        let path = self.root(id).join(WAITS);
-        Ok(replace(&path, waits.to_string().as_bytes())?)
+    /// Records how the library `id` stands.
+    pub(crate) fn stand(&self, id: DeviceID, stood: &Stood) -> Result<()> {
+        let path = self.root(id).join(STOOD);
+        Ok(replace(&path, stood.text().as_bytes())?)
+    }
+
+    /// How the library `id` stood as it was left: all that is known if nobody
+    /// noted that is how many documents it holds.
+    pub(crate) fn stood(&self, id: DeviceID) -> Stood {
+        let root = self.root(id);
+        fs::read_to_string(root.join(STOOD))
+            .ok()
+            .and_then(|text| Stood::read(&text))
+            .unwrap_or_else(|| Stood {
+                docs: listed(root.join("docs")).len(),
+                ..Stood::default()
+            })
+    }
+
+    /// Records how the library `id` stands as Stepanova leaves it, and that
+    /// its server has yet to take so much of it, as it `waits`.
+    pub(crate) fn part(
+        &self,
+        id: DeviceID,
+        waits: usize,
+        stood: &Stood,
+    ) -> Result<()> {
+        let root = self.root(id);
+        self.stand(id, stood)?;
+        Ok(replace(
+            &root.join(WAITS),
+            waits.to_string().as_bytes(),
+        )?)
+    }
+
+    /// Has the library `id`, which Stepanova is not inside, be set as `work`
+    /// makes of how it is set, which its server has yet to take.
+    pub(crate) fn change(
+        &self,
+        id: DeviceID,
+        work: impl FnOnce(&mut Profile),
+    ) -> Result<()> {
+        let root = self.shut(id)?;
+        let path = root.join(PROFILE);
+        let mut profile = stored::<Profile>(&path)?.unwrap_or_default();
+        work(&mut profile);
+        replace(&path, &sealed(&profile)?)?;
+        let waits = waiting(&root).max(1);
+        Ok(replace(
+            &root.join(WAITS),
+            waits.to_string().as_bytes(),
+        )?)
+    }
+
+    /// Has the library `id`, which Stepanova is not inside, be backed up to
+    /// the server `bond` names from now on. What it knew of a server that was
+    /// elsewhere is forgotten: whether this is that one is yet to be seen.
+    pub(crate) fn bind(&self, id: DeviceID, bond: &Bond) -> Result<()> {
+        let root = self.shut(id)?;
+        let was = bonded(&root).map(|was| was.address);
+        bond.keep(&root)?;
+        if was.as_ref() == Some(&bond.address) {
+            return Ok(());
+        }
+        let Stood { docs, away, .. } = self.stood(id);
+        self.stand(
+            id,
+            &Stood {
+                docs,
+                away,
+                ..Stood::default()
+            },
+        )
     }
 
     /// The passcode the tablet asks for, if one is set. A file that cannot
@@ -360,28 +484,43 @@ impl Libraries {
         Store::open(&root)
     }
 
+    /// The folder of the library `id`, if this build wrote it and Stepanova is
+    /// not inside it.
+    fn shut(&self, id: DeviceID) -> Result<PathBuf> {
+        let root = self.root(id);
+        if self.inside() == id || !root.is_dir() {
+            bail!("The library {id} is open, or gone.");
+        }
+        match formed(&root)? {
+            Form::Ours => Ok(root),
+            _ => bail!("Another build wrote the library {id}."),
+        }
+    }
+
     /// The library `id`, as its folder has it, Stepanova being `inside` one.
     fn library(&self, id: DeviceID, inside: DeviceID) -> Library {
         let root = self.root(id);
         let bond = bonded(&root);
-        let name = match stored::<Profile>(&root.join(PROFILE)) {
+        let (name, given) = match stored::<Profile>(&root.join(PROFILE)) {
             Ok(profile) => {
                 let spaces = profile.unwrap_or_default().spaces;
-                spaces.name(HOME).to_owned()
+                (spaces.name(HOME).to_owned(), spaces.home)
             },
-            Err(_) => bond
-                .as_ref()
-                .map_or(NAMELESS.into(), |bond| bond.address.shown()),
+            Err(_) => {
+                let shown = bond
+                    .as_ref()
+                    .map_or(NAMELESS.into(), |bond| bond.address.shown());
+                (shown, String::new())
+            },
         };
         Library {
-            waits: fs::read_to_string(root.join(WAITS))
-                .ok()
-                .and_then(|text| text.trim().parse().ok())
-                .unwrap_or_default(),
+            waits: waiting(&root),
             form: formed(&root).unwrap_or(Form::Other),
             blank: !holds(&root) && !owes(&root),
             first: id == self.first,
             inside: id == inside,
+            stood: self.stood(id),
+            given,
             bond,
             name,
             id,
@@ -409,6 +548,14 @@ impl Libraries {
 /// Whether the library in `root` holds a document.
 fn holds(root: &Path) -> bool {
     fs::read_dir(root.join("docs")).is_ok_and(|mut docs| docs.next().is_some())
+}
+
+/// How much its server has yet to take of it.
+fn waiting(root: &Path) -> usize {
+    fs::read_to_string(root.join(WAITS))
+        .ok()
+        .and_then(|text| text.trim().parse().ok())
+        .unwrap_or_default()
 }
 
 /// Whether its server has yet to hear of what was deleted from it.
@@ -449,6 +596,84 @@ pub(crate) mod test {
 
     use std::fs::Permissions;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn one_whose_server_moved_no_longer_says_when_it_was_synced() {
+        let dir = tempdir().unwrap();
+        let (libraries, other) = two(dir.path());
+        let bond = |host: &str| Bond {
+            address: Address::parse(host).unwrap(),
+            token: Some("token".into()),
+            pin: None,
+        };
+        libraries
+            .bind(other, &bond("old.example"))
+            .unwrap();
+        let stood = Stood {
+            synced: Some(Stamp(7000)),
+            docs: 3,
+            ..Stood::default()
+        };
+        libraries
+            .stand(other, &stood)
+            .unwrap();
+        let unpaired = Bond {
+            token: None,
+            ..bond("old.example")
+        };
+        libraries
+            .bind(other, &unpaired)
+            .unwrap();
+        assert_eq!(libraries.stood(other), stood, "it can be undone");
+        libraries
+            .bind(other, &bond("new.example"))
+            .unwrap();
+        let known = libraries.stood(other);
+        assert_eq!((known.synced, known.docs), (None, 3));
+    }
+
+    #[test]
+    fn one_is_changed_only_while_shut_and_tells_how_it_was_left() {
+        let dir = tempdir().unwrap();
+        let (libraries, other) = two(dir.path());
+        let first = libraries.first;
+        let call = |id| {
+            libraries.change(id, |profile| {
+                profile
+                    .spaces
+                    .seat(HOME, "Lab", HOME);
+            })
+        };
+        assert!(call(first).is_err(), "Stepanova is inside it");
+        call(other).unwrap();
+        let stood = Stood {
+            synced: Some(Stamp(7000)),
+            version: "0.1.0".into(),
+            vaulted: None,
+            docs: 3,
+            away: 1,
+        };
+        libraries
+            .part(other, 2, &stood)
+            .unwrap();
+        call(other).unwrap();
+        let kept = libraries.library(other, first);
+        assert_eq!((&*kept.name, &*kept.given), ("Lab", "Lab"));
+        assert_eq!((kept.stood, kept.waits), (stood, 2));
+        let mut store = libraries
+            .store(Some(other))
+            .unwrap();
+        store.resettled();
+        assert!(store.settling(), "a version of it is due");
+        fs::write(
+            libraries
+                .root(other)
+                .join("FORMAT"),
+            "0",
+        )
+        .unwrap();
+        assert!(call(other).is_err(), "another build wrote it");
+    }
 
     #[test]
     fn one_stepanova_at_a_time_holds_them() {
@@ -537,7 +762,9 @@ pub(crate) mod test {
                 let bond = libraries.root(*id).join(BOND);
                 fs::write(bond, "https://home.example:7830\n\n\n").unwrap();
             });
-        libraries.part(first, 3).unwrap();
+        libraries
+            .part(first, 3, &Stood::default())
+            .unwrap();
         let second = "Home 2";
         assert_eq!(names(other), [named("Home", 3), named(second, 0)]);
         libraries.arrive(first).unwrap();

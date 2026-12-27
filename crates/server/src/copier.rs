@@ -1271,7 +1271,7 @@ mod test {
                      Its $a_1$ *ends*. [It](../On%20%28Lakes%29/On.md)\n\n\
                      ```python\nlow = 0\n```\n\n\
                      #### Why\n\n\
-                     *balanced \u{b7} medium*\n";
+                     *balanced, medium*\n";
         assert_eq!(text, whole);
         let names = named
             .iter()
@@ -1290,6 +1290,6 @@ mod test {
         let book = drawn(doc, BTreeMap::new());
         let said = said(&book, 0);
         assert!(said.contains(words), "{said}");
-        assert!(said.contains("balanced \u{b7} medium"), "{said}");
+        assert!(said.contains("balanced, medium"), "{said}");
     }
 }

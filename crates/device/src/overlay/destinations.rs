@@ -166,7 +166,7 @@ mod test {
         (0..count)
             .map(|n| Row {
                 title: format!("Note {n}"),
-                line: "Note · today".into(),
+                line: "Note, today".into(),
             })
             .collect()
     }

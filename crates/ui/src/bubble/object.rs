@@ -667,7 +667,7 @@ impl Object {
             .into_iter()
             .chain((!rest.is_empty()).then_some(&*rest))
             .collect::<Vec<&str>>()
-            .join(" \u{b7} ");
+            .join(", ");
         let hand = lit.hand(LARGE * em, align);
         let kind = Type::new(FINE * em, REGULAR);
         let own = even(&head, hand.0, room as i32) as f32 + 1.0;

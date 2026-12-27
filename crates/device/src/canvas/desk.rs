@@ -1800,7 +1800,7 @@ fn row(arrival: &Arrival) -> Row {
     Row {
         title: arrival.title.clone(),
         line: format!(
-            "{}{page} · {}",
+            "{}{page}, {}",
             arrival.root.name(),
             ago(arrival.link.when)
         ),

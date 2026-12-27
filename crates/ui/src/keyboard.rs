@@ -333,7 +333,7 @@ impl Layer {
     /// addresses need most, takes Shift's.
     fn layout(self) -> Vec<(Key, i32, i32, i32)> {
         let (chars, corner, beside) = match self {
-            Layer::Letters => (LETTERS, Key::Shift, Key::Char(':')),
+            Layer::Letters => (LETTERS, Key::Shift, Key::Char('.')),
             Layer::Symbols => (SYMBOLS, Key::Char('.'), Key::Symbols),
             Layer::Digits => (DIGITS, Key::Char('.'), Key::Symbols),
         };

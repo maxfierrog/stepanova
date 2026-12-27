@@ -41,7 +41,7 @@ pub fn saying(words: &str) -> Answer {
             blocks: vec![Block::Para(vec![Inline::Text(words.into())])],
             source: words.into(),
         },
-        label: "balanced · medium".into(),
+        label: "balanced, medium".into(),
         context: Hash::of(b"context"),
         applets: Vec::new(),
     }

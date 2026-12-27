@@ -3,13 +3,15 @@
 //! The three steps that pair with a server, as in the design (Figma 6e):
 //! choose it, from the addresses they begin with, or by one typed; run
 //! the pair command shown on its computer; and type the code that prints, in
-//! two halves. The last letter typed asks to pair, and a line under the code
-//! says how that goes. The Library pane shows them for the library the tablet
-//! is inside, while that is on no server, and for a new one.
+//! two halves. The last letter typed asks to pair, and beside the code is how
+//! that goes. The Library pane shows them for the library the tablet is inside,
+//! while that is on no server, and for a new one: under each other, or in two
+//! columns where there is the room.
 
 use std::hash::Hash;
 
 use stepanova_core::pairing::LENGTH;
+use stepanova_core::pairing::LETTERS;
 use stepanova_core::wire::Address;
 use stepanova_core::wire::PORT;
 use stepanova_ui::geom::Area;
@@ -20,13 +22,17 @@ use stepanova_ui::scene::Align;
 use stepanova_ui::scene::Look;
 use stepanova_ui::scene::Scene;
 use stepanova_ui::token::BODY;
-use stepanova_ui::token::CAPTION;
+use stepanova_ui::token::BODY_STRONG;
 use stepanova_ui::token::DISPLAY;
+use stepanova_ui::token::FILL_INVERSE;
 use stepanova_ui::token::LINE_DEFAULT;
 use stepanova_ui::token::LINE_STRONG;
+use stepanova_ui::token::PAPER;
+use stepanova_ui::token::RADIUS_M;
+use stepanova_ui::token::SMALL;
+use stepanova_ui::token::STROKE_CHOSEN;
 use stepanova_ui::token::STROKE_DEFAULT;
 use stepanova_ui::token::TEXT_PRIMARY;
-use stepanova_ui::token::TEXT_SECONDARY;
 use stepanova_ui::widget;
 
 use crate::pair::Ask;
@@ -41,8 +47,22 @@ const USB: &str = "10.11.99.2";
 const COMMAND: &str = "stepanova-server pair --dir ~/Stepanova";
 /// What does for a library of its own, whose folder is another.
 const ANOTHER: &str = "stepanova-server pair --dir FOLDER";
-/// How far rows under a step are set in.
-const INDENT: i32 = 60;
+/// How far what is under a step is set in, how tall its name is, and how far
+/// that is from what is under it, and the next step from that.
+const INDENT: i32 = 48;
+const NAMED: i32 = 36;
+const NEAR: i32 = 24;
+const APART: i32 = 48;
+/// How tall the row of a server is, and how much of that is above and under it.
+const ROW: i32 = 68;
+const SPARE: i32 = 12;
+/// How large the box of half a code is, and how far from what is beside it.
+const BOX: (i32, i32) = (220, 117);
+const BESIDE: i32 = 24;
+/// How wide the pane is for the steps to be in two columns, and how wide the
+/// first is then.
+const BROAD: i32 = 1200;
+const FIRST: i32 = 560;
 
 /* ENUMERATIONS */
 
@@ -61,6 +81,8 @@ pub(crate) enum Id {
     /// Has the library backed up to the empty server found, though another
     /// had it before.
     Move,
+    /// Asks once more by the same code, which no server took.
+    Again,
     /// What only informs.
     Steps,
 }
@@ -76,20 +98,34 @@ pub(crate) enum Asked {
 /* API STRUCTURES */
 
 /// What the steps show: the servers to choose from and the one chosen, the
-/// address typed for another and whether the keyboard types it rather than the
-/// code, the code typed, a line saying how pairing goes, and whether they offer
-/// to move the library to the server last asked.
+/// address typed for another, whether the keyboard types it rather than the
+/// code, whether it is typed over that of a server paired with, and whether it
+/// was found to be none, the code typed, how pairing goes, and what that leaves
+/// to do, if anything; and whether the server's folder is the usual one.
 pub(crate) struct Steps {
+    pub(crate) usual: bool,
     addresses: Vec<Address>,
     said: Option<String>,
     sent: Option<Ask>,
+    offers: Option<Offer>,
     addressing: bool,
+    moving: bool,
+    wrong: bool,
     typing: Typing,
     typed: String,
     chosen: usize,
-    offers: bool,
     code: String,
     door: Door,
+}
+
+/* STRUCTURES */
+
+/// What there is to do about a pairing that came to nothing: widget `id`, and
+/// what that `says`.
+#[derive(Clone, Copy)]
+struct Offer {
+    says: &'static str,
+    id: Id,
 }
 
 /* IMPLEMENTATIONS */
@@ -101,8 +137,11 @@ impl Steps {
             typing: Typing::default(),
             typed: String::new(),
             code: String::new(),
+            usual: door != Door::New,
             addressing: false,
-            offers: false,
+            moving: false,
+            wrong: false,
+            offers: None,
             said: None,
             sent: None,
             chosen: 0,
@@ -116,6 +155,10 @@ impl Steps {
         match id {
             Id::Address(n) if n <= self.addresses.len() => {
                 self.chosen = n;
+                (self.moving, self.wrong) = (false, false);
+                self.said = None;
+                self.offers
+                    .take_if(|offer| offer.id == Id::Move);
                 self.addressing = n == self.addresses.len();
                 match self.addressing {
                     true => self.typing.open(true),
@@ -129,6 +172,7 @@ impl Steps {
                 None
             },
             Id::Key(key) => self.press(key),
+            Id::Again => self.ask(),
             Id::Move => {
                 let ask = self.sent.clone()?;
                 let door = Door::Moved;
@@ -141,7 +185,8 @@ impl Steps {
     /// Starts typing in place of `address`.
     pub(crate) fn retype(&mut self, address: &Address) {
         self.typed = address.shown();
-        self.addressing = true;
+        (self.addressing, self.moving) = (true, true);
+        self.wrong = false;
         self.typing.open(true);
     }
 
@@ -150,9 +195,22 @@ impl Steps {
         self.addressing && self.typing.up()
     }
 
+    /// The address typed over that of the server paired with, while it is
+    /// being typed, if it is one.
+    pub(crate) fn retyped(&self) -> Option<Address> {
+        self.typed()
+            .filter(|_| self.moving && self.addressing())
+    }
+
+    /// Whether the keyboard is up.
+    pub(crate) fn typing(&self) -> bool {
+        self.typing.up()
+    }
+
     /// Puts the keyboard down.
     pub(crate) fn rest(&mut self) {
         self.typing.rest();
+        self.wrong = false;
     }
 
     /// Takes that pairing worked: it says no more of how it went.
@@ -160,6 +218,16 @@ impl Steps {
         self.failed(String::new());
         self.typing.rest();
         self.said = None;
+    }
+
+    /// Takes that no server took what was asked, and `why`: the code is still
+    /// good, and can be asked by again.
+    pub(crate) fn unmet(&mut self, why: String) {
+        self.said = Some(why);
+        self.offers = Some(Offer {
+            says: "Try again",
+            id: Id::Again,
+        });
     }
 
     /// Takes that pairing came to nothing, and `why`. The code it went by is
@@ -176,45 +244,47 @@ impl Steps {
     /// there, by the same code.
     pub(crate) fn bare(&mut self) {
         self.said = Some("That server is empty.".to_owned());
-        self.offers = true;
+        self.offers = Some(Offer {
+            says: "Move this library there",
+            id: Id::Move,
+        });
     }
 
-    /// Adds the three steps from `y` down to `right`. Returns where what
-    /// follows starts.
+    /// Adds the three steps from `y` down to `right`. Returns where they end.
     pub(crate) fn view(
         &self,
         scene: &mut Scene<Id>,
         (y, right): (i32, i32),
     ) -> i32 {
-        let id = Id::Steps;
-        let y = step(scene, y, 1, "Choose a server");
-        let y = self.servers(scene, (y, right));
-        let y = step(scene, y, 2, "Run on the server");
-        let wide = right - LEFT - INDENT;
-        let area = Area::sized(LEFT + INDENT, y + 8, wide, 91);
-        widget::boxed(scene, id, area, LINE_DEFAULT);
-        let text = Area::sized(LEFT + INDENT + 20, y + 27, wide - 40, 53);
-        let command = match self.door {
-            Door::Moved | Door::This => COMMAND,
-            Door::New => ANOTHER,
+        let broad = right - LEFT >= BROAD;
+        let (x, end) = match broad {
+            true => (LEFT + FIRST + APART, LEFT + FIRST),
+            false => (LEFT, right),
         };
-        widget::text(scene, id, text, command, BODY, TEXT_PRIMARY);
-        let y = step(scene, y + 115, 3, "Enter the code");
-        self.boxes(scene, y + 8);
-        let line = Area::sized(LEFT + INDENT, y + 141, wide, 36);
-        let said = self.said.as_deref().unwrap_or("");
-        widget::text(scene, id, line, said, BODY, TEXT_SECONDARY);
-        if self.offers {
-            let at = (LEFT + INDENT, y + 193);
-            widget::button(scene, Id::Move, at, "Move this library there");
-            return y + 193 + widget::BUTTON + 24;
-        }
-        y + 193
+        let under = step(scene, (LEFT, y), 1, "Choose a server");
+        let first = self.servers(scene, (under, end));
+        let top = if broad { y } else { first + APART };
+        let under = step(scene, (x, top), 2, "Run on the server");
+        let command = if self.usual { COMMAND } else { ANOTHER };
+        let at = Area::new(x + INDENT, under, right, under + NAMED);
+        let (id, kind) = (Id::Steps, BODY.exact());
+        widget::text(scene, id, at, command, kind, TEXT_PRIMARY);
+        let top = under + NAMED + APART;
+        let under = step(scene, (x, top), 3, "Enter the code");
+        self.boxes(scene, (x + INDENT, under));
+        let beside = x + INDENT + 2 * (BOX.0 + BESIDE);
+        self.goes(scene, (beside, under, right));
+        first.max(under + BOX.1)
+    }
+
+    /// How tall they are, `wide` across.
+    pub(crate) fn tall(&self, wide: i32) -> i32 {
+        self.view(&mut Scene::new(), (0, LEFT + wide))
     }
 
     /// Adds the field the address is typed in, from `y` down and `x` to
-    /// `right`, its hint shown until something is typed. Returns where what
-    /// follows starts.
+    /// `right`, its hint shown until something is typed, and over its end
+    /// that it is no address, if so. Returns where it ends.
     pub(crate) fn field(
         &self,
         scene: &mut Scene<Id>,
@@ -222,14 +292,17 @@ impl Steps {
         x: i32,
     ) -> i32 {
         let words = (self.typed.as_str(), "Address");
-        field(
-            scene,
-            Id::Typed,
-            (x, y, right),
-            words,
-            self.addressing(),
-        );
-        y + widget::BUTTON + 24
+        let area = Area::sized(x, y, right - x, widget::BUTTON);
+        let kind = (BODY, self.addressing());
+        widget::field(scene, Id::Typed, area, words, kind);
+        if self.wrong {
+            let over = y - if self.moving { NAMED } else { NAMED + 16 };
+            let at = Area::new(x, over, right, over + 32);
+            let says = "Not an address";
+            let look = Look::label(says, SMALL, TEXT_PRIMARY, Align::End);
+            scene.push(Id::Typed, at, look);
+        }
+        y + widget::BUTTON
     }
 
     /// Adds the keyboard, if it is up, on a `size` screen.
@@ -243,23 +316,24 @@ impl Steps {
 
 impl Steps {
     /// Applies `key` to what is being typed: to the code letters only, as many
-    /// as one has, the last of which asks to pair.
+    /// as one has, the last of which asks to pair, and one more of which begins
+    /// another.
     fn press(&mut self, key: Key) -> Option<Asked> {
         if self.addressing {
             let typed = self
                 .typing
                 .press(key, &mut self.typed);
-            return match typed {
-                Typed::Done => self.typed().map(Asked::Address),
-                _ => None,
-            };
+            self.wrong &= typed != Typed::Changed;
+            return self.addressed(typed == Typed::Done);
         }
         let key = match key {
-            Key::Char(c) if !c.is_ascii_alphabetic() => return None,
+            Key::Char(c) if !LETTERS.contains(&coded(c)) => return None,
             Key::Space => return None,
-            Key::Char(_) if self.code.len() >= LENGTH => return None,
             key => key,
         };
+        if matches!(key, Key::Char(_)) && self.code.len() >= LENGTH {
+            self.code.clear();
+        }
         let typed = self
             .typing
             .press(key, &mut self.code);
@@ -269,6 +343,11 @@ impl Steps {
             return None;
         }
         self.typing.rest();
+        self.ask()
+    }
+
+    /// Asks to pair with the server chosen by the code typed.
+    fn ask(&mut self) -> Option<Asked> {
         let Some(address) = self.address() else {
             self.said = Some("Choose a server, or type its address.".into());
             self.code.pop();
@@ -282,11 +361,31 @@ impl Steps {
         })
     }
 
+    /// Takes that the address typed is the one meant, if it is `done`: the
+    /// code is typed next, unless a server moved there. What is none is left
+    /// to be typed on.
+    fn addressed(&mut self, done: bool) -> Option<Asked> {
+        if !done || self.typed.is_empty() {
+            return None;
+        }
+        let Some(address) = self.typed() else {
+            self.typing.focus();
+            self.wrong = true;
+            return None;
+        };
+        if self.moving {
+            return Some(Asked::Address(address));
+        }
+        self.addressing = false;
+        self.typing.open(false);
+        None
+    }
+
     /// Asks for what `ask` says.
     fn send(&mut self, ask: Ask) -> Option<Asked> {
         self.said = Some("Pairing…".to_owned());
         self.sent = Some(ask.clone());
-        self.offers = false;
+        self.offers = None;
         Some(Asked::Pair(ask))
     }
 
@@ -309,10 +408,11 @@ impl Steps {
     }
 
     /// Adds the servers to choose from, from `y` down to `right`. Returns
-    /// where what follows starts.
+    /// where they end.
     fn servers(&self, scene: &mut Scene<Id>, (y, right): (i32, i32)) -> i32 {
-        let top = |n: usize| y + 68 * n as i32;
-        let row = |n: usize| Area::sized(LEFT, top(n), right - LEFT, 60);
+        let top = |n: usize| y - SPARE + ROW * n as i32;
+        let row = |n: usize| Area::sized(LEFT, top(n), right - LEFT, ROW);
+        let inset = INDENT;
         let count = self.addresses.len();
         self.addresses
             .iter()
@@ -321,44 +421,80 @@ impl Steps {
                 let kind = if *address == usb() { "USB" } else { "" };
                 let shown = address.shown();
                 let says = (shown.as_str(), kind, n == self.chosen);
-                let area = (row(n), INDENT);
-                widget::radio(scene, Id::Address(n), area, says);
+                widget::radio(scene, Id::Address(n), (row(n), inset), says);
             });
         let another = self.chosen >= count;
         let says = ("Another address", "", another);
-        let area = (row(count), INDENT);
-        widget::radio(scene, Id::Address(count), area, says);
-        let y = top(count + 1) + 8;
+        widget::radio(
+            scene,
+            Id::Address(count),
+            (row(count), inset),
+            says,
+        );
+        let end = top(count) + SPARE + NAMED;
         match another {
-            true => self.field(scene, (y, right), LEFT + INDENT),
-            false => y,
+            true => self.field(scene, (end + 16, right), LEFT + INDENT),
+            false => end,
         }
     }
 
-    /// The code's two boxes of four letters, from `y` down.
-    fn boxes(&self, scene: &mut Scene<Id>, y: i32) {
+    /// The code's two boxes of four letters, the top left of the first at
+    /// `at`: the one being typed in has a black edge, and a caret.
+    fn boxes(&self, scene: &mut Scene<Id>, at: (i32, i32)) {
         let id = Id::Code;
-        let letters: Vec<char> = self.code.chars().collect();
+        let typing = self.typing.up() && !self.addressing;
+        let next = self.code.len() * 2 / LENGTH;
         [0, 1]
             .into_iter()
             .for_each(|half| {
-                let x = LEFT + INDENT + half * (220 + 24);
-                let area = Area::sized(x, y, 220, 117);
-                let ring = match self.typing.up() && !self.addressing {
-                    true => LINE_STRONG,
-                    false => LINE_DEFAULT,
+                let x = at.0 + half as i32 * (BOX.0 + BESIDE);
+                let area = Area::sized(x, at.1, BOX.0, BOX.1);
+                let on = typing && next == half;
+                let (color, wide) = match on {
+                    true => (LINE_STRONG, STROKE_CHOSEN),
+                    false => (LINE_DEFAULT, STROKE_DEFAULT),
                 };
-                widget::boxed(scene, id, area, ring);
-                let part: String = letters
-                    .iter()
-                    .skip(half as usize * LENGTH / 2)
+                scene.push(id, area, Look::fill(PAPER, RADIUS_M));
+                scene.push(id, area, Look::ring(color, wide, RADIUS_M));
+                let part: String = self
+                    .code
+                    .chars()
+                    .skip(half * LENGTH / 2)
                     .take(LENGTH / 2)
                     .collect();
+                if on {
+                    let end = x + (BOX.0 + widget::measure(&part, DISPLAY)) / 2;
+                    let caret = Area::sized(end + 4, at.1 + 28, 3, BOX.1 - 56);
+                    scene.push(id, caret, Look::fill(FILL_INVERSE, 0.0));
+                }
                 let look =
                     Look::label(&part, DISPLAY, TEXT_PRIMARY, Align::Center);
                 scene.push(id, area, look);
                 scene.target(id, area);
             });
+    }
+
+    /// Adds how pairing goes, from `x` to `right` beside the code's boxes,
+    /// which start at `y`, with what there is to do about it under that.
+    fn goes(&self, scene: &mut Scene<Id>, (x, y, right): (i32, i32, i32)) {
+        let said = self
+            .said
+            .as_deref()
+            .unwrap_or_default();
+        let most = if self.offers.is_some() { 1 } else { 3 };
+        let lines = widget::wrap(said, SMALL, right - x, most);
+        lines
+            .iter()
+            .zip(0..)
+            .for_each(|(line, n)| {
+                let at = Area::new(x, y + 38 * n, right, y + 38 * n + 32);
+                let tone = TEXT_PRIMARY;
+                widget::text(scene, Id::Steps, at, line, SMALL, tone);
+            });
+        if let Some(Offer { id, says }) = self.offers {
+            let at = (x, y + BOX.1 - widget::BUTTON);
+            widget::button(scene, id, at, says);
+        }
     }
 }
 
@@ -371,42 +507,23 @@ pub(crate) fn usb() -> Address {
     }
 }
 
-/// Adds a field as tall as a button from (`x`, `y`) to `right`, as widget
-/// `id`: the text in it, or its hint while there is none, on a line, and the
-/// caret while it is `on`.
-pub(super) fn field<I>(
-    scene: &mut Scene<I>,
-    id: I,
-    (x, y, right): (i32, i32, i32),
-    words: (&str, &str),
-    on: bool,
-) where
-    I: Copy + Eq + Hash,
-{
-    let area = Area::sized(x, y, right - x, widget::BUTTON);
-    let at = Area::sized(x, y + 17, right - x, 36);
-    widget::line(scene, id, at, words, BODY, on);
-    let (color, thick) = match on {
-        true => (LINE_STRONG, 3),
-        false => (LINE_DEFAULT, 2),
-    };
-    let foot = Area::sized(x, y + widget::BUTTON - 8, right - x, thick);
-    scene.push(id, foot, Look::fill(color, 0.0));
-    scene.target(id, area);
+/// `c` as a code has it.
+fn coded(c: char) -> u8 {
+    u8::try_from(c)
+        .unwrap_or_default()
+        .to_ascii_uppercase()
 }
 
-/// Step `n` of pairing, named `name`, from `y` down; where its rows start.
-fn step(scene: &mut Scene<Id>, y: i32, n: u8, name: &str) -> i32 {
+/// Step `n` of pairing, named `name`, its top left at `at`; where what is
+/// under it starts.
+fn step(scene: &mut Scene<Id>, (x, y): (i32, i32), n: u8, name: &str) -> i32 {
     let id = Id::Steps;
-    let circle = Area::sized(LEFT, y + 16, 40, 40);
-    let ring = Look::ring(LINE_STRONG, STROKE_DEFAULT, 20.0);
-    scene.push(id, circle, ring);
-    let number = n.to_string();
-    let look = Look::label(&number, CAPTION, TEXT_PRIMARY, Align::Center);
-    scene.push(id, circle, look);
-    let at = Area::sized(LEFT + 60, y + 18, 600, 36);
-    widget::text(scene, id, at, name, BODY, TEXT_PRIMARY);
-    y + 76
+    let (kind, tone) = (BODY_STRONG, TEXT_PRIMARY);
+    let at = Area::sized(x, y, INDENT, NAMED);
+    widget::text(scene, id, at, &n.to_string(), kind, tone);
+    let at = Area::sized(x + INDENT, y, 400, NAMED);
+    widget::text(scene, id, at, name, kind, tone);
+    y + NAMED + NEAR
 }
 
 #[cfg(test)]
@@ -452,10 +569,10 @@ pub(crate) mod test {
             "letters only"
         );
         assert!(!steps.typing.up());
-        steps.failed("That code does not hold.".to_owned());
+        steps.failed("Wrong or expired code.".to_owned());
         assert_eq!(
             steps.said.as_deref(),
-            Some("That code does not hold.")
+            Some("Wrong or expired code.")
         );
         assert!(steps.code.is_empty(), "typed again");
     }
@@ -482,12 +599,49 @@ pub(crate) mod test {
     }
 
     #[test]
+    fn what_is_no_address_is_said_to_be_none_and_the_code_comes_after() {
+        let mut steps = steps();
+        steps.tap(Id::Address(1));
+        typed(&mut steps, "no server");
+        assert_eq!(steps.tap(Id::Key(Key::Action)), None);
+        assert!(steps.wrong && steps.addressing(), "typed on");
+        steps.tap(Id::Key(Key::Back));
+        assert!(!steps.wrong);
+        steps.typed = "192.168.1.20".into();
+        assert_eq!(steps.tap(Id::Key(Key::Action)), None);
+        assert!(!steps.addressing() && steps.typing.up());
+        let sent = Address::parse("192.168.1.20").unwrap();
+        let sent = Asked::Pair(asked(sent, Door::This));
+        let made = typed(&mut steps, "lkioqmxabcd");
+        assert_eq!(
+            made,
+            vec![sent.clone()],
+            "no code has an L, an I or an O"
+        );
+        steps.unmet("The server cannot be reached.".into());
+        assert_eq!(steps.code, "KQMXABCD", "still good");
+        assert_eq!(steps.tap(Id::Again), Some(sent));
+        assert!(steps.offers.is_none(), "it is on its way");
+        steps.unmet("The server cannot be reached.".into());
+        steps.tap(Id::Address(0));
+        let other = Asked::Pair(asked(usb(), Door::This));
+        assert_eq!(
+            steps.tap(Id::Again),
+            Some(other),
+            "the one chosen"
+        );
+        steps.tap(Id::Code);
+        typed(&mut steps, "x");
+        assert_eq!(steps.code, "X", "another code");
+    }
+
+    #[test]
     fn a_pairing_that_fails_late_leaves_the_code_typed_since() {
         let mut steps = steps();
         typed(&mut steps, "kqmxabcd");
         steps.tap(Id::Key(Key::Back));
         steps.tap(Id::Key(Key::Back));
-        steps.failed("That code does not hold.".into());
+        steps.failed("Wrong or expired code.".into());
         assert_eq!(steps.code, "KQMXAB");
     }
 

@@ -78,6 +78,7 @@ use crate::settings::libraries::Rack;
 use crate::settings::pairing::Steps;
 use crate::settings::server;
 use crate::settings::server::Server;
+use crate::settings::server::Shown;
 use crate::settings::sidebar;
 use crate::settings::sidebar::Group;
 use crate::settings::wifi;
@@ -238,13 +239,26 @@ impl Settings {
         profile
     }
 
-    /// The steps that pair as `door` says, while they are there.
-    pub(crate) fn steps(&mut self, door: Door) -> Option<&mut Steps> {
-        match door {
-            Door::Moved | Door::This => Some(&mut self.server.steps),
-            Door::New => self.rack.steps.as_mut(),
+    /// The steps that pair as `door` says, asked for in `library`, while they
+    /// are there.
+    pub(crate) fn steps(
+        &mut self,
+        door: Door,
+        library: DeviceID,
+    ) -> Option<&mut Steps> {
+        if door == Door::New {
+            return self.rack.steps.as_mut();
+        }
+        match self.rack.lists(library) {
+            false => Some(&mut self.server.steps),
+            true => self
+                .rack
+                .chosen()
+                .filter(|(id, _)| *id == library)
+                .map(|(_, server)| &mut server.steps),
         }
     }
+
     /// The network the tablet is on, or Wi-Fi itself, and how it stands, in
     /// two lines, given `facts`.
     pub(crate) fn told(&self, facts: &Facts) -> (String, &'static str) {
@@ -265,7 +279,7 @@ impl Settings {
             Group::Network => return self.wifi.leave(),
             Group::Library => {
                 self.server.leave();
-                self.rack.stay();
+                self.rack.leave();
             },
             _ => {},
         }
@@ -525,8 +539,8 @@ impl Settings {
 
 impl Settings {
     /// Library, from `y` down to `right` on a `size` screen: the libraries,
-    /// and under them what the one Stepanova is inside is called and what it
-    /// is backed up to; or the steps to a new one, if that is asked for.
+    /// and under them what the one chosen is called and what it is backed up
+    /// to; or the steps to a new one, if that is asked for.
     fn library(
         &self,
         scene: &mut Scene<Id>,
@@ -536,27 +550,36 @@ impl Settings {
         let mut fresh = false;
         scene.nest(|scene| fresh = self.rack.fresh(scene, (y, right)));
         if !fresh {
+            let clock = self.profile.settings.clock;
             let name = self.profile.spaces.name(HOME);
-            let stands = self.server.stands();
+            let name = self.rack.called(name);
+            let stands = self.server.stands(clock);
             let here = Here {
-                syncs: self.server.pairs(),
                 stands: &stands,
+                clock,
                 name,
             };
-            let clock = self.profile.settings.clock;
+            let (name, server, goes) = match self.rack.shown() {
+                Some((library, server)) => {
+                    (&*library.name, server, library.goes())
+                },
+                None => (name, &self.server, false),
+            };
+            let shown = Shown { name, clock, goes };
             let mut end = y;
             scene.nest(|scene| {
+                self.rack
+                    .adds(scene, (TOP + 26, right));
                 end = self
                     .rack
                     .view(scene, (y, right), here);
             });
-            let y = rule(scene, Id::Pane, (end, right)) + GAP;
+            let y = rule(scene, Id::Pane, (end + 24, right)) + 20;
             scene.nest(|scene| {
-                self.server
-                    .view(scene, (y, right), (name, clock));
+                server.view(scene, (y, right), size, shown);
             });
+            scene.nest(|scene| server.keys(scene, size));
         }
-        scene.nest(|scene| self.server.keys(scene, size));
         scene.nest(|scene| self.rack.keys(scene, size));
     }
 }
@@ -767,23 +790,30 @@ fn power(
         Some(Charge::Full) => Some("Charged".to_owned()),
         _ => None,
     };
-    let health = system
-        .health
-        .map(|h| format!("health {h}%"));
-    let status: Vec<String> = [state, health]
-        .into_iter()
-        .flatten()
-        .collect();
     let at = Area::sized(LEFT + 182, y + 84, 600, 36);
     widget::text(
         scene,
         pane,
         at,
-        &status.join(" · "),
+        &state.unwrap_or_default(),
         BODY,
         TEXT_SECONDARY,
     );
     let y = rule(scene, pane, (y + 140 + GAP, right)) + GAP;
+    let y = match system.health {
+        Some(health) => {
+            label(scene, pane, y, 88, "Battery health");
+            end(
+                scene,
+                pane,
+                (right, y + 26),
+                &format!("{health}%"),
+                BODY,
+            );
+            y + 88
+        },
+        None => y,
+    };
     let y = setting(scene, (y, right), profile, Part::Idle);
     let y = rule(scene, pane, (y + GAP, right)) + GAP + 16;
     let restart = Id::Restart;
@@ -1048,7 +1078,6 @@ mod test {
 
     fn facts() -> Facts {
         Facts {
-            server: "Connected",
             pen: None,
             charge: Some(Charge::Charging),
             lamp: Lamp::default(),
@@ -1189,7 +1218,7 @@ mod test {
         let mut settings = Settings::new(Profile::default());
         settings.choose(Group::Storage);
         let idle = |n: u8| Idle {
-            facts: "PDF · 300 pages · Opened 2 Dec 2026".into(),
+            facts: "PDF, 300 pages, opened 2 Dec 2026".into(),
             title: format!("Book {n}"),
             doc: DocID::new([n; 16]),
             home: Home::Device,

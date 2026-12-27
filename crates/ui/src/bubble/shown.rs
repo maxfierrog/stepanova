@@ -494,7 +494,7 @@ mod test {
             ],
             vec![asks(paused.clone())],
         );
-        assert!(joined(&shown).contains("Paused \u{b7} Oslo time"));
+        assert!(joined(&shown).contains("Paused, Oslo time"));
     }
 
     #[test]

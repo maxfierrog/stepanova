@@ -736,7 +736,7 @@ impl Told {
                 step: step.clone(),
             },
             Told::Unbacked(_) => Sheet::Waiting {
-                step: "Waiting to back up".into(),
+                step: "Waiting to sync".into(),
                 more: String::new(),
             },
         }
@@ -797,12 +797,12 @@ impl Progress {
 }
 
 /// What the grey line of a question that waited `secs` seconds ends with,
-/// such as " · 6m 10s"; nothing at first.
+/// such as ", 6m 10s"; nothing at first.
 fn spell(secs: u64) -> String {
     match (secs / 60, secs % 60) {
         (0, 0) => String::new(),
-        (0, secs) => format!(" · {secs}s"),
-        (mins, secs) => format!(" · {mins}m {secs}s"),
+        (0, secs) => format!(", {secs}s"),
+        (mins, secs) => format!(", {mins}m {secs}s"),
     }
 }
 
@@ -1298,7 +1298,7 @@ pub(crate) mod test {
         let asked = cut(556).params.label();
         let unbacked =
             Heard::from([(GlyphID(1), Told::Unbacked(Hash::of(b"ticket")))]);
-        let waits = "Waiting to back up".to_owned();
+        let waits = "Waiting to sync".to_owned();
         assert_eq!(label(&unbacked), (asked.clone(), waits));
         let other = Told::Unbacked(Hash::of(b"another ticket"));
         assert_eq!(
@@ -1315,10 +1315,10 @@ pub(crate) mod test {
         let step = "Comparing the two papers".to_owned();
         assert_eq!(
             doing(378, step.clone()),
-            (format!("{asked} · 6m 10s"), step.clone())
+            (format!("{asked}, 6m 10s"), step.clone())
         );
         assert_eq!(doing(9, step.clone()).0, asked, "only just sent");
-        assert_eq!(doing(59, step).0, format!("{asked} · 50s"));
+        assert_eq!(doing(59, step).0, format!("{asked}, 50s"));
         let (_, long) = doing(9, "reading a title that goes on ".repeat(9));
         assert!(long.ends_with('…'), "on one line: {long}");
         let returned = staged(vec![Stage::Cut(cut(556))]);

@@ -99,6 +99,7 @@ use crate::store::elsewhere::Fate;
 use crate::store::history::Past;
 use crate::store::libraries::Libraries;
 use crate::store::libraries::Library;
+use crate::store::libraries::Stood;
 use crate::store::passcode::Passcode;
 use crate::store::stops::Stops;
 use crate::sync;
@@ -215,7 +216,7 @@ pub(crate) enum News {
     /// What the server answered a query, or why it answered nothing.
     Queried(Query, Result<Response, String>),
     /// What pairing came to, as it was asked for, or why to nothing.
-    Paired(Door, Result<Paired, String>),
+    Paired(Door, DeviceID, Result<Paired, String>),
     /// The time zone the tablet is in, by name, if it could be told.
     Zoned(Option<String>),
     /// The Wi-Fi networks in reach, if they could be looked for, and, if
@@ -697,15 +698,17 @@ impl Ports {
         });
     }
 
-    /// Pairs as `ask` says, off the app's thread, which hears what came of
-    /// it ([`News::Paired`]).
-    pub(crate) fn join(&self, ask: Ask) {
+    /// Pairs as `ask` says, `library` being the one it is asked for in, or
+    /// the one Stepanova is inside, off the app's thread, which hears what came
+    /// of it ([`News::Paired`]).
+    pub(crate) fn join(&self, ask: Ask, library: Option<DeviceID>) {
         let Some(libraries) = self.libraries.clone() else {
             return;
         };
         self.aside(move |tell, inside| {
-            let paired = tried(|| ask.put(&libraries, inside));
-            tell(News::Paired(ask.door, paired));
+            let library = library.unwrap_or(inside);
+            let paired = tried(|| ask.put(&libraries, library));
+            tell(News::Paired(ask.door, library, paired));
         });
     }
 
@@ -821,11 +824,32 @@ impl Ports {
         self.manage(Libraries::arrive);
     }
 
-    /// Records how much the server of the library they are of has yet to
-    /// take, as Stepanova leaves it, and stops backing it up.
-    pub(crate) fn part(&mut self) {
+    /// Has `library`, which Stepanova is not inside, be set as `work` makes of
+    /// how it is set.
+    pub(crate) fn dress(
+        &self,
+        library: DeviceID,
+        work: impl FnOnce(&mut Profile),
+    ) {
+        self.manage(|libraries, _| libraries.change(library, work));
+    }
+
+    /// Has `library`, which Stepanova is not inside, be backed up to the
+    /// server `bond` names.
+    pub(crate) fn bind(&self, library: DeviceID, bond: &Bond) {
+        self.manage(|libraries, _| libraries.bind(library, bond));
+    }
+
+    /// Records how the library they are of stands, as Stepanova ends.
+    pub(crate) fn stand(&self, stood: &Stood) {
+        self.manage(|libraries, inside| libraries.stand(inside, stood));
+    }
+
+    /// Records how the library they are of stands, and how much its server
+    /// has yet to take, as Stepanova leaves it, and stops backing it up.
+    pub(crate) fn part(&mut self, stood: &Stood) {
         let waits = self.waiting().unwrap_or_default();
-        self.manage(|libraries, inside| libraries.part(inside, waits));
+        self.manage(|libraries, inside| libraries.part(inside, waits, stood));
         if let Some(backup) = &mut self.backup {
             backup.stop();
         }

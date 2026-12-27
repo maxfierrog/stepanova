@@ -35,6 +35,7 @@ pub mod parcel;
 pub mod path;
 pub mod portal;
 pub mod profile;
+pub mod reach;
 pub mod richtext;
 pub mod routine;
 pub mod session;

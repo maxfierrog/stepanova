@@ -43,6 +43,7 @@ use crate::hash::DocID;
 use crate::hash::Hash;
 use crate::hash::NewsID;
 use crate::meta::Card;
+use crate::meta::Root;
 use crate::path::Path;
 use crate::session::Answer;
 use crate::session::Asked;
@@ -50,13 +51,14 @@ use crate::session::Tier;
 use crate::version::Head;
 use crate::version::Line;
 use crate::version::Mint;
+use crate::version::Stamp;
 
 /* CONSTANTS */
 
 /// The protocols this build speaks, oldest to newest. The newest is bumped
 /// with each new request, response, item or refusal; a side sends one only
 /// if the protocol both speak has it.
-pub const PROTOCOL: (u16, u16) = (10, 10);
+pub const PROTOCOL: (u16, u16) = (10, 11);
 /// The states of a job, as they are written: one that left interactive
 /// bubbles is another, which only a device that can show them is told.
 const RUNNING: u64 = 0;
@@ -192,6 +194,12 @@ pub enum Request {
         /// The line.
         line: Line,
     },
+    /// What the server holds beside the library as it is.
+    Holdings,
+    /// Lets go for good of what is held of a document beside its latest:
+    /// all of it, once the document is deleted, or its old versions. What
+    /// anything else needs, and versions with a number, stay.
+    Erase(Erased),
 }
 
 /// What the server answers.
@@ -249,6 +257,8 @@ pub enum Response {
     },
     /// Versions of a line, latest first, each following the next.
     Versions(Vec<(Hash, Head)>),
+    /// What is held beside the library as it is.
+    Holdings(Holdings),
 }
 
 /// How far what answers questions reaches on the server's computer.
@@ -342,6 +352,57 @@ pub struct Hit {
     pub snippet: String,
     /// Where the glyph is.
     pub path: Path,
+}
+
+/// What of a document to let go of for good.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Erased {
+    /// The version it is at, or was when it was deleted: only what it was
+    /// before that goes, and nothing if it is not deleted any more.
+    pub head: Hash,
+    /// The document.
+    pub doc: DocID,
+    /// Whether all of it goes, as it is deleted, or its old versions alone.
+    pub whole: bool,
+}
+
+/// What a server holds: the library as it is, and beside it what could be let
+/// go of, in bytes; and which documents that is of.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Holdings {
+    /// The documents deleted, the last one first.
+    pub deleted: Vec<Held>,
+    /// Those with old versions, the one these take most for first.
+    pub old: Vec<Held>,
+    /// What the deleted ones take in all.
+    pub gone: u64,
+    /// What the old versions take in all.
+    pub past: u64,
+    /// What the rest of the library takes.
+    pub library: u64,
+    /// What is used of the server's disk.
+    pub used: u64,
+    /// What that holds.
+    pub size: u64,
+}
+
+/// A document the server holds something of beside its latest version.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Held {
+    /// What it is called.
+    pub title: String,
+    /// When it was deleted, if it is, and the server knows.
+    pub time: Option<Stamp>,
+    /// The version it is at, or was when it was deleted.
+    pub head: Hash,
+    /// The document.
+    pub doc: DocID,
+    /// What letting go of it frees.
+    pub bytes: u64,
+    /// How many versions that are.
+    pub count: u32,
+    /// What kind of document it is.
+    pub root: Root,
 }
 
 /// What answers questions: the program, what it may do and what it costs.
@@ -589,6 +650,8 @@ tagged!(Request {
     19 => Versions { line, from },
     21 => Seek { device, ask, behind },
     22 => Find { docs, text },
+    23 => Holdings,
+    24 => Erase(what),
 });
 
 tagged!(Response {
@@ -604,6 +667,7 @@ tagged!(Response {
     13 => Agent(state),
     14 => News { items, last },
     15 => Versions(versions),
+    16 => Holdings(held),
 });
 
 tagged!(Reach {
@@ -770,6 +834,28 @@ record!(Hit {
     snippet,
     marks
 });
+
+record!(Erased { doc, head, whole });
+
+record!(Holdings {
+    size,
+    used,
+    library,
+    past,
+    gone,
+    old,
+    deleted
+} ext);
+
+record!(Held {
+    doc,
+    head,
+    title,
+    root,
+    time,
+    bytes,
+    count
+} ext);
 
 record!(AgentState {
     program,

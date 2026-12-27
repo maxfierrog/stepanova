@@ -44,6 +44,7 @@ use stepanova_core::hash::Hash;
 use stepanova_core::hash::NewsID;
 use stepanova_core::meta::Card;
 use stepanova_core::meta::Meta;
+use stepanova_core::meta::Root;
 use stepanova_core::portal::Buffer;
 use stepanova_core::profile::Profile;
 use stepanova_core::routine::Days;
@@ -58,7 +59,10 @@ use stepanova_core::spaces::Spaces;
 use stepanova_core::version::Head;
 use stepanova_core::version::Refs;
 use stepanova_core::version::Stamp;
+use stepanova_core::wire::Erased;
+use stepanova_core::wire::Held;
 use stepanova_core::wire::Hello;
+use stepanova_core::wire::Holdings;
 use stepanova_core::wire::JobState;
 use stepanova_core::wire::Message;
 use stepanova_core::wire::Request;
@@ -300,6 +304,25 @@ fn added() -> Vec<(&'static str, Vec<u8>)> {
             }),
         ),
         (
+            "request holdings",
+            seal(&Message::Request(Request::Holdings)),
+        ),
+        (
+            "request erase",
+            seal(&Message::Request(Request::Erase(Erased {
+                doc: DocID::new([3; 16]),
+                head: Hash::of(b"head"),
+                whole: true,
+            }))),
+        ),
+        (
+            "response holdings",
+            changed("response job 3", |message| {
+                let held = Response::Holdings(holdings());
+                *message = Message::Response(held, None);
+            }),
+        ),
+        (
             "spaces profile",
             changed("routine profile", |profile: &mut Profile| {
                 profile.spaces = housed();
@@ -355,6 +378,31 @@ fn added() -> Vec<(&'static str, Vec<u8>)> {
             }),
         ),
     ]
+}
+
+/// What a server holds: a document deleted, and one with old versions.
+fn holdings() -> Holdings {
+    let held = Held {
+        title: "On Rivers".into(),
+        doc: DocID::new([3; 16]),
+        head: Hash::of(b"head"),
+        time: Some(Stamp(7)),
+        root: Root::Pdf,
+        bytes: 220,
+        count: 3,
+    };
+    Holdings {
+        old: vec![Held {
+            time: None,
+            ..held.clone()
+        }],
+        deleted: vec![held],
+        size: 25_000,
+        library: 1_000,
+        used: 4_100,
+        past: 220,
+        gone: 220,
+    }
 }
 
 /// Which kinds of `T` there are, and which of them `samples` hold, by tag.

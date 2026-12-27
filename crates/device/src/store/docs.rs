@@ -1676,7 +1676,7 @@ pub(crate) mod test {
     impl Store {
         /// How many versions it knows what they name of.
         pub(crate) fn learned(&self) -> usize {
-            self.known.heads.len()
+            self.known.leads.len()
         }
 
         /// How many more of them it knows once it has done `task`.
@@ -3198,7 +3198,7 @@ pub(crate) mod test {
         assert_eq!(store.pause(), Some(PAUSE));
         (1..=4).for_each(|read| {
             store.idle();
-            assert_eq!(store.known.heads.len(), read, "one more");
+            assert_eq!(store.known.leads.len(), read, "one more");
             assert!(store.objects.has(&loose), "no sweep yet");
             assert_eq!(store.pause(), Some(Duration::ZERO));
         });

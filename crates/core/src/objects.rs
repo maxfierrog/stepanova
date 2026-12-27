@@ -25,6 +25,7 @@ use std::path::PathBuf;
 use std::process;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
+use std::time::SystemTime;
 
 use crate::hash::DeviceID;
 use crate::hash::Hash;
@@ -91,13 +92,15 @@ impl Objects {
 
     /// Stores `bytes` durably and returns their name. Bytes already stored
     /// are made durable too, in case the write that stored them was cut
-    /// short before it was; a file there that holds others, damaged since,
+    /// short before it was, and count as stored now, for whoever lets go of
+    /// what nothing needs to wait for what does; a file there that holds others, damaged since,
     /// is replaced. Threads may store at once, even the same bytes: each
     /// writes its own temporary file.
     pub fn put(&self, bytes: &[u8]) -> io::Result<Hash> {
         let hash = Hash::of(bytes);
         let path = self.path(&hash);
         if fs::read(&path).is_ok_and(|held| held == bytes) {
+            File::open(&path)?.set_modified(SystemTime::now())?;
             settled(&path)?;
             return Ok(hash);
         }

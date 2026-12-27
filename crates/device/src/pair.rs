@@ -254,6 +254,7 @@ mod test {
 
     use crate::store::docs::Form;
     use crate::store::docs::Task;
+    use crate::store::libraries::Stood;
     use crate::sync::Command;
     use crate::sync::Mirror;
     use crate::sync::test::greeting;
@@ -284,6 +285,8 @@ mod test {
         Library {
             inside: named == "home",
             name: named.to_owned(),
+            stood: Stood::default(),
+            given: String::new(),
             form: Form::Ours,
             first: false,
             id: HOME,

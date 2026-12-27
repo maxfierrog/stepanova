@@ -30,6 +30,7 @@ use stepanova_core::profile::Settings as Chosen;
 use stepanova_core::session;
 use stepanova_core::session::Asked;
 use stepanova_core::spaces::HOME;
+use stepanova_core::spaces::Spaces;
 use stepanova_core::version::Stamp;
 use stepanova_core::wire::JobState;
 use stepanova_core::wire::Response;
@@ -139,6 +140,7 @@ use crate::settings::sidebar::Group;
 use crate::settings::wifi;
 use crate::settings::wifi::Wish;
 use crate::store::backup::Bond;
+use crate::store::libraries::Stood;
 use crate::store::passcode::Guard;
 use crate::store::passcode::Passcode;
 
@@ -376,8 +378,8 @@ impl App {
 
     /// Paints the first frame, then handles reports until an exit gesture or
     /// Settings ends the app. Leaves the store durable and, unless it goes on
-    /// in another library, tells the screen to quit. Returns what should happen next, and how many strokes the
-    /// open note held.
+    /// in another library, tells the screen to quit. Returns what should happen
+    /// next, and how many strokes the open note held.
     pub(crate) fn run(mut self, reports: &Receiver<Report>) -> (After, usize) {
         light::set(self.chosen().lamp.level());
         self.turned(self.felt);
@@ -438,7 +440,7 @@ impl App {
         self.ports.flush();
         let after = self.after.unwrap_or(After::Return);
         match after {
-            After::Step(_) => self.ports.part(),
+            After::Step(_) => self.ports.part(&self.stood()),
             _ => self.ports.show(Cmd::Quit),
         }
         (after, strokes)
@@ -900,14 +902,13 @@ impl App {
                 None
             },
             News::Synced(key, theirs) => {
-                let clock = self.chosen().clock;
                 self.settings.server.synced(Last {
                     print: key.as_ref().map(Hash::fingerprint),
                     vaulted: theirs
                         .vaulted
                         .map(|seconds| Stamp(1000 * seconds)),
-                    time: clock::now().time(clock),
                     version: theirs.version,
+                    at: clock::stamp(),
                 });
                 if self.settings.rack.waits() && self.ports.waiting() == Some(0)
                 {
@@ -940,7 +941,9 @@ impl App {
                 None
             },
             News::Queried(query, answer) => self.heard(query, answer),
-            News::Paired(door, paired) => self.paired(door, paired),
+            News::Paired(door, library, paired) => {
+                self.paired((door, library), paired)
+            },
             News::Saving(doc, why) => {
                 self.desk
                     .saving(doc, why, &self.ports);
@@ -1872,14 +1875,12 @@ impl App {
         None
     }
 
-    /// Applies a tap on widget `id` of the libraries, which may begin to step
-    /// into one, or to pair with the server of a new one.
+    /// Applies a tap on widget `id` of the libraries, which may choose one, or
+    /// begin to pair with the server of a new one.
     fn visit(&mut self, id: libraries::Id) {
         self.settings.server.rest();
-        match self.settings.rack.tap(id) {
-            Some(libraries::Wish::Step(library)) => self.enter(library),
-            Some(libraries::Wish::Pair(ask)) => self.ports.join(ask),
-            None => {},
+        if let Some(ask) = self.settings.rack.tap(id) {
+            self.ports.join(ask, None);
         }
     }
 
@@ -1962,13 +1963,19 @@ impl App {
     /// Applies a tap on the widget `id` of the library Stepanova is inside,
     /// naming it, pairing, unpairing or pairing again as it asks.
     fn serve(&mut self, id: server::Id) -> Damage {
+        if let Some((library, server)) = self.settings.rack.chosen() {
+            let asked = server.tap(id);
+            self.lend(library, id, asked);
+            return None;
+        }
         if id == server::Id::Name {
             let name = &self.settings.profile.spaces.home;
             self.settings.server.call(name);
             return None;
         }
         match self.settings.server.tap(id)? {
-            Pairing::Pair(ask) => self.ports.join(ask),
+            Pairing::Pair(ask) => self.ports.join(ask, None),
+            Pairing::Open => {},
             Pairing::Keep(bond) => self.bond(&bond),
             Pairing::Sync => self.ports.sync(),
             Pairing::Unpair => {
@@ -1988,13 +1995,127 @@ impl App {
         None
     }
 
-    /// Takes what pairing came to, as asked for by `door`, or why to nothing:
-    /// the library is backed up from now on, or another is stepped into, or
-    /// what was asked by says why neither is so.
-    fn paired(&mut self, door: Door, paired: Result<Paired, String>) -> Damage {
-        let steps = self.settings.steps(door);
+    /// Does what a tap on widget `id` `asked` for `library`, which is chosen
+    /// and Stepanova is not inside.
+    fn lend(
+        &mut self,
+        library: DeviceID,
+        id: server::Id,
+        asked: Option<Pairing>,
+    ) {
+        let rack = &mut self.settings.rack;
+        if id == server::Id::Name {
+            let given = rack
+                .listed()
+                .map(|listed| listed.given.clone());
+            if let Some((given, (_, server))) = given.zip(rack.chosen()) {
+                server.call(&given);
+            }
+            return;
+        }
+        match asked {
+            Some(Pairing::Open) if rack.waits() => rack.sent(),
+            Some(Pairing::Open) => self.enter(library),
+            Some(Pairing::Pair(ask)) => self.ports.join(ask, Some(library)),
+            Some(Pairing::Keep(bond)) => self.bind(library, bond),
+            Some(Pairing::Unpair) => {
+                let bond = rack
+                    .listed()
+                    .and_then(|listed| listed.bond.clone());
+                if let Some(bond) = bond {
+                    self.bind(
+                        library,
+                        Bond {
+                            token: None,
+                            ..bond
+                        },
+                    );
+                }
+            },
+            Some(Pairing::Call(name)) => self.call(library, &name),
+            Some(Pairing::Sync) | None => {},
+        }
+    }
+
+    /// Has `library`, which is chosen and Stepanova is not inside, be called
+    /// `name` from now on.
+    fn call(&mut self, library: DeviceID, name: &str) {
+        let mut spaces = Spaces::default();
+        spaces.seat(HOME, name, HOME);
+        if let Some(listed) = self.settings.rack.listed() {
+            spaces
+                .name(HOME)
+                .clone_into(&mut listed.name);
+            listed
+                .given
+                .clone_from(&spaces.home);
+        }
+        self.ports
+            .dress(library, |profile| {
+                profile
+                    .spaces
+                    .seat(HOME, name, HOME);
+            });
+    }
+
+    /// Has `library`, which is chosen and Stepanova is not inside, be backed
+    /// up to the server `bond` names from now on.
+    fn bind(&mut self, library: DeviceID, bond: Bond) {
+        self.ports.bind(library, &bond);
+        if let Some(listed) = self.settings.rack.listed() {
+            listed.bond = Some(bond);
+        }
+    }
+
+    /// Takes that `library`, which Stepanova is not inside, is backed up to the
+    /// server `bond` names from now on, which knows of a `setup`, if of any.
+    fn lent(
+        &mut self,
+        library: DeviceID,
+        bond: Bond,
+        setup: Option<Box<Profile>>,
+    ) {
+        self.ports.bind(library, &bond);
+        if let Some(setup) = setup {
+            self.ports
+                .dress(library, |profile| {
+                    if let Some(set) = outfitted(profile, *setup) {
+                        *profile = set;
+                    }
+                });
+        }
+        self.stock();
+        if let Some((id, server)) = self.settings.rack.chosen()
+            && id == library
+        {
+            server.paired(bond);
+        }
+    }
+
+    /// How the library Stepanova is inside stands, as it is left.
+    fn stood(&self) -> Stood {
+        Stood {
+            docs: self.shelf.docs().len(),
+            away: self.shelf.unloaded(),
+            ..self.settings.server.stood()
+        }
+    }
+
+    /// Takes what pairing came to, as asked for by `door` in `library`, or why
+    /// to nothing: the library is backed up from now on, or another is stepped
+    /// into, or what was asked by says why neither is so.
+    fn paired(
+        &mut self,
+        (door, library): (Door, DeviceID),
+        paired: Result<Paired, String>,
+    ) -> Damage {
+        let other = self.settings.rack.lists(library);
+        let steps = self.settings.steps(door, library);
         match paired {
             Ok(Paired::Founded(library)) => self.founded(library, door),
+            Ok(Paired::Here(bond, setup)) if other => {
+                self.lent(library, bond, setup);
+            },
             Ok(Paired::Here(bond, setup)) => {
                 self.bond(&bond);
                 self.settings.server.paired(bond);
@@ -2028,15 +2149,7 @@ impl App {
     /// aside.
     fn outfit(&mut self, setup: Profile) -> Damage {
         let was = self.settings.profile.clone();
-        let bare = Profile::default().on(&was);
-        if !bare.changes(&was).is_empty() {
-            return None;
-        }
-        let spent = setup.spent.max(was.spent);
-        self.settings.profile = Settings::known(Profile {
-            spent,
-            ..setup.on(&was)
-        });
+        self.settings.profile = outfitted(&was, setup)?;
         self.keep();
         self.obey(&was)
     }
@@ -3002,6 +3115,20 @@ fn exit(report: &Report) -> bool {
         Report::Input(Event::Leave) | Report::Quit => true,
         _ => false,
     }
+}
+
+/// A library set as `was`, if nobody set it yet, set as `setup` says, what is
+/// the tablet's own aside.
+fn outfitted(was: &Profile, setup: Profile) -> Option<Profile> {
+    let bare = Profile::default().on(was);
+    bare.changes(was)
+        .is_empty()
+        .then(|| {
+            Settings::known(Profile {
+                spent: setup.spent.max(was.spent),
+                ..setup.on(was)
+            })
+        })
 }
 
 #[cfg(test)]
@@ -5435,6 +5562,7 @@ mod test {
         tap(&mut app, sidebar::Id::Group(Group::Library));
         app.online = true;
         tap(&mut app, libraries::Id::Library(1));
+        tap(&mut app, server::Id::Open);
         app.due();
         assert_eq!(app.after, None, "it sends");
         act(&mut app, Event::Power.into());
@@ -5446,11 +5574,13 @@ mod test {
         );
         act(&mut app, Event::Power.into());
         tap(&mut app, libraries::Id::Library(1));
+        tap(&mut app, server::Id::Open);
         tap(&mut app, sidebar::Id::Group(Group::Agent));
         app.due();
         assert_eq!(app.after, None, "so does leaving the page");
         tap(&mut app, sidebar::Id::Group(Group::Library));
         tap(&mut app, libraries::Id::Library(1));
+        tap(&mut app, server::Id::Open);
         act(&mut app, Report::News(News::Link(Reach::Down)));
         app.due();
         assert_eq!(app.after, Some(After::Step(other)));
@@ -5532,12 +5662,59 @@ mod test {
     }
 
     #[test]
+    fn a_library_is_changed_while_stepanova_is_inside_another() {
+        let home = tempdir().unwrap();
+        let (_dir, mut app, other) = housed(&home);
+        let root = home
+            .path()
+            .join(format!("libraries/{other}"));
+        let bond = "https://other.example:7830\ntoken\n\n";
+        fs::write(root.join("bond"), bond).unwrap();
+        act(&mut app, swiped(Side::Left));
+        tap(&mut app, sidebar::Id::Group(Group::Library));
+        tap(&mut app, libraries::Id::Library(1));
+        assert_eq!(app.after, None, "it is only looked at");
+        tap(&mut app, server::Id::Name);
+        "lab".chars().for_each(|c| {
+            tap(&mut app, server::Id::Key(Key::Char(c)));
+        });
+        tap(&mut app, server::Id::Key(Key::Action));
+        tap(&mut app, server::Id::Unpair);
+        app.stock();
+        let listed = |app: &App| app.settings.rack.libraries[1].clone();
+        let kept = listed(&app);
+        assert_eq!((&*kept.name, kept.waits), ("lab", 1));
+        assert_eq!(kept.bond.unwrap().token, None);
+        tap(&mut app, server::Id::Undo);
+        app.stock();
+        assert!(
+            listed(&app)
+                .bond
+                .unwrap()
+                .token
+                .is_some()
+        );
+        let ours = &app.settings.profile.spaces;
+        assert_eq!(ours.home, "", "this one is as it was");
+        let bond = Bond {
+            address: Address::parse("new.example").unwrap(),
+            token: Some("new".into()),
+            pin: None,
+        };
+        let paired = Ok(Paired::Here(bond.clone(), None));
+        let news = News::Paired(Door::This, other, paired);
+        act(&mut app, Report::News(news));
+        assert_eq!(listed(&app).bond, Some(bond));
+        assert_eq!(app.settings.server.address(), None);
+    }
+
+    #[test]
     fn a_library_made_for_a_server_is_stepped_into_if_still_waited_for() {
         let home = tempdir().unwrap();
         let (_dir, mut app, other) = housed(&home);
         let made = |door| {
             let paired = Ok(Paired::Founded(other));
-            Report::News(News::Paired(door, paired))
+            Report::News(News::Paired(door, other, paired))
         };
         act(&mut app, swiped(Side::Left));
         tap(&mut app, sidebar::Id::Group(Group::Library));
@@ -5581,7 +5758,8 @@ mod test {
         let here = |setup: &Profile| {
             let setup = Some(Box::new(setup.clone()));
             let paired = Ok(Paired::Here(bond.clone(), setup));
-            Report::News(News::Paired(Door::This, paired))
+            let here = DeviceID::new([0; 16]);
+            Report::News(News::Paired(Door::This, here, paired))
         };
         let left = Event::Drag {
             from: Point::new(1200, 1000),

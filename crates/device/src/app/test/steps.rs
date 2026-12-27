@@ -17,7 +17,7 @@ fn pair(home: &TempDir) -> (Libraries, DeviceID) {
 
 /// Where taps go that step into the second of two libraries, once Settings
 /// shows.
-fn way() -> [Point; 2] {
+fn way() -> [Point; 3] {
     let home = tempdir().unwrap();
     let (libraries, _) = pair(&home);
     let first = libraries
@@ -32,10 +32,9 @@ fn way() -> [Point; 2] {
     let mut app = App { ports, ..app };
     act(&mut app, swiped(Side::Left));
     let group = tap(&mut app, sidebar::Id::Group(Group::Library));
-    [
-        group,
-        find(&app, libraries::Id::Library(1)).unwrap(),
-    ]
+    let library = tap(&mut app, libraries::Id::Library(1));
+    let open = find(&app, server::Id::Open).unwrap();
+    [group, library, open]
 }
 
 #[test]

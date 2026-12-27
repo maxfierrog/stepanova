@@ -78,6 +78,7 @@ use crate::settings::libraries::Rack;
 use crate::settings::pairing::Steps;
 use crate::settings::server;
 use crate::settings::server::Server;
+use crate::settings::server::Shown;
 use crate::settings::sidebar;
 use crate::settings::sidebar::Group;
 use crate::settings::wifi;
@@ -238,13 +239,26 @@ impl Settings {
         profile
     }
 
-    /// The steps that pair as `door` says, while they are there.
-    pub(crate) fn steps(&mut self, door: Door) -> Option<&mut Steps> {
-        match door {
-            Door::Moved | Door::This => Some(&mut self.server.steps),
-            Door::New => self.rack.steps.as_mut(),
+    /// The steps that pair as `door` says, asked for in `library`, while they
+    /// are there.
+    pub(crate) fn steps(
+        &mut self,
+        door: Door,
+        library: DeviceID,
+    ) -> Option<&mut Steps> {
+        if door == Door::New {
+            return self.rack.steps.as_mut();
+        }
+        match self.rack.lists(library) {
+            false => Some(&mut self.server.steps),
+            true => self
+                .rack
+                .chosen()
+                .filter(|(id, _)| *id == library)
+                .map(|(_, server)| &mut server.steps),
         }
     }
+
     /// The network the tablet is on, or Wi-Fi itself, and how it stands, in
     /// two lines, given `facts`.
     pub(crate) fn told(&self, facts: &Facts) -> (String, &'static str) {
@@ -265,7 +279,7 @@ impl Settings {
             Group::Network => return self.wifi.leave(),
             Group::Library => {
                 self.server.leave();
-                self.rack.stay();
+                self.rack.leave();
             },
             _ => {},
         }
@@ -525,8 +539,8 @@ impl Settings {
 
 impl Settings {
     /// Library, from `y` down to `right` on a `size` screen: the libraries,
-    /// and under them what the one Stepanova is inside is called and what it
-    /// is backed up to; or the steps to a new one, if that is asked for.
+    /// and under them what the one chosen is called and what it is backed up
+    /// to; or the steps to a new one, if that is asked for.
     fn library(
         &self,
         scene: &mut Scene<Id>,
@@ -543,7 +557,15 @@ impl Settings {
                 server: server.as_deref(),
                 name,
             };
-            let clock = self.profile.settings.clock;
+            let (name, server) = match self.rack.shown() {
+                Some((library, server)) => (&*library.name, server),
+                None => (name, &self.server),
+            };
+            let shown = Shown {
+                clock: self.profile.settings.clock,
+                opens: self.rack.waits(),
+                name,
+            };
             let mut end = y;
             scene.nest(|scene| {
                 end = self
@@ -552,11 +574,10 @@ impl Settings {
             });
             let y = rule(scene, Id::Pane, (end + 20, right)) + 18;
             scene.nest(|scene| {
-                self.server
-                    .view(scene, (y, right), size, (name, clock));
+                server.view(scene, (y, right), size, shown);
             });
+            scene.nest(|scene| server.keys(scene, size));
         }
-        scene.nest(|scene| self.server.keys(scene, size));
         scene.nest(|scene| self.rack.keys(scene, size));
     }
 }

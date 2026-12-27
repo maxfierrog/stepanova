@@ -155,9 +155,10 @@ impl Tour {
         if profile != kept {
             let _ = tasks.send(Task::Profile(profile.clone()));
         }
-        let store = store
+        let mut store = store
             .telling(reports.clone())
             .sparing(ROOM);
+        store.resettled();
         let _keeper = Keeper {
             thread: Some(thread::spawn(move || store.run(queue))),
             tasks: tasks.clone(),

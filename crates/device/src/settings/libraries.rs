@@ -1,16 +1,17 @@
 //! # Libraries Pane Module
 //!
 //! The upper part of the Library pane: the libraries the tablet holds, a box
-//! each, two abreast, with its name and the server it is on, the one Stepanova
-//! is inside in bold with a black edge, and one more box to add another. A tap
-//! on one steps into it: first the server of the one Stepanova is inside takes
-//! what it has yet to, unless the person will not wait for that. Another tap
-//! calls it off. One an older build wrote is asked about first, as it is
-//! brought up to this build, and one a newer build wrote stays shut. The bin
-//! of one removes it from the tablet; its box offers to undo that until
-//! something else is tapped, which is when it goes. The first library has no
-//! bin, nor has the one Stepanova is inside. A new library is one of a server
-//! of its own: the steps that pair with it take the pane's place.
+//! each, two abreast, with its name and the server it is on, and one more box
+//! to add another. A tap on one chooses it: its box has a black edge, and the
+//! lower part of the pane is of it. The one Stepanova is inside, which is
+//! chosen at first, is in bold, with a check. Another is opened from the lower
+//! part: first the server of the one Stepanova is inside takes what it has yet
+//! to, unless the person will not wait for that, or calls it off by choosing
+//! again. The bin of one removes it from the tablet; its box offers to undo
+//! that until something else is tapped, which is when it goes. The first
+//! library has no bin, nor has the one Stepanova is inside. A new library is
+//! one of a server of its own: the steps that pair with it take the pane's
+//! place.
 
 use derive_more::From;
 use stepanova_core::hash::DeviceID;
@@ -43,6 +44,7 @@ use crate::settings::pairing::Steps;
 use crate::settings::pairing::usb;
 use crate::settings::panes::LEFT;
 use crate::settings::panes::section;
+use crate::settings::server::Server;
 use crate::store::docs::Form;
 use crate::store::libraries::Library;
 
@@ -75,8 +77,6 @@ pub(crate) enum Id {
     Bin(usize),
     /// A page of the list.
     Page(usize),
-    /// Steps without waiting for what is still to be sent.
-    Now,
     /// Keeps the one removed after all.
     Undo,
     /// Asks for the server of a new library.
@@ -87,26 +87,18 @@ pub(crate) enum Id {
     Rack,
 }
 
-/// What a tap on the list asks for.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Wish {
-    /// To step into a library.
-    Step(DeviceID),
-    /// To pair with a new library's server.
-    Pair(Ask),
-}
-
 /* API STRUCTURES */
 
 /// The libraries as the pane lists them, in order, the step to another, if one
-/// is under way, the one a second tap brings up to this build, the one that is
-/// removed unless that is undone, the page that shows, and the steps that pair
-/// with the server of a new one, while one is asked for.
+/// is under way, the one that is removed unless that is undone, the one chosen,
+/// with what there is to say of it, unless that is the one Stepanova is inside,
+/// the page that shows, and the steps that pair with the server of a new one,
+/// while one is asked for.
 #[derive(Default)]
 pub(crate) struct Rack {
     pub(crate) libraries: Vec<Library>,
     pub(crate) steps: Option<Steps>,
-    asked: Option<DeviceID>,
+    chosen: Option<(DeviceID, Server)>,
     gone: Option<DeviceID>,
     step: Option<Step>,
     page: usize,
@@ -138,65 +130,85 @@ impl Rack {
         self.libraries.len() > 1
     }
 
-    /// Applies a tap on widget `id`: what it asks for, if anything.
-    pub(crate) fn tap(&mut self, id: Id) -> Option<Wish> {
-        let asked = self.asked.take();
-        let n = match id {
-            Id::Library(n) => n,
+    /// Applies a tap on widget `id`. Returns the server of a new library to
+    /// pair with, if that is what it asks for.
+    pub(crate) fn tap(&mut self, id: Id) -> Option<Ask> {
+        match id {
+            Id::Library(n) => {
+                self.stay();
+                self.choose(self.libraries.get(n)?.id);
+            },
             Id::Bin(n) => {
                 let library = self.libraries.get(n)?;
                 self.gone = library
                     .goes()
                     .then_some(library.id);
-                return None;
-            },
-            Id::Undo => {
-                self.gone = None;
-                return None;
-            },
-            Id::Page(page) => {
-                self.page = page;
-                return None;
+                let gone = self.gone;
+                self.chosen
+                    .take_if(|(id, _)| Some(*id) == gone);
             },
             Id::Steps(id) => {
                 return match self.steps.as_mut()?.tap(id)? {
-                    Asked::Pair(ask) => Some(Wish::Pair(ask)),
+                    Asked::Pair(ask) => Some(ask),
                     Asked::Address(_) => None,
                 };
             },
             Id::New => {
                 self.stay();
                 self.steps = Some(Steps::new(Door::New, self.near()));
-                return None;
             },
-            Id::Cancel => {
-                self.steps = None;
-                return None;
-            },
-            Id::Now => {
-                self.sent();
-                return None;
-            },
-            Id::Rack => return None,
-        };
-        let Library {
-            inside, form, id, ..
-        } = *self.libraries.get(n)?;
-        match form {
-            _ if inside => {},
-            _ if self.goal() == Some(id) => self.stay(),
-            Form::Older if asked != Some(id) => {
-                self.asked = Some(id);
-            },
-            Form::Older | Form::Ours => return Some(Wish::Step(id)),
-            Form::Other => {},
+            Id::Page(page) => self.page = page,
+            Id::Cancel => self.steps = None,
+            Id::Undo => self.gone = None,
+            Id::Rack => {},
         }
         None
+    }
+
+    /// The library chosen and what there is to say of it, unless that is the
+    /// one Stepanova is inside.
+    pub(crate) fn chosen(&mut self) -> Option<(DeviceID, &mut Server)> {
+        self.chosen
+            .as_mut()
+            .map(|(id, server)| (*id, server))
+    }
+
+    /// The library chosen, as it is listed, and what there is to say of it,
+    /// unless that is the one Stepanova is inside.
+    pub(crate) fn shown(&self) -> Option<(&Library, &Server)> {
+        let (id, server) = self.chosen.as_ref()?;
+        self.libraries
+            .iter()
+            .find(|library| library.id == *id)
+            .map(|library| (library, server))
+    }
+
+    /// Whether `library` is one of them that Stepanova is not inside.
+    pub(crate) fn lists(&self, library: DeviceID) -> bool {
+        self.libraries
+            .iter()
+            .any(|other| other.id == library && !other.inside)
+    }
+
+    /// The library chosen as it is listed, to change that, unless it is the one
+    /// Stepanova is inside.
+    pub(crate) fn listed(&mut self) -> Option<&mut Library> {
+        let (id, _) = self.chosen.as_ref()?;
+        self.libraries
+            .iter_mut()
+            .find(|library| library.id == *id)
     }
 
     /// Begins the step into `library`, which waits for what is to be sent if
     /// any of it can be, as it `sends`.
     pub(crate) fn begin(&mut self, library: DeviceID, sends: bool) {
+        if self
+            .chosen
+            .as_ref()
+            .is_none_or(|(id, _)| *id != library)
+        {
+            self.choose(library);
+        }
         self.steps = None;
         self.step = Some(Step {
             sent: !sends,
@@ -223,8 +235,14 @@ impl Rack {
 
     /// Calls off the step, if one is under way, and asks for nothing.
     pub(crate) fn stay(&mut self) {
-        (self.step, self.asked) = (None, None);
-        self.steps = None;
+        (self.step, self.steps) = (None, None);
+    }
+
+    /// Leaves the pane: nothing is asked for, and the library Stepanova is
+    /// inside is the one chosen.
+    pub(crate) fn leave(&mut self) {
+        self.chosen = None;
+        self.stay();
     }
 
     /// What the library Stepanova is inside, whose name is `name`, is called
@@ -321,6 +339,15 @@ impl Rack {
 /* Utilities for Rack */
 
 impl Rack {
+    /// Has the library `id` be the one the lower part of the pane is of.
+    fn choose(&mut self, id: DeviceID) {
+        self.chosen = self
+            .libraries
+            .iter()
+            .find(|library| library.id == id && !library.inside)
+            .map(|library| (id, Server::shut(library)));
+    }
+
     /// The server a new library may be of without its address being typed:
     /// the computer at the end of the USB link, unless one there is has it.
     fn near(&self) -> Vec<Address> {
@@ -342,37 +369,35 @@ impl Rack {
             .map(|step| step.to)
     }
 
-    /// Adds what can be done to library `n` at the end of its box, in `area`:
-    /// what the next tap does, if one was asked for, or else its bin. Returns
+    /// Adds the check of the library Stepanova is inside, or the bin of one
+    /// that can go, at the end of the box of library `n`, in `area`. Returns
     /// how much room that takes.
-    fn act(
+    fn mark(
         &self,
         scene: &mut Scene<Id>,
         area: Area,
         (n, library): (usize, &Library),
     ) -> i32 {
-        let going = self.goal() == Some(library.id);
         let (_, y, right, end) = area.bounds().unwrap_or_default();
-        let sure = match () {
-            () if going && self.waits() => (Id::Now, "Open now"),
-            () if self.asked == Some(library.id) => (Id::Library(n), "Update"),
+        let top = y + (TALL - ICON) / 2;
+        let at = Area::sized(right - INSET - ICON, top, ICON, ICON);
+        match () {
+            () if library.inside => {
+                scene.push(Id::Library(n), at, shown(Icon::Check, true));
+            },
             () if library.goes() && self.step.is_none() => {
                 let side = Area::new(right - 2 * INSET - ICON, y, right, end);
-                let top = y + (TALL - ICON) / 2;
-                let bin = Area::sized(right - INSET - ICON, top, ICON, ICON);
-                scene.push(Id::Bin(n), bin, shown(Icon::Bin, true));
+                scene.push(Id::Bin(n), at, shown(Icon::Bin, true));
                 scene.target(Id::Bin(n), side);
-                return INSET + ICON;
             },
             () => return 0,
-        };
-        does(scene, sure, area);
-        ACT
+        }
+        INSET + ICON
     }
 
     /// Library `n` of the list, in `area`: its name, in bold if Stepanova is
     /// inside it, as `here` tells of that one, the server it is on, or what
-    /// it stands in the way of, and what can be done to it.
+    /// keeps it shut, and its mark, with a black edge if it is chosen.
     fn tile(
         &self,
         scene: &mut Scene<Id>,
@@ -387,15 +412,21 @@ impl Rack {
             return;
         }
         let id = Id::Library(n);
-        let (name, kind, color, wide) = match library.inside {
-            false => (&*library.name, BODY, LINE_DEFAULT, STROKE_DEFAULT),
-            true => (here.name, BODY_STRONG, LINE_STRONG, STROKE_CHOSEN),
+        let chosen = match &self.chosen {
+            Some((id, _)) => *id == library.id,
+            None => library.inside,
+        };
+        let (color, wide) = match chosen {
+            true => (LINE_STRONG, STROKE_CHOSEN),
+            false => (LINE_DEFAULT, STROKE_DEFAULT),
+        };
+        let (name, kind) = match library.inside {
+            true => (here.name, BODY_STRONG),
+            false => (&*library.name, BODY),
         };
         scene.push(id, area, Look::ring(color, wide, RADIUS_M));
-        if !library.inside {
-            scene.target(id, area);
-        }
-        let taken = self.act(scene, area, (n, library));
+        scene.target(id, area);
+        let taken = self.mark(scene, area, (n, library));
         let (x, y, right, _) = area.bounds().unwrap_or_default();
         let top = y + (TALL - ICON) / 2;
         let icon = Area::sized(x + INSET, top, ICON, ICON);
@@ -495,6 +526,7 @@ mod test {
     use crate::settings::pairing::test::asked;
     use crate::settings::pairing::test::typed;
     use crate::store::backup::Bond;
+    use crate::store::libraries::Stood;
 
     fn library(id: u8, form: Form) -> Library {
         Library {
@@ -502,6 +534,8 @@ mod test {
             name: format!("Library {id}"),
             waits: usize::from(id),
             inside: id == 0,
+            stood: Stood::default(),
+            given: String::new(),
             first: id == 0,
             blank: false,
             bond: None,
@@ -563,7 +597,7 @@ mod test {
         assert!(sent.is_empty());
         let last = pairing::Id::Key(Key::Char('D'));
         let ask = asked(usb(), Door::New);
-        assert_eq!(rack.tap(last.into()), Some(Wish::Pair(ask)));
+        assert_eq!(rack.tap(last.into()), Some(ask));
         rack.tap(Id::Cancel);
         assert!(says(&rack).contains(&"Library 1".to_owned()));
         rack.libraries[1].bond = Some(Bond {
@@ -581,16 +615,24 @@ mod test {
     }
 
     #[test]
-    fn an_older_library_is_asked_about_and_a_newer_one_stays_shut() {
+    fn a_library_chosen_is_the_one_told_of_until_the_pane_is_left() {
         let mut rack = rack();
-        let to = |n: u8| Some(Wish::Step(DeviceID::new([n; 16])));
-        assert_eq!(rack.tap(Id::Library(1)), to(1));
-        assert_eq!(rack.tap(Id::Library(3)), None);
-        assert_eq!(rack.tap(Id::Library(2)), None);
-        assert!(says(&rack).contains(&"Update".to_owned()));
-        assert_eq!(rack.tap(Id::Library(1)), to(1));
-        assert_eq!(rack.tap(Id::Library(2)), None, "asked anew");
-        assert_eq!(rack.tap(Id::Library(2)), to(2));
+        let told = |rack: &Rack| {
+            rack.shown()
+                .map(|(it, _)| it.name.clone())
+        };
+        assert_eq!(told(&rack), None, "the one it is inside");
+        rack.tap(Id::Library(3));
+        assert_eq!(told(&rack).as_deref(), Some("Library 3"));
+        rack.tap(Id::Library(0));
+        assert_eq!(told(&rack), None);
+        rack.tap(Id::Library(1));
+        rack.tap(Id::Bin(1));
+        assert_eq!(told(&rack), None, "it is gone");
+        rack.tap(Id::Undo);
+        rack.tap(Id::Library(1));
+        rack.leave();
+        assert_eq!(told(&rack), None, "left");
     }
 
     #[test]
@@ -646,16 +688,12 @@ mod test {
             None,
             "that was of what it did before"
         );
-        let words = says(&rack);
-        ["Opening\u{2026}", "Open now"]
-            .iter()
-            .for_each(|word| {
-                assert!(words.contains(&(*word).to_owned()), "{word}");
-            });
+        assert!(rack.waits());
+        assert!(says(&rack).contains(&"Opening\u{2026}".to_owned()));
         rack.rested();
         assert_eq!(rack.ready(), Some(to));
         rack.begin(to, true);
-        rack.tap(Id::Now);
+        rack.sent();
         assert_eq!(rack.ready(), Some(to), "the person will not wait");
         rack.begin(to, true);
         assert_eq!(rack.tap(Id::Library(1)), None);

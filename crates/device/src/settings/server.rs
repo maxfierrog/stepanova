@@ -1,18 +1,19 @@
 //! # Server Module
 //!
-//! The lower part of the Library pane: the library Stepanova is inside. First
-//! what it is called, typed over in place, and at the other end what syncs it
-//! now. Under that what it is kept on, side by side: the tablet with how many
-//! of its documents are there, the server with when it was last synced, and
-//! the server's vault with when that last had it all; a line between two is
-//! broken while the one does not reach the other. What is said of the server
-//! alone is in a box that points at it: its address, typed over too, for a
-//! server that moved, which the certificate still tells from any other, and at
-//! the other end Unpair, which acts at once; why it is not in reach or not all
-//! is sent, if it says so; and, smaller, the fingerprint of the certificate the
-//! device pinned, and its version. While the library is on no server, the three steps of pairing with one take
-//! the place of all these, and just unpaired it can be undone while the pane
-//! shows.
+//! The lower part of the Library pane: the library chosen above. First what it
+//! is called, typed over in place, and at the other end what syncs it now, or
+//! opens it, if Stepanova is not inside it: it is then as it was left. Under
+//! that what it is kept on, side by side: the tablet with how many of its
+//! documents are there, the server with when it was last synced, and the
+//! server's vault with when that last had it all; a line between two is broken
+//! while the one does not reach the other. What is said of the server alone is
+//! in a box that points at it: its address, typed over too, for a server that
+//! moved, which the certificate still tells from any other, and at the other
+//! end Unpair, which acts at once; why it is not in reach or not all is sent,
+//! if it says so; and, smaller, the fingerprint of the certificate the device
+//! pinned, and its version. While the library is on no server, the three steps
+//! of pairing with one take the place of all these, and just unpaired it can be
+//! undone while the pane shows.
 
 use derive_more::From;
 use stepanova_core::profile::Clock;
@@ -52,6 +53,9 @@ use crate::settings::pairing::Steps;
 use crate::settings::pairing::usb;
 use crate::settings::panes::LEFT;
 use crate::store::backup::Bond;
+use crate::store::docs::Form;
+use crate::store::libraries::Library;
+use crate::store::libraries::Stood;
 
 /* CONSTANTS */
 
@@ -89,6 +93,8 @@ pub(crate) enum Id {
     Moved,
     /// Has the library synced.
     Sync,
+    /// Opens the library.
+    Open,
     Undo,
     /// What only informs.
     Pane,
@@ -108,6 +114,8 @@ pub(crate) enum Pairing {
     Unpair,
     /// Sync now.
     Sync,
+    /// Step into the library.
+    Open,
 }
 
 /* API STRUCTURES */
@@ -117,7 +125,8 @@ pub(crate) enum Pairing {
 /// with, if any, or the one Unpair put down, whether the server is in reach, or
 /// why not, whether a sync asked for is under way, how much waits to be sent,
 /// the last sync, if there was one, and what it left behind, if anything, and
-/// how many documents there are, and have their content on the server alone.
+/// how many documents there are, and have their content on the server alone;
+/// and, if Stepanova is not inside the library, which build wrote it.
 pub(crate) struct Server {
     pub(crate) steps: Steps,
     title: Option<Title>,
@@ -127,6 +136,7 @@ pub(crate) struct Server {
     paired: Option<Bond>,
     undo: Option<Bond>,
     waiting: Option<usize>,
+    shut: Option<Form>,
     stuck: Option<String>,
     syncing: bool,
     reach: Reach,
@@ -141,8 +151,17 @@ pub(crate) struct Last {
     pub(crate) vaulted: Option<Stamp>,
     /// The server's version, if it said.
     pub(crate) version: String,
-    /// When it was, as the clock reads it.
-    pub(crate) time: String,
+    /// When it was.
+    pub(crate) at: Stamp,
+}
+
+/// What the pane goes by besides: what the library is called, how the time is
+/// told, and whether it is being opened once what waits is sent.
+#[derive(Clone, Copy)]
+pub(crate) struct Shown<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) clock: Clock,
+    pub(crate) opens: bool,
 }
 
 /* STRUCTURES */
@@ -179,11 +198,52 @@ impl Server {
             stuck: None,
             synced: None,
             title: None,
+            shut: None,
             reach: Reach::Down,
             undo: None,
             docs: 0,
             away: 0,
             paired,
+        }
+    }
+
+    /// The pane for `library`, which Stepanova is not inside, as it was left.
+    pub(crate) fn shut(library: &Library) -> Self {
+        let Library {
+            waits,
+            form,
+            ref stood,
+            ..
+        } = *library;
+        let synced = stood.synced.map(|at| Last {
+            version: stood.version.clone(),
+            vaulted: stood.vaulted,
+            print: None,
+            at,
+        });
+        Self {
+            waiting: Some(waits),
+            shut: Some(form),
+            reach: Reach::Up,
+            docs: stood.docs,
+            away: stood.away,
+            synced,
+            ..Self::new(library.bond.clone())
+        }
+    }
+
+    /// How the library stands, as it is left.
+    pub(crate) fn stood(&self) -> Stood {
+        let last = self
+            .synced
+            .as_ref()
+            .filter(|_| self.paired.is_some());
+        Stood {
+            version: last.map_or(String::new(), |last| last.version.clone()),
+            vaulted: last.and_then(|last| last.vaulted),
+            synced: last.map(|last| last.at),
+            docs: self.docs,
+            away: self.away,
         }
     }
 
@@ -217,14 +277,22 @@ impl Server {
         }
     }
 
-    /// The same, with when the device last synced with it, and how much waits
-    /// to be sent.
-    fn stands(&self) -> String {
+    /// The same, with when the device last synced with it, as `clock` has it,
+    /// and how much waits to be sent: of a library Stepanova is not inside, no
+    /// more than there is to say of it.
+    fn stands(&self, clock: Clock) -> String {
         let told = match (self.told(), &self.synced) {
-            ("Connected", Some(last)) => format!("Synced {}", last.time),
+            ("Connected", Some(last)) => match ago(last.at) {
+                day if day == "today" => {
+                    format!("Synced {}", hour(last.at, clock))
+                },
+                day => format!("Synced {day}"),
+            },
+            ("Connected", None) if self.shut.is_some() => String::new(),
             (told, _) => told.to_owned(),
         };
         match self.waiting {
+            Some(n @ 1..) if self.shut.is_some() => format!("{n} waiting"),
             Some(n @ 1..) if self.paired.is_some() => {
                 format!("{told} \u{b7} {n} waiting")
             },
@@ -321,6 +389,7 @@ impl Server {
                 self.sync();
                 Some(Pairing::Sync)
             },
+            Id::Open => Some(Pairing::Open),
             Id::Name | Id::Pane => None,
         }
     }
@@ -334,17 +403,17 @@ impl Server {
         self.undo = None;
     }
 
-    /// Adds what there is to say of the library, which is called `name`, and to
-    /// do, from `y` down to `right` on a `size` screen, the time told as
-    /// `clock` has it.
+    /// Adds what there is to say of the library, and to do, from `y` down to
+    /// `right` on a `size` screen, given what is `shown` besides.
     pub(crate) fn view(
         &self,
         scene: &mut Scene<Id>,
         (y, right): (i32, i32),
         size: (i32, i32),
-        (name, clock): (&str, Clock),
+        shown: Shown,
     ) {
-        self.titled(scene, (y, right), name);
+        let clock = shown.clock;
+        self.titled(scene, (y, right), shown);
         let drawn = y + DRAWN;
         if let Some(bond) = &self.paired {
             self.kept(scene, (drawn, right), clock);
@@ -352,8 +421,11 @@ impl Server {
             return;
         }
         let room = drawn + PAIRED + STEPS <= size.1 - HEIGHT;
-        if room {
+        if room || self.fixed() {
             self.kept(scene, (drawn, right), clock);
+        }
+        if self.fixed() {
+            return;
         }
         let y = if room { drawn + PAIRED } else { drawn - 16 };
         scene.nest(|scene| {
@@ -395,30 +467,59 @@ impl Server {
         }
     }
 
-    /// What the library is called, `name`, at `y`, up to `right`: a field while
-    /// it is typed, and otherwise what can be done now at the other end.
+    /// Whether another build wrote the library, so that nothing of it can be
+    /// changed before it is opened.
+    fn fixed(&self) -> bool {
+        self.shut
+            .is_some_and(|form| form != Form::Ours)
+    }
+
+    /// What can be done with the library as a whole, from the right: opening
+    /// it, if Stepanova is not inside it, or syncing it, and taking back that
+    /// it was unpaired.
+    fn does(&self, opens: bool) -> Vec<(Id, Icon, &'static str)> {
+        let open = |says| Some((Id::Open, Icon::Forward, says));
+        let first = match self.shut {
+            Some(Form::Other) => None,
+            Some(_) if opens => open("Open now"),
+            Some(Form::Older) => open("Update and open"),
+            Some(Form::Ours) => open("Open"),
+            None if self.paired.is_none() => None,
+            None => Some((Id::Sync, Icon::Sync, "Sync now")),
+        };
+        let undo = self
+            .undo
+            .as_ref()
+            .map(|_| (Id::Undo, Icon::Undo, "Undo"));
+        first
+            .into_iter()
+            .chain(undo)
+            .collect()
+    }
+
+    /// What the library is called at `y`, up to `right`: a field while it is
+    /// typed, and otherwise what can be done at the other end.
     fn titled(
         &self,
         scene: &mut Scene<Id>,
         (y, right): (i32, i32),
-        name: &str,
+        shown: Shown,
     ) {
         if let Some(title) = &self.title {
             let words = (title.typed.as_str(), "Home");
             typing(scene, (LEFT, y, right), words);
             return;
         }
-        let now = match (&self.paired, &self.undo) {
-            (Some(_), _) => Some((Id::Sync, Icon::Sync, "Sync now")),
-            (None, Some(_)) => Some((Id::Undo, Icon::Undo, "Undo")),
-            (None, None) => None,
-        };
-        let end = now.map_or(right, |(id, icon, says)| {
-            let wide = MARK + BESIDE + widget::measure(says, BODY);
-            does(scene, (id, icon), (right - wide, y + 3), says);
-            right - wide - 40
-        });
-        named(scene, (Id::Name, HEADING), (LEFT, y, end), name);
+        let end = self
+            .does(shown.opens)
+            .into_iter()
+            .fold(right, |end, (id, icon, says)| {
+                let wide = MARK + BESIDE + widget::measure(says, BODY);
+                does(scene, (id, icon), (end - wide, y + 3), says);
+                end - wide - 56
+            });
+        let id = if self.fixed() { Id::Pane } else { Id::Name };
+        named(scene, (id, HEADING), (LEFT, y, end), shown.name);
     }
 
     /// What the library is kept on, drawn at `y`, up to `right`, and what
@@ -447,6 +548,17 @@ impl Server {
         self.captions(scene, (y, right), (vault, clock));
     }
 
+    /// How many documents there are, and how many of them are on the tablet, if
+    /// not all.
+    fn here(&self) -> String {
+        let here = self.docs - self.away.min(self.docs);
+        match (self.docs, self.away) {
+            (1, 0) => "1 document".to_owned(),
+            (docs, 0) => format!("{docs} documents"),
+            (docs, _) => format!("{here} of {docs} documents"),
+        }
+    }
+
     /// What is under each drawing of `kept`, which starts at `y`: what it is
     /// and how it stands, with whether there is a `vault`.
     fn captions(
@@ -458,18 +570,15 @@ impl Server {
         let paired = self.paired.is_some();
         let last = self.synced.as_ref();
         let vaulted = last.and_then(|last| last.vaulted);
-        let here = self.docs - self.away.min(self.docs);
-        let docs = match (self.docs, self.away) {
-            (1, 0) => "1 document".to_owned(),
-            (docs, 0) => format!("{docs} documents"),
-            (docs, _) => format!("{here} of {docs} documents"),
+        let stands = match paired {
+            true => self.stands(clock),
+            false => String::new(),
         };
-        let stands = if paired { self.stands() } else { String::new() };
         let had = vaulted
             .map(|at| format!("{} {}", hour(at, clock), ago(at)))
             .unwrap_or_default();
         let told = [
-            ("This tablet", docs),
+            ("This tablet", self.here()),
             (
                 if paired { "Server" } else { "No server" },
                 stands,
@@ -562,6 +671,11 @@ impl Server {
             });
             return;
         }
+        let shown = bond.address.shown();
+        if self.fixed() {
+            named(scene, (Id::Pane, BODY), (x, y, right), &shown);
+            return;
+        }
         let wide = MARK + BESIDE + widget::measure("Unpair", BODY);
         let start = right - wide;
         does(
@@ -570,19 +684,16 @@ impl Server {
             (start, y),
             "Unpair",
         );
-        let shown = bond.address.shown();
-        let room = (x, y, start - 40);
-        if bond.pin.is_some() {
-            named(scene, (Id::Moved, BODY), room, &shown);
-            return;
-        }
-        let at = Area::new(x, y, start - 40, y + 36);
-        widget::text(scene, Id::Pane, at, &shown, BODY, TEXT_PRIMARY);
+        let id = match bond.pin {
+            Some(_) => Id::Moved,
+            None => Id::Pane,
+        };
+        named(scene, (id, BODY), (x, y, start - 40), &shown);
     }
 }
 
 /// Adds `name`, in `kind`, from (`x`, `y`) up to `right`, with a pencil after
-/// it: a tap types over it, as widget `id`.
+/// it: a tap types over it, as widget `id`, unless that only informs.
 fn named(
     scene: &mut Scene<Id>,
     (id, kind): (Id, Type),
@@ -594,6 +705,9 @@ fn named(
     let tall = (kind.size * 1.2) as i32;
     let words = Area::sized(x, y, wide, tall);
     widget::text(scene, id, words, name, kind, TEXT_PRIMARY);
+    if id == Id::Pane {
+        return;
+    }
     let top = y + (tall - MARK) / 2;
     let at = Area::sized(x + wide + BESIDE, top, MARK, MARK);
     scene.push(id, at, icon(Icon::Pen));
@@ -647,6 +761,7 @@ mod test {
 
     use std::time::Duration;
 
+    use stepanova_core::hash::DeviceID;
     use stepanova_core::hash::Hash as Pin;
     use stepanova_ui::keyboard::Key;
 
@@ -662,21 +777,25 @@ mod test {
         }
     }
 
-    /// A sync at `time` with a server whose vault had it all when `vaulted`
+    /// A sync `at` then with a server whose vault had it all when `vaulted`
     /// says.
-    fn last(time: &str, vaulted: Option<Stamp>) -> Last {
+    fn last(at: Stamp, vaulted: Option<Stamp>) -> Last {
         Last {
             print: Some("ab12 cd34 ef56 0789".to_owned()),
             vaulted,
             version: "0.1.0".to_owned(),
-            time: time.to_owned(),
+            at,
         }
     }
 
     /// The pane as it shows.
     fn shown(server: &Server) -> Scene<Id> {
         let mut scene = Scene::new();
-        let of = ("Home", Clock::Full);
+        let of = Shown {
+            clock: Clock::Full,
+            name: "Home",
+            opens: false,
+        };
         server.view(&mut scene, (153, 1540), (1620, 2160), of);
         server.keys(&mut scene, (1620, 2160));
         scene
@@ -752,7 +871,7 @@ mod test {
         let mut server = Server::new(Some(old));
         let at = clock::stamp();
         let backup = |day| format!("{} {day}", hour(at, Clock::Full));
-        server.synced(last("14:02", Some(at)));
+        server.synced(last(at, Some(at)));
         assert!(told(&server, &backup("today")));
         clock::pass(Duration::from_secs(24 * 60 * 60));
         assert!(
@@ -789,7 +908,7 @@ mod test {
         assert_eq!(server.told(), "Connected");
         server.sync();
         assert_eq!(server.told(), "Syncing…", "under way");
-        server.synced(last("14:03", None));
+        server.synced(last(clock::stamp(), None));
         assert!(told(&server, "No backup"), "it has no vault");
         assert_eq!(server.told(), "Connected", "done");
         assert_eq!(usb().shown(), "10.11.99.2");
@@ -809,6 +928,45 @@ mod test {
         assert!(moved.x < unpair.x, "one at each end");
         let apart = (moved.y - unpair.y).abs();
         assert!(apart < 4, "on a line of their own");
+    }
+
+    #[test]
+    fn a_library_shut_opens_and_changes_unless_another_build_wrote_it() {
+        let shut = |form| {
+            Server::shut(&Library {
+                bond: Some(bond(usb(), Some("token"), Some(Pin::of(b"it")))),
+                id: DeviceID::new([1; 16]),
+                stood: Stood::default(),
+                given: String::new(),
+                name: "Lab".into(),
+                inside: false,
+                first: false,
+                blank: false,
+                waits: 2,
+                form,
+            })
+        };
+        let ours = shut(Form::Ours);
+        assert!(told(&ours, "Open") && told(&ours, "2 waiting"));
+        assert!(!told(&ours, "Sync now"));
+        let changes = [Id::Name, Id::Moved, Id::Unpair];
+        let has = |server: &Server, id| shown(server).find(id).is_some();
+        assert!(
+            changes
+                .iter()
+                .all(|id| has(&ours, *id))
+        );
+        let older = shut(Form::Older);
+        assert!(told(&older, "Update and open"));
+        assert!(
+            !changes
+                .iter()
+                .any(|id| has(&older, *id))
+        );
+        assert!(
+            !has(&shut(Form::Other), Id::Open),
+            "it stays shut"
+        );
     }
 
     #[test]

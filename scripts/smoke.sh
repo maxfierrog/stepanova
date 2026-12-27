@@ -84,13 +84,21 @@ step() {
     rmemu tap 1450 208 >/dev/null
 }
 
-launch
-rmemu wait --idle 1000 >/dev/null
-rmemu ssh '(nohup sh -c "until grep -q \"stepping into\" /tmp/stepanova.log
-    do sleep 0.02; done; killall -KILL stepanova" >/dev/null 2>&1 &)'
-step
-await 'running xochitl && rmemu ssh "grep -q \"stepping into\" /tmp/stepanova.log"'
-rmemu ssh "test ! -e $store/inside" || fail "it is taken to be inside"
+# It may be there before it is killed, which tells nothing: then once more.
+tries=0
+while
+    launch
+    rmemu wait --idle 1000 >/dev/null
+    rmemu ssh '(nohup sh -c "until grep -q \"stepping into\" /tmp/stepanova.log
+        do sleep 0.02; done; killall -KILL stepanova" >/dev/null 2>&1 &)'
+    step
+    await 'running xochitl && rmemu ssh "grep -q \"stepping into\" /tmp/stepanova.log"'
+    rmemu ssh "test -e $store/inside"
+do
+    tries=$((tries + 1))
+    [ "$tries" -lt 5 ] || fail "it is taken to be inside"
+    rmemu ssh "rm $store/inside"
+done
 echo "smoke: killed on its way to another library, xochitl restored"
 
 launch

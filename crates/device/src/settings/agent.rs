@@ -113,15 +113,9 @@ pub(super) fn view(
     ((y, floor), right): ((i32, i32), i32),
     profile: &Profile,
     (agent, period): (Option<&AgentState>, Period),
-    (jobs, spot): (&[Job], Spot),
+    (jobs, spot): (&[Job], &Spot),
 ) {
     let pane = Id::Pane;
-    if spot.going.is_some() {
-        scene.target(
-            pane,
-            Area::sized(LEFT, y, right - LEFT, floor - y),
-        );
-    }
     let shown = spot.shown.and_then(|(id, page)| {
         let job = jobs
             .iter()
@@ -129,8 +123,7 @@ pub(super) fn view(
         Some((job, page))
     });
     if let Some((job, page)) = shown {
-        let going = spot.going == Some(job.id);
-        return job.view(scene, ((y, floor), right), page, going);
+        return job.view(scene, ((y, floor), right), page);
     }
     let costs = agent.map_or(&[][..], |agent| &agent.tiers[..]);
     let chosen = &profile.settings;
@@ -153,7 +146,7 @@ pub(super) fn view(
         false => rule(scene, pane, (y, right)),
     };
     if !jobs.is_empty() {
-        jobs::view(scene, ((y, floor), right), jobs, spot);
+        jobs::view(scene, ((y, floor), right), jobs, spot.page);
     }
 }
 

@@ -22,6 +22,7 @@ use stepanova_core::profile::Lamp;
 use stepanova_core::profile::Preset;
 use stepanova_core::profile::Profile;
 use stepanova_core::profile::STEPS;
+use stepanova_core::routine::Routine;
 use stepanova_core::routine::city;
 use stepanova_core::spaces::HOME;
 use stepanova_core::wire::AgentState;
@@ -138,8 +139,10 @@ pub(crate) enum Id {
     Session(u16),
     /// A choice of whether a scheduled job runs, for this tablet.
     Runs(u16, bool),
-    /// Asks whether to do away with a scheduled job, then does.
+    /// Deletes a scheduled job.
     Bin(u16),
+    /// Has the scheduled job deleted last come back.
+    Undo,
     /// Unloads a document.
     Unload(DocID),
     /// Has a document unloaded come back.
@@ -274,7 +277,7 @@ impl Settings {
     /// Leaves the pane shown: what was being typed in it, or asked, is
     /// dropped. Returns what that asks for, if anything.
     pub(crate) fn leave(&mut self) -> Option<Wish> {
-        self.spot.going = None;
+        self.spot.gone = None;
         match self.group {
             Group::Network => return self.wifi.leave(),
             Group::Library => {
@@ -446,17 +449,30 @@ impl Settings {
     }
 
     /// The scheduled jobs, as the tablet `device` lists them, `name` telling
-    /// what each session in the library is called.
+    /// what each session in the library is called, with the one deleted last
+    /// in its place.
     pub(crate) fn jobs(
         &self,
         device: Option<DeviceID>,
         name: impl Fn(DocID) -> Option<String>,
     ) -> Vec<Job> {
         let on = (device, self.profile.settings.clock);
-        self.profile
+        let mut all: Vec<&Routine> = self
+            .profile
             .routines
             .iter()
-            .map(|routine| Job::new(routine, on, name(routine.session)))
+            .chain(self.spot.gone.as_ref())
+            .collect();
+        all.sort_by_key(|routine| routine.id);
+        all.dedup_by_key(|routine| routine.id);
+        all.into_iter()
+            .map(|routine| {
+                let gone = self
+                    .profile
+                    .routine(routine.id)
+                    .is_none();
+                Job::new(routine, on, name(routine.session)).left(gone)
+            })
             .collect()
     }
 
@@ -505,7 +521,7 @@ impl Settings {
             Group::Agent => {
                 let told = (self.agent.as_ref(), self.period);
                 let room = ((y, size.1 - MARGIN / 2), right);
-                let jobs = (jobs, self.spot);
+                let jobs = (jobs, &self.spot);
                 agent::view(scene, room, &self.profile, told, jobs);
             },
             Group::Security => security(scene, (y, right), facts.guarded),
@@ -1082,7 +1098,6 @@ mod test {
     use crate::os::clock::Now;
     use crate::os::device::Disk;
     use stepanova_core::pack::daily;
-    use stepanova_core::routine::Routine;
     use stepanova_core::session::Effort;
     use stepanova_core::session::Params;
     use stepanova_ui::geom::Point;

@@ -44,9 +44,6 @@ const PAGER: i32 = 110;
 /// them; and of that, what the bin takes.
 const CHIPS: i32 = 340;
 const BIN: i32 = 78;
-/// How wide the button is that does away with a job, there while the job's
-/// bin was tapped.
-const DROP: i32 = 156;
 /// How tall a line of a job shown by itself is, how many say when it runs at
 /// most, how wide what a row says is at most, and how tall its foot is.
 const LINE: i32 = 42;
@@ -70,16 +67,18 @@ pub(crate) struct Job {
     /// The model it asks, and how hard that thinks, as Settings has them.
     asks: [Piece; 2],
     on: bool,
+    /// Whether it is deleted, unless that is undone.
+    gone: bool,
     pub(super) id: u16,
 }
 
 /// Where the person is among the scheduled jobs: the one shown by itself, if
-/// one is, with the page of what it asks; the job whose bin they tapped last,
-/// if they tapped nothing since; and the page of the list.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// one is, with the page of what it asks; the job deleted last, which can be
+/// undone until the pane is left; and the page of the list.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Spot {
     pub(crate) shown: Option<(u16, usize)>,
-    pub(crate) going: Option<u16>,
+    pub(crate) gone: Option<Routine>,
     pub(crate) page: usize,
 }
 
@@ -105,19 +104,23 @@ impl Job {
             words: routine.words.clone(),
             when: routine.when(clock),
             id: routine.id,
+            gone: false,
         }
+    }
+
+    /// The same, `gone` if it is deleted unless that is undone.
+    pub(super) fn left(self, gone: bool) -> Self {
+        Self { gone, ..self }
     }
 
     /// Adds it by itself from `y` down to `floor`, up to `right`: when it
     /// runs, how it asks, and page `page` of what; and under that the ways to
-    /// the rest of the pane, and to its session. It asks whether to do away
-    /// with it if it is `going`.
+    /// the rest of the pane, and to its session.
     pub(super) fn view(
         &self,
         scene: &mut Scene<Id>,
         ((y, floor), right): ((i32, i32), i32),
         page: usize,
-        going: bool,
     ) {
         let pane = Id::Pane;
         let room = right - LEFT;
@@ -130,7 +133,7 @@ impl Job {
             HEADING,
             TEXT_PRIMARY,
         );
-        self.chips(scene, (y, right), going);
+        self.chips(scene, (y, right));
         let when = widget::wrap(&self.when, BODY, room, WHEN);
         let y = write(scene, y + widget::BUTTON, &when, TEXT_SECONDARY);
         let y = rule(scene, pane, (y, right));
@@ -168,18 +171,9 @@ impl Job {
     }
 
     /// Adds its chips in the row at `y`, up to `right`: whether it is on, and
-    /// the bin, or the button that does away with it if it is `going`.
-    fn chips(
-        &self,
-        scene: &mut Scene<Id>,
-        (y, right): (i32, i32),
-        going: bool,
-    ) {
+    /// the bin.
+    fn chips(&self, scene: &mut Scene<Id>, (y, right): (i32, i32)) {
         let bin = Id::Bin(self.id);
-        if going {
-            let area = Area::sized(right - DROP, y, DROP, widget::CHIP);
-            return widget::firm(scene, bin, area, "Delete");
-        }
         let side = widget::ITEM as i32;
         let area = Area::sized(right - side, y + 3, side, side);
         widget::item(scene, bin, area, Icon::Bin, Mode::Button);
@@ -215,39 +209,43 @@ pub(super) fn tall(jobs: usize) -> i32 {
 }
 
 /// Adds `jobs` from `y` down to `floor`, up to `right`: the page the person
-/// is on, at `spot`, or the last, if they do not all fit.
+/// is on, `page`, or the last, if they do not all fit.
 pub(super) fn view(
     scene: &mut Scene<Id>,
     ((y, floor), right): ((i32, i32), i32),
     jobs: &[Job],
-    spot: Spot,
+    page: usize,
 ) {
     let pane = Id::Pane;
     label(scene, pane, y, HEAD, "Scheduled jobs");
     let fits = fits(jobs.len(), floor - y);
-    let (shown, at) = list::page(jobs, fits, spot.page);
+    let (shown, at) = list::page(jobs, fits, page);
     widget::pager(scene, (pane, Id::Jobs), (right - PAGER, y), at);
     shown
         .iter()
         .zip(0..)
         .for_each(|(job, n)| {
-            let going = spot.going == Some(job.id);
-            row(scene, (y + HEAD + n * ROW, right), job, going);
+            row(scene, (y + HEAD + n * ROW, right), job);
         });
 }
 
-/// The row of `job` at `y`, up to `right`, asking whether to do away with it
-/// if it is `going`.
-fn row(scene: &mut Scene<Id>, (y, right): (i32, i32), job: &Job, going: bool) {
+/// The row of `job` at `y`, up to `right`: once it is deleted, that, and what
+/// undoes it.
+fn row(scene: &mut Scene<Id>, (y, right): (i32, i32), job: &Job) {
     let id = Id::Job(job.id);
     let room = right - LEFT - CHIPS;
     let area = Area::sized(LEFT, y, room, ROW);
+    if job.gone {
+        lines(scene, Id::Pane, area, (&job.title, "Deleted"));
+        let at = (
+            right - widget::breadth("Undo"),
+            y + (ROW - widget::BUTTON) / 2,
+        );
+        widget::button(scene, Id::Undo, at, "Undo");
+        return;
+    }
     let told = format!("{}, {}", job.when, job.name);
     lines(scene, id, area, (&job.title, &told));
     scene.target(id, area);
-    job.chips(
-        scene,
-        (y + (ROW - widget::CHIP) / 2, right),
-        going,
-    );
+    job.chips(scene, (y + (ROW - widget::CHIP) / 2, right));
 }

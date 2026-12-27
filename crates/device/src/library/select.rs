@@ -37,6 +37,8 @@ use crate::library::catalog::Catalog;
 const ACTIONS: [Action; 3] = [Action::Hide, Action::Lock, Action::Unload];
 const BAR: i32 = 96;
 const FLOAT: i32 = 88;
+/// How far from the sides of the screen the floater stays.
+const ASIDE: i32 = 40;
 
 /* ENUMERATIONS */
 
@@ -197,9 +199,17 @@ impl Selection {
         toggle.touched = true;
     }
 
-    /// Stages tag `tag` to be on every document selected, or on none.
-    pub(crate) fn tag(&mut self, tag: String, on: bool) {
-        self.tags.insert(tag, on);
+    /// Stages tag `tag` to be on every document of `catalog` selected, or on
+    /// none, unless that is how they are.
+    pub(crate) fn tag(&mut self, tag: String, on: bool, catalog: &Catalog) {
+        let is = self
+            .docs()
+            .filter_map(|doc| catalog.get(doc))
+            .all(|meta| meta.work.tagged(&tag).is_some() == on);
+        match is {
+            true => self.tags.remove(&tag),
+            false => self.tags.insert(tag, on),
+        };
     }
 
     /// The tags of `catalog`, each with whether all the documents selected
@@ -377,24 +387,29 @@ pub(crate) fn bar(
     widget::floater(scene, Id::Bar, size, BAR, &slots);
 }
 
-/// Adds the floater that reports what Done did and offers Undo.
+/// Adds the floater that reports what Done did, as far as there is room for
+/// that, and offers Undo.
 pub(crate) fn undo(scene: &mut Scene<Id>, size: (i32, i32), summary: &str) {
-    let slots = [
-        Slot::Word {
-            text: summary.to_owned(),
-            mode: Mode::Label,
-            id: Id::Bar,
-            kind: BODY,
-        },
-        Slot::Rule,
-        Slot::Word {
-            text: "Undo".into(),
-            mode: Mode::Button,
-            id: Id::Undo,
-            kind: BODY_STRONG,
-        },
-    ];
-    widget::floater(scene, Id::Bar, size, FLOAT, &slots);
+    let slots = |text: String| {
+        [
+            Slot::Word {
+                text,
+                mode: Mode::Label,
+                id: Id::Bar,
+                kind: BODY,
+            },
+            Slot::Rule,
+            Slot::Word {
+                text: "Undo".into(),
+                mode: Mode::Button,
+                id: Id::Undo,
+                kind: BODY_STRONG,
+            },
+        ]
+    };
+    let room = size.0 - 2 * ASIDE - widget::wide(&slots(String::new()));
+    let summary = widget::fitted(summary, BODY, room).unwrap_or_default();
+    widget::floater(scene, Id::Bar, size, FLOAT, &slots(summary));
 }
 
 /* Utilities for Selection */
@@ -448,6 +463,7 @@ mod test {
 
     use stepanova_core::version::Stamp;
     use stepanova_ui::geom::Point;
+    use stepanova_ui::scene::Node;
 
     fn entry(n: u8, hidden: bool, locked: bool) -> (DocID, Meta) {
         let meta = Meta {
@@ -527,9 +543,9 @@ mod test {
             tags(&sel),
             [is("Rivers", false), is("Seas", true)]
         );
-        sel.tag("Seas".into(), false);
-        sel.tag("Lakes".into(), true);
-        sel.tag("Rivers".into(), true);
+        sel.tag("Seas".into(), false, &catalog);
+        sel.tag("Lakes".into(), true, &catalog);
+        sel.tag("Rivers".into(), true, &catalog);
         assert_eq!(
             tags(&sel),
             [
@@ -544,6 +560,30 @@ mod test {
                 .as_deref(),
             Some("2 documents tagged with 2 tags, untagged “Seas”")
         );
+        sel.tag("Seas".into(), true, &catalog);
+        assert_eq!(sel.batch().tags.len(), 2, "as it was");
+    }
+
+    #[test]
+    fn undo_is_on_the_screen_whatever_was_done() {
+        let summary = format!("Tagged “{}”", "reading ".repeat(30));
+        [(1620, 2160), (2160, 1620)]
+            .into_iter()
+            .for_each(|size| {
+                let mut scene: Scene<Id> = Scene::new();
+                undo(&mut scene, size, &summary);
+                let edge = |id| {
+                    let mine = |node: &&Node<Id>| node.id == id;
+                    let nodes = scene.nodes();
+                    let last = nodes.iter().rev().find(mine);
+                    last.unwrap()
+                        .area
+                        .bounds()
+                        .unwrap()
+                };
+                assert!(edge(Id::Bar).0 >= 0);
+                assert!(edge(Id::Undo).2 <= size.0);
+            });
     }
 
     #[test]

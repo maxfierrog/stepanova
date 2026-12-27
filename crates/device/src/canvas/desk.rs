@@ -142,7 +142,7 @@ pub(crate) struct Desk {
     unsaved: BTreeMap<DocID, String>,
     editor: Option<Editor>,
     things: Things,
-    rubbed: Option<geom::Point>,
+    rubbed: Option<Point>,
     panels: Vec<Panel>,
     heard: BTreeMap<DocID, Heard>,
     placing: Option<Placing>,
@@ -1384,16 +1384,18 @@ impl Desk {
             .is_some_and(|doc| self.unsaved.contains_key(&doc))
     }
 
-    /// Erases with the eraser as it is set, going from where it last was,
-    /// if it is the same contact, to `at`, as [`Sheet::erase`] does.
-    pub(crate) fn erase(&mut self, at: geom::Point) -> (Area, Class) {
+    /// Erases with the eraser as it is set, as [`Sheet::erase`] does, at `at`
+    /// on the panel as the page was `seen`, going there from where on the
+    /// panel it last was, if it is the same contact.
+    pub(crate) fn erase(&mut self, at: Point, seen: Viewport) -> (Area, Class) {
         let from = self
             .rubbed
             .replace(at)
             .unwrap_or(at);
         let view = self.seen();
+        let [from, to] = [from, at].map(|at| view.px(seen.sp(at)));
         self.sheet
-            .erase((view.px(from), view.px(at)), self.kit.rubber)
+            .erase((from, to), self.kit.rubber)
     }
 
     /// Ends an eraser contact, as [`Sheet::lift`] does.
@@ -3155,7 +3157,7 @@ pub(crate) mod test {
         let mut desk = reading();
         marked(&mut desk, LINE, &ports);
         assert_eq!(desk.len(), 1, "the highlight");
-        let (erased, _) = desk.erase(aimed(&desk, 375, LINE));
+        let (erased, _) = desk.erase(Point::new(375, LINE), desk.seen());
         desk.lift();
         assert!(!erased.empty(), "its band repaints");
         assert_eq!(desk.len(), 0, "the eraser takes it");

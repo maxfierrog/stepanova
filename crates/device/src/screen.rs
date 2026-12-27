@@ -701,7 +701,7 @@ impl Screen {
     }
 
     fn erase(&mut self, at: Point) {
-        self.tell(Pen::Erase(self.leaf.view.sp(at)));
+        self.tell(Pen::Erase(at, self.leaf.view));
     }
 
     /// Says where the pen has taken what goes with it, if that is news.
@@ -1097,7 +1097,7 @@ pub(crate) mod test {
             .heard
             .try_iter()
             .filter_map(|report| match report {
-                Report::Pen(Pen::Erase(at)) => Some(at),
+                Report::Pen(Pen::Erase(at, seen)) => Some(seen.sp(at)),
                 _ => None,
             })
             .zip(&views)
@@ -1184,7 +1184,7 @@ pub(crate) mod test {
                         .spots()
                         .next()
                         .map(|spot| spot.at),
-                    Report::Pen(Pen::Erase(at)) => Some(at),
+                    Report::Pen(Pen::Erase(at, seen)) => Some(seen.sp(at)),
                     _ => None,
                 });
             let first = Viewport::default().px(first.unwrap());

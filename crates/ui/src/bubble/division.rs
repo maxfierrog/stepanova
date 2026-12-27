@@ -44,11 +44,12 @@ struct Change<'a> {
 impl Object {
     /// The pages that are not the same in the first and the second of `ways`,
     /// each way standing out as is said beside it, or left out if nothing is,
-    /// in lines of as many as a room `room` wide has, `em` pixels to the em.
+    /// in lines of as many as a room `room` wide has, `em` pixels to the em;
+    /// and where the middle of each drawn in the first line is.
     pub fn divided(
         ways: [(&[Page], Option<Lit>); 2],
         (room, em): (f32, f32),
-    ) -> Object {
+    ) -> (Object, Vec<f32>) {
         let [was, is] = ways.map(|(pages, _)| pages);
         let lits = ways.map(|(_, lit)| lit);
         let line = LINE * FINE * em;
@@ -56,8 +57,8 @@ impl Object {
             .iter()
             .filter_map(|change| change.drawn(lits, (room, em)))
             .fold(
-                (Object::default(), (0.0, 0.0)),
-                |(mut all, (x, top)), own| {
+                ((Object::default(), Vec::new()), (0.0, 0.0)),
+                |((mut all, mut middles), (x, top)), (own, own_middles)| {
                     let (x, top) = match x + own.wide <= room + 1.0 {
                         true => (x, top),
                         false => (0.0, all.laid.height + line / 2.0),
@@ -69,7 +70,10 @@ impl Object {
                         .max(top + own.laid.height);
                     let next = x + own.wide + APART * em;
                     all.laid.add(own.laid, (x, top));
-                    (all, (next, top))
+                    if top == 0.0 {
+                        middles.extend(own_middles.iter().map(|at| x + at));
+                    }
+                    ((all, middles), (next, top))
                 },
             )
             .0
@@ -77,12 +81,13 @@ impl Object {
 }
 
 impl Change<'_> {
-    /// It, or nothing if no side of it is to be seen.
+    /// It, and where the middle of each side drawn is, or nothing if none is
+    /// to be seen.
     fn drawn(
         &self,
         lits: [Option<Lit>; 2],
         (room, em): (f32, f32),
-    ) -> Option<Object> {
+    ) -> Option<(Object, Vec<f32>)> {
         let sides: Vec<(&Shelves, Lit)> = self
             .sides
             .into_iter()
@@ -95,14 +100,16 @@ impl Change<'_> {
         let scale = (room / (whole * em)).min(1.0) * em;
         let (wide, tall) = (SMALL * wide * scale, SMALL * tall * scale);
         let mut object = Object::sized(whole * scale, tall);
-        sides
+        let middles = sides
             .into_iter()
             .zip(0..)
-            .for_each(|((shelves, lit), n)| {
+            .map(|((shelves, lit), n)| {
                 let x = n as f32 * (wide + CLOSE * scale);
                 let frame = (x, 0.0, wide, tall);
                 object.leaf(shelves, frame, (lit, SMALL * scale));
-            });
+                x + wide / 2.0
+            })
+            .collect();
         let kind = Type::new(FINE * em, REGULAR);
         let hand = (kind, TEXT_SECONDARY, Align::Center);
         let foot = tall + UNDER * em;
@@ -112,7 +119,7 @@ impl Change<'_> {
             .laid
             .line(&says, hand, frame);
         object.laid.height = foot + frame.3;
-        Some(object)
+        Some((object, middles))
     }
 }
 
@@ -212,7 +219,7 @@ mod test {
                     (&was[..], Some(Lit::Is)),
                     (&is[..], Some(Lit::Ghost)),
                 ];
-                let drawn = Object::divided(ways, (room * 20.0, 20.0));
+                let (drawn, _) = Object::divided(ways, (room * 20.0, 20.0));
                 assert!(drawn.laid.reach() <= room * 20.0 + 1.0);
                 assert_eq!(drawn.wide, drawn.laid.reach().max(drawn.wide));
             });

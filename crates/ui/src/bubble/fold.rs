@@ -211,12 +211,13 @@ impl Side {
     /// Adds what goes into a space, `load`, to `laid`, the first of its rows
     /// at `y`: as much of it as there are rows, and then how much more there
     /// is. It branches off a line at `x`, which comes from the point `from` in
-    /// row `row`.
+    /// row `row`, and goes on down to `foot`, if that is given.
     pub fn show(
         self,
         laid: &mut Laid,
         load: &Load,
         ((x, y), (from, row)): ((f32, f32), ((f32, f32), usize)),
+        foot: Option<f32>,
     ) {
         let em = self.em;
         let (titles, left) = load.sample(self.rows);
@@ -244,8 +245,8 @@ impl Side {
             .for_each(|(title, n)| {
                 title_in(laid, title, (load.lit, place(n), em))
             });
-        if !ends.is_empty() {
-            branches(laid, from, (x, BRANCH.1 * em), &ends);
+        if foot.is_some() || !ends.is_empty() {
+            branches(laid, from, (x, BRANCH.1 * em), (&ends, foot));
         }
         if left > 0 {
             more(laid, left, (place(first + used), em));
@@ -304,17 +305,18 @@ fn title_in(
     laid.say(way, (hand, 1), (x + own + gap, top, side - gap));
 }
 
-/// The lines from `from` across to `x`, along it, and from there to each of
-/// `ends`, `long` pixels to the right.
+/// The lines from `from` across to `x`, along it, down to `foot` if that is
+/// given, and from there to each of `ends`, `long` pixels to the right.
 fn branches(
     laid: &mut Laid,
     from: (f32, f32),
     (x, long): (f32, f32),
-    ends: &[f32],
+    (ends, foot): (&[f32], Option<f32>),
 ) {
     let mut line = |frame| laid.put(Look::fill(LINE_DEFAULT, 0.0), frame);
     let (top, foot) = ends
         .iter()
+        .chain(&foot)
         .fold((from.1, from.1), |(top, foot), end| {
             (top.min(*end), foot.max(*end))
         });

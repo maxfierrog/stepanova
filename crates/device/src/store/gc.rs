@@ -58,7 +58,7 @@ type Folder = (DocID, PathBuf);
 pub(crate) struct Known {
     pub(super) files: HashMap<Hash, bool>,
     trees: HashMap<Hash, Vec<Sourced>>,
-    heads: HashMap<Hash, Hash>,
+    pub(super) heads: HashMap<Hash, Hash>,
 }
 
 /* STRUCTURES */
@@ -228,6 +228,35 @@ impl Known {
             .insert(tree, names.clone());
         Ok(names)
     }
+}
+
+/// What the documents under `root` name themselves.
+pub(crate) fn begun(root: &Path) -> Result<Vec<Sourced>> {
+    Ok(Roots::read(root, &[])?
+        .named
+        .into_iter()
+        .map(|(_, named)| named)
+        .collect())
+}
+
+/// Has `known` know of one more checkpoint that `unread` has, and puts what
+/// that names there in its place. Nothing is left there once all are known.
+pub(crate) fn learn(
+    (objects, known): (&Objects, &mut Known),
+    unread: &mut Vec<Sourced>,
+) -> Result<()> {
+    let fresh = |(_, named): &Sourced| match named {
+        Named::Head(head) => !known.heads.contains_key(head),
+        Named::File(_) => false,
+    };
+    let last = unread.iter().rposition(fresh);
+    unread.truncate(last.map_or(0, |last| last + 1));
+    if let Some((_, Named::Head(head))) = unread.pop()
+        && let Some(tree) = known.tree(objects, head)?
+    {
+        unread.extend(known.names(objects, tree)?);
+    }
+    Ok(())
 }
 
 /// Removes every object of `objects` that neither a document under `root`

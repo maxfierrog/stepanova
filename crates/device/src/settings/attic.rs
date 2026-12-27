@@ -24,9 +24,9 @@ use stepanova_ui::token::FILL_DEEP;
 use stepanova_ui::token::FILL_EMPTY;
 use stepanova_ui::token::FILL_LEVEL;
 use stepanova_ui::token::HEADING;
+use stepanova_ui::token::LINE_STRONG;
 use stepanova_ui::token::TEXT_PRIMARY;
 use stepanova_ui::widget;
-use stepanova_ui::widget::Mode;
 
 use crate::os::clock::day;
 use crate::os::device::Disk;
@@ -43,8 +43,8 @@ use crate::settings::panes::rule;
 const HEAD: i32 = 80;
 /// How far a rule and the air around it reach.
 const RULE: i32 = 50;
-/// How much of a row the bin takes at its end.
-const BIN: i32 = 74;
+/// How far apart the buttons of a row are.
+const APART: i32 = 12;
 /// How far from the end of a heading its pager's middle is.
 const PAGER: i32 = 110;
 
@@ -303,14 +303,13 @@ impl Attic {
             },
             Some(Fate::Returning | Fate::Returned) => {},
             Some(Fate::Failed(_)) | None => {
-                let side = widget::ITEM as i32;
-                let at = y + (ROW - side) / 2;
-                let area = Area::sized(right - side, at, side, side);
-                let bin = Id::Erase(what);
-                widget::item(scene, bin, area, Icon::Bin, Mode::Button);
-                end -= BIN;
+                let look = (widget::BUTTON, LINE_STRONG);
+                let (at, bin) = (end - widget::BUTTON, Id::Erase(what));
+                widget::stud(scene, bin, (at, middle), look, Icon::Bin);
+                end = at - 24;
                 if whole {
-                    end = button(scene, end, Id::Restore(what), "Restore");
+                    let back = Id::Restore(what);
+                    end = button(scene, at - APART, back, "Restore");
                 }
                 let size = volume(held.bytes);
                 let wide = widget::measure(&size, BODY) + 2;

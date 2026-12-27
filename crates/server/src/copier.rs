@@ -767,6 +767,24 @@ mod test {
     }
 
     #[test]
+    fn a_form_locked_against_changes_leaves_with_all_it_says() {
+        let form = include_bytes!("../../pdf/tests/locked.pdf");
+        let ink = line(1, [point(300, 30), point(400, 30)]);
+        let books = copied(form.to_vec(), ink);
+        let shown = books.each_ref().map(|book| {
+            let field = darkest(book, (120, 160, 180, 20));
+            (said(book, 0), field < 128)
+        });
+        assert_eq!(shown[0], shown[1], "as the tablet shows it");
+        assert!(
+            shown[0]
+                .0
+                .contains("Lease of a boat")
+                && shown[0].1
+        );
+    }
+
+    #[test]
     fn a_book_of_the_newest_kind_of_pdf_leaves_too() {
         let mut file = sheet("BT /F1 12 Tf 72 700 Td (Rivers end.) Tj ET", "");
         file[5..8].copy_from_slice(b"2.0");

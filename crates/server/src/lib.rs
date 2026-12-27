@@ -23,6 +23,7 @@ pub mod claude;
 pub mod confine;
 mod copier;
 mod db;
+mod erase;
 pub mod export;
 mod eye;
 mod family;
@@ -123,6 +124,7 @@ use crate::agent::Prompt;
 use crate::claude::Completion;
 use crate::claude::Models;
 use crate::db::Db;
+use crate::erase::Seen;
 use crate::folder::ID;
 use crate::folder::LOCK;
 use crate::folder::OBJECTS;
@@ -210,6 +212,8 @@ pub struct Service {
     /// has none.
     vaulted: AtomicI64,
     books: Mutex<Vec<Arc<Reader>>>,
+    /// What it read of its objects, to tell which are needed.
+    read: Mutex<Seen>,
     tls: Arc<ServerConfig>,
     agent: Option<Agent>,
     math: Option<Draw>,
@@ -288,6 +292,7 @@ impl Service {
             db: Mutex::new(db),
             failing: Mutex::default(),
             books: Mutex::default(),
+            read: Mutex::default(),
             agent: None,
             open: false,
             math: None,
@@ -474,12 +479,17 @@ impl Service {
                     ..self.hello()
                 })
             },
-            Request::Have(hashes) => Response::Missing(
-                hashes
-                    .into_iter()
-                    .filter(|hash| !self.objects.has(hash))
-                    .collect(),
-            ),
+            Request::Have(hashes) => {
+                self.tables().spared(&hashes)?;
+                Response::Missing(
+                    hashes
+                        .into_iter()
+                        .filter(|hash| !self.objects.has(hash))
+                        .collect(),
+                )
+            },
+            Request::Holdings => Response::Holdings(self.holdings()?),
+            Request::Erase(what) => self.erase(what)?,
             Request::Seek {
                 behind,
                 device,

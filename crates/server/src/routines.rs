@@ -23,6 +23,7 @@ use std::sync::atomic::Ordering;
 use std::thread;
 use std::thread::JoinHandle;
 use std::time::Duration;
+use std::time::Instant;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
@@ -59,6 +60,7 @@ use crate::agent::Part;
 use crate::agent::Prompt;
 use crate::agent::repeated;
 use crate::db::Db;
+use crate::erase;
 use crate::jobs::Asker;
 use crate::jobs::COSTLY;
 use crate::jobs::DECLINED;
@@ -72,6 +74,8 @@ use crate::settings::zoned;
 
 /// How often the server looks at what is due.
 const LOOK: Duration = Duration::from_secs(20);
+/// How often it removes what was let go of.
+const TIDY: Duration = Duration::from_secs(60 * 60);
 /// How many seconds after a run failed it is tried again, each time.
 const RESTS: [i64; 3] = [600, 3_600, 4 * 3_600];
 /// Why a run failed that would only fail again.
@@ -165,17 +169,22 @@ pub(crate) struct Due {
 
 impl Service {
     /// Asks the agent, from now on, what is to be asked at set times, until
-    /// the server ends.
+    /// the server ends; and removes what a person let go of for good.
     pub fn attend(self: &Arc<Self>) {
         let service = Arc::clone(self);
         let mut keeper = Keeper::new(Arc::clone(self));
         thread::spawn(move || {
+            let mut tidied = None;
             while !service
                 .ending
                 .load(Ordering::Relaxed)
             {
                 keeper.look(now());
                 service.shut();
+                if tidied.is_none_or(|at: Instant| at.elapsed() > TIDY) {
+                    erase::tidied(&service);
+                    tidied = Some(Instant::now());
+                }
                 thread::sleep(LOOK);
             }
         });

@@ -28,6 +28,7 @@ use stepanova_core::profile::Size;
 use stepanova_core::richtext::Block;
 use stepanova_core::richtext::Inline;
 use stepanova_core::session::PLAIN;
+use stepanova_core::session::Params;
 use stepanova_core::session::Stage;
 use stepanova_core::session::Turn;
 use stepanova_draw::drawing::Drawing;
@@ -117,9 +118,13 @@ pub(crate) struct Turns {
 /// What the device has heard of a question that its session does not say.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Told {
-    /// It failed, saying why: told while its turn is as it was when it
-    /// failed, whatever is written in it since.
-    Failed { why: String, turn: Turn },
+    /// It failed, saying why, asked with these parameters: told while its
+    /// turn is as it was when it failed, whatever is written in it since.
+    Failed {
+        params: Params,
+        why: String,
+        turn: Turn,
+    },
     /// The server works on it: told while its turn waits under its ticket.
     Doing(Progress),
     /// The version it was sent from is not yet on the server: told while
@@ -670,11 +675,16 @@ impl Turns {
 }
 
 impl Told {
-    /// That question turn `id` of `doc` failed, saying `why`, as the turn
-    /// stands; nothing if `doc` has no such turn.
-    pub(crate) fn failed(why: String, doc: &Doc, id: GlyphID) -> Option<Self> {
+    /// That question turn `id` of `doc`, asked with `params`, failed, saying
+    /// `why`, as the turn stands; nothing if `doc` has no such turn.
+    pub(crate) fn failed(
+        (why, params): (String, Params),
+        doc: &Doc,
+        id: GlyphID,
+    ) -> Option<Self> {
         Some(Told::Failed {
             turn: doc.turn(id)?.clone(),
+            params,
             why,
         })
     }
@@ -1298,7 +1308,11 @@ pub(crate) mod test {
         assert!(long.ends_with('…'), "on one line: {long}");
         let returned = staged(vec![Stage::Cut(cut(556))]);
         let why = "No model is set up.";
-        let failed = Told::failed(why.into(), &returned, GlyphID(1));
+        let failed = Told::failed(
+            (why.into(), Params::default()),
+            &returned,
+            GlyphID(1),
+        );
         let heard = Heard::from([(GlyphID(1), failed.unwrap())]);
         let turns = Turns::new(
             &returned,
@@ -1341,7 +1355,8 @@ pub(crate) mod test {
     fn a_long_reason_a_question_failed_is_told_on_several_lines() {
         let doc = staged(vec![Stage::Cut(cut(556))]);
         let sheet = |why: &str| {
-            let failed = Told::failed(why.into(), &doc, GlyphID(1));
+            let failed =
+                Told::failed((why.into(), Params::default()), &doc, GlyphID(1));
             let heard = Heard::from([(GlyphID(1), failed.unwrap())]);
             let turns = Turns::new(
                 &doc,

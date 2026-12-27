@@ -27,6 +27,7 @@ use stepanova_core::portal::Buffer;
 use stepanova_core::portal::Origin;
 use stepanova_core::profile::Profile;
 use stepanova_core::profile::Settings as Chosen;
+use stepanova_core::session;
 use stepanova_core::session::Asked;
 use stepanova_core::spaces::HOME;
 use stepanova_core::version::Stamp;
@@ -1076,6 +1077,7 @@ impl App {
             JobState::Failed(why) => Some(why.clone()),
             JobState::Done(_) | JobState::Cancelled | JobState::Running => None,
         };
+        let params = session::asking(&loaded.doc).unwrap_or_default();
         let entry = (loaded, meta);
         let closed = sheet::closed(asked, state.ended()?, entry, &self.ports);
         self.ports.shut(asked.doc);
@@ -1083,7 +1085,8 @@ impl App {
         let (settled, meta) = closed?;
         self.shelf
             .file(asked.doc, meta, None);
-        let told = why.and_then(|why| Told::failed(why, &settled, asked.turn));
+        let told = why
+            .and_then(|why| Told::failed((why, params), &settled, asked.turn));
         self.desk
             .hear((asked.doc, asked.turn), told);
         self.refile(asked.doc)
@@ -5925,6 +5928,53 @@ mod test {
             .iter()
             .filter_map(asked)
             .collect()
+    }
+
+    #[test]
+    fn a_question_that_failed_is_asked_of_the_same_model_again() {
+        let again = |left: bool| {
+            let (dir, mut app) = stored();
+            app.session();
+            act(&mut app, Report::News(News::Link(Reach::Up)));
+            act(&mut app, Report::Pen(Pen::Stroke(1, line(500))));
+            let strongest = panels::Id::Param(Param::Tier(Tier::Strongest));
+            app.touch(Id::Canvas(strongest.into()));
+            tap(&mut app, panels::Id::Prompt);
+            app.ports.flush();
+            let listed = fs::read_to_string(dir.path().join("asking"));
+            let asked = Asked::parse(listed.unwrap().trim()).unwrap();
+            let doc = asked.doc;
+            let failed = JobState::Failed("The tokens are spent.".into());
+            let failed = Report::News(News::Answered(asked, failed));
+            let away = |app: &mut App| {
+                app.go(View::Library);
+                app.blank();
+            };
+            if left {
+                away(&mut app);
+            }
+            clock::pass(REST);
+            act(&mut app, failed);
+            app.step([]);
+            if !left {
+                away(&mut app);
+                app.step([]);
+            }
+            app.go(View::Library);
+            app.open(doc.into());
+            app.step([]);
+            let whole = app.area();
+            app.frame(vec![(whole, Class::Page)]);
+            assert!(waiting(&app).is_empty(), "it failed");
+            tap(&mut app, desk::Id::Again);
+            waiting(&app)[0].0
+        };
+        assert_eq!(again(true), Tier::Strongest, "failed while away");
+        assert_eq!(
+            again(false),
+            Tier::Strongest,
+            "failed, and then left"
+        );
     }
 
     #[test]

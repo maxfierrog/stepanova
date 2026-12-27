@@ -1127,7 +1127,28 @@ impl Note {
         self.layout.as_ref()?.offset(id)
     }
 
+    /// Has what shows follow `edit`, which was just applied. Returns the area
+    /// to repaint.
     fn sync(&mut self, edit: &Edit) -> Area {
+        let changed = self.follow(edit);
+        match removes(edit) {
+            true => changed.join(self.clear()),
+            false => changed,
+        }
+    }
+
+    /// Lets go of the shapes of what is in the note no more, as what was
+    /// within a glyph that was removed. Returns the area to repaint.
+    fn clear(&mut self) -> Area {
+        let doc = &self.doc;
+        self.shapes
+            .extract_if(.., |id, _| doc.body(*id).is_none())
+            .map(|(_, shape)| shape.bounds)
+            .fold(Area::default(), Area::join)
+    }
+
+    /// As [`Self::sync`], but for what was within what `edit` removed.
+    fn follow(&mut self, edit: &Edit) -> Area {
         match edit {
             Edit::Insert { tree, .. } => {
                 let (top, frame) = self.top(tree.id);
@@ -1146,15 +1167,6 @@ impl Note {
                     .shapes
                     .remove(id)
                     .map_or(Area::default(), |s| s.bounds);
-                let doc = &self.doc;
-                let mut area = gone;
-                self.shapes.retain(|kept, shape| {
-                    let here = doc.body(*kept).is_some();
-                    if !here {
-                        area = area.join(shape.bounds);
-                    }
-                    here
-                });
                 let (put, sunk): (Vec<Sunk>, Vec<Sunk>) = self
                     .sunk
                     .iter()
@@ -1164,7 +1176,7 @@ impl Note {
                 let area = put
                     .iter()
                     .map(|placed| placed.area)
-                    .fold(area, Area::join);
+                    .fold(gone, Area::join);
                 let sunk = put
                     .into_iter()
                     .chain(sunk)
@@ -1173,7 +1185,7 @@ impl Note {
             },
             Edit::Batch(edits) => edits
                 .iter()
-                .map(|e| self.sync(e))
+                .map(|e| self.follow(e))
                 .fold(Area::default(), Area::join),
         }
     }
@@ -1404,6 +1416,15 @@ fn split(drawn: Vec<(GlyphID, Layer)>) -> (Vec<(GlyphID, Shape)>, Vec<Sunk>) {
     (inks, images)
 }
 
+/// Whether `edit` removes anything.
+fn removes(edit: &Edit) -> bool {
+    match edit {
+        Edit::Batch(edits) => edits.iter().any(removes),
+        Edit::Insert { .. } | Edit::Set { .. } => false,
+        Edit::Remove { .. } => true,
+    }
+}
+
 /// The edits of `edit`, a batch's in order.
 fn flat(edit: Edit) -> impl Iterator<Item = Edit> {
     match edit {
@@ -1440,6 +1461,9 @@ mod test {
     mod hand;
 
     use super::*;
+
+    use std::time::Duration;
+    use std::time::Instant;
 
     use tiny_skia::Transform;
 
@@ -2216,5 +2240,27 @@ mod test {
                 .all(|(_, got, want)| (got - want).abs() <= 1.0),
             "widths drawn (zoom, got, want): {sizes:?}"
         );
+    }
+
+    #[test]
+    fn deleting_much_of_a_long_note_takes_no_time() {
+        let stroke = |n: i32| {
+            let at = (n % 1_500, n / 1_500 * 40);
+            let stroke = line(black(), at, (at.0 + 9, at.1));
+            Tree::leaf(GlyphID(n as u64 + 1), Body::Stroke(stroke))
+        };
+        let count = 20_000;
+        let page = Tree {
+            kids: (0..count).map(stroke).collect(),
+            ..Tree::leaf(GlyphID::ROOT, Body::Canvas)
+        };
+        let doc = Doc::from(page, count as u64 + 1).unwrap();
+        let mut note = Note::open(doc, None);
+        let ids: Vec<GlyphID> = (1..=1_000).map(GlyphID).collect();
+        let since = Instant::now();
+        note.remove(&ids);
+        let took = since.elapsed();
+        assert_eq!(note.len(), 19_000);
+        assert!(took < Duration::from_secs(1), "{took:?}");
     }
 }

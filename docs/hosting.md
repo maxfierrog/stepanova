@@ -400,7 +400,7 @@ runs:
   and open no terminal;
 - reach no network but the server, which passes on its requests to Claude,
   so the API key never leaves the server, and fetches pages for it, from
-  public addresses alone;
+  public addresses alone, on the ports sites answer on;
 - can ask Claude only for the tools the server gave it, and the commands it
   runs cannot use the library's tools themselves;
 - load none of your own Claude Code settings, memory, hooks or plugins.

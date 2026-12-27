@@ -65,6 +65,8 @@ const TEST: &str = "apart::test::does_what_it_is_given";
 const GIVEN: &str = "GIVEN";
 const BOOK: &str = "book";
 const COPIES: &str = "copy";
+/// Where a program tells Linux how soon to end it when memory runs out.
+const YIELDS: &str = "/proc/self/oom_score_adj";
 /// The copy of this program, once [`settle`] has made it.
 static COPY: OnceLock<PathBuf> = OnceLock::new();
 
@@ -100,10 +102,11 @@ pub(crate) struct Aide {
 /* STRUCTURES */
 
 /// The program as it runs, with what it is told as it reads it, and the
-/// lines it answers as they come.
+/// lines it answers as they come; and when it was looked at last.
 struct Running {
     answers: Receiver<String>,
     input: Sender<Vec<u8>>,
+    looked: Instant,
     family: Family,
     child: Child,
 }
@@ -122,6 +125,7 @@ impl Task {
 
     /// Does the task called `name`, for the server that asks.
     pub fn attend(name: &str) -> Result<()> {
+        yielding();
         match Script::named(name) {
             Some(script) => sketch::attend(script),
             None if name == COPIES => copier::attend(),
@@ -242,6 +246,7 @@ impl Running {
         });
         input.send(given.to_vec())?;
         Ok(Self {
+            looked: Instant::now(),
             answers,
             family,
             input,
@@ -249,6 +254,8 @@ impl Running {
         })
     }
 
+    /// What it answers to `question`. However soon that comes, what it takes
+    /// is looked at every [`STEP`], as many small answers add up.
     fn ask(
         &mut self,
         question: &Value,
@@ -258,22 +265,24 @@ impl Running {
             .input
             .send(format!("{question}\n").into());
         let since = Instant::now();
-        let answer = loop {
-            match self.answers.recv_timeout(STEP) {
-                Err(RecvTimeoutError::Disconnected) => {
-                    bail!("It ended without a word.")
-                },
-                Ok(answer) => break answer,
-                Err(_) if since.elapsed() > time => {
-                    bail!("It takes too much time.")
-                },
-                Err(_) if self.family.note()? > memory => {
-                    bail!("It takes too much memory.")
-                },
-                Err(_) => {},
+        loop {
+            let answer = self.answers.recv_timeout(STEP);
+            if answer == Err(RecvTimeoutError::Disconnected) {
+                bail!("It ended without a word.");
             }
-        };
-        Ok(serde_json::from_str(&answer)?)
+            if answer.is_err() && since.elapsed() > time {
+                bail!("It takes too much time.");
+            }
+            if self.looked.elapsed() >= STEP {
+                if self.family.note()? > memory {
+                    bail!("It takes too much memory.");
+                }
+                self.looked = Instant::now();
+            }
+            if let Ok(answer) = answer {
+                return Ok(serde_json::from_str(&answer)?);
+            }
+        }
     }
 }
 
@@ -286,6 +295,13 @@ impl Drop for Running {
 }
 
 /* Utilities for Task */
+
+/// Has the system end this program before the server, should memory run out.
+fn yielding() {
+    if cfg!(target_os = "linux") {
+        let _ = fs::write(YIELDS, "1000");
+    }
+}
 
 /// What the program was given to work on.
 pub(crate) fn given() -> Result<Vec<u8>> {
@@ -362,6 +378,21 @@ mod test {
         let once = "read x; echo noise; echo 'done: 1'; read x; echo 'done: 2'";
         let (said, ended, again) = ask(once, (much, wait));
         assert_eq!((said, ended, again), (Ok(json!(1)), false, true));
+    }
+
+    #[test]
+    fn a_program_that_answers_at_once_is_held_to_its_memory_too() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "while read x; do echo 'done: 1'; done"]);
+        let limits = (0, Duration::from_secs(5));
+        let mut aide = Aide::new(command, Vec::new(), limits);
+        assert!(
+            aide.ask(&Value::Null).is_ok(),
+            "not looked at yet"
+        );
+        thread::sleep(STEP);
+        let why = aide.ask(&Value::Null).unwrap_err();
+        assert_eq!(why.to_string(), "It takes too much memory.");
     }
 
     #[test]

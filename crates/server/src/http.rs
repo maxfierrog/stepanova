@@ -15,7 +15,7 @@
 //! in all and from one place; and a stranger's lasts no longer than pairing
 //! takes. The service's work runs off the network's threads.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::io::ErrorKind;
 use std::net::IpAddr;
@@ -61,6 +61,7 @@ use tokio::net::TcpListener;
 use tokio::net::TcpStream;
 use tokio::select;
 use tokio::sync::Mutex as Knocks;
+use tokio::sync::Notify;
 use tokio::task;
 use tokio::time;
 use tokio::time::timeout;
@@ -101,16 +102,18 @@ const PIECE: usize = 64 << 10;
 
 /* TYPE ALIASES */
 
-/// How many connections are open from each place.
-type Crowd = Arc<Mutex<HashMap<IpAddr, usize>>>;
+/// The connections that are open, in the order they came.
+type Crowd = Arc<Mutex<BTreeMap<u64, Guest>>>;
 
 /* STRUCTURES */
 
-/// How a connection fares: when anything last moved on it, and whether a
-/// device paired has asked for something on it.
+/// How a connection fares: when anything last moved on it, whether a device
+/// paired has asked for something on it, and whether it is to go, as another
+/// needs its place.
 struct Pulse {
     beat: Mutex<Instant>,
     known: AtomicBool,
+    goes: Notify,
 }
 
 /// An answer's bytes, of which every piece taken is a beat of `pulse`.
@@ -119,10 +122,17 @@ struct Given {
     rest: Bytes,
 }
 
+/// A connection that is open: where it is from, and how it fares.
+struct Guest {
+    pulse: Arc<Pulse>,
+    peer: IpAddr,
+}
+
 /// A connection's place among those open, given up when dropped.
 struct Seat {
+    pulse: Arc<Pulse>,
     crowd: Crowd,
-    peer: IpAddr,
+    number: u64,
 }
 
 /* IMPLEMENTATIONS */
@@ -146,7 +156,11 @@ pub async fn serve(service: Arc<Service>, listener: TcpListener) {
         };
         let (service, tls) = (Arc::clone(&service), tls.clone());
         tokio::spawn(async move {
-            converse(service, tls, tcp).await;
+            let pulse = Arc::clone(&seat.pulse);
+            select! {
+                () = converse(service, tls, tcp, &pulse) => {},
+                () = pulse.goes.notified() => {},
+            }
             drop(seat);
         });
     }
@@ -155,31 +169,58 @@ pub async fn serve(service: Arc<Service>, listener: TcpListener) {
 /* Utilities for serve */
 
 impl Seat {
-    /// A seat among `crowd` for a connection from `peer`, if there is room.
+    /// A seat among `crowd` for a connection from `peer`. If there is no
+    /// room, there or for its place, the stranger who came first has to go,
+    /// so that none keeps a device out by staying; if all are devices, there
+    /// is no seat.
     fn among(crowd: &Crowd, peer: IpAddr) -> Option<Self> {
         let peer = place(peer);
         let mut seats = locked(crowd);
+        let near = |guest: &Guest| guest.peer == peer;
         let own = seats
-            .get(&peer)
-            .copied()
-            .unwrap_or_default();
-        if own >= EACH || seats.values().sum::<usize>() >= ROOM {
-            return None;
+            .values()
+            .filter(|guest| near(guest))
+            .count();
+        if own >= EACH || seats.len() >= ROOM {
+            let first = seats
+                .iter()
+                .filter(|(_, guest)| own < EACH || near(guest))
+                .find(|(_, guest)| {
+                    !guest
+                        .pulse
+                        .known
+                        .load(Ordering::Relaxed)
+                })
+                .map(|(number, _)| *number)?;
+            let gone = seats.remove(&first)?;
+            gone.pulse.goes.notify_one();
         }
-        seats.insert(peer, own + 1);
+        let number = seats
+            .last_key_value()
+            .map_or(0, |(last, _)| last + 1);
+        let pulse = Arc::new(Pulse::default());
+        let guest = Guest {
+            pulse: Arc::clone(&pulse),
+            peer,
+        };
+        seats.insert(number, guest);
         let crowd = Arc::clone(crowd);
-        Some(Self { crowd, peer })
+        Some(Self {
+            number,
+            crowd,
+            pulse,
+        })
     }
 }
 
 impl Drop for Seat {
     fn drop(&mut self) {
         let mut seats = locked(&self.crowd);
-        let left = seats
-            .remove(&self.peer)
-            .unwrap_or_default();
-        if left > 1 {
-            seats.insert(self.peer, left - 1);
+        let own = seats
+            .get(&self.number)
+            .is_some_and(|guest| Arc::ptr_eq(&guest.pulse, &self.pulse));
+        if own {
+            seats.remove(&self.number);
         }
     }
 }
@@ -198,15 +239,19 @@ fn place(peer: IpAddr) -> IpAddr {
 
 /// Answers the requests that come over `tcp`, once through a handshake as
 /// `tls` describes, until either side ends the connection, or a stranger
-/// has stayed for long.
-async fn converse(service: Arc<Service>, tls: TlsAcceptor, tcp: TcpStream) {
+/// has stayed for long; `pulse` is told how it fares.
+async fn converse(
+    service: Arc<Service>,
+    tls: TlsAcceptor,
+    tcp: TcpStream,
+    pulse: &Arc<Pulse>,
+) {
     let _ = tcp.set_nodelay(true);
     let Ok(Ok(stream)) = timeout(BRIEF, tls.accept(tcp)).await else {
         return;
     };
-    let pulse = Arc::new(Pulse::default());
     let answering = service_fn(|request| {
-        let (service, pulse) = (Arc::clone(&service), Arc::clone(&pulse));
+        let (service, pulse) = (Arc::clone(&service), Arc::clone(pulse));
         async move {
             let answer = answer(service, request, &pulse).await;
             let (code, bytes) = answer.unwrap_or_else(|code| (code, vec![]));
@@ -231,6 +276,7 @@ impl Default for Pulse {
         Self {
             beat: Mutex::new(Instant::now()),
             known: AtomicBool::default(),
+            goes: Notify::new(),
         }
     }
 }
@@ -433,8 +479,15 @@ mod test {
     fn one_address_cannot_take_every_seat_and_seats_are_given_up() {
         let crowd = Crowd::default();
         let peer = |n: u8| IpAddr::from([10, 0, 0, n]);
+        let paired = |seat: Seat| {
+            seat.pulse
+                .known
+                .store(true, Ordering::Relaxed);
+            seat
+        };
         let seats: Vec<Seat> = (0..EACH)
             .filter_map(|_| Seat::among(&crowd, peer(1)))
+            .map(paired)
             .collect();
         assert_eq!(seats.len(), EACH);
         assert!(Seat::among(&crowd, peer(1)).is_none(), "no more");
@@ -445,6 +498,7 @@ mod test {
         let full: Vec<Seat> = (3..100)
             .flat_map(|n| (0..EACH).map(move |_| n))
             .filter_map(|n| Seat::among(&crowd, peer(n)))
+            .map(paired)
             .collect();
         assert_eq!(seats.len() + full.len(), ROOM);
         drop((seats, full));
@@ -452,8 +506,36 @@ mod test {
         let near = |n: u16| IpAddr::from([0x2001, 0xdb8, 0, 1, n, 0, 0, n]);
         let seats: Vec<Seat> = (0..99)
             .filter_map(|n| Seat::among(&crowd, near(n)))
+            .map(paired)
             .collect();
         assert_eq!(seats.len(), EACH, "one network is one place");
+    }
+
+    #[test]
+    fn a_stranger_goes_when_another_needs_the_seat_and_a_device_stays() {
+        let crowd = Crowd::default();
+        let peer = |n: usize| IpAddr::from([10, 0, 0, (n / EACH) as u8]);
+        let seats: Vec<Seat> = (0..ROOM)
+            .filter_map(|n| Seat::among(&crowd, peer(n)))
+            .collect();
+        seats[0]
+            .pulse
+            .known
+            .store(true, Ordering::Relaxed);
+        let there = |n: usize| {
+            let number = seats[n].number;
+            locked(&crowd).contains_key(&number)
+        };
+        let _near = Seat::among(&crowd, peer(EACH)).unwrap();
+        assert!(!there(EACH), "the first from the same place");
+        let _far = Seat::among(&crowd, [10, 9, 9, 9].into()).unwrap();
+        assert!(
+            there(0) && !there(1),
+            "the first who is a stranger"
+        );
+        assert_eq!(locked(&crowd).len(), ROOM);
+        drop(seats);
+        assert_eq!(locked(&crowd).len(), 2, "only the last two stay");
     }
 
     #[test]

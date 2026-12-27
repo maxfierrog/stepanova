@@ -404,7 +404,7 @@ fn between(scene: &mut Scene<Id>, x: i32) -> i32 {
 
 /// The spaces of `path`, each called as `name` says, as far as there is
 /// `room`: in place of those in the middle there is no room for, the last of
-/// them, as dots.
+/// them, as dots; and if that is not enough, the longest names cut.
 fn fitting<'a>(
     path: &[u16],
     room: i32,
@@ -429,12 +429,76 @@ fn fitting<'a>(
     (0..path.len().saturating_sub(1).max(1))
         .map(without)
         .find(|shown| wide(shown) <= room)
-        .unwrap_or_else(|| without(path.len().saturating_sub(2)))
+        .unwrap_or_else(|| {
+            shortened(without(path.len().saturating_sub(2)), room)
+        })
+}
+
+/// `shown` in `room`: the names wider than all can be, cut to that.
+fn shortened<'a>(
+    shown: Vec<(u16, Cow<'a, str>)>,
+    room: i32,
+) -> Vec<(u16, Cow<'a, str>)> {
+    let bare = |id: u16| broad(id, "", BODY_STRONG) + BETWEEN;
+    let taken: i32 = shown
+        .iter()
+        .map(|(id, _)| bare(*id))
+        .sum();
+    let widths: Vec<i32> = shown
+        .iter()
+        .map(|(_, name)| widget::measure(name, BODY_STRONG))
+        .collect();
+    let fits = |most: i32| {
+        let wide: i32 = widths
+            .iter()
+            .map(|wide| most.min(*wide))
+            .sum();
+        taken + wide <= room
+    };
+    let most = (0..=room)
+        .rev()
+        .find(|most| fits(*most))
+        .unwrap_or_default();
+    shown
+        .into_iter()
+        .map(|(id, name)| {
+            let cut = widget::fitted(&name, BODY_STRONG, most);
+            (id, cut.map_or(name, Cow::Owned))
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn the_way_keeps_clear_of_what_is_beside_it_whatever_the_names() {
+        let long = "What the reading group is to read this ";
+        let mut profile = Profile::default();
+        let spaces = &mut profile.spaces;
+        spaces.seat(HOME, long, HOME);
+        spaces.seat(1, long, HOME);
+        spaces.seat(2, "Essays", 1);
+        spaces.seat(3, long, 2);
+        let room = 1620 - LEFT - RIGHT;
+        [1, 2, 3]
+            .into_iter()
+            .for_each(|id| {
+                let shown =
+                    fitting(&spaces.path(id), room, |id| spaces.name(id));
+                let wide: i32 = shown
+                    .iter()
+                    .map(|(id, name)| broad(*id, name, BODY_STRONG) + BETWEEN)
+                    .sum();
+                assert!(wide <= room, "{shown:?}");
+                assert!(shown.iter().all(|(id, name)| {
+                    name.len() > 9
+                        || **name == *spaces.name(*id)
+                        || **name == *REST
+                }));
+            });
+    }
 
     #[test]
     fn a_space_that_goes_leaves_one_in_the_space_around_it() {

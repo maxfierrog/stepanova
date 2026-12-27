@@ -442,7 +442,8 @@ impl App {
         match after {
             After::Step(_) => self.ports.part(&self.stood()),
             _ => {
-                self.ports.stand(&self.stood());
+                self.ports
+                    .stand(None, &self.stood());
                 self.ports.show(Cmd::Quit);
             },
         }
@@ -1805,7 +1806,6 @@ impl App {
 
     /// Does what a tap on widget `id` of Settings asks.
     fn alter(&mut self, id: panes::Id) -> Damage {
-        let going = self.settings.spot.going.take();
         match id {
             panes::Id::Sidebar(sidebar::Id::Group(group)) => {
                 let wish = self.settings.choose(group);
@@ -1866,12 +1866,25 @@ impl App {
                 self.keep();
                 self.ports.snapshot();
             },
-            panes::Id::Bin(id) if going == Some(id) => {
-                let gone = self.reset(vec![Piece::Routine(id, None)]);
+            panes::Id::Bin(id) => {
+                let gone = self
+                    .settings
+                    .profile
+                    .routine(id)
+                    .cloned();
+                (self.settings.spot.gone, self.settings.spot.shown) =
+                    (gone, None);
+                let damage = self.reset(vec![Piece::Routine(id, None)]);
                 self.ports.snapshot();
-                return gone;
+                return damage;
             },
-            panes::Id::Bin(id) => self.settings.spot.going = Some(id),
+            panes::Id::Undo => {
+                let job = self.settings.spot.gone.take()?;
+                let piece = Piece::Routine(job.id, Some(job));
+                let damage = self.reset(vec![piece]);
+                self.ports.snapshot();
+                return damage;
+            },
             panes::Id::Unload(doc) => {
                 let chosen = *self.chosen();
                 self.shelf
@@ -2091,14 +2104,22 @@ impl App {
                     .spaces
                     .seat(HOME, name, HOME);
             });
+        let named = self.ports.libraries();
+        self.settings.rack.rename(&named);
     }
 
     /// Has `library`, which is chosen and Stepanova is not inside, be backed
     /// up to the server `bond` names from now on.
     fn bind(&mut self, library: DeviceID, bond: Bond) {
         self.ports.bind(library, &bond);
+        let Some((_, server)) = self.settings.rack.chosen() else {
+            return;
+        };
+        let stood = server.stood();
+        self.ports
+            .stand(Some(library), &stood);
         if let Some(listed) = self.settings.rack.listed() {
-            listed.bond = Some(bond);
+            (listed.bond, listed.stood) = (Some(bond), stood);
         }
     }
 
@@ -2584,7 +2605,11 @@ impl App {
         self.settings
             .rack
             .several()
-            .then(|| spaces.name(HOME))
+            .then(|| {
+                self.settings
+                    .rack
+                    .called(spaces.name(HOME))
+            })
     }
 
     /// Measures the disk again, if Storage is the pane chosen.
@@ -3116,6 +3141,7 @@ impl App {
                 .profile
                 .spaces
                 .name(HOME);
+            let name = self.settings.rack.called(name);
             let stands = self
                 .settings
                 .server
@@ -5711,6 +5737,50 @@ mod test {
     }
 
     #[test]
+    fn a_library_is_listed_as_it_is_said_to_be() {
+        let home = tempdir().unwrap();
+        let (_dir, mut app, other) = housed(&home);
+        let bond = Bond {
+            address: Address::parse("other.example").unwrap(),
+            pin: Some(Hash::of(b"its certificate")),
+            token: Some("token".into()),
+        };
+        app.ports.bind(other, &bond);
+        let stood = Stood {
+            synced: Some(Stamp(7)),
+            ..Stood::default()
+        };
+        app.ports
+            .stand(Some(other), &stood);
+        act(&mut app, swiped(Side::Left));
+        tap(&mut app, sidebar::Id::Group(Group::Library));
+        tap(&mut app, libraries::Id::Library(1));
+        let synced = |app: &App| {
+            app.settings.rack.libraries[1]
+                .stood
+                .synced
+        };
+        let (_, server) = app.settings.rack.chosen().unwrap();
+        assert_eq!(server.stood().synced, Some(Stamp(7)));
+        tap(&mut app, server::Id::Moved);
+        let key = Typing::Key(Key::Char('1'));
+        tap(&mut app, server::Id::Steps(key));
+        let key = Typing::Key(Key::Action);
+        tap(&mut app, server::Id::Steps(key));
+        assert_eq!(synced(&app), None, "not with this one");
+        tap(&mut app, server::Id::Undo);
+        assert_eq!(synced(&app), Some(Stamp(7)), "as it was");
+        app.stock();
+        assert_eq!(synced(&app), Some(Stamp(7)), "and stays");
+        let name = app.settings.rack.libraries[0]
+            .name
+            .clone();
+        app.call(other, &name);
+        let called = &app.settings.rack.libraries[1].name;
+        assert_eq!(*called, format!("{name} 2"), "told apart at once");
+    }
+
+    #[test]
     fn a_library_is_changed_while_stepanova_is_inside_another() {
         let home = tempdir().unwrap();
         let (_dir, mut app, other) = housed(&home);
@@ -5733,6 +5803,7 @@ mod test {
         let listed = |app: &App| app.settings.rack.libraries[1].clone();
         let kept = listed(&app);
         assert_eq!((&*kept.name, kept.waits), ("lab", 1));
+        assert_eq!(kept.stood.synced, None);
         assert_eq!(kept.bond.unwrap().token, None);
         tap(&mut app, server::Id::Undo);
         app.stock();
@@ -6860,19 +6931,10 @@ mod test {
         assert_eq!(on(&app), Some(device));
         app.ports.flush();
         tap(&mut app, panes::Id::Bin(1));
-        assert_eq!(on(&app), Some(device), "only asked");
-        tap(&mut app, sidebar::Id::Group(Group::Agent));
-        tap(&mut app, panes::Id::Bin(1));
-        assert_eq!(on(&app), Some(device), "asked anew");
+        assert_eq!(app.settings.profile.routines, [], "at once");
         assert!(!shows(&app, panes::Id::Runs(1, true)));
-        act(
-            &mut app,
-            Report::Pen(Pen::Tap(Point::new(1000, 1900))),
-        );
-        assert!(
-            shows(&app, panes::Id::Runs(1, true)),
-            "asks no more"
-        );
+        tap(&mut app, panes::Id::Undo);
+        assert_eq!(on(&app), Some(device), "back, and on");
         tap(&mut app, panes::Id::Job(1));
         assert!(
             shows(&app, panes::Id::Runs(1, true)),
@@ -6890,10 +6952,13 @@ mod test {
         app.frame(Vec::new());
         let versions = app.ports.past().len();
         tap(&mut app, panes::Id::Bin(1));
-        tap(&mut app, panes::Id::Bin(1));
         assert_eq!(app.settings.profile.routines, []);
         assert_eq!(app.ports.past().len(), versions + 1);
         assert!(!shows(&app, panes::Id::Whole), "nothing to leave");
+        assert!(shows(&app, panes::Id::Undo));
+        tap(&mut app, sidebar::Id::Group(Group::Input));
+        tap(&mut app, sidebar::Id::Group(Group::Agent));
+        assert!(!shows(&app, panes::Id::Undo), "until it is left");
     }
 
     #[test]

@@ -282,7 +282,15 @@ impl Wifi {
         let at = Area::sized(LEFT + 120, y + 30, right - LEFT - 340, 36);
         let (state, news) = self.state(link, seeks);
         let color = if news { TEXT_PRIMARY } else { TEXT_SECONDARY };
-        widget::text(scene, id, at, &state, BODY, color);
+        let (x, _, end, _) = at.bounds().unwrap_or_default();
+        let told = widget::wrap(&state, BODY, end - x, 2);
+        let top = if told.len() > 1 { y + 8 } else { y + 30 };
+        told.iter()
+            .zip(0..)
+            .for_each(|(line, n)| {
+                let at = Area::new(x, top + n * 36, end, top + n * 36 + 36);
+                widget::text(scene, id, at, line, BODY, color);
+            });
         rule(scene, id, (y + 90, right));
         let now = self.now(link, seeks);
         match &self.page {

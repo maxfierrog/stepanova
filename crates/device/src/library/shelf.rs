@@ -1447,7 +1447,9 @@ impl Shelf {
             return;
         };
         match card.tap(id, size) {
-            tags::Upshot::Tag(tag, on) => select.tag(tag, on),
+            tags::Upshot::Tag(tag, on) => {
+                select.tag(tag, on, &self.catalog);
+            },
             tags::Upshot::Closed => self.over = None,
             tags::Upshot::Drawn => {},
         }

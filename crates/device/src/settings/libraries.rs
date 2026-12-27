@@ -223,6 +223,21 @@ impl Rack {
             .find(|library| library.id == *id)
     }
 
+    /// Has the libraries be called as they are in `named`, in the order they
+    /// are in.
+    pub(crate) fn rename(&mut self, named: &[Library]) {
+        self.libraries
+            .iter_mut()
+            .for_each(|library| {
+                let is = named
+                    .iter()
+                    .find(|is| is.id == library.id);
+                if let Some(is) = is {
+                    library.name.clone_from(&is.name);
+                }
+            });
+    }
+
     /// Begins the step into `library`, which waits for what is to be sent if
     /// any of it can be, as it `sends`.
     pub(crate) fn begin(&mut self, library: DeviceID, sends: bool) {
@@ -733,7 +748,7 @@ mod test {
         has(&rack, "Removed, 1 unsent");
         rack.libraries[1].waits = 0;
         rack.libraries[1].stood.synced = Some(Stamp(1));
-        has(&rack, "Removed, on its server");
+        has(&rack, "Removed, on server");
         rack.libraries[1].bond = None;
         rack.libraries[1].stood.docs = 4;
         has(&rack, "Removed, only copy");

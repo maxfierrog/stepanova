@@ -67,16 +67,16 @@ fn undo_tapped_twice_marks_nothing_for_deletion() {
 }
 
 #[test]
-fn a_job_is_deleted_by_a_second_tap_and_not_by_one_made_twice() {
+fn a_job_deleted_can_be_undone_though_its_bin_was_tapped_twice() {
     let (_dir, mut app) = written();
     app.session();
     act(&mut app, Report::Pen(Pen::Stroke(1, line(500))));
     jobs(&mut app, 1);
     let left = |app: &App| app.settings.profile.routines.len();
     twice(&mut app, panes::Id::Bin(1));
-    assert_eq!(left(&app), 1, "it asks first");
-    tap(&mut app, panes::Id::Bin(1));
     assert_eq!(left(&app), 0);
+    tap(&mut app, panes::Id::Undo);
+    assert_eq!(left(&app), 1);
 }
 
 #[test]

@@ -129,7 +129,8 @@ pub(crate) enum Pairing {
 
 /// What the pane shows: what the library is called, as it is typed, if it is,
 /// the steps that pair, the bond with the server paired
-/// with, if any, or as it was before it was put down or changed, whether the
+/// with, if any, or as it was before it was put down or changed, with the last
+/// sync there was then, whether the
 /// server is in reach, or why not, whether a sync asked for is under way, or
 /// came to nothing, how much waits to be sent, the last sync, if there was one,
 /// and what it left behind, if anything, and how many documents there are, and
@@ -142,7 +143,7 @@ pub(crate) struct Server {
     pub(crate) docs: usize,
     pub(crate) away: usize,
     paired: Option<Bond>,
-    undo: Option<Bond>,
+    undo: Option<(Bond, Option<Last>)>,
     waiting: Option<usize>,
     shut: Option<Form>,
     stuck: Option<String>,
@@ -152,6 +153,7 @@ pub(crate) struct Server {
 }
 
 /// The last sync with the server.
+#[derive(Clone)]
 pub(crate) struct Last {
     /// The fingerprint of the certificate the server is trusted by, over
     /// TLS.
@@ -319,8 +321,8 @@ impl Server {
             (None, _) if self.docs == 0 => "Removed, was empty".to_owned(),
             (None, _) => "Removed, only copy".to_owned(),
             (_, Some(n @ 1..)) => format!("Removed, {n} unsent"),
-            _ if self.synced.is_none() => "Removed, never synced".to_owned(),
-            _ => "Removed, on its server".to_owned(),
+            _ if self.synced.is_none() => "Removed, not synced".to_owned(),
+            _ => "Removed, on server".to_owned(),
         }
     }
 
@@ -402,14 +404,15 @@ impl Server {
                 let addresses = near(Some(bond.address.clone()));
                 self.steps = Steps::new(Door::This, addresses);
                 self.steps.usual = usual;
-                self.undo = Some(bond);
+                self.undo = Some((bond, self.synced.clone()));
                 Some(Pairing::Unpair)
             },
             Id::Undo => {
-                let bond = self.undo.take()?;
+                let (bond, last) = self.undo.take()?;
                 if self.paired.is_some() {
                     self.afresh();
                 }
+                self.synced = last;
                 self.paired = Some(bond.clone());
                 self.steps.rest();
                 Some(Pairing::Keep(bond))
@@ -507,8 +510,10 @@ impl Server {
             address,
             ..was.clone()
         };
+        let last = self.synced.take();
         self.afresh();
-        self.undo.get_or_insert(was);
+        self.undo
+            .get_or_insert((was, last));
         self.paired = Some(bond.clone());
         Some(Pairing::Keep(bond))
     }

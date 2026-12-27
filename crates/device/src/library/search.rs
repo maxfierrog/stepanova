@@ -71,7 +71,7 @@ const HEADER: i32 = 123;
 const RECALL: i32 = 91;
 const CHIP: i32 = 54;
 const SIDE: i32 = 58;
-const TOP: i32 = 58;
+const TOP: i32 = 104;
 const GAP: i32 = 16;
 
 /* ENUMERATIONS */

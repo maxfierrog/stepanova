@@ -1678,6 +1678,13 @@ pub(crate) mod test {
         pub(crate) fn learned(&self) -> usize {
             self.known.heads.len()
         }
+
+        /// How many more of them it knows once it has done `task`.
+        pub(crate) fn learning(&mut self, task: Task) -> usize {
+            let before = self.learned();
+            self.task(task);
+            self.learned() - before
+        }
     }
 
     impl Stocked {

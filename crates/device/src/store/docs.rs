@@ -149,7 +149,7 @@ pub(crate) enum Task {
     /// Answers on `reply` with those of `docs`, or of all documents, that may
     /// be unloaded, and the bytes each would free.
     Spare {
-        reply: Reply<Vec<(DocID, u64)>>,
+        reply: Reply<Vec<(DocID, Option<u64>)>>,
         docs: Option<Vec<DocID>>,
     },
     /// Writes a new document as `written`, and its catalog entry, answering
@@ -318,7 +318,8 @@ pub(crate) struct Minting {
 /// hold all of it; `behind`, those whose journal had more than their latest
 /// checkpoint as the store opened; `shown`, the documents the app has open; and
 /// `room`, the bytes of the disk that new documents of the server leave free.
-/// `unread` is what the first sweep has yet to know of, once that has begun.
+/// `unread` is what is yet to be known of, while every version there is is
+/// read.
 pub(crate) struct Store {
     pub(super) guards: HashMap<Why, HashSet<Sourced>>,
     pub(super) worn: HashMap<DocID, bool>,
@@ -570,7 +571,9 @@ impl Store {
 impl Store {
     /// What the store takes of its disk.
     fn footprint(&mut self) -> Result<Footprint> {
-        self.tidy();
+        if !self.reads() {
+            self.tidy();
+        }
         let disk = device::disk(&self.root)
             .context("The disk's space cannot be read.")?;
         let documents = ["objects", "docs"]
@@ -591,12 +594,12 @@ impl Store {
             .map(|due| due.saturating_duration_since(now));
         let reading = self
             .unread
-            .as_ref()
-            .is_some_and(|unread| !unread.is_empty());
-        let rest = if reading { Duration::ZERO } else { PAUSE };
+            .is_some()
+            .then_some(Duration::ZERO);
         self.untidy
-            .then_some(rest)
+            .then_some(PAUSE)
             .into_iter()
+            .chain(reading)
             .chain(settle)
             .chain(retry)
             .min()
@@ -604,33 +607,35 @@ impl Store {
 
     /// Does what waited for no task to come: saves what could not be saved,
     /// or makes a version of how the tablet is set, if either is due, or else
-    /// sweeps. The first sweep reads every version there is, which can take
-    /// minutes: those are read one at a time, so that a task never waits for
-    /// more than one.
+    /// sweeps, once every version is read.
     pub(super) fn idle(&mut self) {
         let now = Instant::now();
         let retries = self.retrying.map(|(at, _)| at);
         match (retries, self.settles) {
             (Some(at), _) if at <= now => self.retry(),
             (_, Some(at)) if at <= now => self.task(Task::Snapshot),
-            _ if self.untidy && self.reads() => {},
+            _ if self.reads() => {},
             _ => self.tidy(),
         }
     }
 
-    /// Reads one more version for the first sweep. Returns whether there may
-    /// be others. One that does not read ends it, for the sweep to tell.
-    fn reads(&mut self) -> bool {
-        let mut unread = match self.unread.take() {
-            None => gc::begun(&self.root).unwrap_or_default(),
-            Some(unread) => unread,
-        };
-        let known = (&self.objects, &mut self.known);
-        if gc::learn(known, &mut unread).is_err() {
-            unread.clear();
-        }
+    /// Reads one more version that is not known of yet. Returns whether there
+    /// are others: then the rest follow, one between two tasks, and the app is
+    /// told once all are. To read all there are can take minutes after a
+    /// start, so what has to know what every version names asks this first,
+    /// and no task waits for more than one.
+    pub(crate) fn reads(&mut self) -> bool {
+        let begun = self.unread.take();
+        let reading = begun.is_some();
+        let mut unread = begun
+            .or_else(|| gc::begun(&self.root).ok())
+            .unwrap_or_default();
+        gc::learn((&self.objects, &mut self.known), &mut unread);
         let more = !unread.is_empty();
-        self.unread = Some(unread);
+        self.unread = more.then_some(unread);
+        if reading && !more {
+            self.tell(News::Read);
+        }
         more
     }
 
@@ -1666,6 +1671,13 @@ pub(crate) mod test {
     pub(crate) struct Stocked {
         keeper: Option<JoinHandle<()>>,
         dir: TempDir,
+    }
+
+    impl Store {
+        /// How many versions it knows what they name of.
+        pub(crate) fn learned(&self) -> usize {
+            self.known.heads.len()
+        }
     }
 
     impl Stocked {
@@ -2705,7 +2717,7 @@ pub(crate) mod test {
         acked(&mut store, doc);
         let spare = store.spare(None).unwrap();
         assert_eq!(spare.len(), 1);
-        assert!(spare[0].1 >= file.len() as u64, "{spare:?}");
+        assert!(spare[0].1 >= Some(file.len() as u64), "{spare:?}");
         let content = store.load(doc).unwrap().doc.tree();
         let server = stored(&store);
         store
@@ -2997,13 +3009,17 @@ pub(crate) mod test {
                 .find(|(doc, _)| *doc == docs[n]);
             parted(&mut store, docs[n]);
             swept(&mut store);
-            assert_eq!(said.unwrap().1, before - bytes(&store), "{n}");
+            assert_eq!(
+                said.unwrap().1,
+                Some(before - bytes(&store)),
+                "{n}"
+            );
             said.unwrap().1
         });
         assert!(
             freed
                 .iter()
-                .all(|bytes| *bytes > 0),
+                .all(|bytes| *bytes > Some(0)),
             "{freed:?}"
         );
     }
@@ -3045,7 +3061,10 @@ pub(crate) mod test {
         let freed = freed
             .iter()
             .find(|(doc, _)| *doc == book);
-        assert!(freed.unwrap().1 >= file.len() as u64, "{freed:?}");
+        assert!(
+            freed.unwrap().1 >= Some(file.len() as u64),
+            "{freed:?}"
+        );
         let server = stored(&store);
         parted(&mut store, book);
         store.tidy();
@@ -3106,6 +3125,50 @@ pub(crate) mod test {
                 ..Tree::leaf(GlyphID(1), copy)
             },
         )
+    }
+
+    #[test]
+    fn what_unloading_frees_is_told_once_every_version_is_read() {
+        let (dir, mut store, _docs) = linked();
+        store
+            .catalog()
+            .into_iter()
+            .for_each(|(doc, _)| acked(&mut store, doc));
+        drop(store);
+        let (telling, heard) = channel();
+        let mut store = Store::open(dir.path())
+            .unwrap()
+            .telling(telling);
+        let sizes = |store: &mut Store| -> Vec<Option<u64>> {
+            let spare = store.spare(None).unwrap();
+            spare
+                .into_iter()
+                .map(|(_, freed)| freed)
+                .collect()
+        };
+        assert_eq!(sizes(&mut store), [None; 4]);
+        assert_eq!(
+            store.learned(),
+            1,
+            "it does not wait for the rest"
+        );
+        store.footprint().unwrap();
+        assert_eq!(store.learned(), 2);
+        assert_eq!(store.pause(), Some(Duration::ZERO));
+        let read = || {
+            heard
+                .try_iter()
+                .any(|told| matches!(told, Report::News(News::Read)))
+        };
+        assert!(!read());
+        (0..9).for_each(|_| store.idle());
+        assert!(read(), "the app asks again");
+        assert!(
+            sizes(&mut store)
+                .iter()
+                .all(Option::is_some)
+        );
+        assert!(!read(), "once");
     }
 
     #[test]

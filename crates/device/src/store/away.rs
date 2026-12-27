@@ -236,11 +236,29 @@ impl Store {
             .collect()
     }
 
-    /// The documents to come back from the server, and those worn. The
-    /// links that stamp them are told as far as the documents holding them
-    /// can be read: one that cannot be keeps no other from coming back. A
-    /// session that a routine's answer waits for is wanted by that.
-    pub(crate) fn wanted(&mut self) -> Result<Vec<Wanted>> {
+    /// Whether anything is to come back from the server, as
+    /// [`Store::wanted`] has it.
+    pub(crate) fn awaits(&mut self) -> Result<bool> {
+        self.routines()?;
+        let docs = self.catalog();
+        Ok(self
+            .worn
+            .values()
+            .any(|lost| !*lost)
+            || docs
+                .iter()
+                .any(|(_, meta)| meta.home == Home::Wanted))
+    }
+
+    /// Whether a link that stamps a version may name what is not here: only
+    /// what every version names tells which then.
+    pub(crate) fn seeks(&mut self) -> Result<bool> {
+        let docs = self.catalog();
+        Ok(self.awaits()? || astray(&docs))
+    }
+
+    /// Has the sessions that a routine's answer waits for be wanted.
+    fn routines(&mut self) -> Result<()> {
         self.asking()
             .into_iter()
             .filter(Asked::routine)
@@ -249,7 +267,15 @@ impl Store {
                     self.want(asked.doc, true)
                 },
                 _ => Ok(()),
-            })?;
+            })
+    }
+
+    /// The documents to come back from the server, and those worn. The
+    /// links that stamp them are told as far as the documents holding them
+    /// can be read: one that cannot be keeps no other from coming back. A
+    /// session that a routine's answer waits for is wanted by that.
+    pub(crate) fn wanted(&mut self) -> Result<Vec<Wanted>> {
+        self.routines()?;
         let worn: Vec<Wanted> = self
             .worn
             .iter()
@@ -329,17 +355,13 @@ impl Store {
     /// alone. What stamps them is told as far as it can be read.
     pub(crate) fn strays(&mut self) -> Result<BTreeSet<Hash>> {
         let docs = self.catalog();
+        if !astray(&docs) {
+            return Ok(BTreeSet::new());
+        }
         let known: BTreeSet<DocID> = docs
             .iter()
             .map(|(doc, _)| *doc)
             .collect();
-        let gone = docs
-            .iter()
-            .flat_map(|(_, meta)| &meta.links)
-            .any(|link| !known.contains(&link.path.doc));
-        if !gone {
-            return Ok(BTreeSet::new());
-        }
         let found = gc::gleaned(&self.root, (&self.objects, &mut self.known))?;
         Ok(found
             .into_iter()
@@ -425,16 +447,28 @@ impl Store {
     }
 
     /// Those of `docs`, or of all documents, that may be unloaded, and the
-    /// bytes each would free: those of what nothing else on the tablet names.
+    /// bytes each would free: those of what nothing else on the tablet names,
+    /// which only once every version is read can be told.
     pub(super) fn spare(
         &mut self,
         docs: Option<&[DocID]>,
-    ) -> Result<Vec<(DocID, u64)>> {
+    ) -> Result<Vec<(DocID, Option<u64>)>> {
         let mut whole = self.whole()?;
         whole.retain(|doc| docs.is_none_or(|docs| docs.contains(doc)));
+        if self.reads() {
+            return Ok(whole
+                .into_iter()
+                .map(|doc| (doc, None))
+                .collect());
+        }
         let held = self.reserved();
         let known = &mut self.known;
-        gc::weigh(&self.root, &self.objects, (&held, known), &whole)
+        let freed =
+            gc::weigh(&self.root, &self.objects, (&held, known), &whole)?;
+        Ok(freed
+            .into_iter()
+            .map(|(doc, bytes)| (doc, Some(bytes)))
+            .collect())
     }
 
     /// The documents on the tablet that the server holds whole, with every
@@ -486,4 +520,16 @@ impl Store {
         let refs = Refs { head, ..refs };
         self.point(doc, &refs.based(Some(head)))
     }
+}
+
+/// Whether any of `docs`, which are all there are, links to one that is not
+/// among them.
+fn astray(docs: &[(DocID, Meta)]) -> bool {
+    let known: BTreeSet<DocID> = docs
+        .iter()
+        .map(|(doc, _)| *doc)
+        .collect();
+    docs.iter()
+        .flat_map(|(_, meta)| &meta.links)
+        .any(|link| !known.contains(&link.path.doc))
 }

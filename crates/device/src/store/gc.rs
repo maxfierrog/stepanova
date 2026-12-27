@@ -282,33 +282,43 @@ impl Known {
     }
 }
 
-/// What the documents under `root` name themselves.
+/// What the documents under `root` that can be read name themselves.
 pub(crate) fn begun(root: &Path) -> Result<Vec<Sourced>> {
-    Ok(Roots::read(root, &[])?
-        .named
+    Ok(folders(root)?
         .into_iter()
+        .filter_map(|folder| Roots::of(vec![folder], &[]).ok())
+        .flat_map(|roots| roots.named)
         .map(|(_, named)| named)
         .collect())
 }
 
 /// Has `known` know of one more checkpoint that `unread` has, and puts what
-/// that names there in its place. Nothing is left there once all are known.
+/// that names there in its place; passes over what does not read. Nothing is
+/// left there once all are known.
 pub(crate) fn learn(
     (objects, known): (&Objects, &mut Known),
     unread: &mut Vec<Sourced>,
-) -> Result<()> {
-    let fresh = |(_, named): &Sourced| match named {
-        Named::Head(head) => !known.heads.contains_key(head),
-        Named::File(_) => false,
-    };
-    let last = unread.iter().rposition(fresh);
-    unread.truncate(last.map_or(0, |last| last + 1));
-    if let Some((_, Named::Head(head))) = unread.pop()
-        && let Some(tree) = known.tree(objects, head)?
-    {
-        unread.extend(known.names(objects, tree)?);
+) {
+    let mut learned = false;
+    while let Some((source, named)) = unread.pop() {
+        let Named::Head(head) = named else {
+            continue;
+        };
+        if known.heads.contains_key(&head) {
+            continue;
+        }
+        if learned {
+            unread.push((source, named));
+            return;
+        }
+        let tree = known
+            .tree(objects, head)
+            .ok()
+            .flatten();
+        let below = tree.and_then(|tree| known.names(objects, tree).ok());
+        learned = tree.is_some();
+        unread.extend(below.unwrap_or_default());
     }
-    Ok(())
 }
 
 /// Removes every object of `objects` that neither a document under `root`

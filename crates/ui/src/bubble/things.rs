@@ -148,7 +148,7 @@ impl Things {
                 _ => None,
             },
             titles: &self.titles,
-            peek: Some(self.peek),
+            peek: self.peek,
             em,
         }
     }

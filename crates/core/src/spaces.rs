@@ -511,16 +511,6 @@ impl Spaces {
             .collect()
     }
 
-    /// Whether `then` has all of these as they are, and what it says otherwise
-    /// is only what else there is, and where documents are.
-    pub fn grows(&self, then: &Spaces) -> bool {
-        let ways = [self, then];
-        Spaces::seated(&ways)
-            .into_iter()
-            .chain(Spaces::divided(&ways))
-            .all(|id| id != HOME && self.get(id).is_none())
-    }
-
     /// Whether all that `then` says otherwise is of one of these, and that
     /// only what it is called, or in, or that it is gone.
     pub fn slight(&self, then: &Spaces) -> bool {

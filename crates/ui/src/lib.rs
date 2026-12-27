@@ -43,6 +43,7 @@ pub mod bubble {
     pub mod applet;
     pub mod branch;
     pub mod card;
+    pub mod division;
     pub mod exhibit;
     pub mod fold;
     pub mod laid;

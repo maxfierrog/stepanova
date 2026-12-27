@@ -2485,9 +2485,16 @@ pub(crate) mod test {
         let removed = plain(&service, gone);
         assert_eq!(
             removed.controls()[0].look,
-            Look::Choice,
-            "either way"
+            Look::Button,
+            "on one map, too"
         );
+        let pages = json!([{ "show": "pdfs", "title": "Papers" }]);
+        let divided = plain(
+            &service,
+            json!([{ "space": "Water", "pages": pages }]),
+        );
+        assert_eq!(divided.controls()[0].look, Look::Button);
+        assert_eq!(words(&divided), [false]);
     }
 
     #[test]

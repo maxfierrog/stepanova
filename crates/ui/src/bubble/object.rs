@@ -166,8 +166,8 @@ pub struct Kit<'a> {
     pub titles: &'a BTreeMap<DocID, String>,
     /// The panels of its notes, or none if they are as the device has them.
     pub notes: Option<&'a [Docked]>,
-    /// What of which space is looked at, if a tap can look at another.
-    pub peek: Option<Peek>,
+    /// Which space is looked into.
+    pub peek: Peek,
     /// How it tells hours.
     pub clock: Clock,
     /// Which hand its person writes with.
@@ -267,7 +267,12 @@ impl Object {
     }
 
     /// Draws a page of the library divided as `shelves` in `frame`.
-    fn leaf(&mut self, shelves: &Shelves, frame: Frame, how: (Lit, f32)) {
+    pub(super) fn leaf(
+        &mut self,
+        shelves: &Shelves,
+        frame: Frame,
+        how: (Lit, f32),
+    ) {
         let (lit, em) = how;
         self.laid
             .put(lit.edge(CORNER * em), frame);
@@ -691,7 +696,6 @@ pub fn option(
     n: usize,
     (lit, rooms, kit): (Lit, &[f32], Kit),
 ) -> Option<Object> {
-    let kit = Kit { peek: None, ..kit };
     fitted((told, &told.divided()), n, (lit, rooms, kit))
 }
 
@@ -903,7 +907,7 @@ fn section(
 }
 
 /// How wide and how tall a page is, with the screen sideways or not.
-fn size(aslant: bool) -> (f32, f32) {
+pub(super) fn size(aslant: bool) -> (f32, f32) {
     let tall = LEAF * SCREEN.1 as f32 / SCREEN.0 as f32;
     match aslant {
         false => (LEAF, tall),

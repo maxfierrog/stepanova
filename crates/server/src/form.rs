@@ -205,15 +205,14 @@ fn seen(control: &Control, things: &Things) -> Option<Control> {
 }
 
 /// Whether a tap that takes `was` to `is` adds pages to the library or takes
-/// some away, and changes none; or has it have more spaces, or others hold
-/// documents; or only does something slight to one. Either is seen from how it
-/// is, or told in a few words.
+/// some away, and changes none, which is seen from how it is; or is of its
+/// spaces, both ways of which are on one map, or told in a few words.
 fn comes(was: &Value, is: &Value) -> bool {
     let (Value::Config(was), Value::Config(is)) = (was, is) else {
         return false;
     };
-    if let (Piece::Spaces(was), Piece::Spaces(is)) = (was, is) {
-        return was.grows(is) || was.slight(is);
+    if let (Piece::Spaces(_), Piece::Spaces(_)) = (was, is) {
+        return true;
     }
     Piece::pages(&[was, is]).is_some_and(|own| own.iter().any(Vec::is_empty))
 }

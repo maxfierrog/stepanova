@@ -531,7 +531,7 @@ fn clipped(word: &str) -> String {
 
 /// That there are `count` more.
 pub fn others(count: usize) -> String {
-    format!("and {count} more")
+    format!("\u{2026}and {count} more")
 }
 
 /// All of `laid` one below the other, `gap` apart.

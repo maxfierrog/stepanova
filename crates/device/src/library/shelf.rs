@@ -35,6 +35,7 @@ use stepanova_core::shelves::Section;
 use stepanova_core::spaces::HOME;
 use stepanova_core::spaces::Spaces;
 use stepanova_core::version::Stamp;
+use stepanova_ui::folder;
 use stepanova_ui::geom::Area;
 use stepanova_ui::geom::Point;
 use stepanova_ui::keyboard::Key;
@@ -187,9 +188,9 @@ pub(crate) struct Shelf {
 /* STRUCTURES */
 
 /// A document's preview, at the grid's size and at a search result's, and
-/// the top of it, once the folder of a space shows that.
+/// what shows of it in a folder, by how many are before it there.
 struct Preview {
-    top: OnceCell<Option<Picture>>,
+    tops: [OnceCell<Option<Picture>>; folder::MOST],
     mini: Option<Picture>,
     full: Picture,
 }
@@ -244,8 +245,20 @@ impl Preview {
         let full = full
             .rounded(RADIUS_M)
             .unwrap_or(full);
-        let top = OnceCell::new();
-        Self { mini, full, top }
+        let tops = Default::default();
+        Self { tops, mini, full }
+    }
+
+    /// What shows of it in a folder, with `n` before it.
+    fn sheet(&self, n: usize) -> Option<Picture> {
+        let cut = || {
+            self.full
+                .top(folder::sheet(n), RADIUS_M)
+        };
+        self.tops
+            .get(n)?
+            .get_or_init(cut)
+            .clone()
     }
 }
 
@@ -1973,23 +1986,19 @@ impl Shelf {
 
     /// The space of `within`, as it is shown.
     fn nest<'a>(&self, within: &Within<'a>) -> Nest<'a> {
-        let top = |doc: &DocID| {
-            let preview = self.previews.get(doc)?;
-            let cut = || {
-                preview
-                    .full
-                    .top(grid::SHEET, RADIUS_M)
-            };
-            preview
-                .top
-                .get_or_init(cut)
-                .clone()
+        let sheet = |(n, doc): (usize, &DocID)| {
+            let picture = self
+                .previews
+                .get(doc)
+                .and_then(|preview| preview.sheet(n));
+            (*doc, picture)
         };
         Nest {
             sheets: within
                 .top
                 .iter()
-                .map(|doc| (*doc, top(doc)))
+                .enumerate()
+                .map(sheet)
                 .collect(),
             chosen: self.picked(Thing::Space(within.space.id)),
             name: &within.space.name,

@@ -18,6 +18,7 @@ use stepanova_core::spaces::HOME;
 use stepanova_core::spaces::Space;
 use stepanova_core::spaces::Spaces;
 use stepanova_core::version::Stamp;
+use stepanova_ui::folder::MOST;
 use stepanova_ui::geom::Area;
 use stepanova_ui::scene::Scene;
 use stepanova_ui::token::SMALL;
@@ -29,9 +30,6 @@ use stepanova_ui::widget;
 use crate::library::pages::Pages;
 
 /* CONSTANTS */
-
-/// How many documents of a space are known by name, for it to be told by.
-pub(crate) const TOP: usize = 3;
 
 /// Where the way starts, how far down it is, and how tall it is.
 const LEFT: i32 = 60;
@@ -263,7 +261,7 @@ impl Here {
     }
 
     /// The spaces right within this one, by name, and what of `docs`, each with
-    /// when it was created, is in them, with the first [`TOP`] of each.
+    /// when it was created, is in them, with the first [`MOST`] of each.
     pub(crate) fn within(
         &self,
         docs: impl Iterator<Item = (DocID, Stamp)>,
@@ -283,7 +281,7 @@ impl Here {
                     count: 0,
                     first: n,
                 });
-                if held.count < TOP {
+                if held.count < MOST {
                     held.top.push(doc);
                 }
                 held.last = created.max(held.last);

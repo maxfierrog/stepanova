@@ -19,6 +19,8 @@ const DARK: u8 = 64;
 const MID: u8 = 128;
 /// The ground pages lie on: a surface, never a mark.
 const LIGHT: u8 = 240;
+/// The grey of the inside of what is open.
+const PALE: u8 = 214;
 const WHITE: u8 = 255;
 
 /// `color/fill/inverse`: the instrument in hand, toggles that are on.
@@ -53,6 +55,9 @@ pub const TEXT_INVERSE: u8 = WHITE;
 
 /// `color/fill/empty`: the empty part of levels and bars.
 pub const FILL_EMPTY: u8 = MID;
+
+/// `color/fill/behind`: the back of a folder, behind what is in it.
+pub const FILL_BEHIND: u8 = PALE;
 
 /// `color/fill/level`: the filled part of levels and bars.
 pub const FILL_LEVEL: u8 = BLACK;

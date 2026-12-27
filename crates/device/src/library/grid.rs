@@ -5,15 +5,14 @@
 //! says so or has no room for a thumbnail; or, while it has nothing, words to
 //! that effect, with a page peeking in from the right edge, where new documents
 //! come from, if it is the whole library. A space has as much room as a
-//! document and goes where one would; only it is a folder, with the tops of the
-//! documents opened last in it showing above its front, and says how many it
-//! has where a document says whose it is. All of it is chrome, so the pen only
-//! taps here.
+//! document and goes where one would; only it is a folder, with the documents
+//! opened last in it showing above its front, and says how many it has where a
+//! document says whose it is. All of it is chrome, so the pen only taps here.
 
 use stepanova_core::hash::DocID;
 use stepanova_core::meta::Home;
 use stepanova_core::meta::Meta;
-use stepanova_core::shelves::Filter;
+use stepanova_ui::folder;
 use stepanova_ui::geom::Area;
 use stepanova_ui::icon::Icon;
 use stepanova_ui::list;
@@ -21,10 +20,8 @@ use stepanova_ui::scene::Look;
 use stepanova_ui::scene::Picture;
 use stepanova_ui::scene::Scene;
 use stepanova_ui::token::BODY_STRONG;
-use stepanova_ui::token::GROUND;
 use stepanova_ui::token::HEADING;
 use stepanova_ui::token::ICON_DEFAULT;
-use stepanova_ui::token::LINE_STRONG;
 use stepanova_ui::token::SMALL;
 use stepanova_ui::token::TEXT_PRIMARY;
 use stepanova_ui::token::TEXT_SECONDARY;
@@ -49,31 +46,11 @@ use crate::library::select::counted;
 /// other where one more fits so.
 const GAP: (i32, i32) = (56, 72);
 const CLOSE: i32 = 12;
-/// How wide the back of the folder of a space is in place of a thumbnail with
-/// the bare edge around it, which is as much wider, and how far above it the
-/// square it is drawn in starts.
-const FOLDER: i32 = PREVIEW.0 + 2 * EDGE;
-const EDGE: i32 = 10;
-const BARE: i32 = 43;
-/// How tall the folder is, how tall its front, and how round that is
-/// and how heavy its line, as those of the back are.
-const DEEP: i32 = 270;
-const FRONT: i32 = 92;
-const ROUND: f32 = 32.0;
-const LINE: f32 = 2.7;
-/// How large the top of a document is that shows above the front, how far down
-/// the folder that of the first starts, and how far up that of each behind it.
-pub(crate) const SHEET: (u32, u32) = (278, 134);
-const FIRST: i32 = 68;
-const BEHIND: i32 = 8;
-/// How large a tile is where there are only folders: with room for two lines
-/// of a name, and one of how many documents there are.
-const LOW: (i32, i32) = (THUMB.0, DEEP + 124);
 /// How large the checkbox on the folder of a row is, and how far below its
 /// middle the middle of its front is.
 const TICK: i32 = 30;
 const MIDDLE: i32 = 5;
-/// The folder of a space.
+/// The folder of a space in a row.
 const FOLDED: Look = Look::Icon {
     icon: Icon::Folder,
     color: ICON_DEFAULT,
@@ -108,7 +85,7 @@ pub(crate) enum Tile<'a> {
 /// What a section shows of a space.
 #[derive(Clone, Debug)]
 pub(crate) struct Nest<'a> {
-    /// The documents opened last in it, each with its top, if that is drawn.
+    /// The documents opened last in it, each as it shows in its folder.
     pub(crate) sheets: Vec<(DocID, Option<Picture>)>,
     /// In multiselect, whether the space is selected.
     pub(crate) chosen: Option<bool>,
@@ -172,14 +149,10 @@ impl Grid {
     pub(crate) fn of(plot: &Plot<'_>) -> Self {
         let room = plot.inner;
         let (wide, tall) = room.size();
-        let tile = match plot.section.filter {
-            Filter::Spaces => LOW,
-            _ => THUMB,
-        };
-        let short = tall < TOP + tile.1 || wide < tile.0;
+        let short = tall < TOP + THUMB.1 || wide < THUMB.0;
         let rows = plot.section.rows || short;
         let (x, y, right, foot) = room.bounds().unwrap_or_default();
-        let tile = if rows { (wide, RESULT) } else { tile };
+        let tile = if rows { (wide, RESULT) } else { THUMB };
         let under = plot.lowest && tall >= TOP + tile.1 + FOOT;
         let room = match under {
             true => Area::new(x, y, right, foot - FOOT),
@@ -353,31 +326,16 @@ fn tick<I>(
 fn folder(scene: &mut Scene<Id>, nest: &Nest<'_>, area: Area) {
     let id = Id::Space(nest.id);
     let (x, y, _, _) = area.bounds().unwrap_or_default();
-    let y = match area.size() {
-        LOW => y,
-        _ => y + PREVIEW.1 - DEEP,
-    };
-    let back = Area::sized(x - EDGE, y - BARE, FOLDER, FOLDER);
-    scene.push(id, back, FOLDED);
-    let (wide, tall) = (SHEET.0 as i32, SHEET.1 as i32);
-    let left = x + (PREVIEW.0 - wide) / 2;
-    nest.sheets
+    let sheets: Vec<Option<Picture>> = nest
+        .sheets
         .iter()
-        .enumerate()
-        .rev()
-        .for_each(|(n, (_, top))| {
-            let at =
-                Area::sized(left, y + FIRST - n as i32 * BEHIND, wide, tall);
-            widget::sheet(scene, id, at, top.clone());
-        });
-    let front = Area::sized(x, y + DEEP - FRONT, PREVIEW.0, FRONT);
-    scene.push(id, front, Look::fill(GROUND, ROUND));
-    scene.push(id, front, Look::ring(LINE_STRONG, LINE, ROUND));
+        .map(|(_, sheet)| sheet.clone())
+        .collect();
+    folder::folder(scene, id, (x, y), &sheets);
     let words = (nest.name, None, &[nest.says()][..]);
-    widget::caption(scene, id, (x, y + DEEP - PREVIEW.1), words);
+    widget::caption(scene, id, (x, y), words);
     scene.target(id, area);
-    let place = (front, (PREVIEW.0 - 60, (FRONT - 40) / 2));
-    tick(scene, id, nest.chosen, place);
+    tick(scene, id, nest.chosen, (area, (THUMB.0 - 69, 62)));
 }
 
 /// Adds the space `nest` in `area` as a row: a folder where the preview of a
@@ -446,6 +404,7 @@ mod test {
     use super::*;
 
     use stepanova_core::meta::Root;
+    use stepanova_core::shelves::Filter;
     use stepanova_core::shelves::Shelves;
     use stepanova_core::version::Stamp;
     use stepanova_ui::geom::Point;
@@ -494,22 +453,27 @@ mod test {
     }
 
     #[test]
-    fn a_section_of_spaces_alone_has_no_room_for_covers_above_them() {
+    fn a_section_is_laid_out_alike_whatever_it_shows() {
         let mut shelves = Shelves::default();
-        let area = |shelves: &Shelves| {
-            let (plots, _) = plots(shelves, (1620, 2160));
+        let laid = |shelves: &Shelves, tall: i32| {
+            let (plots, _) = plots(shelves, (1620, tall));
             let grid = Grid::of(&plots[0]);
-            (grid.shown(0, 9)[4].1, grid.fits.1)
+            (grid.fits, grid.rows, grid.shown(0, 9))
         };
-        let (among, rows) = area(&shelves);
-        shelves.section(1).unwrap().filter = Filter::Spaces;
-        let (alone, more) = area(&shelves);
-        assert_eq!(
-            among.size().0,
-            alone.size().0,
-            "in line with covers"
+        let talls: Vec<i32> = (500..2160).step_by(20).collect();
+        let all: Vec<_> = talls
+            .iter()
+            .map(|tall| laid(&shelves, *tall))
+            .collect();
+        assert!(
+            all.iter().any(|laid| laid.1),
+            "a list, with little room"
         );
-        assert!(alone.size().1 < among.size().1 && more > rows);
+        shelves.section(1).unwrap().filter = Filter::Spaces;
+        talls
+            .iter()
+            .zip(all)
+            .for_each(|(tall, all)| assert_eq!(laid(&shelves, *tall), all));
     }
 
     #[test]
@@ -531,7 +495,7 @@ mod test {
             .into_iter()
             .for_each(|(n, area)| {
                 let (x, y, _, foot) = area.bounds().unwrap();
-                [y + 1, y + DEEP, foot - 1]
+                [y + 1, y + 270, foot - 1]
                     .into_iter()
                     .for_each(|y| {
                         let hit = scene.hit(Point::new(x + 50, y));
@@ -554,7 +518,7 @@ mod test {
                 mini: None,
             };
             let nest = Nest {
-                sheets: vec![(DocID::new([1; 16]), None)],
+                sheets: Vec::new(),
                 name: "Physics",
                 chosen: None,
                 count: 7,
@@ -576,14 +540,17 @@ mod test {
                     false => doc.y - space.y,
                     true => doc.x - space.x,
                 };
-                assert!(apart.abs() <= EDGE, "{doc:?} {space:?}");
+                assert!(apart.abs() <= 10, "{doc:?} {space:?}");
                 let of_space = |look: &dyn Fn(&Look) -> bool| {
                     scene
                         .nodes()
                         .iter()
                         .any(|node| node.id == Id::Space(3) && look(&node.look))
                 };
-                assert!(of_space(&|look| *look == FOLDED));
+                assert!(of_space(&|look| match rows {
+                    false => matches!(look, Look::Path { .. }),
+                    true => *look == FOLDED,
+                }));
                 assert!(of_space(&|look| match look {
                     Look::Label { text, .. } => text == "7 documents",
                     _ => false,

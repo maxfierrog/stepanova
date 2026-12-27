@@ -2,9 +2,11 @@
 //!
 //! What a library is kept on, drawn side by side: the tablet, its server, and
 //! the vault that keeps the server's copies, with a line from each to the
-//! next. One there is not is drawn in dashes, and so is a line that leads
-//! nowhere for now. The server stands on a panel, for all there is to say of it
-//! and to do with it. The greys and lines are those of the folder of a space.
+//! next. One there is not is drawn in dashes, and so is the way to it; a line
+//! what is kept does not get across for now is broken in the middle. The lamps
+//! of a server in reach are lit. The server stands on a panel, for all there is
+//! to say of it and to do with it. The greys and lines are those of the folder
+//! of a space.
 
 use std::hash::Hash;
 use std::sync::Arc;
@@ -25,37 +27,61 @@ use crate::token::STROKE_DEFAULT;
 
 /// How tall each of them is, and how wide: the tablet, and the others.
 pub const HEIGHT: i32 = 144;
-const SLATE: i32 = 108;
+const SLATE: i32 = 104;
 const WIDTH: i32 = 140;
+/// How far above the server the panel behind it starts.
+pub const OVER: i32 = 32;
 /// How far a line stays from what it leads to.
 const CLEAR: i32 = 28;
-/// How tall a unit of the server is, and how far the next one is down.
-const UNIT: i32 = 43;
-const NEXT: i32 = 50;
+/// Where the units of the server start, how tall one is, and where a line
+/// parts them if there is none.
+const UNITS: [i32; 3] = [8, 53, 98];
+const PARTS: [i32; 2] = [49, 94];
+const UNIT: i32 = 38;
+/// Where the slits at the end of a unit are.
+const SLITS: [i32; 5] = [84, 92, 100, 108, 116];
 /// Where the lid of the vault starts, and how tall it is.
-const LID: i32 = 28;
-const DEEP: i32 = 32;
-/// How wide the part of the panel behind the server is, and how far above it
-/// that starts.
-const STAND: i32 = 300;
-const OVER: i32 = 20;
-/// How long a dash is, and how far the next one is.
+const LID: i32 = 12;
+const DEEP: i32 = 34;
+/// How wide the part of the panel behind the server is.
+const STAND: i32 = 340;
+/// How long a dash is, and how far about the next one is.
 const DASH: i32 = 10;
-const STEP: usize = 20;
+const STEP: i32 = 20;
+/// How wide the gap in a broken line is, and how tall what ends it there.
+const GAP: i32 = 40;
+const STOP: i32 = 16;
 /// How far down the lines on the tablet's page are, and how long.
-const LINES: [(i32, i32); 4] = [(28, 40), (44, 64), (60, 64), (76, 50)];
+const LINES: [(i32, i32); 5] =
+    [(28, 36), (44, 60), (60, 60), (76, 60), (92, 42)];
+
+/* ENUMERATIONS */
+
+/// The way from one of them to the next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Way {
+    /// There is none yet, or none is known.
+    Missing,
+    /// What is kept does not get across for now.
+    Broken,
+    /// It does.
+    Whole,
+}
 
 /* API STRUCTURES */
 
-/// Adds the tablet as widget `id`, the middle of its top at (`x`, `y`).
+/// Adds the tablet as widget `id`, the middle of its top at (`x`, `y`), with
+/// its marker at its side.
 pub fn tablet<I>(scene: &mut Scene<I>, id: I, (x, y): (i32, i32))
 where
     I: Copy + Eq + Hash,
 {
     let left = x - SLATE / 2;
+    let marker = Area::sized(left + SLATE - 2, y + 26, 9, 86);
+    solid(scene, id, marker, (PAPER, 4.5));
     let body = Area::sized(left, y, SLATE, HEIGHT);
     solid(scene, id, body, (FILL_BEHIND, 10.0));
-    let page = Area::sized(left + 8, y + 8, SLATE - 16, 116);
+    let page = Area::sized(left + 6, y + 6, SLATE - 12, 123);
     solid(scene, id, page, (PAPER, 4.0));
     LINES
         .iter()
@@ -65,56 +91,71 @@ where
         });
 }
 
-/// Adds the server as widget `id`, the middle of its top at (`x`, `y`), or
-/// where one would be unless it is `there`.
-pub fn server<I>(scene: &mut Scene<I>, id: I, (x, y): (i32, i32), there: bool)
-where
+/// Adds the server as widget `id`, the middle of its top at (`x`, `y`), its
+/// lamps as `lit` has them, or where one would be if that has nothing.
+pub fn server<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    (x, y): (i32, i32),
+    lit: Option<bool>,
+) where
     I: Copy + Eq + Hash,
 {
     let left = x - WIDTH / 2;
-    (0..3).for_each(|n| {
-        let top = y + n * NEXT;
-        let unit = Area::sized(left, top, WIDTH, UNIT);
-        if !there {
-            hollow(scene, id, unit);
-            return;
-        }
-        solid(scene, id, unit, (PAPER, 8.0));
-        let lamp = Area::sized(left + 17, top + 16, 11, 11);
-        scene.push(id, lamp, Look::Disc { color: FILL_LEVEL });
+    let body = Area::sized(left, y, WIDTH, HEIGHT);
+    let Some(lit) = lit else {
+        hollow(scene, id, body);
+        PARTS.iter().for_each(|down| {
+            dashes(scene, id, (left + 4, left + WIDTH - 4, y + down));
+        });
+        return;
+    };
+    solid(scene, id, body, (FILL_BEHIND, 10.0));
+    UNITS.iter().for_each(|down| {
+        let unit = Area::sized(left + 8, y + down, WIDTH - 16, UNIT);
+        solid(scene, id, unit, (PAPER, 4.0));
+        let lamp = Area::sized(left + 20, y + down + 13, 12, 12);
+        let look = match lit {
+            true => Look::Disc { color: FILL_LEVEL },
+            false => Look::ring(LINE_DEFAULT, STROKE_DEFAULT, 6.0),
+        };
+        scene.push(id, lamp, look);
+        SLITS.iter().for_each(|across| {
+            let slit = Area::sized(left + across, y + down + 12, 2, 14);
+            scene.push(id, slit, Look::fill(LINE_DEFAULT, 0.0));
+        });
     });
 }
 
 /// Adds the vault as widget `id`, the middle of its top at (`x`, `y`), or
-/// where one would be unless it is `there`.
+/// where one would be unless it is `there`: a box with a lid.
 pub fn vault<I>(scene: &mut Scene<I>, id: I, (x, y): (i32, i32), there: bool)
 where
     I: Copy + Eq + Hash,
 {
     let left = x - WIDTH / 2;
-    let whole = Area::sized(left, y + LID, WIDTH, HEIGHT - LID);
     let lid = Area::sized(left, y + LID, WIDTH, DEEP);
     if !there {
+        let whole = Area::sized(left, y + LID, WIDTH, HEIGHT - LID);
         hollow(scene, id, whole);
-        let right = left + WIDTH;
-        link(scene, id, (left, right, y + LID + DEEP), false);
+        let y = y + LID + DEEP;
+        dashes(scene, id, (left + 4, left + WIDTH - 4, y));
         return;
     }
-    let sheet = Area::sized(left + 18, y + 8, WIDTH - 36, 60);
-    solid(scene, id, sheet, (PAPER, 6.0));
-    solid(scene, id, whole, (GROUND, 8.0));
+    let body = Area::sized(left + 6, y + 38, WIDTH - 12, HEIGHT - 38);
+    solid(scene, id, body, (GROUND, 8.0));
     solid(scene, id, lid, (FILL_BEHIND, 8.0));
-    let grip = Area::sized(x - 21, y + 84, 42, 15);
+    let grip = Area::sized(x - 21, y + 78, 42, 15);
     solid(scene, id, grip, (PAPER, 7.5));
 }
 
-/// Adds the lines between what is in the middle of `columns`, their tops at
-/// `y`, as widget `id`: each unbroken if it is `whole`.
+/// Adds the `ways` between what is in the middle of `columns`, their tops at
+/// `y`, as widget `id`.
 pub fn links<I>(
     scene: &mut Scene<I>,
     id: I,
     (columns, y): ([i32; 3], i32),
-    whole: [bool; 2],
+    ways: [Way; 2],
 ) where
     I: Copy + Eq + Hash,
 {
@@ -126,8 +167,12 @@ pub fn links<I>(
         (second + far, third - far, y),
     ]
     .into_iter()
-    .zip(whole)
-    .for_each(|(ends, whole)| link(scene, id, ends, whole));
+    .zip(ways)
+    .for_each(|(ends, way)| match way {
+        Way::Missing => dashes(scene, id, ends),
+        Way::Broken => broken(scene, id, ends),
+        Way::Whole => line(scene, id, ends),
+    });
 }
 
 /// Adds the panel the server stands on, whose top is in the middle at (`x`,
@@ -161,26 +206,43 @@ where
 
 /* Utilities for the drawings */
 
-/// Adds a line from `x` to `end` at `y`, in dashes unless it is `whole`.
-fn link<I>(
-    scene: &mut Scene<I>,
-    id: I,
-    (x, end, y): (i32, i32, i32),
-    whole: bool,
-) where
+/// Adds a line from `x` to `end` at `y`.
+fn line<I>(scene: &mut Scene<I>, id: I, (x, end, y): (i32, i32, i32))
+where
     I: Copy + Eq + Hash,
 {
-    let look = || Look::fill(LINE_DEFAULT, 0.0);
-    if whole {
-        scene.push(id, Area::sized(x, y - 1, end - x, 2), look());
-        return;
-    }
-    (x..end)
-        .step_by(STEP)
+    let area = Area::sized(x, y - 1, end - x, 2);
+    scene.push(id, area, Look::fill(LINE_DEFAULT, 0.0));
+}
+
+/// Adds a line from `x` to `end` at `y` that stops short in the middle.
+fn broken<I>(scene: &mut Scene<I>, id: I, (x, end, y): (i32, i32, i32))
+where
+    I: Copy + Eq + Hash,
+{
+    let middle = (x + end) / 2;
+    let (stop, start) = (middle - GAP / 2, middle + GAP / 2);
+    line(scene, id, (x, stop, y));
+    line(scene, id, (start, end, y));
+    [stop - 2, start]
+        .iter()
         .for_each(|x| {
-            let long = DASH.min(end - x);
-            scene.push(id, Area::sized(x, y - 1, long, 2), look());
+            let stop = Area::sized(*x, y - STOP / 2, 2, STOP);
+            scene.push(id, stop, Look::fill(LINE_DEFAULT, 0.0));
         });
+}
+
+/// Adds dashes from `x` to `end` at `y`, whole ones all along.
+fn dashes<I>(scene: &mut Scene<I>, id: I, (x, end, y): (i32, i32, i32))
+where
+    I: Copy + Eq + Hash,
+{
+    let room = end - x - DASH;
+    let steps = (room / STEP).max(1);
+    (0..=steps).for_each(|n| {
+        let x = x + room * n / steps;
+        line(scene, id, (x, x + DASH, y));
+    });
 }
 
 /// Adds a part of a drawing: `area`, in grey `color` with corners as round as
@@ -215,10 +277,13 @@ mod test {
     /// line to the vault from the server.
     fn dashed(there: bool) -> [bool; 3] {
         let parts: [fn(&mut Scene<u8>, bool); 3] = [
-            |scene, there| server(scene, 0, (400, 0), there),
+            |scene, there| {
+                server(scene, 0, (400, 0), there.then_some(true));
+            },
             |scene, there| vault(scene, 0, (700, 0), there),
             |scene, there| {
-                links(scene, 0, ([100, 400, 700], 0), [true, there]);
+                let way = if there { Way::Whole } else { Way::Missing };
+                links(scene, 0, ([100, 400, 700], 0), [Way::Whole, way]);
             },
         ];
         parts.map(|part| {
@@ -235,5 +300,27 @@ mod test {
     fn what_is_not_there_is_drawn_in_dashes_and_so_is_the_way_to_it() {
         assert_eq!(dashed(true), [false; 3]);
         assert_eq!(dashed(false), [true; 3]);
+    }
+
+    #[test]
+    fn a_way_reaches_as_far_however_it_is_drawn() {
+        let ends = |way| {
+            let mut scene: Scene<u8> = Scene::new();
+            let columns = ([100, 407, 700], 0);
+            links(&mut scene, 0, columns, [way, Way::Whole]);
+            let all = scene
+                .nodes()
+                .split_last()
+                .unwrap()
+                .1;
+            let bounds = |n: usize| all[n].area.bounds().unwrap();
+            let last = (0..all.len())
+                .map(|n| bounds(n).2)
+                .max();
+            (bounds(0).0, last.unwrap())
+        };
+        let whole = ends(Way::Whole);
+        assert_eq!(ends(Way::Broken), whole);
+        assert_eq!(ends(Way::Missing), whole);
     }
 }

@@ -367,6 +367,25 @@ impl Libraries {
         Ok(replace(&self.home.join(INSIDE), name.as_bytes())?)
     }
 
+    /// Records how the library `id` stands.
+    pub(crate) fn stand(&self, id: DeviceID, stood: &Stood) -> Result<()> {
+        let path = self.root(id).join(STOOD);
+        Ok(replace(&path, stood.text().as_bytes())?)
+    }
+
+    /// How the library `id` stood as it was left: all that is known if nobody
+    /// noted that is how many documents it holds.
+    pub(crate) fn stood(&self, id: DeviceID) -> Stood {
+        let root = self.root(id);
+        fs::read_to_string(root.join(STOOD))
+            .ok()
+            .and_then(|text| Stood::read(&text))
+            .unwrap_or_else(|| Stood {
+                docs: listed(root.join("docs")).len(),
+                ..Stood::default()
+            })
+    }
+
     /// Records how the library `id` stands as Stepanova leaves it, and that
     /// its server has yet to take so much of it, as it `waits`.
     pub(crate) fn part(
@@ -376,7 +395,7 @@ impl Libraries {
         stood: &Stood,
     ) -> Result<()> {
         let root = self.root(id);
-        replace(&root.join(STOOD), stood.text().as_bytes())?;
+        self.stand(id, stood)?;
         Ok(replace(
             &root.join(WAITS),
             waits.to_string().as_bytes(),
@@ -403,9 +422,24 @@ impl Libraries {
     }
 
     /// Has the library `id`, which Stepanova is not inside, be backed up to
-    /// the server `bond` names from now on.
+    /// the server `bond` names from now on. What it knew of a server that was
+    /// elsewhere is forgotten: whether this is that one is yet to be seen.
     pub(crate) fn bind(&self, id: DeviceID, bond: &Bond) -> Result<()> {
-        bond.keep(&self.shut(id)?)
+        let root = self.shut(id)?;
+        let was = bonded(&root).map(|was| was.address);
+        bond.keep(&root)?;
+        if was.as_ref() == Some(&bond.address) {
+            return Ok(());
+        }
+        let Stood { docs, away, .. } = self.stood(id);
+        self.stand(
+            id,
+            &Stood {
+                docs,
+                away,
+                ..Stood::default()
+            },
+        )
     }
 
     /// The passcode the tablet asks for, if one is set. A file that cannot
@@ -479,21 +513,14 @@ impl Libraries {
                 (shown, String::new())
             },
         };
-        let stood = fs::read_to_string(root.join(STOOD))
-            .ok()
-            .and_then(|text| Stood::read(&text))
-            .unwrap_or_else(|| Stood {
-                docs: listed(root.join("docs")).len(),
-                ..Stood::default()
-            });
         Library {
             waits: waiting(&root),
             form: formed(&root).unwrap_or(Form::Other),
             blank: !holds(&root) && !owes(&root),
             first: id == self.first,
             inside: id == inside,
+            stood: self.stood(id),
             given,
-            stood,
             bond,
             name,
             id,
@@ -569,6 +596,41 @@ pub(crate) mod test {
 
     use std::fs::Permissions;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn one_whose_server_moved_no_longer_says_when_it_was_synced() {
+        let dir = tempdir().unwrap();
+        let (libraries, other) = two(dir.path());
+        let bond = |host: &str| Bond {
+            address: Address::parse(host).unwrap(),
+            token: Some("token".into()),
+            pin: None,
+        };
+        libraries
+            .bind(other, &bond("old.example"))
+            .unwrap();
+        let stood = Stood {
+            synced: Some(Stamp(7000)),
+            docs: 3,
+            ..Stood::default()
+        };
+        libraries
+            .stand(other, &stood)
+            .unwrap();
+        let unpaired = Bond {
+            token: None,
+            ..bond("old.example")
+        };
+        libraries
+            .bind(other, &unpaired)
+            .unwrap();
+        assert_eq!(libraries.stood(other), stood, "it can be undone");
+        libraries
+            .bind(other, &bond("new.example"))
+            .unwrap();
+        let known = libraries.stood(other);
+        assert_eq!((known.synced, known.docs), (None, 3));
+    }
 
     #[test]
     fn one_is_changed_only_while_shut_and_tells_how_it_was_left() {

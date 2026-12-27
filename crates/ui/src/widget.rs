@@ -1054,7 +1054,8 @@ pub fn radio<I>(
         let dot = Look::fill(FILL_INVERSE, 9.0);
         scene.push(id, Area::sized(x + 9, y + 21, 18, 18), dot);
     }
-    let at = Area::sized(x + 60, y + 12, right - x - 160, 36);
+    let taken = if kind.is_empty() { 60 } else { 160 };
+    let at = Area::sized(x + 60, y + 12, right - x - taken, 36);
     text(scene, id, at, name, BODY, TEXT_PRIMARY);
     let look = Look::label(kind, CAPTION, TEXT_SECONDARY, Align::End);
     scene.push(

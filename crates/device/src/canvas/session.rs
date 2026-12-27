@@ -736,7 +736,7 @@ impl Told {
                 step: step.clone(),
             },
             Told::Unbacked(_) => Sheet::Waiting {
-                step: "Waiting to back up".into(),
+                step: "Waiting to sync".into(),
                 more: String::new(),
             },
         }
@@ -1298,7 +1298,7 @@ pub(crate) mod test {
         let asked = cut(556).params.label();
         let unbacked =
             Heard::from([(GlyphID(1), Told::Unbacked(Hash::of(b"ticket")))]);
-        let waits = "Waiting to back up".to_owned();
+        let waits = "Waiting to sync".to_owned();
         assert_eq!(label(&unbacked), (asked.clone(), waits));
         let other = Told::Unbacked(Hash::of(b"another ticket"));
         assert_eq!(

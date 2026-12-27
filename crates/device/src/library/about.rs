@@ -220,7 +220,7 @@ fn bare(source: &str) -> String {
 pub(crate) fn home(meta: &Meta) -> &'static str {
     match meta.home {
         Home::Wanted => "Coming from the server",
-        Home::Device => "On device",
+        Home::Device => "On this tablet",
         Home::Server => "On server",
     }
 }

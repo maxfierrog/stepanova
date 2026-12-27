@@ -550,29 +550,31 @@ impl Settings {
         let mut fresh = false;
         scene.nest(|scene| fresh = self.rack.fresh(scene, (y, right)));
         if !fresh {
+            let clock = self.profile.settings.clock;
             let name = self.profile.spaces.name(HOME);
             let name = self.rack.called(name);
-            let server = self.server.address();
+            let stands = self.server.stands(clock);
             let here = Here {
-                server: server.as_deref(),
+                stands: &stands,
+                clock,
                 name,
             };
-            let (name, server) = match self.rack.shown() {
-                Some((library, server)) => (&*library.name, server),
-                None => (name, &self.server),
+            let (name, server, goes) = match self.rack.shown() {
+                Some((library, server)) => {
+                    (&*library.name, server, library.goes())
+                },
+                None => (name, &self.server, false),
             };
-            let shown = Shown {
-                clock: self.profile.settings.clock,
-                opens: self.rack.waits(),
-                name,
-            };
+            let shown = Shown { name, clock, goes };
             let mut end = y;
             scene.nest(|scene| {
+                self.rack
+                    .adds(scene, (TOP + 26, right));
                 end = self
                     .rack
                     .view(scene, (y, right), here);
             });
-            let y = rule(scene, Id::Pane, (end + 20, right)) + 18;
+            let y = rule(scene, Id::Pane, (end + 24, right)) + 20;
             scene.nest(|scene| {
                 server.view(scene, (y, right), size, shown);
             });
@@ -1076,7 +1078,6 @@ mod test {
 
     fn facts() -> Facts {
         Facts {
-            server: "Connected",
             pen: None,
             charge: Some(Charge::Charging),
             lamp: Lamp::default(),

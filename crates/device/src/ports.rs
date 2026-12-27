@@ -840,6 +840,11 @@ impl Ports {
         self.manage(|libraries, _| libraries.bind(library, bond));
     }
 
+    /// Records how the library they are of stands, as Stepanova ends.
+    pub(crate) fn stand(&self, stood: &Stood) {
+        self.manage(|libraries, inside| libraries.stand(inside, stood));
+    }
+
     /// Records how the library they are of stands, and how much its server
     /// has yet to take, as Stepanova leaves it, and stops backing it up.
     pub(crate) fn part(&mut self, stood: &Stood) {

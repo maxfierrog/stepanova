@@ -71,7 +71,7 @@ const UNREACHED: &str = "The server cannot be reached.";
 /// Why a server is refused: it showed a certificate other than the one
 /// pinned.
 pub(crate) const UNTRUSTED: &str =
-    "The server's key is not the one paired with; pair again if it changed.";
+    "The server's fingerprint changed. Pair again if that is right.";
 /// Why a request was not sent: the server does not speak a protocol that
 /// has it.
 pub(crate) const ELDER: &str = "The server is too old for this.";

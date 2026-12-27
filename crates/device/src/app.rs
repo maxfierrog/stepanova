@@ -441,7 +441,10 @@ impl App {
         let after = self.after.unwrap_or(After::Return);
         match after {
             After::Step(_) => self.ports.part(&self.stood()),
-            _ => self.ports.show(Cmd::Quit),
+            _ => {
+                self.ports.stand(&self.stood());
+                self.ports.show(Cmd::Quit);
+            },
         }
         (after, strokes)
     }
@@ -928,8 +931,8 @@ impl App {
             News::Stuck(doc, why) => {
                 let entry = doc.and_then(|doc| self.entry(doc));
                 let what = match entry {
-                    Some(entry) => format!("“{}” waits", entry.title),
-                    None => "Something waits".to_owned(),
+                    Some(entry) => format!("“{}” is not sent", entry.title),
+                    None => "Not all is sent".to_owned(),
                 };
                 self.settings
                     .server
@@ -1756,16 +1759,40 @@ impl App {
         }
     }
 
-    /// Applies a tap on widget `id` of Settings. A library removed goes as
-    /// anything but undoing that is tapped.
+    /// Applies a tap on widget `id` of Settings. A library removed goes as the
+    /// pane is left, another is removed, or one is added. An address being
+    /// typed is the one meant as anything else is tapped.
     fn adjust(&mut self, id: panes::Id) -> Damage {
         let gone = match id {
-            panes::Id::Rack(libraries::Id::Undo) => None,
-            _ => self.settings.rack.parted(),
+            panes::Id::Rack(libraries::Id::New)
+            | panes::Id::Server(server::Id::Remove)
+            | panes::Id::Sidebar(_) => self.settings.rack.parted(),
+            _ => None,
         };
+        if !matches!(
+            id,
+            panes::Id::Server(
+                server::Id::Steps(_) | server::Id::Cancel | server::Id::Moved
+            )
+        ) {
+            self.moor();
+        }
         let damage = self.alter(id);
         self.part(gone);
         damage
+    }
+
+    /// Has the library chosen be backed up to its server at the address being
+    /// typed, if one is.
+    fn moor(&mut self) {
+        if let Some((library, server)) = self.settings.rack.chosen() {
+            if let Some(Pairing::Keep(bond)) = server.settled() {
+                self.bind(library, bond);
+            }
+        } else if let Some(Pairing::Keep(bond)) = self.settings.server.settled()
+        {
+            self.bond(&bond);
+        }
     }
 
     /// Removes the library `gone` from the tablet, if there is one.
@@ -1879,6 +1906,15 @@ impl App {
     /// begin to pair with the server of a new one.
     fn visit(&mut self, id: libraries::Id) {
         self.settings.server.rest();
+        if let libraries::Id::Open(n) = id {
+            let rack = &mut self.settings.rack;
+            match rack.opens(n) {
+                Some(library) if rack.nears(library) => rack.sent(),
+                Some(library) => self.enter(library),
+                None => {},
+            }
+            return;
+        }
         if let Some(ask) = self.settings.rack.tap(id) {
             self.ports.join(ask, None);
         }
@@ -1975,7 +2011,7 @@ impl App {
         }
         match self.settings.server.tap(id)? {
             Pairing::Pair(ask) => self.ports.join(ask, None),
-            Pairing::Open => {},
+            Pairing::Remove => {},
             Pairing::Keep(bond) => self.bond(&bond),
             Pairing::Sync => self.ports.sync(),
             Pairing::Unpair => {
@@ -2014,8 +2050,7 @@ impl App {
             return;
         }
         match asked {
-            Some(Pairing::Open) if rack.waits() => rack.sent(),
-            Some(Pairing::Open) => self.enter(library),
+            Some(Pairing::Remove) => rack.drop(),
             Some(Pairing::Pair(ask)) => self.ports.join(ask, Some(library)),
             Some(Pairing::Keep(bond)) => self.bind(library, bond),
             Some(Pairing::Unpair) => {
@@ -2124,6 +2159,7 @@ impl App {
             Ok(Paired::There(name)) => {
                 steps?.failed(format!("Already here: {name}."))
             },
+            Ok(Paired::Unmet(why)) => steps?.unmet(why),
             Ok(Paired::Bare) => steps?.bare(),
             Err(why) => steps?.failed(why),
         }
@@ -2533,6 +2569,12 @@ impl App {
     /// Takes in which libraries the tablet holds.
     fn stock(&mut self) {
         self.settings.rack.libraries = self.ports.libraries();
+        self.settings.server.steps.usual = self
+            .settings
+            .rack
+            .libraries
+            .iter()
+            .all(|library| library.first || !library.inside);
     }
 
     /// What the library Stepanova is inside is called, if the tablet holds
@@ -2579,6 +2621,7 @@ impl App {
             _ => {},
         }
         if self.view == View::Settings {
+            self.moor();
             let wish = self.settings.leave();
             self.grant(wish);
             let gone = self.settings.rack.parted();
@@ -3073,7 +3116,11 @@ impl App {
                 .profile
                 .spaces
                 .name(HOME);
-            let named = ((wifi.0.as_str(), wifi.1), (name, facts.server));
+            let stands = self
+                .settings
+                .server
+                .stands(facts.clock);
+            let named = ((wifi.0.as_str(), wifi.1), (name, &*stands));
             scene.nest(|scene| quick::view(scene, size, &facts, named));
         }
         scene
@@ -3084,7 +3131,6 @@ impl App {
             clock: self.chosen().clock,
             battery: self.readings.battery,
             charge: self.readings.charge,
-            server: self.settings.server.told(),
             link: self.readings.link,
             pen: self.readings.pen,
             seeks: self.readings.seeks,
@@ -3233,6 +3279,7 @@ mod test {
     use crate::ports::Goal;
     use crate::ports::Input;
     use crate::reader::worker::Job;
+    use crate::settings::pairing::Id as Typing;
     use crate::settings::sidebar::Group;
     use crate::store::docs::Loaded;
     use crate::store::docs::Store;
@@ -5561,8 +5608,7 @@ mod test {
         fs::write(bond, "https://other.example:7830\n\n\n").unwrap();
         tap(&mut app, sidebar::Id::Group(Group::Library));
         app.online = true;
-        tap(&mut app, libraries::Id::Library(1));
-        tap(&mut app, server::Id::Open);
+        tap(&mut app, libraries::Id::Open(1));
         app.due();
         assert_eq!(app.after, None, "it sends");
         act(&mut app, Event::Power.into());
@@ -5573,14 +5619,12 @@ mod test {
             "sleep calls it off"
         );
         act(&mut app, Event::Power.into());
-        tap(&mut app, libraries::Id::Library(1));
-        tap(&mut app, server::Id::Open);
+        tap(&mut app, libraries::Id::Open(1));
         tap(&mut app, sidebar::Id::Group(Group::Agent));
         app.due();
         assert_eq!(app.after, None, "so does leaving the page");
         tap(&mut app, sidebar::Id::Group(Group::Library));
-        tap(&mut app, libraries::Id::Library(1));
-        tap(&mut app, server::Id::Open);
+        tap(&mut app, libraries::Id::Open(1));
         act(&mut app, Report::News(News::Link(Reach::Down)));
         app.due();
         assert_eq!(app.after, Some(After::Step(other)));
@@ -5613,11 +5657,16 @@ mod test {
         };
         assert!(app.view().nodes().iter().any(says));
         act(&mut app, Event::Power.into());
-        tap(&mut app, libraries::Id::Bin(1));
-        tap(&mut app, libraries::Id::Undo);
+        tap(&mut app, libraries::Id::Library(1));
+        tap(&mut app, server::Id::Remove);
         tap(&mut app, server::Id::Name);
-        assert!(root.exists(), "undone");
-        tap(&mut app, libraries::Id::Bin(1));
+        tap(&mut app, server::Id::Key(Key::Action));
+        tap(&mut app, libraries::Id::Undo);
+        tap(&mut app, sidebar::Id::Group(Group::Agent));
+        assert!(root.exists(), "undone, though others were tapped");
+        tap(&mut app, sidebar::Id::Group(Group::Library));
+        tap(&mut app, libraries::Id::Library(1));
+        tap(&mut app, server::Id::Remove);
         assert!(root.exists(), "it can be undone");
         tap(&mut app, sidebar::Id::Group(Group::Agent));
         assert!(!root.exists());
@@ -5705,7 +5754,46 @@ mod test {
         let news = News::Paired(Door::This, other, paired);
         act(&mut app, Report::News(news));
         assert_eq!(listed(&app).bond, Some(bond));
-        assert_eq!(app.settings.server.address(), None);
+        assert_eq!(app.settings.server.told(), "No server");
+    }
+
+    #[test]
+    fn an_address_typed_is_meant_as_anything_else_is_tapped() {
+        let home = tempdir().unwrap();
+        let (_dir, mut app, other) = housed(&home);
+        let pin = Hash::of(b"its certificate");
+        let bond = format!("https://old.example:7830\ntoken\n{pin}\n");
+        let root = home
+            .path()
+            .join(format!("libraries/{other}"));
+        fs::write(root.join("bond"), bond).unwrap();
+        act(&mut app, swiped(Side::Left));
+        tap(&mut app, sidebar::Id::Group(Group::Library));
+        tap(&mut app, libraries::Id::Library(1));
+        let key = |key| server::Id::Steps(Typing::Key(key));
+        let there = |app: &mut App| {
+            app.stock();
+            let listed = &app.settings.rack.libraries[1];
+            listed
+                .bond
+                .clone()
+                .unwrap()
+                .address
+                .host
+        };
+        tap(&mut app, server::Id::Moved);
+        tap(&mut app, key(Key::Char('1')));
+        tap(&mut app, server::Id::Cancel);
+        assert_eq!(there(&mut app), "old.example");
+        tap(&mut app, server::Id::Moved);
+        (0..40).for_each(|_| {
+            tap(&mut app, key(Key::Back));
+        });
+        "10.0.0.7".chars().for_each(|c| {
+            tap(&mut app, key(Key::Char(c)));
+        });
+        tap(&mut app, libraries::Id::Library(0));
+        assert_eq!(there(&mut app), "10.0.0.7");
     }
 
     #[test]

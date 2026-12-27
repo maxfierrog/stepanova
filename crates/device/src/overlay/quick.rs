@@ -101,8 +101,6 @@ pub(crate) enum Tile {
 pub(crate) struct Facts {
     pub(crate) battery: Option<u8>,
     pub(crate) charge: Option<Charge>,
-    /// How the tablet stands with the server.
-    pub(crate) server: &'static str,
     /// The pen's charge, if it has told it.
     pub(crate) pen: Option<u8>,
     pub(crate) clock: Clock,
@@ -429,7 +427,6 @@ mod test {
             guarded: false,
             locked: false,
             charge: Some(Charge::Charging),
-            server: "Connected",
             pen: Some(95),
             clock: Clock::Full,
             now: Now::default(),

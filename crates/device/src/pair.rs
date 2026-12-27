@@ -21,6 +21,7 @@ use stepanova_core::wire::Response;
 
 use crate::os::log::say;
 use crate::os::net::Remote;
+use crate::os::net::lost;
 use crate::os::net::told;
 use crate::store::backup::Bond;
 use crate::store::history::Setup;
@@ -34,7 +35,7 @@ use crate::sync::versions;
 
 /// Why a device does not pair with a server that cannot show it knows the
 /// code.
-const IMPOSTOR: &str = "What answers there is not the code's server.";
+const IMPOSTOR: &str = "Wrong server for this code.";
 /// Why one does not whose answer is to something else.
 const UNEXPECTED: &str = "The server gave an unexpected answer.";
 
@@ -62,6 +63,8 @@ pub(crate) enum Paired {
     Founded(DeviceID),
     /// Another library of the tablet's is the server's already: its name.
     There(String),
+    /// No server took what was asked, and why: the code is still good.
+    Unmet(String),
     /// The server holds nothing, and another had the library before.
     Bare,
 }
@@ -98,7 +101,10 @@ impl Ask {
         inside: DeviceID,
     ) -> Result<Paired, String> {
         let remote = Remote::new(&self.address);
-        let hello = greet(&remote, inside, None).map_err(|e| told(&e))?;
+        let hello = match greet(&remote, inside, None) {
+            Err(e) if lost(&e) => return Ok(Paired::Unmet(told(&e))),
+            hello => hello.map_err(|e| told(&e))?,
+        };
         let key = remote.key().ok_or(IMPOSTOR)?;
         let list = libraries.list(inside);
         match self.rule(&list, (key, hello.bare)) {
@@ -464,7 +470,7 @@ mod test {
         let remote = Remote::new(&ask.address);
         greet(&remote, device, None).unwrap();
         let elsewhere = key("the certificate of a machine between");
-        let held = Err("That code does not hold.".to_owned());
+        let held = Err("Wrong or expired code.".to_owned());
         let relayed = granted(&remote, elsewhere, (device, &ask.code));
         assert_eq!(relayed, held);
         let own = remote.key().unwrap();
@@ -509,6 +515,15 @@ mod test {
             wrong
                 .put(&libraries, first)
                 .is_err()
+        );
+        let nowhere = Ask {
+            address: address("127.0.0.1:1"),
+            ..ask.clone()
+        };
+        let paired = nowhere.put(&libraries, first);
+        assert!(
+            matches!(paired, Ok(Paired::Unmet(_))),
+            "{paired:?}"
         );
         let others = home.join("libraries");
         let left = || {

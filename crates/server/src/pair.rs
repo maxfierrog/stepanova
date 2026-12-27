@@ -37,7 +37,7 @@ use crate::tls::fingerprint;
 pub const HOLDS: Duration = Duration::from_secs(10 * 60);
 /// What a device is told that does not know the code, whether or not there is
 /// one: a stranger does not learn when to try.
-const WRONG: &str = "That code does not hold.";
+const WRONG: &str = "Wrong or expired code.";
 
 /* IMPLEMENTATIONS */
 

@@ -465,6 +465,7 @@ impl Mirror {
                 },
                 Ok(command) => Some(command),
             };
+            let called = asked.is_some();
             let command = inbox
                 .try_iter()
                 .chain(asked)
@@ -486,6 +487,9 @@ impl Mirror {
                 Err(e) if e.is::<Gone>() => return,
                 Err(e) => {
                     say!("sync: {e:#}");
+                    if called {
+                        self.linked.take();
+                    }
                     self.fell(&e);
                     true
                 },

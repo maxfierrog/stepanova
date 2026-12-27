@@ -3272,11 +3272,8 @@ mod test {
     fn deleted() -> (App, Receiver<Task>) {
         let (mut app, tasks) = library();
         act(&mut app, Event::Press(THUMB).into());
-        let delete = select::Id::Toggle(select::Action::Delete);
         app.shelf
-            .choose(delete, &app.ports);
-        app.shelf
-            .choose(select::Id::Done, &app.ports);
+            .choose(select::Id::Delete, &app.ports);
         (app, tasks)
     }
 
@@ -5256,11 +5253,8 @@ mod test {
         act(&mut app, Report::News(News::Gone(doc)));
         assert_eq!(app.shelf.shown(), 0);
         assert!(app.shelf.filed(doc).is_none());
-        let delete = select::Id::Toggle(select::Action::Delete);
         app.shelf
-            .choose(delete, &app.ports);
-        app.shelf
-            .choose(select::Id::Done, &app.ports);
+            .choose(select::Id::Delete, &app.ports);
         act(&mut app, swiped(Side::Right));
         let deletes = |task: Task| matches!(task, Task::Delete { .. });
         assert!(
@@ -6966,8 +6960,7 @@ mod test {
         let (_dir, tasks) = Stocked::new();
         let mut app = listed(3, tasks);
         let (doc, meta) = chosen(&mut app);
-        tap(&mut app, select::Id::Toggle(Action::Delete));
-        tap(&mut app, select::Id::Done);
+        tap(&mut app, select::Id::Delete);
         let newer = Meta {
             title: "Filled in".into(),
             ..meta

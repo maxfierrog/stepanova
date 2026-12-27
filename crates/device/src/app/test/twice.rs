@@ -47,14 +47,10 @@ fn jobs(app: &mut App, count: u16) {
 }
 
 #[test]
-fn what_is_deleted_can_be_undone_though_done_was_tapped_twice() {
+fn what_is_deleted_can_be_undone_though_delete_was_tapped_twice() {
     let (_dir, mut app) = written();
     chosen(&mut app);
-    tap(
-        &mut app,
-        select::Id::Toggle(select::Action::Delete),
-    );
-    twice(&mut app, select::Id::Done);
+    twice(&mut app, select::Id::Delete);
     assert!(shows(&app, select::Id::Undo));
 }
 
@@ -162,12 +158,9 @@ fn a_switch_tapped_twice_is_switched_once() {
     assert!(app.chosen().lamp.boost, "it is lit");
     app.quick = false;
     chosen(&mut app);
-    twice(
-        &mut app,
-        select::Id::Toggle(select::Action::Delete),
-    );
+    twice(&mut app, select::Id::Toggle(select::Action::Hide));
     tap(&mut app, select::Id::Done);
-    assert!(app.shelf.docs().is_empty(), "it is deleted");
+    assert_eq!(app.shelf.shown(), 0, "it is hidden");
 }
 
 #[test]

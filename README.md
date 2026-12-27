@@ -40,11 +40,16 @@ Cross-compilation, the emulator, and deploying to a device are covered in
 
 ## Trying it on a tablet, over USB
 
+It takes [Rust](https://rustup.rs), and for the tablet's program Zig and
+`cargo-zigbuild` too, as [`docs/toolchain.md`](docs/toolchain.md) says. Run
+everything from this folder.
+
 1. Turn on developer mode on the tablet (*Settings → General → Paper
    Tablet → Software → Advanced*). **This factory-resets it**: sync your
-   documents first. The root password is then under *Help → About →
-   Copyrights and Licenses*.
-2. Start the server on your computer, on the USB link's address. Keep its
+   documents first. The root password is then under *Settings → General →
+   Help → About → Copyrights and Licenses*.
+2. Plug the tablet in, awake, and start the server on your computer, on the
+   USB link's address: there is none without the cable. Keep its
    library out of folders that are synced or backed up while it runs, as
    that copies files half written: `--vault` keeps a second copy, as
    [`docs/hosting.md`](docs/hosting.md) says. With `ANTHROPIC_API_KEY` set,
@@ -71,18 +76,40 @@ Cross-compilation, the emulator, and deploying to a device are covered in
    cargo run --release -p stepanova-server -- pair --dir ~/Stepanova
    ```
 
-5. PDFs and EPUBs filed on your computer reach the tablet when it next syncs, the
-   server running meanwhile or not:
+5. PDFs and EPUBs filed on your computer reach the tablet when it next syncs:
+   within a quarter of an hour, or at once by *Sync now* in Settings,
+   *Library*:
 
    ```sh
-   cargo run --release -p stepanova-server -- import --dir ~/Stepanova *.pdf *.epub
+   cargo run --release -p stepanova-server -- import --dir ~/Stepanova ~/Books/one.pdf ~/Books/two.epub
    ```
 
 6. For its clock, the tablet asks ipinfo.io, every six hours, which time
    zone its internet address is in. The question carries
    nothing else. *Settings*, *Display*, *Fixed* stops it.
 7. *Exit to reMarkable*, at the foot of Settings, returns to the stock
-   interface.
+   interface until five fingers are held on the screen, or the tablet is next
+   woken. After the tablet restarts, the stock interface stays until
+   Stepanova is started again, as in the third step.
+8. A newer build takes the place of the one that runs, which cannot be
+   written over:
+
+   ```sh
+   scp target/aarch64-unknown-linux-gnu/release/stepanova root@10.11.99.1:/home/root/stepanova.new
+   ssh root@10.11.99.1 'killall stepanova; sleep 5; killall stepanova; mv stepanova.new stepanova && ./stepanova'
+   ```
+
+   Leave some minutes between one and the next: started five times within
+   ten, the tablet restarts itself.
+9. To be rid of it:
+
+   ```sh
+   ssh root@10.11.99.1 'killall stepanova; sleep 5; killall stepanova; rm -r stepanova stepanova.log .local/share/stepanova'
+   ```
+
+   **This removes what the tablet holds**: what had not reached the server
+   is gone. The library stays in the server's folder on your computer until
+   you remove that.
 
 [`docs/toolchain.md`](docs/toolchain.md) has the details, and
 [`docs/hosting.md`](docs/hosting.md) how to keep the server on a machine on

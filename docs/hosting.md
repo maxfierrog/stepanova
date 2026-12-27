@@ -39,7 +39,10 @@ It can be anywhere restic can write:
 A share or a disk has to be there before the server starts for the first
 time. If it is missing later, the server goes on without and says so in its
 log; it begins no second vault. To begin a new one on purpose, remove
-`vault/held` from the library's folder first.
+`vault/held` from the library's folder first. The server has to be let at the
+folder, and so at rclone's settings or an SSH key, if the vault takes those:
+with Docker, name them under `volumes` in `compose.yaml`; under systemd,
+give the folder in `ReadWritePaths=`.
 
 A bucket is the least to look after. Give the server a key to that bucket
 alone, and have the bucket keep what is deleted for some weeks, so that
@@ -255,7 +258,7 @@ machine, another company's.
    machine starts it by itself, have it do so no more: remove what tells it to.
 2. Start one on the new machine with the same two lines, and an empty library
    folder. It fills that from the vault, and goes on as the same server.
-3. On the tablet, open *Settings*, *Library*, *Change address*, and type the
+3. On the tablet, open *Settings*, *Library*, tap the address, and type the
    new one. Nothing is paired again, as the certificate is the same.
 
 If the old machine is lost, begin at the second step: what is lost is what
@@ -437,7 +440,9 @@ git pull && docker compose up -d --build
 ```
 
 Or [from another computer](#from-another-computer), the same way as at first.
-The server updates first, then the tablets: older ones go on working with it.
+The server updates first, then the tablets, as the
+[README](../README.md#trying-it-on-a-tablet-over-usb) says: those of the
+version before go on working with it.
 
 Do this once a month too, though nothing changed here, as the image also has
 Debian's libraries and other programs:

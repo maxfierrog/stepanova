@@ -779,19 +779,19 @@ fn odd(anew: &[u32], shown: &[u32]) -> Vec<(usize, usize)> {
         .collect()
 }
 
-/// Someone at the letter, who does `first` and writes a line across the
-/// panel at `y` before what the app shows of that is on it.
-fn hasty(first: impl FnOnce(&App) -> Report, y: i32) -> Person {
+/// Someone at the letter.
+fn reader() -> Person {
     let mut person = Person::new(1);
     let opened = person.app.open(LETTER.into());
     person
         .app
         .frame(opened.into_iter().collect());
     person.act([]);
-    let was = person.app.desk.seen();
-    let first = first(&person.app);
-    person.app.step([first]);
-    assert_ne!(person.app.desk.seen(), was, "it moved");
+    person
+}
+
+/// Has `person` draw the pen, or the eraser, across the panel at `y`.
+fn across(person: &mut Person, y: i32) {
     (0..=STEPS).for_each(|n| {
         let at = Point::new(400 + 60 * n, y);
         let time = Duration::from_millis(5);
@@ -799,6 +799,17 @@ fn hasty(first: impl FnOnce(&App) -> Report, y: i32) -> Person {
             .slate
             .touch(at, (n < STEPS, false), time);
     });
+}
+
+/// Someone at the letter, who does `first` and writes a line across the
+/// panel at `y` before what the app shows of that is on it.
+fn hasty(first: impl FnOnce(&App) -> Report, y: i32) -> Person {
+    let mut person = reader();
+    let was = person.app.desk.seen();
+    let first = first(&person.app);
+    person.app.step([first]);
+    assert_ne!(person.app.desk.seen(), was, "it moved");
+    across(&mut person, y);
     person.act([]);
     person.shows();
     person
@@ -840,6 +851,46 @@ fn what_is_written_as_a_page_scrolls_stays_with_what_is_under_it() {
         rubs(&mut person, Point::new(500, 800)),
         "moved along"
     );
+}
+
+#[test]
+fn undo_and_redo_go_where_they_change_something() {
+    let (from, to) = (Point::new(800, 1900), Point::new(800, 300));
+    let turned = |person: &mut Person| {
+        person.touch(panels::Id::Paging(Paging::Next));
+    };
+    let scrolled = |person: &mut Person| {
+        person.act([Event::Drag { from, to }.into()]);
+    };
+    let ways: [&dyn Fn(&mut Person); 2] = [&turned, &scrolled];
+    ways.into_iter().for_each(|away| {
+        let mut person = reader();
+        let view = person.app.desk.seen();
+        across(&mut person, 500);
+        person.act([]);
+        person.rest(REST);
+        let line = view.sp(Point::new(500, 500));
+        let count = person.app.desk.len();
+        let shown = |person: &Person| {
+            let at = person.app.desk.seen().px(line);
+            person.app.area().contains(at)
+        };
+        [
+            (panels::Id::Undo, count - 1),
+            (panels::Id::Redo, count),
+        ]
+        .into_iter()
+        .for_each(|(id, left)| {
+            away(&mut person);
+            person.rest(REST);
+            assert!(!shown(&person), "out of sight");
+            person.touch(id);
+            assert_eq!(person.app.desk.len(), left);
+            assert!(shown(&person), "{id:?} shows what it did");
+            person.rest(REST);
+            person.shows();
+        });
+    });
 }
 
 /// Has someone made of `seed` do `turns` things.

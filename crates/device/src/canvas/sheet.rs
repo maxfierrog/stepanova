@@ -658,6 +658,50 @@ impl Sheet {
             .then(|| self.go(view.shift(0, down), size))
     }
 
+    /// Lets go of what is chosen, as what `area` shows was undone or redone,
+    /// and goes there, if none of it is on the `size` screen. Returns the
+    /// area to repaint.
+    pub(super) fn reverted(
+        &mut self,
+        area: Area,
+        size: (i32, i32),
+    ) -> (Area, Class) {
+        let screen = Area::sized(0, 0, size.0, size.1);
+        let all = area.join(self.unchoose());
+        match area.empty() || !area.clip(screen).empty() {
+            true => (all, Class::Mark),
+            false => self.go(self.onto(area, screen), size),
+        }
+    }
+
+    /// The view that shows what `area` of `screen`'s surroundings does: that
+    /// of its page, in a book, if that shows it, or else this one moved as
+    /// far as brings it to the middle.
+    fn onto(&self, area: Area, screen: Area) -> Viewport {
+        let view = self.note.view();
+        let ((left, top, right, foot), (w, h)) =
+            (area.bounds().unwrap_or_default(), screen.size());
+        let (min, max) = (Point::new(left, top), Point::new(right, foot));
+        let middle = Point::new((left + right) / 2, (top + foot) / 2);
+        let shows = |then: &Viewport| {
+            let [min, max] = [min, max].map(|at| then.px(view.sp(at)));
+            let there = Area::new(min.x, min.y, max.x, max.y);
+            !there.clip(screen).empty()
+        };
+        let page = self.paper.book().map(|reading| {
+            let page = reading
+                .layout()
+                .page(view.sp(middle));
+            reading.reach(&view, page)
+        });
+        let far = |at: i32, room: i32| match (0..room).contains(&at) {
+            true => 0,
+            false => at - room / 2,
+        };
+        page.filter(shows)
+            .unwrap_or_else(|| view.shift(far(middle.x, w), far(middle.y, h)))
+    }
+
     /// The latest version of the working copy, minted first as a patch if
     /// the copy changed since.
     fn latest(&mut self, ports: &Ports) -> Option<Stamped> {

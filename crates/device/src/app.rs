@@ -4541,6 +4541,21 @@ mod test {
     }
 
     #[test]
+    fn a_document_that_comes_back_shows_how_far_it_is() {
+        let (_dir, mut app, doc) = sought();
+        let drawn = |app: &App| app.view().nodes().len();
+        app.online = true;
+        let before = drawn(&app);
+        let other = News::Coming(DocID::new([9; 16]), (1, 3));
+        act(&mut app, Report::News(other));
+        assert_eq!(drawn(&app), before, "another");
+        act(&mut app, Report::News(News::Coming(doc, (1, 3))));
+        assert!(drawn(&app) > before);
+        app.online = false;
+        assert_eq!(drawn(&app), before, "it does not come now");
+    }
+
+    #[test]
     fn a_document_waited_for_no_longer_does_not_open_by_itself() {
         let (_dir, mut app, doc) = sought();
         tap(&mut app, awaited::Id::Stop);

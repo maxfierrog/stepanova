@@ -3,9 +3,11 @@
 //! Where in the library's spaces the person is: the space on view, and those
 //! around it that they came through. Each of these is kept as it was left,
 //! on the screen the next was opened from, and scrolled as it was, to go
-//! back to. The way to the space on view stands at the top of the library,
-//! as quiet as the status across from it: a tap on a space there goes to
-//! it. If there is no room for all of them, those in the middle give way.
+//! back to. The way to the space on view stands midway between the top of the
+//! screen and the first section's title: a tile for each space, home's with
+//! the library's mark, and the one on view in bold. A tap on a tile goes to its space, and
+//! on the last shows its card. If there is no room for all of them, those in
+//! the middle give way.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -20,29 +22,36 @@ use stepanova_core::spaces::Spaces;
 use stepanova_core::version::Stamp;
 use stepanova_ui::folder::MOST;
 use stepanova_ui::geom::Area;
+use stepanova_ui::icon::Icon;
+use stepanova_ui::scene::Look;
 use stepanova_ui::scene::Scene;
-use stepanova_ui::token::SMALL;
-use stepanova_ui::token::SMALL_STRONG;
+use stepanova_ui::token::BODY;
+use stepanova_ui::token::BODY_STRONG;
+use stepanova_ui::token::FILL_QUIET;
+use stepanova_ui::token::ICON_DEFAULT;
 use stepanova_ui::token::TEXT_PRIMARY;
-use stepanova_ui::token::TEXT_SECONDARY;
 use stepanova_ui::widget;
 
 use crate::library::pages::Pages;
 
 /* CONSTANTS */
 
-/// Where the way starts, how far down it is, and how tall it is.
+/// Where the way starts, how far down its tiles are, and how tall.
 const LEFT: i32 = 60;
-const DOWN: i32 = 15;
-const TALL: i32 = 32;
+const DOWN: i32 = 28;
+const TALL: i32 = 52;
 /// How far down a finger still means it.
-const REACH: i32 = 60;
-/// How much room there is on either side of what is between two spaces.
-const APART: i32 = 12;
+const REACH: i32 = 96;
+/// How far in the name on a tile starts, and how wide home's mark is, with
+/// what is between it and the name.
+const INSET: i32 = 20;
+const MARK: i32 = 28;
+const BESIDE: i32 = 12;
+/// How wide what is between two tiles is.
+const BETWEEN: i32 = 36;
 /// How far it stays from the right edge, for the status to be there.
 const RIGHT: i32 = 160;
-/// What is between two spaces, and what stands for those left out.
-const BETWEEN: &str = "\u{203a}";
+/// What stands for the spaces left out.
 const REST: &str = "\u{2026}";
 
 /* ENUMERATIONS */
@@ -308,7 +317,7 @@ impl Here {
     }
 
     /// Adds the way to the space on view, at the top left of a screen `width`
-    /// wide, answering taps if it is `live`.
+    /// wide, on tiles that answer taps if it is `live`.
     pub(crate) fn view(&self, scene: &mut Scene<Id>, width: i32, live: bool) {
         let path = self.spaces.path(self.id);
         let room = width - LEFT - RIGHT;
@@ -322,32 +331,62 @@ impl Here {
                     0 => x,
                     _ => between(scene, x),
                 };
-                let (kind, color) = match n == last {
-                    false => (SMALL, TEXT_SECONDARY),
-                    true => (SMALL_STRONG, TEXT_PRIMARY),
-                };
-                let wide = widget::measure(&name, kind);
-                let area = Area::sized(x, DOWN, wide, TALL);
-                let end = x + wide + APART;
-                let id = Id::Space(id);
-                widget::text(scene, id, area, &name, kind, color);
-                if live {
-                    scene.target(id, Area::new(x - APART, 0, end, REACH));
-                    scene.run(id);
-                }
-                x + wide
+                tile(scene, x, (id, &name), (n == last, live))
             });
     }
 }
 
-/// Adds what is between two spaces, the first of which ends at `x`: where the
+/// Adds the tile of the space `id`, called `name`, from `x` on: in bold if it is
+/// the one on view, `here`, and on grey, answering taps, if it is `live`.
+/// Returns where it ends.
+fn tile(
+    scene: &mut Scene<Id>,
+    x: i32,
+    (space, name): (u16, &str),
+    (here, live): (bool, bool),
+) -> i32 {
+    let id = Id::Space(space);
+    let area = Area::sized(x, DOWN, broad(space, name), TALL);
+    let (_, _, end, _) = area.bounds().unwrap_or_default();
+    if live {
+        let round = TALL as f32 / 2.0;
+        scene.push(id, area, Look::fill(FILL_QUIET, round));
+        let reach = Area::new(x - BETWEEN / 2, 0, end + BETWEEN / 2, REACH);
+        scene.target(id, reach);
+        scene.run(id);
+    }
+    if space == HOME {
+        let mark = Look::Icon {
+            color: ICON_DEFAULT,
+            icon: Icon::Library,
+        };
+        let top = DOWN + (TALL - MARK) / 2;
+        scene.push(id, Area::sized(x + INSET, top, MARK, MARK), mark);
+    }
+    let x = end - INSET - widget::measure(name, BODY_STRONG);
+    let kind = if here { BODY_STRONG } else { BODY };
+    let at = Area::sized(x, DOWN + (TALL - 36) / 2, end - INSET - x, 36);
+    widget::text(scene, id, at, name, kind, TEXT_PRIMARY);
+    end
+}
+
+/// How wide the tile of the space `id`, called `name`, is.
+fn broad(id: u16, name: &str) -> i32 {
+    let mark = if id == HOME { MARK + BESIDE } else { 0 };
+    2 * INSET + mark + widget::measure(name, BODY_STRONG)
+}
+
+/// Adds what is between two tiles, the first of which ends at `x`: where the
 /// second starts.
 fn between(scene: &mut Scene<Id>, x: i32) -> i32 {
-    let wide = widget::measure(BETWEEN, SMALL);
-    let area = Area::sized(x + APART, DOWN, wide, TALL);
-    let id = Id::Between;
-    widget::text(scene, id, area, BETWEEN, SMALL, TEXT_SECONDARY);
-    x + 2 * APART + wide
+    let side = BETWEEN - 8;
+    let area = Area::sized(x + 4, DOWN + (TALL - side) / 2, side, side);
+    let chevron = Look::Icon {
+        color: ICON_DEFAULT,
+        icon: Icon::Right,
+    };
+    scene.push(Id::Between, area, chevron);
+    x + BETWEEN
 }
 
 /// The spaces of `path`, each called as `name` says, as far as there is
@@ -358,7 +397,6 @@ fn fitting<'a>(
     room: i32,
     name: impl Fn(u16) -> &'a str,
 ) -> Vec<(u16, Cow<'a, str>)> {
-    let least = 2 * APART + widget::measure(BETWEEN, SMALL);
     let without = |out: usize| -> Vec<(u16, Cow<'a, str>)> {
         path.iter()
             .enumerate()
@@ -372,7 +410,7 @@ fn fitting<'a>(
     let wide = |shown: &[(u16, Cow<'a, str>)]| -> i32 {
         shown
             .iter()
-            .map(|(_, name)| widget::measure(name, SMALL_STRONG) + least)
+            .map(|(id, name)| broad(*id, name) + BETWEEN)
             .sum()
     };
     (0..path.len().saturating_sub(1).max(1))
@@ -436,7 +474,7 @@ mod test {
             told(shown(1200)),
             "Home Science Physics Rivers Papers"
         );
-        let few = shown(400);
+        let few = shown(720);
         assert_eq!(few[1], (2, REST.into()), "to the last left out");
         assert_eq!(told(few), "Home \u{2026} Rivers Papers");
         assert_eq!(

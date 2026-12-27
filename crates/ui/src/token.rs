@@ -56,6 +56,9 @@ pub const TEXT_INVERSE: u8 = WHITE;
 /// `color/fill/empty`: the empty part of levels and bars.
 pub const FILL_EMPTY: u8 = MID;
 
+/// `color/fill/quiet`: what answers taps without standing out.
+pub const FILL_QUIET: u8 = PALE;
+
 /// `color/fill/behind`: the back of a folder, behind what is in it.
 pub const FILL_BEHIND: u8 = PALE;
 

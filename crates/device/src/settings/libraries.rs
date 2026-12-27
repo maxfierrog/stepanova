@@ -355,7 +355,7 @@ impl Rack {
         match sure {
             Some((id, says)) => widget::firm(scene, id, area, says),
             None if library.inside && syncs => {
-                tool(scene, Id::Sync, (y, right), Icon::Revert);
+                tool(scene, Id::Sync, (y, right), Icon::Sync);
             },
             None if library.goes() && self.step.is_none() => {
                 tool(scene, Id::Bin(n), (y, right), Icon::Bin);

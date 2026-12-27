@@ -1,17 +1,16 @@
 //! # Libraries Pane Module
 //!
-//! The upper part of the Library pane: the libraries the tablet holds, a row
-//! each, with how it stands under its name and what can be done to it at the
-//! end, the one Stepanova is inside in bold, and one more row to add another.
-//! A tap on one steps into it: first the server of the one Stepanova is inside
-//! takes what it has yet to, unless the person will not wait for that. Another
-//! tap calls it off. One an older build wrote is asked about first, as it is
+//! The upper part of the Library pane: the libraries the tablet holds, a box
+//! each, two abreast, with its name and the server it is on, the one Stepanova
+//! is inside in bold with a black edge, and one more box to add another. A tap
+//! on one steps into it: first the server of the one Stepanova is inside takes
+//! what it has yet to, unless the person will not wait for that. Another tap
+//! calls it off. One an older build wrote is asked about first, as it is
 //! brought up to this build, and one a newer build wrote stays shut. The bin
-//! of one removes it from the tablet, after a second tap; the first has none,
-//! nor has the one Stepanova is inside. A new library is one of a server of
-//! its own: the steps that pair with it take the pane's place.
-
-use std::hash::Hash;
+//! of one removes it from the tablet; its box offers to undo that until
+//! something else is tapped, which is when it goes. The first library has no
+//! bin, nor has the one Stepanova is inside. A new library is one of a server
+//! of its own: the steps that pair with it take the pane's place.
 
 use derive_more::From;
 use stepanova_core::hash::DeviceID;
@@ -19,17 +18,22 @@ use stepanova_core::wire::Address;
 use stepanova_ui::geom::Area;
 use stepanova_ui::icon::Icon;
 use stepanova_ui::list;
+use stepanova_ui::scene::Align;
 use stepanova_ui::scene::Look;
 use stepanova_ui::scene::Scene;
 use stepanova_ui::token::BODY;
 use stepanova_ui::token::BODY_STRONG;
 use stepanova_ui::token::ICON_DEFAULT;
+use stepanova_ui::token::ICON_MUTED;
+use stepanova_ui::token::LINE_DEFAULT;
+use stepanova_ui::token::LINE_STRONG;
+use stepanova_ui::token::RADIUS_M;
 use stepanova_ui::token::SMALL;
+use stepanova_ui::token::STROKE_CHOSEN;
+use stepanova_ui::token::STROKE_DEFAULT;
 use stepanova_ui::token::TEXT_PRIMARY;
 use stepanova_ui::token::TEXT_SECONDARY;
-use stepanova_ui::token::Type;
 use stepanova_ui::widget;
-use stepanova_ui::widget::Mode;
 
 use crate::pair::Ask;
 use crate::pair::Door;
@@ -38,25 +42,24 @@ use crate::settings::pairing::Asked;
 use crate::settings::pairing::Steps;
 use crate::settings::pairing::usb;
 use crate::settings::panes::LEFT;
-use crate::settings::panes::ROW;
 use crate::settings::panes::section;
 use crate::store::docs::Form;
 use crate::store::libraries::Library;
 
 /* CONSTANTS */
 
-/// How large the icon of a library is, and how far from it its name starts.
+/// How tall the box of a library is, and how far it is from the next.
+const TALL: i32 = 112;
+const GAP: i32 = 24;
+/// How large the icon in it is, how far in from its sides what is in it, and
+/// how far in its name starts.
 const ICON: i32 = 36;
-const NAMED: i32 = LEFT + ICON + 24;
+const INSET: i32 = 28;
+const NAMED: i32 = 88;
+/// How wide what can be done to it is, at its end.
+const ACT: i32 = 150;
 /// How many show at a time.
-const FITS: usize = 5;
-/// How far the middle of their pager is from the right edge.
-const PAGER: i32 = 110;
-/// How wide the button is that the next tap goes to.
-const SURE: i32 = 156;
-/// How far past the right edge the tile of a tool reaches, its icon ending
-/// there.
-const PAST: i32 = 20;
+const FITS: usize = 7;
 
 /* ENUMERATIONS */
 
@@ -74,8 +77,8 @@ pub(crate) enum Id {
     Page(usize),
     /// Steps without waiting for what is still to be sent.
     Now,
-    /// Has the one Stepanova is inside synced.
-    Sync,
+    /// Keeps the one removed after all.
+    Undo,
     /// Asks for the server of a new library.
     New,
     /// Asks for none after all.
@@ -87,46 +90,34 @@ pub(crate) enum Id {
 /// What a tap on the list asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Wish {
-    /// To remove a library from the tablet.
-    Remove(DeviceID),
     /// To step into a library.
     Step(DeviceID),
     /// To pair with a new library's server.
     Pair(Ask),
-    /// To sync the one Stepanova is inside, now.
-    Sync,
-}
-
-/// What a second tap does to a library.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Act {
-    /// Removes it.
-    Remove,
-    /// Brings it up to this build, and steps into it.
-    Update,
 }
 
 /* API STRUCTURES */
 
 /// The libraries as the pane lists them, in order, the step to another, if one
-/// is under way, what a second tap does to one, the page that shows, and the
-/// steps that pair with the server of a new one, while one is asked for.
+/// is under way, the one a second tap brings up to this build, the one that is
+/// removed unless that is undone, the page that shows, and the steps that pair
+/// with the server of a new one, while one is asked for.
 #[derive(Default)]
 pub(crate) struct Rack {
     pub(crate) libraries: Vec<Library>,
     pub(crate) steps: Option<Steps>,
-    asked: Option<(DeviceID, Act)>,
+    asked: Option<DeviceID>,
+    gone: Option<DeviceID>,
     step: Option<Step>,
     page: usize,
 }
 
-/// The library Stepanova is inside: what it is called, how it stands with its
-/// server, and whether it has one to sync with.
+/// The library Stepanova is inside: what it is called among the others, and
+/// the server it is paired with, if it is.
 #[derive(Clone, Copy)]
 pub(crate) struct Here<'a> {
-    pub(crate) stands: &'a str,
+    pub(crate) server: Option<&'a str>,
     pub(crate) name: &'a str,
-    pub(crate) syncs: bool,
 }
 
 /* STRUCTURES */
@@ -154,11 +145,13 @@ impl Rack {
             Id::Library(n) => n,
             Id::Bin(n) => {
                 let library = self.libraries.get(n)?;
-                let going = (library.id, Act::Remove);
-                if asked == Some(going) {
-                    return Some(Wish::Remove(library.id));
-                }
-                self.asked = library.goes().then_some(going);
+                self.gone = library
+                    .goes()
+                    .then_some(library.id);
+                return None;
+            },
+            Id::Undo => {
+                self.gone = None;
                 return None;
             },
             Id::Page(page) => {
@@ -184,7 +177,6 @@ impl Rack {
                 self.sent();
                 return None;
             },
-            Id::Sync => return Some(Wish::Sync),
             Id::Rack => return None,
         };
         let Library {
@@ -193,8 +185,8 @@ impl Rack {
         match form {
             _ if inside => {},
             _ if self.goal() == Some(id) => self.stay(),
-            Form::Older if asked != Some((id, Act::Update)) => {
-                self.asked = Some((id, Act::Update));
+            Form::Older if asked != Some(id) => {
+                self.asked = Some(id);
             },
             Form::Older | Form::Ours => return Some(Wish::Step(id)),
             Form::Other => {},
@@ -233,6 +225,20 @@ impl Rack {
     pub(crate) fn stay(&mut self) {
         (self.step, self.asked) = (None, None);
         self.steps = None;
+    }
+
+    /// What the library Stepanova is inside, whose name is `name`, is called
+    /// among the others.
+    pub(crate) fn called<'a>(&'a self, name: &'a str) -> &'a str {
+        self.libraries
+            .iter()
+            .find(|library| library.inside)
+            .map_or(name, |library| among(&library.name, name))
+    }
+
+    /// The library removed, if one is, which can be undone no longer.
+    pub(crate) fn parted(&mut self) -> Option<DeviceID> {
+        self.gone.take()
     }
 
     /// Whether a step waits for what is sent.
@@ -290,18 +296,25 @@ impl Rack {
             .enumerate()
             .collect();
         let (shown, at) = list::page(&all, FITS, self.page);
-        let y = shown
+        let place = |n: usize| {
+            let wide = (right - LEFT - GAP) / 2;
+            let across = n as i32 % 2 * (wide + GAP);
+            let down = n as i32 / 2 * (TALL + GAP);
+            Area::sized(LEFT + across, y + down, wide, TALL)
+        };
+        shown
             .iter()
-            .fold(y, |y, (n, library)| {
-                self.row(scene, (y, right), (*n, library), here);
-                y + ROW
+            .enumerate()
+            .for_each(|(at, (n, library))| {
+                self.tile(scene, place(at), (*n, library), here);
             });
-        let new = (Id::New, Icon::Plus);
-        scene.target(Id::New, Area::sized(LEFT, y, right - LEFT, ROW));
-        named(scene, new, (y, right), ("New library", BODY, ""));
-        let id = Id::Rack;
-        widget::pager(scene, (id, Id::Page), (right - PAGER, y), at);
-        y + ROW
+        let new = place(shown.len());
+        empty(scene, Id::New, new, (Icon::Plus, "New library"));
+        scene.target(Id::New, new);
+        let (_, _, _, end) = new.bounds().unwrap_or_default();
+        let middle = (LEFT + right) / 2;
+        widget::pager(scene, (Id::Rack, Id::Page), (middle, end + 8), at);
+        if at.1 > 1 { end + 72 } else { end }
     }
 }
 
@@ -329,114 +342,137 @@ impl Rack {
             .map(|step| step.to)
     }
 
-    /// Adds what can be done to library `n` at the end of its row, at `y`: to
-    /// sync the one Stepanova is inside, if it `syncs`; to remove another, by
-    /// its bin; or the button the next tap goes to, if one was asked for.
-    /// Returns where what is before it ends.
+    /// Adds what can be done to library `n` at the end of its box, in `area`:
+    /// what the next tap does, if one was asked for, or else its bin. Returns
+    /// how much room that takes.
     fn act(
         &self,
         scene: &mut Scene<Id>,
-        (y, right): (i32, i32),
+        area: Area,
         (n, library): (usize, &Library),
-        syncs: bool,
     ) -> i32 {
-        let asked = self
-            .asked
-            .filter(|(id, _)| *id == library.id);
         let going = self.goal() == Some(library.id);
-        let sure = match asked {
-            _ if going && self.waits() => Some((Id::Now, "Open now")),
-            Some((_, Act::Update)) => Some((Id::Library(n), "Update")),
-            Some((_, Act::Remove)) => Some((Id::Bin(n), "Remove")),
-            None => None,
+        let (_, y, right, end) = area.bounds().unwrap_or_default();
+        let sure = match () {
+            () if going && self.waits() => (Id::Now, "Open now"),
+            () if self.asked == Some(library.id) => (Id::Library(n), "Update"),
+            () if library.goes() && self.step.is_none() => {
+                let side = Area::new(right - 2 * INSET - ICON, y, right, end);
+                let top = y + (TALL - ICON) / 2;
+                let bin = Area::sized(right - INSET - ICON, top, ICON, ICON);
+                scene.push(Id::Bin(n), bin, shown(Icon::Bin, true));
+                scene.target(Id::Bin(n), side);
+                return INSET + ICON;
+            },
+            () => return 0,
         };
-        let top = y + (ROW - widget::BUTTON) / 2;
-        let area = Area::sized(right - SURE, top, SURE, widget::BUTTON);
-        match sure {
-            Some((id, says)) => widget::firm(scene, id, area, says),
-            None if library.inside && syncs => {
-                tool(scene, Id::Sync, (y, right), Icon::Sync);
-            },
-            None if library.goes() && self.step.is_none() => {
-                tool(scene, Id::Bin(n), (y, right), Icon::Bin);
-            },
-            None => return right,
-        }
-        right - SURE - 24
+        does(scene, sure, area);
+        ACT
     }
 
-    /// Library `n` of the list, at `y`: its name, in bold if Stepanova is
-    /// inside it, how it stands, as `here` tells of that one, and what can be
-    /// done to it.
-    fn row(
+    /// Library `n` of the list, in `area`: its name, in bold if Stepanova is
+    /// inside it, as `here` tells of that one, the server it is on, or what
+    /// it stands in the way of, and what can be done to it.
+    fn tile(
         &self,
         scene: &mut Scene<Id>,
-        (y, right): (i32, i32),
+        area: Area,
         (n, library): (usize, &Library),
         here: Here,
     ) {
-        let id = Id::Library(n);
-        let (name, kind) = match library.inside {
-            false => (&*library.name, BODY),
-            true => (among(&library.name, here.name), BODY_STRONG),
-        };
-        let going = self.goal() == Some(library.id);
-        let says = match (going, library.form, library.waits) {
-            _ if library.inside => here.stands.to_owned(),
-            (true, ..) => "Opening\u{2026}".into(),
-            (_, Form::Other, _) => "Needs a newer Stepanova".into(),
-            _ if library.bond.is_none() => "Not paired".into(),
-            (_, _, 0) => String::new(),
-            (_, _, waits) => format!("{waits} waiting"),
-        };
-        if !library.inside {
-            let row = Area::sized(LEFT, y, right - LEFT, ROW);
-            scene.target(id, row);
+        if self.gone == Some(library.id) {
+            let says = format!("{} removed", library.name);
+            empty(scene, Id::Rack, area, (Icon::Library, &says));
+            does(scene, (Id::Undo, "Undo"), area);
+            return;
         }
-        let end = self.act(scene, (y, right), (n, library), here.syncs);
-        named(
-            scene,
-            (id, Icon::Library),
-            (y, end),
-            (name, kind, &says),
-        );
+        let id = Id::Library(n);
+        let (name, kind, color, wide) = match library.inside {
+            false => (&*library.name, BODY, LINE_DEFAULT, STROKE_DEFAULT),
+            true => (here.name, BODY_STRONG, LINE_STRONG, STROKE_CHOSEN),
+        };
+        scene.push(id, area, Look::ring(color, wide, RADIUS_M));
+        if !library.inside {
+            scene.target(id, area);
+        }
+        let taken = self.act(scene, area, (n, library));
+        let (x, y, right, _) = area.bounds().unwrap_or_default();
+        let top = y + (TALL - ICON) / 2;
+        let icon = Area::sized(x + INSET, top, ICON, ICON);
+        scene.push(id, icon, shown(Icon::Library, true));
+        let end = right - taken - INSET;
+        let line =
+            |down, tall| Area::new(x + NAMED, y + down, end, y + down + tall);
+        widget::text(scene, id, line(18, 36), name, kind, TEXT_PRIMARY);
+        let says = self.says(library, here);
+        let at = line(58, 32);
+        widget::text(scene, id, at, &says, SMALL, TEXT_SECONDARY);
+    }
+
+    /// What is said of `library` under its name: the server it is on and what
+    /// that has yet to take, or what keeps it shut.
+    fn says(&self, library: &Library, here: Here) -> String {
+        let bond = library
+            .bond
+            .as_ref()
+            .filter(|bond| bond.token.is_some())
+            .map(|bond| bond.address.shown());
+        let server = match library.inside {
+            true => here.server.map(str::to_owned),
+            false => bond,
+        };
+        match (server, library.form, library.waits) {
+            _ if self.goal() == Some(library.id) => "Opening\u{2026}".into(),
+            (_, Form::Other, _) => "Needs a newer Stepanova".into(),
+            (None, ..) => "Not paired".into(),
+            (Some(server), _, waits) if waits == 0 || library.inside => server,
+            (Some(server), _, waits) => {
+                format!("{server} \u{b7} {waits} waiting")
+            },
+        }
     }
 }
 
-/// Adds the tool `icon` at the end of the row at `y`, which ends at `right`.
-fn tool(scene: &mut Scene<Id>, id: Id, (y, right): (i32, i32), icon: Icon) {
-    let side = widget::ITEM as i32;
-    let top = y + (ROW - side) / 2;
-    let area = Area::sized(right + PAST - side, top, side, side);
-    widget::item(scene, id, area, icon, Mode::Button);
+/// `icon`, in grey unless it is `live`.
+fn shown(icon: Icon, live: bool) -> Look {
+    let color = if live { ICON_DEFAULT } else { ICON_MUTED };
+    Look::Icon { color, icon }
 }
 
-/// Adds what the row at `y` is of, up to `right`: `icon` and `name`, and what
-/// it `says` under that, if anything, as widget `id`.
-pub(super) fn named<I>(
-    scene: &mut Scene<I>,
-    (id, icon): (I, Icon),
-    (y, right): (i32, i32),
-    (name, kind, says): (&str, Type, &str),
-) where
-    I: Copy + Eq + Hash,
-{
-    let icon = Look::Icon {
-        color: ICON_DEFAULT,
-        icon,
+/// Adds the box in `area` of what is not there, as widget `id`: `icon`, and
+/// what it `says`.
+fn empty(
+    scene: &mut Scene<Id>,
+    id: Id,
+    area: Area,
+    (icon, says): (Icon, &str),
+) {
+    let live = id == Id::New;
+    let dashes = Look::Dashes {
+        color: LINE_DEFAULT,
+        width: STROKE_DEFAULT,
+        radius: RADIUS_M,
     };
-    let top = y + (ROW - ICON) / 2;
-    scene.push(id, Area::sized(LEFT, top, ICON, ICON), icon);
-    let top = match says.is_empty() {
-        true => top,
-        false => y + 18,
-    };
-    let at = Area::sized(NAMED, top, right - NAMED, 36);
-    widget::text(scene, id, at, name, kind, TEXT_PRIMARY);
-    if !says.is_empty() {
-        let at = Area::sized(NAMED, y + 58, right - NAMED, 32);
-        widget::text(scene, id, at, says, SMALL, TEXT_SECONDARY);
-    }
+    scene.push(id, area, dashes);
+    let (x, y, right, _) = area.bounds().unwrap_or_default();
+    let top = y + (TALL - ICON) / 2;
+    let at = Area::sized(x + INSET, top, ICON, ICON);
+    scene.push(id, at, shown(icon, live));
+    let room = if live { INSET } else { ACT };
+    let words = Area::new(x + NAMED, top, right - room, top + 36);
+    let tone = if live { TEXT_PRIMARY } else { TEXT_SECONDARY };
+    widget::text(scene, id, words, says, BODY, tone);
+}
+
+/// Adds what the next tap does, `says`, at the end of the box in `area`, as
+/// widget `id`.
+fn does(scene: &mut Scene<Id>, (id, says): (Id, &str), area: Area) {
+    let (_, y, right, end) = area.bounds().unwrap_or_default();
+    let top = y + (TALL - 36) / 2;
+    let words = Area::new(right - ACT, top, right - INSET, top + 36);
+    let look = Look::label(says, BODY_STRONG, TEXT_PRIMARY, Align::End);
+    scene.push(id, words, look);
+    scene.target(id, Area::new(right - ACT - 12, y, right, end));
 }
 
 /// What the library called `name` is called among the others: as it is
@@ -490,9 +526,8 @@ mod test {
         let mut scene = Scene::new();
         if !rack.fresh(&mut scene, (150, 1540)) {
             let here = Here {
-                stands: "Synced 14:02",
+                server: Some("home.example"),
                 name: "Home",
-                syncs: true,
             };
             rack.view(&mut scene, (150, 1540), here);
         }
@@ -507,16 +542,15 @@ mod test {
     }
 
     #[test]
-    fn the_one_stepanova_is_inside_is_a_row_like_the_others() {
+    fn the_one_stepanova_is_inside_is_a_box_like_the_others() {
         let mut rack = Rack::default();
         rack.libraries
             .push(library(0, Form::Ours));
         assert_eq!(
             says(&rack),
-            ["Home", "Synced 14:02", "New library"]
+            ["Home", "home.example", "New library"]
         );
         assert_eq!(rack.tap(Id::Library(0)), None, "it is there");
-        assert_eq!(rack.tap(Id::Sync), Some(Wish::Sync));
     }
 
     #[test]
@@ -560,23 +594,39 @@ mod test {
     }
 
     #[test]
-    fn a_library_is_removed_at_the_second_tap_on_its_bin() {
+    fn a_library_is_removed_at_once_until_that_is_undone() {
         let mut rack = rack();
-        let gone = Some(Wish::Remove(DeviceID::new([1; 16])));
+        let removed = "Library 1 removed".to_owned();
         assert_eq!(rack.tap(Id::Bin(1)), None);
-        assert!(says(&rack).contains(&"Remove".to_owned()));
-        assert!(says(&rack).contains(&"Not paired".to_owned()));
-        assert_eq!(rack.tap(Id::Bin(2)), None, "that is another");
-        assert_eq!(rack.tap(Id::Bin(1)), None);
-        assert_eq!(rack.tap(Id::Bin(1)), gone);
-        [0, 0]
-            .iter()
-            .for_each(|n| assert_eq!(rack.tap(Id::Bin(*n)), None));
-        assert!(!says(&rack).contains(&"Remove".to_owned()));
+        assert!(says(&rack).contains(&removed));
+        rack.tap(Id::Undo);
+        assert!(!says(&rack).contains(&removed));
+        assert_eq!(rack.parted(), None, "undone");
+        rack.tap(Id::Bin(1));
+        assert_eq!(rack.parted(), Some(DeviceID::new([1; 16])));
+        rack.tap(Id::Bin(0));
+        assert_eq!(rack.parted(), None, "the first stays");
         rack.libraries[1].inside = true;
-        [1, 1]
-            .iter()
-            .for_each(|n| assert_eq!(rack.tap(Id::Bin(*n)), None));
+        rack.tap(Id::Bin(1));
+        assert_eq!(rack.parted(), None, "Stepanova is inside it");
+    }
+
+    #[test]
+    fn a_library_tells_its_server_and_what_that_has_yet_to_take() {
+        let mut rack = rack();
+        let bond = |token: Option<&str>| {
+            Some(Bond {
+                token: token.map(str::to_owned),
+                address: usb(),
+                pin: None,
+            })
+        };
+        rack.libraries[1].bond = bond(Some("token"));
+        rack.libraries[2].bond = bond(None);
+        let shown = says(&rack);
+        let waits = "10.11.99.2 \u{b7} 1 waiting".to_owned();
+        assert!(shown.contains(&waits), "{shown:?}");
+        assert!(shown.contains(&"Not paired".to_owned()));
     }
 
     #[test]

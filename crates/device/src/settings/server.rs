@@ -1,34 +1,43 @@
 //! # Server Module
 //!
-//! The lower part of the Library pane: the library Stepanova is inside, a row
-//! for each thing there is to say of it, all of one height: what it is, then
-//! how it is, and at the right edge a mark if a tap does something: an arrow
-//! where that is typed over, which the row turns into a field for. First what
-//! it is called. Then its server. While it is on none, the three steps of
-//! pairing with one. Once paired: its address, for a server that moved, which
-//! the certificate still tells from any other, and why it is not in reach or
-//! not all is sent, if it says so; the fingerprint of the certificate the
-//! device pinned; when its vault last had all it holds, if it has one; its
-//! version; and Unpair, which acts at once and offers to pair again while the
-//! pane shows.
+//! The lower part of the Library pane: the library Stepanova is inside. First
+//! what it is called, typed over in place, and at the other end what syncs it
+//! now. Under that what it is kept on, side by side: the tablet with how many
+//! of its documents are there, the server with when it was last synced, and
+//! the server's vault with when that last had it all; a line between two is
+//! broken while the one does not reach the other. Under those why the server
+//! is not in reach or not all is sent, if it says so; its address, typed over
+//! too, for a server that moved, which the certificate still tells from any
+//! other; the fingerprint of the certificate the device pinned; its version;
+//! and Unpair, which acts at once, with what would be out of reach after.
+//! While the library is on no server, the three steps of pairing with one take
+//! the place of all these, and just unpaired it can be undone while the pane
+//! shows.
 
 use derive_more::From;
 use stepanova_core::profile::Clock;
 use stepanova_core::spaces::LONG;
 use stepanova_core::version::Stamp;
 use stepanova_core::wire::Address;
+use stepanova_ui::chain;
 use stepanova_ui::geom::Area;
 use stepanova_ui::icon::Icon;
+use stepanova_ui::keyboard::HEIGHT;
 use stepanova_ui::keyboard::Key;
 use stepanova_ui::keyboard::Typed;
 use stepanova_ui::keyboard::Typing;
+use stepanova_ui::scene::Align;
 use stepanova_ui::scene::Look;
 use stepanova_ui::scene::Scene;
 use stepanova_ui::token::BODY;
+use stepanova_ui::token::BODY_STRONG;
+use stepanova_ui::token::HEADING;
 use stepanova_ui::token::ICON_DEFAULT;
+use stepanova_ui::token::LINE_STRONG;
 use stepanova_ui::token::SMALL;
 use stepanova_ui::token::TEXT_PRIMARY;
 use stepanova_ui::token::TEXT_SECONDARY;
+use stepanova_ui::token::Type;
 use stepanova_ui::widget;
 
 use crate::os::clock::ago;
@@ -39,24 +48,28 @@ use crate::ports::Reach;
 use crate::settings::pairing;
 use crate::settings::pairing::Asked;
 use crate::settings::pairing::Steps;
-use crate::settings::pairing::field;
 use crate::settings::pairing::usb;
 use crate::settings::panes::LEFT;
-use crate::settings::panes::label;
-use crate::settings::panes::section;
 use crate::store::backup::Bond;
 
 /* CONSTANTS */
 
-/// Where what the rows say of the library starts.
-const SAID: i32 = LEFT + 240;
-/// How tall a row is, and the gap to what is of something else.
-const HIGH: i32 = 76;
-const APART: i32 = 24;
-/// How large the mark at the end of a row is, and how far in from the right
-/// edge its middle, as that of the marks on the rows of the libraries.
-const MARK: i32 = 30;
-const EDGE: i32 = 9;
+/// How far down what the library is kept on is drawn, and how far down from
+/// there what it is called, and what is said of it.
+const DRAWN: i32 = 106;
+const NAMED: i32 = 166;
+const TOLD: i32 = 206;
+/// How far down from there what follows starts.
+const UNDER: i32 = 292;
+/// How far down from what is said of the server Unpair is.
+const PART: i32 = 122;
+/// How far apart what is said of the server is.
+const APART: i32 = 56;
+/// How tall the steps that pair are, down to what they say of how it goes.
+const STEPS: i32 = 710;
+/// How large an icon beside words is, and how far it is from them.
+const MARK: i32 = 32;
+const BESIDE: i32 = 14;
 
 /* ENUMERATIONS */
 
@@ -73,6 +86,8 @@ pub(crate) enum Id {
     Name,
     /// Starts typing the address the server paired with is at now.
     Moved,
+    /// Has the library synced.
+    Sync,
     Undo,
     /// What only informs.
     Pane,
@@ -90,6 +105,8 @@ pub(crate) enum Pairing {
     Call(String),
     /// Stop backing up, and forget the token.
     Unpair,
+    /// Sync now.
+    Sync,
 }
 
 /* API STRUCTURES */
@@ -99,11 +116,12 @@ pub(crate) enum Pairing {
 /// with, if any, or the one Unpair put down, whether the server is in reach, or
 /// why not, whether a sync asked for is under way, how much waits to be sent,
 /// the last sync, if there was one, and what it left behind, if anything, and
-/// how many documents have their content on the server alone.
+/// how many documents there are, and have their content on the server alone.
 pub(crate) struct Server {
     pub(crate) steps: Steps,
     title: Option<Title>,
     synced: Option<Last>,
+    pub(crate) docs: usize,
     pub(crate) away: usize,
     paired: Option<Bond>,
     undo: Option<Bond>,
@@ -162,6 +180,7 @@ impl Server {
             title: None,
             reach: Reach::Down,
             undo: None,
+            docs: 0,
             away: 0,
             paired,
         }
@@ -199,7 +218,7 @@ impl Server {
 
     /// The same, with when the device last synced with it, and how much waits
     /// to be sent.
-    pub(crate) fn stands(&self) -> String {
+    fn stands(&self) -> String {
         let told = match (self.told(), &self.synced) {
             ("Connected", Some(last)) => format!("Synced {}", last.time),
             (told, _) => told.to_owned(),
@@ -230,9 +249,10 @@ impl Server {
         self.waiting = waiting;
     }
 
-    /// Whether the library is backed up to a server.
-    pub(crate) fn pairs(&self) -> bool {
-        self.paired.is_some()
+    /// Where the server is that the library is backed up to, if one is.
+    pub(crate) fn address(&self) -> Option<String> {
+        let bond = self.paired.as_ref()?;
+        Some(bond.address.shown())
     }
 
     /// Has a name typed for the library, which is called `name`: over that, if
@@ -296,6 +316,10 @@ impl Server {
                 self.steps.retype(&bond.address);
                 None
             },
+            Id::Sync => {
+                self.sync();
+                Some(Pairing::Sync)
+            },
             Id::Name | Id::Pane => None,
         }
     }
@@ -310,28 +334,29 @@ impl Server {
     }
 
     /// Adds what there is to say of the library, which is called `name`, and to
-    /// do, from `y` down to `right`, the time told as `clock` has it.
+    /// do, from `y` down to `right` on a `size` screen, the time told as
+    /// `clock` has it.
     pub(crate) fn view(
         &self,
         scene: &mut Scene<Id>,
         (y, right): (i32, i32),
+        size: (i32, i32),
         (name, clock): (&str, Clock),
     ) {
-        let y = self.titled(scene, (y, right), name) + APART;
-        let y = section(scene, (Id::Pane, None), (y, right), "Server") - 12;
+        self.titled(scene, (y, right), name);
+        let drawn = y + DRAWN;
         if let Some(bond) = &self.paired {
-            self.connected(scene, (y, right), bond, clock);
+            self.kept(scene, (drawn, right), clock);
+            let y = self.reason(scene, (drawn + UNDER, right));
+            self.facts(scene, (y, right), bond);
+            self.parting(scene, y + PART, right);
             return;
         }
-        let y = match &self.undo {
-            Some(bond) => {
-                let shown = bond.address.shown();
-                let undo = (Id::Undo, Some(Icon::Undo));
-                let words = ("Pair again", shown.as_str());
-                says(scene, undo, (y, right), words) + APART
-            },
-            None => y + 12,
-        };
+        let room = drawn + UNDER + STEPS <= size.1 - HEIGHT;
+        if room {
+            self.kept(scene, (drawn, right), clock);
+        }
+        let y = if room { drawn + UNDER - 16 } else { drawn - 16 };
         scene.nest(|scene| {
             self.steps.view(scene, (y, right));
         });
@@ -371,140 +396,256 @@ impl Server {
         }
     }
 
-    /// What the library is called, `name`, in the row at `y`, up to `right`: a
-    /// field while it is typed. Returns where it ends.
+    /// What the library is called, `name`, at `y`, up to `right`: a field while
+    /// it is typed, and otherwise what can be done now at the other end.
     fn titled(
         &self,
         scene: &mut Scene<Id>,
         (y, right): (i32, i32),
         name: &str,
-    ) -> i32 {
-        let Some(title) = &self.title else {
-            let more = (Id::Name, Some(Icon::Right));
-            return says(scene, more, (y, right), ("Name", name));
+    ) {
+        if let Some(title) = &self.title {
+            let words = (title.typed.as_str(), "Home");
+            typing(scene, (LEFT, y, right), words);
+            return;
+        }
+        let now = match (&self.paired, &self.undo) {
+            (Some(_), _) => Some((Id::Sync, Icon::Sync, "Sync now")),
+            (None, Some(_)) => Some((Id::Undo, Icon::Undo, "Undo")),
+            (None, None) => None,
         };
-        let id = Id::Key(Key::Board);
-        label(scene, id, y, HIGH, "Name");
-        let at = (SAID, y + (HIGH - widget::BUTTON) / 2, right);
-        field(scene, id, at, (&title.typed, "Home"), true);
-        y + HIGH
+        let end = now.map_or(right, |(id, icon, says)| {
+            let wide = MARK + BESIDE + widget::measure(says, BODY);
+            does(scene, (id, icon), (right - wide, y + 3), says);
+            right - wide - 40
+        });
+        named(scene, (Id::Name, HEADING), (LEFT, y, end), name);
     }
 
-    /// The server `bond` names, from `y` down to `right`: what is known of
-    /// it, and Unpair, with what would be out of reach after.
-    fn connected(
+    /// What the library is kept on, drawn at `y`, up to `right`, and what
+    /// there is to say of each, the time told as `clock` has it.
+    fn kept(
+        &self,
+        scene: &mut Scene<Id>,
+        (y, right): (i32, i32),
+        clock: Clock,
+    ) {
+        let id = Id::Pane;
+        let wide = (right - LEFT) / 3;
+        let columns = [0, 1, 2].map(|n| LEFT + wide * n + wide / 2);
+        let paired = self.paired.is_some();
+        let last = self.synced.as_ref();
+        let vaulted = last.and_then(|last| last.vaulted);
+        let vault = paired && (last.is_none() || vaulted.is_some());
+        chain::tablet(scene, id, (columns[0], y));
+        chain::server(scene, id, (columns[1], y), paired);
+        chain::vault(scene, id, (columns[2], y), vault);
+        let whole = [
+            paired && self.reach == Reach::Up,
+            paired && vaulted.is_some(),
+        ];
+        chain::links(scene, id, (columns, y), whole);
+        let here = self.docs - self.away.min(self.docs);
+        let docs = match (self.docs, self.away) {
+            (1, 0) => "1 document".to_owned(),
+            (docs, 0) => format!("{docs} documents"),
+            (docs, _) => format!("{here} of {docs} documents"),
+        };
+        let stands = if paired { self.stands() } else { String::new() };
+        let had = vaulted
+            .map(|at| format!("{} {}", hour(at, clock), ago(at)))
+            .unwrap_or_default();
+        let told = [
+            ("This tablet", docs),
+            (
+                if paired { "Server" } else { "No server" },
+                stands,
+            ),
+            (if vault { "Backup" } else { "No backup" }, had),
+        ];
+        told.iter()
+            .zip(columns)
+            .for_each(|((name, says), x)| {
+                let line = |down, tall| {
+                    Area::sized(x - wide / 2, y + down, wide, tall)
+                };
+                let look = |says, kind, tone| {
+                    Look::label(says, kind, tone, Align::Center)
+                };
+                let name = look(name, BODY_STRONG, TEXT_PRIMARY);
+                scene.push(id, line(NAMED, 36), name);
+                let says = look(says, SMALL, TEXT_SECONDARY);
+                scene.push(id, line(TOLD, 32), says);
+            });
+    }
+
+    /// Why the server is not in reach, or not all is sent, from `y` down to
+    /// `right`, on two lines at most, if it says so. Returns where that ends.
+    fn reason(&self, scene: &mut Scene<Id>, (y, right): (i32, i32)) -> i32 {
+        let wide = right - LEFT;
+        let lines =
+            widget::wrap(self.why().unwrap_or_default(), SMALL, wide, 2);
+        let end = lines.iter().fold(y, |y, line| {
+            let at = Area::sized(LEFT, y, wide, 32);
+            let look = Look::label(line, SMALL, TEXT_SECONDARY, Align::Center);
+            scene.push(Id::Pane, at, look);
+            y + 38
+        });
+        if end > y { end + 28 } else { y }
+    }
+
+    /// What there is to say of the server `bond` names, at `y`, side by side
+    /// up to `right`: its address, to be typed over if its certificate tells
+    /// it from any other, which takes all the room while it is; that; and its
+    /// version.
+    fn facts(
         &self,
         scene: &mut Scene<Id>,
         (y, right): (i32, i32),
         bond: &Bond,
-        clock: Clock,
     ) {
-        let y = self.addressed(scene, (y, right), bond);
+        let below = y + 38;
+        heads(scene, (LEFT, y), "Address");
+        if self.steps.addressing() {
+            scene.nest(|scene| {
+                self.steps
+                    .field(scene, (below - 17, right), LEFT);
+            });
+            return;
+        }
         let last = self.synced.as_ref();
         let print = bond
             .pin
             .map(|pin| pin.fingerprint())
             .or(last.and_then(|last| last.print.clone()));
-        let vaulted = last
-            .and_then(|last| last.vaulted)
-            .map(|at| format!("{} {}", hour(at, clock), ago(at)));
         let version = last
             .map(|last| last.version.clone())
             .filter(|version| !version.is_empty());
-        let facts = [
-            ("Fingerprint", print),
-            ("Backup", vaulted),
-            ("Version", version),
-        ];
-        let y = facts
-            .into_iter()
-            .filter_map(|(name, value)| Some((name, value?)))
-            .fold(y, |y, (name, value)| {
-                says(
-                    scene,
-                    (Id::Pane, None),
-                    (y, right),
-                    (name, &value),
-                )
+        let rest: Vec<(&str, String, i32)> =
+            [("Fingerprint", print), ("Version", version)]
+                .into_iter()
+                .filter_map(|(name, said)| Some((name, said?)))
+                .map(|(name, said)| {
+                    let wide = widget::measure(name, SMALL)
+                        .max(widget::measure(&said, BODY));
+                    (name, said, wide)
+                })
+                .collect();
+        let taken: i32 = rest
+            .iter()
+            .map(|(_, _, wide)| wide + APART)
+            .sum();
+        let shown = bond.address.shown();
+        let room = (LEFT, below, right - taken);
+        let end = match bond.pin {
+            Some(_) => named(scene, (Id::Moved, BODY), room, &shown),
+            None => value(scene, room, &shown),
+        };
+        rest.iter()
+            .fold(end + APART, |x, (name, said, _)| {
+                heads(scene, (x, y), name);
+                value(scene, (x, below, right), said) + APART
             });
+    }
+
+    /// Unpair, at `y`, up to `right`, and what would be out of reach after.
+    fn parting(&self, scene: &mut Scene<Id>, y: i32, right: i32) {
+        does(
+            scene,
+            (Id::Unpair, Icon::Unlink),
+            (LEFT, y),
+            "Unpair",
+        );
         let only = match self.away {
-            0 => String::new(),
+            0 => return,
             1 => "1 document only on this server".to_owned(),
             n => format!("{n} documents only on this server"),
         };
-        let unpair = (Id::Unpair, Some(Icon::Unlink));
-        says(scene, unpair, (y, right), ("Unpair", &only));
-    }
-
-    /// Where the server `bond` names is, to be typed over if its certificate
-    /// tells it from any other, in the row at `y`, up to `right`, and why it is
-    /// not in reach. Returns where that ends.
-    fn addressed(
-        &self,
-        scene: &mut Scene<Id>,
-        (y, right): (i32, i32),
-        bond: &Bond,
-    ) -> i32 {
-        if self.steps.addressing() {
-            label(scene, Id::Pane, y, HIGH, "Address");
-            let top = y + (HIGH - widget::BUTTON) / 2;
-            scene.nest(|scene| {
-                self.steps
-                    .field(scene, (top, right), SAID);
-            });
-            return y + HIGH;
-        }
-        let more = match bond.pin {
-            Some(_) => (Id::Moved, Some(Icon::Right)),
-            None => (Id::Pane, None),
-        };
-        let words = ("Address", bond.address.shown());
-        let y = says(scene, more, (y, right), (words.0, &words.1));
-        under(scene, (y, right), self.why().unwrap_or_default())
+        let taken = MARK + BESIDE + widget::measure("Unpair", BODY) + 24;
+        let at = Area::new(LEFT + taken, y + 2, right, y + 34);
+        widget::text(scene, Id::Pane, at, &only, SMALL, TEXT_SECONDARY);
     }
 }
 
-/// Adds the row at `y`, up to `right`, that says that `name` is `value`: with
-/// the mark of what a tap does as widget `id`, if one does something, and in
-/// grey otherwise. Returns where it ends.
-fn says(
+/// Adds `name`, in `kind`, from (`x`, `y`) up to `right`, with a pencil after
+/// it: a tap types over it, as widget `id`. Returns where that ends.
+fn named(
     scene: &mut Scene<Id>,
-    (id, mark): (Id, Option<Icon>),
-    (y, right): (i32, i32),
-    (name, value): (&str, &str),
+    (id, kind): (Id, Type),
+    (x, y, right): (i32, i32, i32),
+    name: &str,
 ) -> i32 {
-    label(scene, id, y, HIGH, name);
-    let end = right - EDGE - MARK;
-    let at = Area::new(
-        SAID,
-        y + (HIGH - 36) / 2,
-        end,
-        y + (HIGH + 36) / 2,
+    let room = right - x - BESIDE - MARK;
+    let wide = widget::measure(name, kind).min(room);
+    let tall = (kind.size * 1.2) as i32;
+    let words = Area::sized(x, y, wide, tall);
+    widget::text(scene, id, words, name, kind, TEXT_PRIMARY);
+    let top = y + (tall - MARK) / 2;
+    let at = Area::sized(x + wide + BESIDE, top, MARK, MARK);
+    scene.push(id, at, icon(Icon::Pen));
+    let end = x + wide + BESIDE + MARK;
+    scene.target(
+        id,
+        Area::new(x - 16, y - 24, end + 16, y + tall + 24),
     );
-    let types = matches!(id, Id::Name | Id::Moved);
-    let tone = if types { TEXT_PRIMARY } else { TEXT_SECONDARY };
-    widget::text(scene, id, at, value, BODY, tone);
-    if let Some(icon) = mark {
-        let color = ICON_DEFAULT;
-        let corner = (right - EDGE - MARK / 2, y + (HIGH - MARK) / 2);
-        let area = Area::sized(corner.0, corner.1, MARK, MARK);
-        scene.push(id, area, Look::Icon { icon, color });
-        scene.target(id, Area::sized(LEFT, y, right - LEFT, HIGH));
-    }
-    y + HIGH
+    end
 }
 
-/// Adds more on what the row that ends at `y` says, `says`, on two lines at
-/// most, if there is any. Returns where that ends.
-fn under(scene: &mut Scene<Id>, (y, right): (i32, i32), says: &str) -> i32 {
-    let wide = right - SAID;
-    widget::wrap(says, SMALL, wide, 2)
-        .iter()
-        .fold(y, |y, line| {
-            let at = Area::sized(SAID, y, wide, 31);
-            widget::text(scene, Id::Pane, at, line, SMALL, TEXT_SECONDARY);
-            y + 40
-        })
+/// Adds the field what the library is called is typed in, from (`x`, `y`) up
+/// to `right`: what is typed, or the hint after it, on a line.
+fn typing(
+    scene: &mut Scene<Id>,
+    (x, y, right): (i32, i32, i32),
+    words: (&str, &str),
+) {
+    let id = Id::Key(Key::Board);
+    let at = Area::sized(x, y, right - x, 41);
+    widget::line(scene, id, at, words, HEADING, true);
+    let foot = Area::sized(x, y + 53, right - x, 3);
+    scene.push(id, foot, Look::fill(LINE_STRONG, 0.0));
+    scene.target(id, at.grow(16));
+}
+
+/// Adds what a tap does, `says`, with its mark before it, at `x` and `y`, as
+/// widget `id`.
+fn does(
+    scene: &mut Scene<Id>,
+    (id, mark): (Id, Icon),
+    (x, y): (i32, i32),
+    says: &str,
+) {
+    scene.push(id, Area::sized(x, y + 2, MARK, MARK), icon(mark));
+    let wide = widget::measure(says, BODY);
+    let words = Area::sized(x + MARK + BESIDE, y, wide, 36);
+    widget::text(scene, id, words, says, BODY, TEXT_PRIMARY);
+    let reach = Area::sized(x, y, MARK + BESIDE + wide, 36);
+    scene.target(id, reach.grow(24));
+}
+
+/// Adds what something is, `name`, over it, from (`x`, `y`).
+fn heads(scene: &mut Scene<Id>, (x, y): (i32, i32), name: &str) {
+    let wide = widget::measure(name, SMALL);
+    let at = Area::sized(x, y, wide, 32);
+    widget::text(scene, Id::Pane, at, name, SMALL, TEXT_SECONDARY);
+}
+
+/// Adds what something is `said` to be, from (`x`, `y`), up to `right` at most.
+/// Returns where it ends.
+fn value(
+    scene: &mut Scene<Id>,
+    (x, y, right): (i32, i32, i32),
+    said: &str,
+) -> i32 {
+    let end = right.min(x + widget::measure(said, BODY));
+    let at = Area::new(x, y, end, y + 36);
+    widget::text(scene, Id::Pane, at, said, BODY, TEXT_PRIMARY);
+    end
+}
+
+/// `icon` as it shows beside words.
+fn icon(icon: Icon) -> Look {
+    let color = ICON_DEFAULT;
+    Look::Icon { icon, color }
 }
 
 #[cfg(test)]
@@ -542,7 +683,8 @@ mod test {
     /// The pane as it shows.
     fn shown(server: &Server) -> Scene<Id> {
         let mut scene = Scene::new();
-        server.view(&mut scene, (153, 1540), ("Home", Clock::Full));
+        let of = ("Home", Clock::Full);
+        server.view(&mut scene, (153, 1540), (1620, 2160), of);
         server.keys(&mut scene, (1620, 2160));
         scene
     }
@@ -645,7 +787,7 @@ mod test {
         server.paired(bond(usb(), Some("token"), None));
         let paired = shown(&server);
         assert!(paired.find(Id::Unpair).is_some());
-        assert!(server.pairs());
+        assert_eq!(server.address(), Some(usb().shown()));
         server.sync();
         assert_eq!(server.told(), "Offline", "nothing to sync with");
         server.link(Reach::Up);
@@ -653,7 +795,7 @@ mod test {
         server.sync();
         assert_eq!(server.told(), "Syncing…", "under way");
         server.synced(last("14:03", None));
-        assert!(!told(&server, "Backup"), "it has no vault");
+        assert!(told(&server, "No backup"), "it has no vault");
         assert_eq!(server.told(), "Connected", "done");
         assert_eq!(usb().shown(), "10.11.99.2");
     }

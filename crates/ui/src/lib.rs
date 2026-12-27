@@ -6,6 +6,7 @@
 //! agent, which so sees what the person will, and for files of it.
 
 pub mod case;
+pub mod chain;
 pub mod column;
 pub mod flow;
 pub mod folder;

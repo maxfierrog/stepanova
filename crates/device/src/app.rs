@@ -431,6 +431,8 @@ impl App {
         if let Some(Wish::Ask(Errand::Forget(name))) = self.settings.leave() {
             self.ports.forget(&name);
         }
+        let gone = self.settings.rack.parted();
+        self.part(gone);
         let strokes = self.desk.len();
         self.leave(false);
         self.ports.flush();
@@ -1751,7 +1753,28 @@ impl App {
         }
     }
 
+    /// Applies a tap on widget `id` of Settings. A library removed goes as
+    /// anything but undoing that is tapped.
     fn adjust(&mut self, id: panes::Id) -> Damage {
+        let gone = match id {
+            panes::Id::Rack(libraries::Id::Undo) => None,
+            _ => self.settings.rack.parted(),
+        };
+        let damage = self.alter(id);
+        self.part(gone);
+        damage
+    }
+
+    /// Removes the library `gone` from the tablet, if there is one.
+    fn part(&mut self, gone: Option<DeviceID>) {
+        if let Some(library) = gone {
+            self.ports.remove(library);
+            self.stock();
+        }
+    }
+
+    /// Does what a tap on widget `id` of Settings asks.
+    fn alter(&mut self, id: panes::Id) -> Damage {
         let going = self.settings.spot.going.take();
         match id {
             panes::Id::Sidebar(sidebar::Id::Group(group)) => {
@@ -1856,14 +1879,6 @@ impl App {
         match self.settings.rack.tap(id) {
             Some(libraries::Wish::Step(library)) => self.enter(library),
             Some(libraries::Wish::Pair(ask)) => self.ports.join(ask),
-            Some(libraries::Wish::Sync) => {
-                self.settings.server.sync();
-                self.ports.sync();
-            },
-            Some(libraries::Wish::Remove(library)) => {
-                self.ports.remove(library);
-                self.stock();
-            },
             None => {},
         }
     }
@@ -1955,6 +1970,7 @@ impl App {
         match self.settings.server.tap(id)? {
             Pairing::Pair(ask) => self.ports.join(ask),
             Pairing::Keep(bond) => self.bond(&bond),
+            Pairing::Sync => self.ports.sync(),
             Pairing::Unpair => {
                 self.ports.unpair();
                 self.reach(Reach::Down);
@@ -2431,6 +2447,7 @@ impl App {
             let waiting = self.ports.waiting();
             let server = &mut self.settings.server;
             server.waiting(waiting);
+            server.docs = self.shelf.docs().len();
             server.away = self.shelf.unloaded();
         }
     }
@@ -2451,6 +2468,8 @@ impl App {
         if self.view == View::Settings {
             let wish = self.settings.leave();
             self.grant(wish);
+            let gone = self.settings.rack.parted();
+            self.part(gone);
         }
         self.awaited = None;
         self.clear();
@@ -5465,8 +5484,12 @@ mod test {
         assert!(app.view().nodes().iter().any(says));
         act(&mut app, Event::Power.into());
         tap(&mut app, libraries::Id::Bin(1));
-        assert!(root.exists());
+        tap(&mut app, libraries::Id::Undo);
+        tap(&mut app, server::Id::Name);
+        assert!(root.exists(), "undone");
         tap(&mut app, libraries::Id::Bin(1));
+        assert!(root.exists(), "it can be undone");
+        tap(&mut app, sidebar::Id::Group(Group::Agent));
         assert!(!root.exists());
         assert_eq!(app.library(), None);
     }

@@ -537,10 +537,10 @@ impl Settings {
         scene.nest(|scene| fresh = self.rack.fresh(scene, (y, right)));
         if !fresh {
             let name = self.profile.spaces.name(HOME);
-            let stands = self.server.stands();
+            let name = self.rack.called(name);
+            let server = self.server.address();
             let here = Here {
-                syncs: self.server.pairs(),
-                stands: &stands,
+                server: server.as_deref(),
                 name,
             };
             let clock = self.profile.settings.clock;
@@ -550,10 +550,10 @@ impl Settings {
                     .rack
                     .view(scene, (y, right), here);
             });
-            let y = rule(scene, Id::Pane, (end, right)) + GAP;
+            let y = rule(scene, Id::Pane, (end + 20, right)) + 18;
             scene.nest(|scene| {
                 self.server
-                    .view(scene, (y, right), (name, clock));
+                    .view(scene, (y, right), size, (name, clock));
             });
         }
         scene.nest(|scene| self.server.keys(scene, size));

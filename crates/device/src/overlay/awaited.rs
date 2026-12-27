@@ -2,13 +2,14 @@
 //!
 //! The document the person asked for whose content is on the server alone:
 //! where to go once it is here, and a floater at the foot of the screen that
-//! says it is on its way, or that it comes once the server is in reach, or why
+//! says it is on its way, and how far, or that it comes once the server is in reach, or why
 //! it did not come, or that it is gone or does not read. It stops waiting for
 //! it at a tap, or once the person goes on to something else.
 
 use std::hash::Hash;
 
 use stepanova_core::hash::DocID;
+use stepanova_ui::geom::Area;
 use stepanova_ui::scene::Scene;
 use stepanova_ui::token::BODY;
 use stepanova_ui::token::BODY_STRONG;
@@ -29,6 +30,8 @@ const TALL: i32 = 88;
 const LONG: usize = 28;
 /// How many characters of a reason it shows.
 const REASON: usize = 48;
+/// How far in its words start.
+const INSET: i32 = 38;
 
 /* ENUMERATIONS */
 
@@ -48,6 +51,8 @@ pub(crate) enum Id {
 pub(crate) struct Awaited {
     /// Where the person was, if they followed a link.
     pub(crate) trace: Option<Trace>,
+    /// How many bytes of it are here, and of how many, once that is known.
+    pub(crate) far: Option<(u64, u64)>,
     /// Why it did not come, if it did not.
     pub(crate) why: Option<String>,
     /// Whether it is a template, to begin a copy of.
@@ -69,6 +74,7 @@ impl Awaited {
             trace: None,
             text: None,
             why: None,
+            far: None,
             to,
         }
     }
@@ -150,7 +156,7 @@ impl Awaited {
         };
         let slots = [
             Slot::Word {
-                text,
+                text: text.clone(),
                 mode: Mode::Label,
                 id: Id::Card,
                 kind: BODY,
@@ -163,6 +169,13 @@ impl Awaited {
                 kind: BODY_STRONG,
             },
         ];
-        widget::floater(scene, Id::Card, size, TALL, &slots);
+        let card = widget::floater(scene, Id::Card, size, TALL, &slots);
+        let going = online && self.why.is_none() && self.text.is_none();
+        if let Some(far) = self.far.filter(|_| going) {
+            let (x, _, _, foot) = card.bounds().unwrap_or_default();
+            let wide = widget::measure(&text, BODY);
+            let line = Area::sized(x + INSET, foot - 18, wide, 6);
+            widget::gauge(scene, Id::Card, line, far);
+        }
     }
 }

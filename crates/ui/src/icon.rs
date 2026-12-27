@@ -220,6 +220,13 @@ const LASSO: &[&str] = &[
 const RECT: &[&str] = &["M6 11V6H11M23 6H28V11M28 23V28H23M11 28H6V23"];
 const BACKLINK: &[&str] = &["M6 16V6H16M6 6L19 19"];
 const FORWARD: &[&str] = &["M20 16V6H10M20 6L7 19"];
+const UNLINK: &[&str] = &[
+    "M18.8 12.2L20.5 10.5C22.4 8.6 22.4 5.5 20.5 3.5C18.5 1.6 15.4 1.6 \
+     13.5 3.5L11.8 5.2",
+    "M5.2 11.8L3.5 13.5C1.6 15.4 1.6 18.5 3.5 20.5C5.5 22.4 8.6 22.4 10.5 \
+     20.5L12.2 18.8",
+    "M8 2V5M2 8H5M16 19V22M19 16H22",
+];
 const LEFT: &[&str] = &["M20 9L12 17L20 25"];
 const RIGHT: &[&str] = &["M14 9L22 17L14 25"];
 const RAISE: &[&str] = &["M32 42V22M40 30L32 22L24 30"];
@@ -591,6 +598,8 @@ pub enum Icon {
     Pending,
     /// A circling arrow: go back to what was kept.
     Revert,
+    /// A chain that is broken: be paired no more.
+    Unlink,
     /// A bin: do away with it.
     Bin,
     /// A plus: place here.
@@ -632,6 +641,7 @@ impl Icon {
             Icon::Check => 40.0,
             Icon::Lock => 32.0,
             Icon::Backlink | Icon::Forward => 26.0,
+            Icon::Unlink => 24.0,
             Icon::Linked => 15.0,
             Icon::Raise | Icon::Lower | Icon::Top | Icon::Bottom => 64.0,
             Icon::Folder | Icon::Unmade => 62.0,
@@ -658,6 +668,7 @@ impl Icon {
             Icon::Refresh => 3.125,
             Icon::Chevron => 4.0,
             Icon::Check => 3.0,
+            Icon::Unlink => 1.8,
             Icon::Lock => 2.67,
             _ => WIDTH,
         }
@@ -801,6 +812,7 @@ impl Icon {
             Icon::Pile => PILE,
             Icon::Back => BACK,
             Icon::Backlink => BACKLINK,
+            Icon::Unlink => UNLINK,
             Icon::Forward => FORWARD,
             Icon::Linked => LINKED,
             Icon::Raise => RAISE,
@@ -880,6 +892,7 @@ mod test {
             Icon::Pile,
             Icon::Back,
             Icon::Backlink,
+            Icon::Unlink,
             Icon::Forward,
             Icon::Linked,
             Icon::Left,

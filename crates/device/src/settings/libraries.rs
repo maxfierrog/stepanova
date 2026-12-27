@@ -1,7 +1,8 @@
 //! # Libraries Pane Module
 //!
 //! The upper part of the Library pane: the libraries the tablet holds, a row
-//! each, the one Stepanova is inside in bold, and one more row to add another.
+//! each, with how it stands under its name and what can be done to it at the
+//! end, the one Stepanova is inside in bold, and one more row to add another.
 //! A tap on one steps into it: first the server of the one Stepanova is inside
 //! takes what it has yet to, unless the person will not wait for that. Another
 //! tap calls it off. One an older build wrote is asked about first, as it is
@@ -10,13 +11,14 @@
 //! nor has the one Stepanova is inside. A new library is one of a server of
 //! its own: the steps that pair with it take the pane's place.
 
+use std::hash::Hash;
+
 use derive_more::From;
 use stepanova_core::hash::DeviceID;
 use stepanova_core::wire::Address;
 use stepanova_ui::geom::Area;
 use stepanova_ui::icon::Icon;
 use stepanova_ui::list;
-use stepanova_ui::scene::Align;
 use stepanova_ui::scene::Look;
 use stepanova_ui::scene::Scene;
 use stepanova_ui::token::BODY;
@@ -36,6 +38,7 @@ use crate::settings::pairing::Asked;
 use crate::settings::pairing::Steps;
 use crate::settings::pairing::usb;
 use crate::settings::panes::LEFT;
+use crate::settings::panes::ROW;
 use crate::settings::panes::section;
 use crate::store::docs::Form;
 use crate::store::libraries::Library;
@@ -45,17 +48,14 @@ use crate::store::libraries::Library;
 /// How large the icon of a library is, and how far from it its name starts.
 const ICON: i32 = 36;
 const NAMED: i32 = LEFT + ICON + 24;
-/// How far apart libraries are.
-const ROW: i32 = 80;
 /// How many show at a time.
-const FITS: usize = 8;
+const FITS: usize = 5;
 /// How far the middle of their pager is from the right edge.
 const PAGER: i32 = 110;
 /// How wide the button is that the next tap goes to.
 const SURE: i32 = 156;
-/// How much room the bins have at the right edge, and how far past it the
-/// tile of one reaches, its icon ending there.
-const BIN: i32 = 58;
+/// How far past the right edge the tile of a tool reaches, its icon ending
+/// there.
 const PAST: i32 = 20;
 
 /* ENUMERATIONS */
@@ -74,6 +74,8 @@ pub(crate) enum Id {
     Page(usize),
     /// Steps without waiting for what is still to be sent.
     Now,
+    /// Has the one Stepanova is inside synced.
+    Sync,
     /// Asks for the server of a new library.
     New,
     /// Asks for none after all.
@@ -91,6 +93,8 @@ pub(crate) enum Wish {
     Step(DeviceID),
     /// To pair with a new library's server.
     Pair(Ask),
+    /// To sync the one Stepanova is inside, now.
+    Sync,
 }
 
 /// What a second tap does to a library.
@@ -114,6 +118,15 @@ pub(crate) struct Rack {
     asked: Option<(DeviceID, Act)>,
     step: Option<Step>,
     page: usize,
+}
+
+/// The library Stepanova is inside: what it is called, how it stands with its
+/// server, and whether it has one to sync with.
+#[derive(Clone, Copy)]
+pub(crate) struct Here<'a> {
+    pub(crate) stands: &'a str,
+    pub(crate) name: &'a str,
+    pub(crate) syncs: bool,
 }
 
 /* STRUCTURES */
@@ -171,6 +184,7 @@ impl Rack {
                 self.sent();
                 return None;
             },
+            Id::Sync => return Some(Wish::Sync),
             Id::Rack => return None,
         };
         let Library {
@@ -262,13 +276,13 @@ impl Rack {
     }
 
     /// Adds the libraries from `y` down to `right`, and what asks for a new
-    /// one: `here` is what the one Stepanova is inside is called, and how it
-    /// stands with its server. Returns where that ends.
+    /// one, with what is told of the one Stepanova is inside. Returns where that
+    /// ends.
     pub(crate) fn view(
         &self,
         scene: &mut Scene<Id>,
         (y, right): (i32, i32),
-        here: (&str, &str),
+        here: Here,
     ) -> i32 {
         let all: Vec<(usize, &Library)> = self
             .libraries
@@ -284,7 +298,7 @@ impl Rack {
             });
         let new = (Id::New, Icon::Plus);
         scene.target(Id::New, Area::sized(LEFT, y, right - LEFT, ROW));
-        named(scene, new, (y, right), ("New library", BODY));
+        named(scene, new, (y, right), ("New library", BODY, ""));
         let id = Id::Rack;
         widget::pager(scene, (id, Id::Page), (right - PAGER, y), at);
         y + ROW
@@ -315,53 +329,60 @@ impl Rack {
             .map(|step| step.to)
     }
 
-    /// Adds the bin of library `n` at the right of its row, at `y`, or the
-    /// button that removes it, if the next tap does; none while a step is
-    /// under way. Returns where what is before it ends, in line with that of
-    /// the others.
-    fn bin(
+    /// Adds what can be done to library `n` at the end of its row, at `y`: to
+    /// sync the one Stepanova is inside, if it `syncs`; to remove another, by
+    /// its bin; or the button the next tap goes to, if one was asked for.
+    /// Returns where what is before it ends.
+    fn act(
         &self,
         scene: &mut Scene<Id>,
         (y, right): (i32, i32),
         (n, library): (usize, &Library),
+        syncs: bool,
     ) -> i32 {
-        if self.asked == Some((library.id, Act::Remove)) {
-            sure(scene, Id::Bin(n), (y, right), "Remove");
-            return right - SURE - 24;
+        let asked = self
+            .asked
+            .filter(|(id, _)| *id == library.id);
+        let going = self.goal() == Some(library.id);
+        let sure = match asked {
+            _ if going && self.waits() => Some((Id::Now, "Open now")),
+            Some((_, Act::Update)) => Some((Id::Library(n), "Update")),
+            Some((_, Act::Remove)) => Some((Id::Bin(n), "Remove")),
+            None => None,
+        };
+        let top = y + (ROW - widget::BUTTON) / 2;
+        let area = Area::sized(right - SURE, top, SURE, widget::BUTTON);
+        match sure {
+            Some((id, says)) => widget::firm(scene, id, area, says),
+            None if library.inside && syncs => {
+                tool(scene, Id::Sync, (y, right), Icon::Revert);
+            },
+            None if library.goes() && self.step.is_none() => {
+                tool(scene, Id::Bin(n), (y, right), Icon::Bin);
+            },
+            None => return right,
         }
-        if !self
-            .libraries
-            .iter()
-            .any(Library::goes)
-        {
-            return right;
-        }
-        if library.goes() && self.step.is_none() {
-            let side = widget::ITEM as i32;
-            let y = y + (ROW - side) / 2;
-            let area = Area::sized(right + PAST - side, y, side, side);
-            widget::item(scene, Id::Bin(n), area, Icon::Bin, Mode::Button);
-        }
-        right - BIN
+        right - SURE - 24
     }
 
     /// Library `n` of the list, at `y`: its name, in bold if Stepanova is
-    /// inside it, and how it stands, as `here` tells of that one.
+    /// inside it, how it stands, as `here` tells of that one, and what can be
+    /// done to it.
     fn row(
         &self,
         scene: &mut Scene<Id>,
         (y, right): (i32, i32),
         (n, library): (usize, &Library),
-        here: (&str, &str),
+        here: Here,
     ) {
         let id = Id::Library(n);
         let (name, kind) = match library.inside {
             false => (&*library.name, BODY),
-            true => (here.0, BODY_STRONG),
+            true => (here.name, BODY_STRONG),
         };
         let going = self.goal() == Some(library.id);
         let says = match (going, library.form, library.waits) {
-            _ if library.inside => here.1.to_owned(),
+            _ if library.inside => here.stands.to_owned(),
             (true, ..) => "Opening\u{2026}".into(),
             (_, Form::Other, _) => "Needs a newer Stepanova".into(),
             _ if library.bond.is_none() => "Not paired".into(),
@@ -372,54 +393,50 @@ impl Rack {
             let row = Area::sized(LEFT, y, right - LEFT, ROW);
             scene.target(id, row);
         }
-        let right = self.bin(scene, (y, right), (n, library));
-        let does = match self.asked == Some((library.id, Act::Update)) {
-            _ if going && self.waits() => Some((Id::Now, "Open now")),
-            false => None,
-            true => Some((id, "Update")),
-        };
-        let right = does.map_or(right, |(id, says)| {
-            sure(scene, id, (y, right), says);
-            right - SURE - 24
-        });
-        let wide = widget::measure(&says, SMALL);
-        let at = Area::sized(right - wide, y + 24, wide, 31);
-        let look = Look::label(&says, SMALL, TEXT_SECONDARY, Align::End);
-        scene.push(id, at, look);
-        let end = right - wide - 24;
-        named(scene, (id, Icon::Library), (y, end), (name, kind));
+        let end = self.act(scene, (y, right), (n, library), here.syncs);
+        named(
+            scene,
+            (id, Icon::Library),
+            (y, end),
+            (name, kind, &says),
+        );
     }
 }
 
-/// Adds what the row at `y` is of, up to `right`: `icon` and `name`, as widget
-/// `id`.
-fn named(
-    scene: &mut Scene<Id>,
-    (id, icon): (Id, Icon),
+/// Adds the tool `icon` at the end of the row at `y`, which ends at `right`.
+fn tool(scene: &mut Scene<Id>, id: Id, (y, right): (i32, i32), icon: Icon) {
+    let side = widget::ITEM as i32;
+    let top = y + (ROW - side) / 2;
+    let area = Area::sized(right + PAST - side, top, side, side);
+    widget::item(scene, id, area, icon, Mode::Button);
+}
+
+/// Adds what the row at `y` is of, up to `right`: `icon` and `name`, and what
+/// it `says` under that, if anything, as widget `id`.
+pub(super) fn named<I>(
+    scene: &mut Scene<I>,
+    (id, icon): (I, Icon),
     (y, right): (i32, i32),
-    (name, kind): (&str, Type),
-) {
+    (name, kind, says): (&str, Type, &str),
+) where
+    I: Copy + Eq + Hash,
+{
     let icon = Look::Icon {
         color: ICON_DEFAULT,
         icon,
     };
     let top = y + (ROW - ICON) / 2;
     scene.push(id, Area::sized(LEFT, top, ICON, ICON), icon);
+    let top = match says.is_empty() {
+        true => top,
+        false => y + 18,
+    };
     let at = Area::sized(NAMED, top, right - NAMED, 36);
     widget::text(scene, id, at, name, kind, TEXT_PRIMARY);
-}
-
-/// Adds the button of the row at `y` that the next tap goes to, up to `right`:
-/// widget `id`, which `says` what it does.
-fn sure(
-    scene: &mut Scene<Id>,
-    id: Id,
-    (y, right): (i32, i32),
-    says: &'static str,
-) {
-    let top = y + (ROW - widget::CHIP) / 2;
-    let at = Area::sized(right - SURE, top, SURE, widget::CHIP);
-    widget::firm(scene, id, at, says);
+    if !says.is_empty() {
+        let at = Area::sized(NAMED, y + 58, right - NAMED, 32);
+        widget::text(scene, id, at, says, SMALL, TEXT_SECONDARY);
+    }
 }
 
 #[cfg(test)]
@@ -461,7 +478,11 @@ mod test {
     fn says(rack: &Rack) -> Vec<String> {
         let mut scene = Scene::new();
         if !rack.fresh(&mut scene, (150, 1540)) {
-            let here = ("Home", "Synced 14:02");
+            let here = Here {
+                stands: "Synced 14:02",
+                name: "Home",
+                syncs: true,
+            };
             rack.view(&mut scene, (150, 1540), here);
         }
         scene
@@ -481,9 +502,10 @@ mod test {
             .push(library(0, Form::Ours));
         assert_eq!(
             says(&rack),
-            ["Synced 14:02", "Home", "New library"]
+            ["Home", "Synced 14:02", "New library"]
         );
         assert_eq!(rack.tap(Id::Library(0)), None, "it is there");
+        assert_eq!(rack.tap(Id::Sync), Some(Wish::Sync));
     }
 
     #[test]

@@ -866,6 +866,13 @@ impl App {
                 }
             },
             News::Landed(doc, landed) => self.landed(doc, landed),
+            News::Coming(doc, far) => {
+                self.awaited
+                    .iter_mut()
+                    .filter(|awaited| awaited.waits(doc))
+                    .for_each(|awaited| awaited.far = Some(far));
+                None
+            },
             News::Gone(doc) => self.gone(doc),
             News::Answered(asked, state) => self.answered(&asked, state),
             News::Backing(Asked { doc, turn, .. }, false) => {
@@ -993,6 +1000,7 @@ impl App {
             News::Landed(_, Err(_))
             | News::Rendered(_)
             | News::Backing(..)
+            | News::Coming(..)
             | News::Queried(..)
             | News::Paired(..)
             | News::Synced(..)
@@ -1841,9 +1849,14 @@ impl App {
     /// Applies a tap on widget `id` of the libraries, which may begin to step
     /// into one, or to pair with the server of a new one.
     fn visit(&mut self, id: libraries::Id) {
+        self.settings.server.rest();
         match self.settings.rack.tap(id) {
             Some(libraries::Wish::Step(library)) => self.enter(library),
             Some(libraries::Wish::Pair(ask)) => self.ports.join(ask),
+            Some(libraries::Wish::Sync) => {
+                self.settings.server.sync();
+                self.ports.sync();
+            },
             Some(libraries::Wish::Remove(library)) => {
                 self.ports.remove(library);
                 self.stock();
@@ -1928,9 +1941,14 @@ impl App {
         self.turned(self.felt)
     }
 
-    /// Applies a tap on the server's widget `id`, pairing, unpairing
-    /// or pairing again as it asks.
+    /// Applies a tap on the widget `id` of the library Stepanova is inside,
+    /// naming it, pairing, unpairing or pairing again as it asks.
     fn serve(&mut self, id: server::Id) -> Damage {
+        if id == server::Id::Name {
+            let name = &self.settings.profile.spaces.home;
+            self.settings.server.call(name);
+            return None;
+        }
         match self.settings.server.tap(id)? {
             Pairing::Pair(ask) => self.ports.join(ask),
             Pairing::Keep(bond) => self.bond(&bond),
@@ -1938,7 +1956,15 @@ impl App {
                 self.ports.unpair();
                 self.reach(Reach::Down);
             },
-            Pairing::Sync => self.ports.sync(),
+            Pairing::Call(name) => {
+                let mut spaces = self
+                    .settings
+                    .profile
+                    .spaces
+                    .clone();
+                spaces.seat(HOME, &name, HOME);
+                return self.reset(vec![Piece::Spaces(spaces)]);
+            },
         }
         None
     }
@@ -5425,6 +5451,43 @@ mod test {
         tap(&mut app, libraries::Id::Bin(1));
         assert!(!root.exists());
         assert_eq!(app.library(), None);
+    }
+
+    #[test]
+    fn a_library_is_renamed_where_the_libraries_are_listed() {
+        let (_dir, mut app) = stored();
+        act(&mut app, swiped(Side::Left));
+        tap(&mut app, sidebar::Id::Group(Group::Library));
+        tap(&mut app, server::Id::Name);
+        "lab".chars().for_each(|c| {
+            tap(&mut app, server::Id::Key(Key::Char(c)));
+        });
+        tap(&mut app, server::Id::Key(Key::Action));
+        assert!(shows(&app, server::Id::Name), "it is done");
+        assert_eq!(
+            app.settings
+                .profile
+                .spaces
+                .name(HOME),
+            "lab"
+        );
+        app.go(View::Library);
+        let says = |node: &Node<Id>| match &node.look {
+            Look::Label { text, .. } => text == "lab",
+            _ => false,
+        };
+        assert!(app.view().nodes().iter().any(says));
+        app.settings.server.call("lab");
+        app.serve(server::Id::Key(Key::Back));
+        app.settings.leave();
+        assert_eq!(
+            app.settings
+                .profile
+                .spaces
+                .name(HOME),
+            "la",
+            "kept"
+        );
     }
 
     #[test]

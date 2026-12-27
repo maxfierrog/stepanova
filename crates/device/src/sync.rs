@@ -221,14 +221,16 @@ struct Left {
 /// store or the app; what the news being read has yet to say, by
 /// document; when each question is next asked; the documents the link was
 /// last lost in the middle of, `heavy` for it, and the `part` that came of
-/// the last file that was on its way then; and whether something else is seen
-/// to `amid` one.
+/// the last file that was on its way then; the document that is `landing`, with
+/// the bytes of its files that are here whole; and whether something else is
+/// seen to `amid` one.
 pub(crate) struct Mirror {
     news: RefCell<BTreeMap<DocID, Latest>>,
     inbox: Option<Receiver<Command>>,
     heavy: RefCell<BTreeSet<DocID>>,
     linked: RefCell<Option<Reach>>,
     part: RefCell<Option<Stage>>,
+    landing: Cell<Option<(DocID, u64)>>,
     late: Cell<Command>,
     pace: RefCell<Pace>,
     pin: Cell<Option<Hash>>,
@@ -247,6 +249,7 @@ struct Coming<'a> {
     mirror: &'a Mirror,
     seen: Instant,
     body: Stream,
+    at: u64,
 }
 
 /// When each question the store lists, to ask or to take back, is next
@@ -299,6 +302,7 @@ impl Mirror {
             late: Cell::new(Command::Sync),
             heavy: RefCell::default(),
             part: RefCell::default(),
+            landing: Cell::new(None),
             amid: Cell::new(false),
             news: RefCell::default(),
             pace: RefCell::default(),
@@ -844,7 +848,9 @@ impl Mirror {
             .filter(|wanted| all || !self.heavy(wanted.doc))
             .try_for_each(|wanted| {
                 let doc = wanted.doc;
+                self.landing.set(Some((doc, 0)));
                 let landed = self.land(wanted, left);
+                self.landing.set(None);
                 let landed = match self.carried(doc, landed) {
                     Ok(true) => Ok(()),
                     Err(e) if fatal(&e) => return Err(e),
@@ -1995,6 +2001,7 @@ impl Mirror {
         let known = part.held() - body.from();
         let mut coming = Coming {
             seen: Instant::now(),
+            at: body.from(),
             mirror: self,
             body,
         };
@@ -2003,7 +2010,12 @@ impl Mirror {
             .and_then(|_| part.fill(&mut coming));
         match filled {
             Err(e) if coming.body.cut() => Err(e.into()),
-            filled => Ok(filled),
+            filled => {
+                let at = coming.at;
+                self.landing
+                    .update(|landing| landing.map(|(doc, n)| (doc, n + at)));
+                Ok(filled)
+            },
         }
     }
 
@@ -2189,13 +2201,29 @@ impl Left {
     }
 }
 
+impl Coming<'_> {
+    /// Tells how far the document this is of has come back, if it is one that
+    /// does.
+    fn told(&self) {
+        let landing = self.mirror.landing.get();
+        if let Some(((doc, here), whole)) = landing.zip(self.body.whole()) {
+            let far = (here + self.at, here + whole);
+            self.mirror
+                .tell(News::Coming(doc, far));
+        }
+    }
+}
+
 impl Read for Coming<'_> {
     fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
         if self.seen.elapsed() >= GLANCE {
+            self.told();
             self.mirror.meanwhile();
             self.seen = Instant::now();
         }
-        self.body.read(bytes)
+        let read = self.body.read(bytes)?;
+        self.at += read as u64;
+        Ok(read)
     }
 }
 

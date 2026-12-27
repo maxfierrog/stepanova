@@ -505,7 +505,7 @@ impl Person {
                     filter: Filter::Tag(named),
                     ..Section::default()
                 };
-                let page = Page::Upright(Shelves::Section(section));
+                let page = Page::upright(Shelves::Section(section));
                 let pages = vec![Page::default(), page];
                 Value::Config(Piece::Pages(pages))
             },

@@ -15,10 +15,13 @@ use stepanova_ui::keyboard::Typing;
 use stepanova_ui::scene::Align;
 use stepanova_ui::scene::Look;
 use stepanova_ui::scene::Scene;
+use stepanova_ui::token::BODY;
 use stepanova_ui::token::FILL_INVERSE;
 use stepanova_ui::token::ICON_DEFAULT;
+use stepanova_ui::token::LINE_DEFAULT;
 use stepanova_ui::token::LINE_STRONG;
 use stepanova_ui::token::LINE_SUBTLE;
+use stepanova_ui::token::PAPER;
 use stepanova_ui::token::TEXT_INVERSE;
 use stepanova_ui::token::TEXT_PRIMARY;
 use stepanova_ui::token::TITLE;
@@ -45,6 +48,29 @@ pub(crate) struct Naming {
 }
 
 /* IMPLEMENTATIONS */
+
+/// Adds the field a line is typed into, which says `hint` while there is no
+/// `text`, and the keyboard below it that `typing` has, on a `size` screen:
+/// `blank` is the widget of the field, and `wrap` makes that of each key.
+pub(crate) fn field<I>(
+    scene: &mut Scene<I>,
+    (typing, size): (&Typing, (i32, i32)),
+    (text, hint): (&str, &str),
+    (blank, wrap): (I, fn(Key) -> I),
+) where
+    I: Copy + Eq + Hash,
+{
+    let foot = typing.bottom(size, size.1);
+    let field = Area::sized(60, foot - 131, size.0 - 120, 91);
+    let around = Area::sized(0, foot - 171, size.0, 171);
+    scene.push(blank, around, Look::fill(PAPER, 0.0));
+    let rule = Area::sized(0, foot - 171, size.0, 2);
+    scene.push(blank, rule, Look::fill(LINE_DEFAULT, 0.0));
+    widget::boxed(scene, blank, field, LINE_STRONG);
+    let at = Area::sized(84, foot - 104, size.0 - 168, 36);
+    widget::line(scene, blank, at, (text, hint), BODY, true);
+    typing.view(scene, size, "Done", wrap);
+}
 
 impl Naming {
     /// The naming of what is called something of `most` letters.

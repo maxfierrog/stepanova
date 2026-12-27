@@ -23,6 +23,8 @@ use stepanova_core::panels::standard;
 use stepanova_core::profile::Docked;
 use stepanova_core::profile::Preset;
 use stepanova_core::profile::Profile;
+use stepanova_core::shelves;
+use stepanova_core::shelves::Division;
 use stepanova_core::shelves::Filter;
 use stepanova_core::shelves::Order;
 use stepanova_core::shelves::PAGES;
@@ -223,10 +225,25 @@ pub(crate) fn divided(given: &Value) -> Result<Vec<Page>> {
         .collect()
 }
 
-/// The page `given` describes: divided one way for both ways the screen can
-/// be held, or for each its own.
+/// The page `given` describes: called what it says, if anything, and divided
+/// one way for both ways the screen can be held, or for each its own.
 fn page_of(given: &Value) -> Result<Page> {
-    let given = &fits(given, &SAYS)?;
+    let mut given = given.clone();
+    let name = given
+        .as_object_mut()
+        .and_then(|given| given.remove("name"));
+    let name = flat(
+        name.as_ref()
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+    );
+    if name.chars().count() > shelves::NAME {
+        bail!(
+            "has a name of more than {} letters.",
+            shelves::NAME
+        );
+    }
+    let given = &fits(&given, &SAYS)?;
     let wide = (SCREEN.1, SCREEN.0);
     let way = |name: &str, size| {
         given
@@ -235,12 +252,13 @@ fn page_of(given: &Value) -> Result<Page> {
             .transpose()
     };
     let (upright, sideways) = (way("upright", SCREEN)?, way("sideways", wide)?);
-    Ok(match (upright, sideways) {
-        (Some(upright), Some(sideways)) => Page::Each(upright, sideways),
-        (Some(upright), None) => Page::Upright(upright),
-        (None, Some(sideways)) => Page::Sideways(sideways),
-        (None, None) => Page::Upright(roomy(given, SCREEN)?),
-    })
+    let division = match (upright, sideways) {
+        (Some(upright), Some(sideways)) => Division::Each(upright, sideways),
+        (Some(upright), None) => Division::Upright(upright),
+        (None, Some(sideways)) => Division::Sideways(sideways),
+        (None, None) => Division::Upright(roomy(given, SCREEN)?),
+    };
+    Ok(Page::from(division).called(&name))
 }
 
 /// The part `given` describes, each of its sections with the room it needs
@@ -335,13 +353,17 @@ fn section(given: &Value) -> Result<Section> {
 
 /// `page`, as the agent writes one.
 pub(crate) fn paged(page: &Page) -> Value {
-    match page {
-        Page::Each(upright, sideways) => {
+    let mut told = match &page.division {
+        Division::Each(upright, sideways) => {
             json!({ "upright": told_of(upright), "sideways": told_of(sideways) })
         },
-        Page::Sideways(shelves) => json!({ "sideways": told_of(shelves) }),
-        Page::Upright(shelves) => told_of(shelves),
+        Division::Sideways(shelves) => json!({ "sideways": told_of(shelves) }),
+        Division::Upright(shelves) => told_of(shelves),
+    };
+    if !page.name.is_empty() {
+        told["name"] = json!(page.name);
     }
+    told
 }
 
 /// `shelves`, as the agent writes them.
@@ -539,7 +561,7 @@ mod test {
             "sort": "opened", "list": false,
         });
         let pages = json!([
-            { "rows": [tagged, all], "share": 40.5 },
+            { "rows": [tagged, all], "share": 40.5, "name": "To read" },
             {
                 "upright": all,
                 "sideways": { "columns": [tagged, all], "share": 33.3 },
@@ -557,8 +579,10 @@ mod test {
         assert!(listed.contains(&pages.to_string()));
         let short = json!({ "pages": [{ "tag": "Rivers" }] });
         let profile = so(&profile, &short).unwrap();
-        let [Page::Upright(Shelves::Section(section))] = &profile.pages[..]
-        else {
+        let [page] = &profile.pages[..] else {
+            panic!("one page");
+        };
+        let Shelves::Section(section) = page.base(false) else {
             panic!("one section");
         };
         assert_eq!(section.title, "Rivers", "by its tag");
@@ -593,7 +617,7 @@ mod test {
         let three = json!({ "columns": [notes, notes, notes] });
         let sideways = json!({ "pages": [{ "sideways": three }] });
         let profile = so(&Profile::default(), &sideways).unwrap();
-        let Page::Sideways(Shelves::Split(split)) = &profile.pages[0] else {
+        let Shelves::Split(split) = profile.pages[0].base(true) else {
             panic!("columns");
         };
         assert_eq!(split.share, 333);
@@ -610,6 +634,8 @@ mod test {
         refused(json!([{ "columns": [notes] }]));
         refused(json!([{ "show": "papers" }]));
         refused(json!([{ "title": "What?" }]));
+        refused(json!([{ "show": "all", "name": "Letters".repeat(4) }]));
+        refused(json!([{ "rows": [notes, { "name": "A", "show": "all" }] }]));
         refused(json!([{ "show": "all", "tag": "Rivers" }]));
         refused(json!([{ "show": "all", "sort": "size" }]));
         refused(json!(vec![notes; PAGES + 1]));
@@ -732,12 +758,15 @@ mod test {
 
     fn pages() -> impl Strategy<Value = Page> {
         let wide = (SCREEN.1, SCREEN.0);
-        prop_oneof![
+        let divisions = prop_oneof![
             (shelves(SCREEN), shelves(wide))
-                .prop_map(|(up, side)| { Page::Each(up, side) }),
-            shelves(wide).prop_map(Page::Sideways),
-            shelves(SCREEN).prop_map(Page::Upright),
-        ]
+                .prop_map(|(up, side)| { Division::Each(up, side) }),
+            shelves(wide).prop_map(Division::Sideways),
+            shelves(SCREEN).prop_map(Division::Upright),
+        ];
+        let named = prop_oneof![Just(""), Just("To read")];
+        (divisions, named)
+            .prop_map(|(division, name)| Page::from(division).called(name))
     }
 
     /// Panels that hold some of all that documents of kind `root` can use.

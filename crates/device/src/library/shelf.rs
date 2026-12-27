@@ -28,8 +28,8 @@ use stepanova_core::profile::Profile;
 use stepanova_core::profile::Settings;
 use stepanova_core::profile::Size;
 use stepanova_core::shelves::Filter;
+use stepanova_core::shelves::NAME;
 use stepanova_core::shelves::Order;
-#[cfg(test)]
 use stepanova_core::shelves::Page;
 use stepanova_core::shelves::Section;
 use stepanova_core::spaces::HOME;
@@ -37,25 +37,18 @@ use stepanova_core::spaces::Spaces;
 use stepanova_core::version::Stamp;
 use stepanova_ui::geom::Area;
 use stepanova_ui::geom::Point;
-use stepanova_ui::icon::Icon;
+use stepanova_ui::keyboard::Key;
+use stepanova_ui::keyboard::Typed;
+use stepanova_ui::keyboard::Typing;
 use stepanova_ui::paint::Class;
 use stepanova_ui::scene::Align;
 use stepanova_ui::scene::Look;
 use stepanova_ui::scene::Picture;
 use stepanova_ui::scene::Scene;
-use stepanova_ui::token::BODY;
-use stepanova_ui::token::BODY_STRONG;
-use stepanova_ui::token::FILL_INVERSE;
 use stepanova_ui::token::HEADING;
-use stepanova_ui::token::ICON_DEFAULT;
 use stepanova_ui::token::LINE_DEFAULT;
-use stepanova_ui::token::LINE_STRONG;
-use stepanova_ui::token::PAPER;
-use stepanova_ui::token::RADIUS_L;
 use stepanova_ui::token::RADIUS_M;
 use stepanova_ui::token::RADIUS_S;
-use stepanova_ui::token::STROKE_DEFAULT;
-use stepanova_ui::token::TEXT_INVERSE;
 use stepanova_ui::token::TEXT_PRIMARY;
 use stepanova_ui::widget;
 use stepanova_ui::widget::COVER;
@@ -74,6 +67,7 @@ use crate::library::arrange;
 use crate::library::arrange::Arranging;
 use crate::library::arrange::Stand;
 use crate::library::arrange::Upshot;
+use crate::library::bar::Bar;
 use crate::library::catalog::Catalog;
 use crate::library::content::Hits;
 use crate::library::content::Sought;
@@ -87,6 +81,7 @@ use crate::library::here::Here;
 use crate::library::here::Within;
 use crate::library::map;
 use crate::library::map::Map;
+use crate::library::naming::field;
 use crate::library::pages::Pages;
 use crate::library::pages::sideways;
 use crate::library::picker::Templates;
@@ -117,15 +112,10 @@ use crate::settings::panes::Idle;
 const DAY: i64 = 86_400_000;
 /// The fewest bytes a document is suggested to be unloaded for.
 const LEAST: u64 = 100_000;
-const INDICATOR: i32 = 88;
-const FOOT: i32 = 28;
-const PAD: i32 = 40;
-const GAP: i32 = 48;
-const MARK: i32 = 30;
 
 /* ENUMERATIONS */
 
-/// The widgets of the screen indicator.
+/// The widgets of the library.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, From)]
 pub(crate) enum Id {
     Search(search::Id),
@@ -146,6 +136,11 @@ pub(crate) enum Id {
     Add,
     /// The indicator itself.
     Indicator,
+    /// A key of the keyboard while the name of the page is typed, and all
+    /// else on the screen then.
+    #[from(skip)]
+    Key(Key),
+    Rest,
 }
 
 /// A card over the library, of which one shows at a time.
@@ -181,6 +176,8 @@ pub(crate) struct Shelf {
     screen: usize,
     arranging: Option<Arranging>,
     moving: Option<usize>,
+    /// The typing of what the page on view is called, while it is.
+    naming: Option<Typing>,
     /// How the space on view is divided.
     pages: Pages,
     here: Here,
@@ -286,6 +283,7 @@ impl Shelf {
             here: Here::default(),
             arranging: None,
             moving: None,
+            naming: None,
         }
     }
 
@@ -405,8 +403,9 @@ impl Shelf {
     }
 
     /// Shows documents again, if the library was being arranged, closes the
-    /// map, and lets go of a page in hand.
+    /// map, lets go of a page in hand, and ends the naming of one.
     pub(crate) fn settle(&mut self) {
+        self.named();
         self.arranging = None;
         self.over
             .take_if(|over| matches!(over, Over::Map(_)));
@@ -609,6 +608,9 @@ impl Shelf {
         if let Some(from) = self.moving.take() {
             return self.trade(from, id);
         }
+        if self.naming.is_some() {
+            return self.spell(id);
+        }
         match id {
             Id::Grid(id) if self.selecting() => {
                 match id.thing() {
@@ -655,9 +657,18 @@ impl Shelf {
                 },
                 None => Outcome::Drawn(None),
             },
+            Id::Screen(n) if n == self.screen && self.arrangeable() => {
+                self.call();
+                Outcome::Drawn(None)
+            },
             Id::Screen(n) => {
                 let moved = self.show(n);
                 Outcome::Drawn(moved.then_some(page(size)))
+            },
+            Id::Arrange(arrange::Id::Name) => {
+                self.arrange(arrange::Id::Blank, size);
+                self.call();
+                Outcome::Drawn(None)
             },
             Id::Arrange(id) => self.arrange(id, size),
             Id::Add => {
@@ -665,9 +676,11 @@ impl Shelf {
                 self.arranging = Some(Arranging::new(self.catalog.tags()));
                 Outcome::Shelve(Some(page(size)))
             },
-            Id::Grid(grid::Id::Blank) | Id::Here(_) | Id::Indicator => {
-                Outcome::Drawn(None)
-            },
+            Id::Grid(grid::Id::Blank)
+            | Id::Here(_)
+            | Id::Indicator
+            | Id::Key(_)
+            | Id::Rest => Outcome::Drawn(None),
         }
     }
 
@@ -683,6 +696,9 @@ impl Shelf {
         size: (i32, i32),
     ) -> Outcome {
         self.moving = None;
+        if self.naming.is_some() {
+            return self.spell(id);
+        }
         match id {
             Id::Grid(grid::Id::Blank) if self.arrangeable() => {
                 self.forget(ports);
@@ -715,7 +731,7 @@ impl Shelf {
         let arranging = self
             .arranging
             .as_ref()
-            .filter(|_| self.over.is_none());
+            .filter(|_| self.over.is_none() && self.naming.is_none());
         let layout = self
             .pages
             .layout(self.screen, size);
@@ -734,6 +750,9 @@ impl Shelf {
         size: (i32, i32),
     ) -> Outcome {
         let next = to.x < from.x || to.y < from.y;
+        if self.named() {
+            return Outcome::Shelve(None);
+        }
         if let Some(mut over) = self.over.take() {
             match &mut over {
                 Over::Map(map) => {
@@ -1121,14 +1140,19 @@ impl Shelf {
             n => match &self.arranging {
                 Some(arranging) => {
                     let shelves = self.pages.layout(n, size);
-                    let stand = Stand::of(
-                        self.pages.owns(n, size),
-                        size.0 > size.1,
-                        self.pages.count() > 1,
-                    );
+                    let number = number(n);
+                    let stand = Stand {
+                        name: (self.pages.name(n), &number),
+                        ..Stand::of(
+                            self.pages.owns(n, size),
+                            size.0 > size.1,
+                            self.pages.count() > 1,
+                        )
+                    };
                     scene.nest(|scene| {
                         arranging.view(scene, (&shelves, stand), size)
                     });
+                    self.typed(scene, size);
                     return;
                 },
                 None => self.grid(scene, size),
@@ -1156,8 +1180,14 @@ impl Shelf {
         if let Some(undo) = &self.undo {
             scene.nest(|scene| select::undo(scene, size, &undo.summary));
         } else if !busy {
-            self.indicator(scene, size);
+            let bar = Bar {
+                moving: self.moving,
+                screen: self.screen,
+                pages: &self.pages,
+            };
+            bar.view(scene, size);
         }
+        self.typed(scene, size);
     }
 
     /// Adds the map of the spaces on a `size` screen, if it is open.
@@ -1204,76 +1234,62 @@ impl Shelf {
         Outcome::Shelve(None)
     }
 
-    /// The screen indicator at the bottom centre of a `size` screen: a mark
-    /// for each screen, a line under the current one, and one page's number
-    /// the other way about while that page is in hand.
-    fn indicator(&self, scene: &mut Scene<Id>, size: (i32, i32)) {
-        let count = self.screens();
-        let widths: Vec<i32> = (0..count)
-            .map(|n| match self.sign(n) {
-                Some(_) => MARK,
-                None => widget::measure(&n.to_string(), BODY_STRONG),
-            })
-            .collect();
-        let inner = widths.iter().sum::<i32>() + GAP * (count as i32 - 1);
-        let width = inner + 2 * PAD;
-        let (x, y) = ((size.0 - width) / 2, size.1 - FOOT - INDICATOR);
-        let card = Area::sized(x, y, width, INDICATOR);
-        let id = Id::Indicator;
-        let ring = Look::ring(LINE_STRONG, STROKE_DEFAULT, RADIUS_L);
-        scene.push(id, card, Look::fill(PAPER, RADIUS_L));
-        scene.push(id, card, ring);
-        scene.target(id, card);
-        widths
-            .iter()
-            .enumerate()
-            .fold(x + PAD, |left, (n, wide)| {
-                let reach =
-                    Area::sized(left - GAP / 2, y, wide + GAP, INDICATOR);
-                self.mark(scene, n, reach);
-                scene.target(Id::Screen(n), reach);
-                scene.run(Id::Screen(n));
-                left + wide + GAP
-            });
+    /// Has the name of the page on view typed.
+    fn call(&mut self) {
+        let mut typing = Typing::within(NAME);
+        typing.open(false);
+        self.naming = Some(typing);
     }
 
-    /// The icon of screen `n` in the indicator, if it is not a number.
-    fn sign(&self, n: usize) -> Option<Icon> {
-        match n {
-            0 => Some(Icon::Search),
-            n if n > self.pages.count() => Some(Icon::Plus),
-            _ => None,
-        }
-    }
-
-    /// The indicator's mark for screen `n`, in the middle of `area`.
-    fn mark(&self, scene: &mut Scene<Id>, n: usize, area: Area) {
-        let id = Id::Screen(n);
-        let (x, y, _, _) = area.bounds().unwrap_or_default();
-        let middle = y + INDICATOR / 2;
-        let (wide, _) = area.size();
-        let inner = Area::sized(x + GAP / 2, middle + 24, wide - GAP, 4);
-        if n == self.screen {
-            scene.push(id, inner, Look::fill(LINE_STRONG, 2.0));
-        }
-        let held = self.moving == Some(n);
-        if held {
-            let chip = Area::sized(x + 6, middle - 32, wide - 12, 64);
-            scene.push(id, chip, Look::fill(FILL_INVERSE, RADIUS_S));
-        }
-        let color = if held { TEXT_INVERSE } else { TEXT_PRIMARY };
-        let current = n == self.screen || held;
-        let kind = if current { BODY_STRONG } else { BODY };
-        let look = match self.sign(n) {
-            Some(icon) => Look::Icon {
-                color: ICON_DEFAULT,
-                icon,
-            },
-            None => Look::label(&n.to_string(), kind, color, Align::Center),
+    /// Applies a tap on widget `id` while the page on view is being named: a
+    /// key to the name, which is the page's from then on, and one on all else
+    /// ends the naming.
+    fn spell(&mut self, id: Id) -> Outcome {
+        let (Some(typing), Id::Key(key)) = (&mut self.naming, id) else {
+            self.named();
+            return Outcome::Shelve(None);
         };
-        let tall = if self.sign(n).is_some() { MARK } else { 36 };
-        let at = Area::sized(x + GAP / 2, middle - tall / 2, wide - GAP, tall);
-        scene.push(id, at, look);
+        let mut name = self
+            .pages
+            .name(self.screen)
+            .to_owned();
+        let typed = typing.press(key, &mut name);
+        self.pages
+            .rename(self.screen, name);
+        match typed {
+            Typed::Nothing => return Outcome::Drawn(None),
+            Typed::Done => drop(self.named()),
+            Typed::Changed => {},
+        }
+        Outcome::Shelve(None)
+    }
+
+    /// Ends the naming of the page on view, if it is being named, without
+    /// what is blank around the name. Returns whether it was.
+    fn named(&mut self) -> bool {
+        let naming = self.naming.take().is_some();
+        if naming {
+            let name = self
+                .pages
+                .name(self.screen)
+                .trim()
+                .to_owned();
+            self.pages
+                .rename(self.screen, name);
+        }
+        naming
+    }
+
+    /// Adds the name of the page on view as it is typed, with the keyboard, on
+    /// a `size` screen, all of which is then for that alone.
+    fn typed(&self, scene: &mut Scene<Id>, size: (i32, i32)) {
+        let Some(typing) = &self.naming else {
+            return;
+        };
+        scene.target(Id::Rest, Area::sized(0, 0, size.0, size.1));
+        let number = number(self.screen);
+        let words = (self.pages.name(self.screen), &*number);
+        field(scene, (typing, size), words, (Id::Rest, Id::Key));
     }
 
     /// Which screen of the library shows.
@@ -1991,6 +2007,11 @@ fn blank(scene: &mut Scene<Id>, size: (i32, i32)) {
     widget::button(scene, Id::Add, (x, middle), name);
 }
 
+/// What page `n` goes by while it has no name.
+fn number(n: usize) -> String {
+    Page::default().title(n)
+}
+
 /// The changes that give an entry the flags `meta` has, of those `batch`
 /// sets: the only fields a multiselect changes, and an untouched toggle
 /// changes nothing.
@@ -2250,6 +2271,7 @@ mod test {
             shelf.moving, None,
             "a lone page has nowhere to go"
         );
+        assert!(shelf.named(), "so it is named, as by a tap");
         shelf.pages.add();
         shelf.pages.add();
         let mut split = Shelves::default();
@@ -2268,8 +2290,55 @@ mod test {
         shelf.hold(Id::Screen(1), &ports, UPRIGHT);
         let traded = shelf.tap(Id::Screen(3), &ports, UPRIGHT);
         assert!(matches!(traded, Outcome::Shelve(None)));
-        assert_eq!(shelf.pages()[2], Page::Upright(split));
+        assert_eq!(shelf.pages()[2], Page::upright(split));
         assert_eq!(shelf.screen, 3, "what shows still does");
+    }
+
+    #[test]
+    fn the_page_on_view_is_named_by_a_tap_on_the_bar_or_as_it_is_arranged() {
+        let (mut shelf, ports, _tasks) = shelf();
+        shelf.pages.add();
+        let spell = |shelf: &mut Shelf, name: &str| {
+            name.chars().for_each(|c| {
+                let kept = shelf.tap(Id::Key(Key::Char(c)), &ports, UPRIGHT);
+                assert!(matches!(kept, Outcome::Shelve(None)));
+            });
+        };
+        shelf.tap(Id::Screen(2), &ports, UPRIGHT);
+        assert!(shelf.naming.is_none(), "it is only gone to");
+        shelf.tap(Id::Screen(2), &ports, UPRIGHT);
+        let scene = drawn(&shelf, UPRIGHT);
+        let on = |x, y| scene.hit(Point::new(x, y));
+        assert_eq!(on(800, 300), Some(Id::Rest), "all else waits");
+        spell(&mut shelf, "to read ");
+        shelf.tap(Id::Rest, &ports, UPRIGHT);
+        let names = |shelf: &Shelf| -> Vec<String> {
+            let pages = shelf.pages().into_iter();
+            pages
+                .map(|page| page.name)
+                .collect()
+        };
+        assert_eq!(names(&shelf), ["", "to read"]);
+        assert_eq!(shelf.screen, 2, "what was tapped is not gone to");
+        shelf.hold(Id::Grid(grid::Id::Blank), &ports, UPRIGHT);
+        let field = Id::Arrange(arrange::Id::Name);
+        assert!(
+            drawn(&shelf, UPRIGHT)
+                .find(field)
+                .is_some()
+        );
+        shelf.tap(field, &ports, UPRIGHT);
+        spell(&mut shelf, "!");
+        shelf.tap(Id::Key(Key::Action), &ports, UPRIGHT);
+        assert_eq!(names(&shelf), ["", "to read!"]);
+        assert!(shelf.arranging.is_some(), "it is still arranged");
+        shelf.tap(Id::Arrange(arrange::Id::Done), &ports, UPRIGHT);
+        shelf.tap(Id::Screen(2), &ports, UPRIGHT);
+        (0..9).for_each(|_| {
+            shelf.tap(Id::Key(Key::Back), &ports, UPRIGHT);
+        });
+        shelf.settle();
+        assert_eq!(names(&shelf), ["", ""], "by its number again");
     }
 
     #[test]
@@ -2296,10 +2365,13 @@ mod test {
             &ports,
             SIDEWAYS,
         );
-        let [Page::Each(upright, sideways)] = &shelf.pages()[..] else {
+        let page = &shelf.pages()[0];
+        let [Some(upright), Some(sideways)] =
+            [false, true].map(|side| page.own(side))
+        else {
             panic!("divided each way");
         };
-        assert_eq!(Page::Upright(upright.clone()), before[0]);
+        assert_eq!(Page::upright(upright.clone()), before[0]);
         assert_ne!(upright, sideways);
         assert!(
             drawn(&shelf, SIDEWAYS)
@@ -2594,7 +2666,6 @@ mod test {
         all.0.pages.add();
         all.0.keep(all.1);
         assert_eq!(all.1.spaces.pages(1).len(), 3);
-        tapped((all.0, all.1), Id::Screen(1), &ports);
         tapped((all.0, all.1), grid::Id::Space(2), &ports);
         assert_eq!(seen(all.0), (vec![2], Vec::new()));
         assert_eq!(all.0.pages().len(), 1, "with pages of its own");
@@ -2647,7 +2718,7 @@ mod test {
             filter: Filter::Hidden,
             ..Section::default()
         });
-        profile.pages = vec![Page::Upright(split), Page::default()];
+        profile.pages = vec![Page::upright(split), Page::default()];
         shelf.learn(&profile);
         shelf.show(2);
         assert_eq!(

@@ -2140,7 +2140,6 @@ dependencies = [
  "stepanova-ui",
  "tar",
  "tempfile",
- "thiserror",
  "tiny-skia",
  "tokio",
  "tokio-rustls",

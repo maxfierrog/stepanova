@@ -251,9 +251,9 @@ mod test {
             panic!("one");
         };
         assert_eq!(title, "On Rivers");
-        let feed = service.handle(Request::Feed(0, false));
-        let Response::Feed { items, .. } = feed else {
-            panic!("{feed:?}");
+        let news = service.handle(Request::News(None));
+        let Response::News { items, .. } = news else {
+            panic!("{news:?}");
         };
         let [
             Item::Head { head, .. },
@@ -304,9 +304,9 @@ mod test {
             .remove(0);
         assert_eq!(title, "On Rivers & Seas");
         assert_eq!(author.as_deref(), Some("A. Writer"));
-        let feed = service.handle(Request::Feed(0, false));
-        let Response::Feed { items, .. } = feed else {
-            panic!("{feed:?}");
+        let news = service.handle(Request::News(None));
+        let Response::News { items, .. } = news else {
+            panic!("{news:?}");
         };
         let [
             Item::Head { head, .. },

@@ -29,7 +29,6 @@ use crate::agent::Part as Said;
 use crate::jobs::Job;
 use crate::layout::divided;
 use crate::layout::paged;
-use crate::locked;
 use crate::tools::said;
 use crate::work::flat;
 
@@ -39,8 +38,6 @@ use crate::work::flat;
 const BETWEEN: &str = " / ";
 /// What the library itself may always be called.
 const LIBRARY: &str = "home";
-/// The first protocol a device speaks that shows a library's spaces.
-const SHOWS: u16 = 10;
 
 /* TYPE ALIASES */
 
@@ -60,22 +57,16 @@ struct Builder<'a> {
 /* Utilities for Service */
 
 impl Service {
-    /// The spaces of the library as tablet `device` has them, if it is one
-    /// that shows them.
+    /// The spaces of the library as tablet `device` has them, if it has told
+    /// how it is set.
     pub(crate) fn spaces(&self, device: DeviceID) -> Option<Spaces> {
-        let spaces = self.profile(device).ok()??.spaces;
-        let speaks = locked(&self.speaks)
-            .get(&device)
-            .copied()
-            .unwrap_or_default();
-        let shows = speaks >= SHOWS || spaces != Spaces::default();
-        shows.then_some(spaces)
+        Some(self.profile(device).ok()??.spaces)
     }
 
     /// Where the session `asking` of the tablet that waits for `job` is, if
     /// that is in a space.
     pub(crate) fn housed(&self, job: &Job, asking: DocID) -> Option<Said> {
-        let spaces = self.spaces(job.device()?)?;
+        let spaces = self.spaces(job.device())?;
         let id = spaces.at(&asking);
         (id != HOME).then(|| {
             Said::Text(format!(

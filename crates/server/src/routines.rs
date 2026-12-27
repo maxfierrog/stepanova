@@ -423,10 +423,9 @@ impl Service {
         let asker = Asker {
             behind: Vec::new(),
             device: due.device,
-            shows: true,
         };
         let most = RESTS.len() as u64 + 1;
-        let begun = self.begin(&mut self.tables(), (ask, Some(asker)), most)?;
+        let begun = self.begin(&mut self.tables(), (ask, asker), most)?;
         let rest = usize::try_from(begun.tries)
             .ok()
             .and_then(|tries| RESTS.get(tries.saturating_sub(1)))
@@ -776,6 +775,7 @@ mod test {
     use crate::jobs::test::answered;
     use crate::jobs::test::ask;
     use crate::jobs::test::reopened;
+    use crate::jobs::test::seek;
     use crate::jobs::test::served;
     use crate::jobs::test::settled;
     use crate::jobs::test::stored;
@@ -1603,7 +1603,7 @@ mod test {
             ticket: Hash::of(b"none"),
             ..ask
         };
-        let told = service.handle(Request::Ask(unknown));
+        let told = service.handle(seek(unknown));
         assert!(
             matches!(told, Response::Refused { .. }),
             "{told:?}"

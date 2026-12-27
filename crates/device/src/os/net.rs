@@ -72,9 +72,6 @@ const UNREACHED: &str = "The server cannot be reached.";
 /// pinned.
 pub(crate) const UNTRUSTED: &str =
     "The server's fingerprint changed. Pair again if that is right.";
-/// Why a request was not sent: the server does not speak a protocol that
-/// has it.
-pub(crate) const ELDER: &str = "The server is too old for this.";
 /// The status a server out of room answers with.
 pub(crate) const FULL: u16 = 507;
 const CONNECT: Duration = Duration::from_secs(5);
@@ -118,7 +115,6 @@ pub(crate) type Key = Arc<Mutex<Option<Hash>>>;
 pub(crate) struct Remote {
     line: RefCell<(Agent, SystemTime)>,
     heard: Cell<Option<NewsID>>,
-    agreed: Cell<Option<u16>>,
     untrusted: Arc<AtomicBool>,
     tls: Option<Arc<ClientConfig>>,
     patience: Duration,
@@ -193,7 +189,6 @@ impl Remote {
             .map(Arc::new);
         Self {
             heard: Cell::new(None),
-            agreed: Cell::new(None),
             line: RefCell::new((agent(tls.clone()), SystemTime::now())),
             base: address.to_string(),
             near: near(&address.host),
@@ -226,22 +221,6 @@ impl Remote {
             .map_err(|e| told(&e))
     }
 
-    /// Keeps `protocol` as the one both sides speak, as their hellos
-    /// agreed: no request newer is sent from now on.
-    pub(crate) fn agree(&self, protocol: u16) {
-        self.agreed.set(Some(protocol));
-    }
-
-    /// Whether the server speaks a protocol that has `request`, as the hellos
-    /// agreed, or none has been said.
-    pub(crate) fn speaks(&self, request: &Request) -> bool {
-        let agreed = self
-            .agreed
-            .get()
-            .unwrap_or(u16::MAX);
-        request.since() <= agreed
-    }
-
     /// The last item of the server's news, as its latest answer named it: a
     /// server whose news holds it did all it answered so far.
     pub(crate) fn heard(&self) -> Option<NewsID> {
@@ -251,14 +230,6 @@ impl Remote {
     /// Sends `request` and reads the answer, failing with [`Refused`] if the
     /// server refuses it.
     pub(crate) fn ask(&self, request: Request) -> Result<Response> {
-        if !self.speaks(&request) {
-            let why = ELDER.to_owned();
-            return Err(Refused {
-                again: Again::Never,
-                why,
-            }
-            .into());
-        }
         let most = match &request {
             Request::Hello(..) | Request::Pair { .. } => STRANGE,
             _ => ENVELOPE,

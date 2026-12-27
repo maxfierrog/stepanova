@@ -887,6 +887,7 @@ mod test {
     use crate::claude::Models;
     use crate::fetch::Web;
     use crate::jobs::Job;
+    use crate::jobs::test::nobody;
     use crate::jobs::today;
     use crate::trial::Api;
     use crate::trial::KEY;
@@ -897,7 +898,7 @@ mod test {
     fn gate(api: &Api, limits: Limits) -> (TempDir, Arc<Service>, Gate) {
         let dir = tempdir().unwrap();
         let service = Arc::new(Service::open(dir.path()).unwrap());
-        let claude = Claude::new(KEY.into(), Models::all(MODEL), false);
+        let claude = Claude::new(KEY.into(), Models::all(MODEL));
         let told = dir.path().join("tools.json");
         fs::write(&told, "").unwrap();
         let tools = Tools {
@@ -909,7 +910,7 @@ mod test {
                 doc: DocID::new([5; 16]),
                 turn: GlyphID(1),
             },
-            job: Arc::new(Job::begun(None)),
+            job: Arc::new(Job::begun(nobody())),
             service: Arc::clone(&service),
             web: Web::new().unwrap(),
         };
@@ -1175,7 +1176,7 @@ mod test {
         let list = json!({ "id": "a", "method": "tools/list" });
         let (_, tools) = call(list);
         let tools = &tools.unwrap()["result"]["tools"];
-        assert_eq!(tools.as_array().unwrap().len(), 11);
+        assert_eq!(tools.as_array().unwrap().len(), 14);
         let delete = json!({
             "params": { "name": "delete", "arguments": {} },
             "method": "tools/call",

@@ -115,7 +115,7 @@ impl Talk {
             None => env::var(KEY).expect("the key, in the environment"),
             Some(_) => "none".into(),
         };
-        let claude = Claude::new(key, models.clone(), false).unwrap();
+        let claude = Claude::new(key, models).unwrap();
         let claude = Arc::new(match api {
             Some(api) => claude.at(&api.base),
             None => claude,
@@ -131,19 +131,10 @@ impl Talk {
         if !ready(reach) {
             return None;
         }
-        let harness =
-            Harness::find(dir.path(), Arc::clone(&claude), (limits, reach))
-                .expect("it starts");
-        let agent = Agent {
-            harness: Some(harness),
-            claude: Some(Arc::clone(&claude)),
-            ..Agent::new(
-                Arc::new(move |prompt, stop| claude.complete(prompt, stop)),
-                models,
-            )
-        };
+        let harness = Harness::find(dir.path(), claude, (limits, reach))
+            .expect("it starts");
         Some(Talk {
-            service: Arc::new(service.answering(agent)),
+            service: Arc::new(service.answering(Agent::through(harness))),
             turns: Vec::new(),
             steps: Vec::new(),
             _dir: dir,

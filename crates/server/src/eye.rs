@@ -262,13 +262,14 @@ mod test {
     use crate::bubble::test::served;
     use crate::bubble::test::set_so;
     use crate::jobs::Job;
+    use crate::jobs::test::nobody;
 
     /// What is wrong with the bubble `args` describe, and its pictures.
     fn looked(args: &serde_json::Value) -> (Vec<String>, Vec<Vec<u8>>) {
         let (_dir, service, _) = served();
         let asker = (DEVICE, DocID::new([6; 16]));
         let applet = service
-            .composed(args, asker, &Job::begun(None))
+            .composed(args, asker, &Job::begun(nobody()))
             .unwrap();
         let things = service.things(&applet, DEVICE);
         let sheets = service
@@ -333,7 +334,7 @@ mod test {
                 });
                 let asker = (DEVICE, DocID::new([6; 16]));
                 let applet = service
-                    .composed(&args, asker, &Job::begun(None))
+                    .composed(&args, asker, &Job::begun(nobody()))
                     .unwrap();
                 let things = service.things(&applet, DEVICE);
                 let refused = service
@@ -388,7 +389,7 @@ mod test {
         });
         let asker = (DEVICE, DocID::new([6; 16]));
         let applet = service
-            .composed(&args, asker, &Job::begun(None))
+            .composed(&args, asker, &Job::begun(nobody()))
             .unwrap();
         let things = service.things(&applet, DEVICE);
         let sheets = service
@@ -414,7 +415,7 @@ mod test {
         });
         let asker = (DEVICE, DocID::new([6; 16]));
         let applet = service
-            .composed(&args, asker, &Job::begun(None))
+            .composed(&args, asker, &Job::begun(nobody()))
             .unwrap();
         let things = service.things(&applet, DEVICE);
         let sheets = service

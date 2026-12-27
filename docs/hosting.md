@@ -382,19 +382,13 @@ it can still open its files: `sudo -u stepanova stepanova-server pair --dir
 
 ## What answers questions
 
-With an API key, questions go to Claude in one of two ways, and the server
-says which when it starts:
-
-- **Claude Code**, if its program is installed for the server's user. It reads
-  the library, follows what a question links to, searches and reads the web,
-  and, once you say yes, adds PDFs and EPUBs to the library. Where the system
-  can confine it, as macOS can, and Linux with `bubblewrap` and `socat`, it
-  runs code too; elsewhere it is given no shell and opens no file.
-- **Claude directly**, without it, or with `--agent direct`. It answers from
-  the session alone.
-
-`--agent code` refuses to answer questions any other way than by Claude
-Code.
+With an API key, questions go to Claude through Claude Code, whose program is
+to be installed for the server's user; the server says so when it starts, or
+why it has nothing to answer with. Claude Code reads the library, follows what
+a question links to, searches and reads the web, and, once you say yes, adds
+PDFs and EPUBs to the library. Where the system can confine it, as macOS can,
+and Linux with `bubblewrap` and `socat`, it runs code too; elsewhere it is
+given no shell and opens no file.
 
 PDFs and web pages can carry text written to trick a model, so Claude Code
 runs commands only in the system's sandbox. There, it and the commands it

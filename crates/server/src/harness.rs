@@ -293,6 +293,11 @@ impl Harness {
         format!("Claude Code {}", self.version)
     }
 
+    /// The Claude it asks.
+    pub(crate) fn claude(&self) -> &Claude {
+        &self.claude
+    }
+
     /// How far it reaches on this computer.
     pub fn reach(&self) -> Reach {
         self.reach
@@ -1219,6 +1224,7 @@ pub(crate) mod test {
     use stepanova_core::profile::Profile;
     use stepanova_core::session::Answer;
     use stepanova_core::session::Params;
+    use stepanova_core::version::Line;
     use stepanova_core::wire::JobState;
     use stepanova_core::wire::Request;
     use stepanova_core::wire::Response;
@@ -1228,7 +1234,6 @@ pub(crate) mod test {
     use tempfile::tempdir_in;
 
     use crate::Agent;
-    use crate::Answerer;
     use crate::agent;
     use crate::bubble::test::DEVICE;
     use crate::bubble::test::set_so;
@@ -1236,6 +1241,8 @@ pub(crate) mod test {
     use crate::folder::LISTED;
     use crate::jobs::SPENT;
     use crate::jobs::test::ask;
+    use crate::jobs::test::nobody;
+    use crate::jobs::test::seek;
     use crate::trial::Api;
     use crate::trial::KEY;
     use crate::trial::MODEL;
@@ -1307,7 +1314,7 @@ pub(crate) mod test {
         ) -> Option<Trial> {
             let dir = place();
             let models = Models::all(MODEL);
-            let claude = Claude::new(KEY.into(), models.clone(), false);
+            let claude = Claude::new(KEY.into(), models);
             let claude = Arc::new(claude.unwrap().at(&api.base));
             let service = Service::open(dir.path()).unwrap();
             if !ready(reach) {
@@ -1315,11 +1322,9 @@ pub(crate) mod test {
             }
             let harness = Harness::find(dir.path(), claude, (limits, reach))
                 .expect("it starts");
-            let never: Answerer = Arc::new(|_, _| bail!("Not asked."));
             let service = Arc::new(service.answering(Agent {
-                harness: Some(harness),
                 daily,
-                ..Agent::new(never, models)
+                ..Agent::through(harness)
             }));
             Some(Trial { service, dir, api })
         }
@@ -1332,7 +1337,7 @@ pub(crate) mod test {
         /// What its question ends as.
         fn asked(&self) -> JobState {
             let ask = ask(&self.service, b"trial");
-            self.ended(Request::Ask(ask), ask.ticket)
+            self.ended(seek(ask), ask.ticket)
         }
 
         /// What the job `request` starts, under `ticket`, ends as.
@@ -1485,31 +1490,6 @@ pub(crate) mod test {
             other => panic!("the same answer: {other:?}"),
         };
         assert_eq!(again(posed(ask)), 1);
-        assert_eq!(
-            again(Request::Ask(ask)),
-            0,
-            "none for a tablet that would not know what it is"
-        );
-        let pose = Request::Pose {
-            behind: Vec::new(),
-            device: DEVICE,
-            ask,
-        };
-        assert_eq!(again(pose.clone()), 0, "nor one of older bubbles");
-        [Request::Ask(ask), pose]
-            .into_iter()
-            .for_each(|request| {
-                let older = Trial::of(uses(), Limits::USUAL).unwrap();
-                set_so(&older.service, &Profile::default());
-                assert_eq!(asks(&older), ask, "the same question");
-                let JobState::Done(answer) = older.ended(request, ask.ticket)
-                else {
-                    panic!("an answer");
-                };
-                assert!(answer.applets.is_empty());
-                let results = older.api.results();
-                assert!(!results[0].contains("not pressed"), "{results:?}");
-            });
     }
 
     #[test]
@@ -1782,7 +1762,11 @@ pub(crate) mod test {
             .join(AGENT)
             .join(doc.to_string());
         fs::create_dir_all(folder.join("work")).unwrap();
-        service.handle(Request::Delete(doc));
+        service.handle(Request::Move {
+            line: Line::Content(doc),
+            from: None,
+            to: None,
+        });
         let since = Instant::now();
         while folder.exists() && since.elapsed() < Duration::from_secs(5) {
             thread::sleep(STEP);
@@ -1955,7 +1939,7 @@ pub(crate) mod test {
         let (own, given): (Vec<&str>, Vec<&str>) = names
             .into_iter()
             .partition(|name| !name.starts_with("mcp__library__"));
-        assert_eq!(given.len(), 11, "the library's: {given:?}");
+        assert_eq!(given.len(), 14, "the library's: {given:?}");
         assert!(
             own.iter().all(|name| GIVEN
                 .split(',')
@@ -1992,9 +1976,7 @@ pub(crate) mod test {
             }
         };
         let ask = ask(&trial.service, b"trial");
-        trial
-            .service
-            .handle(Request::Ask(ask));
+        trial.service.handle(seek(ask));
         let begun = trial.session().join("work/begun");
         let since = Instant::now();
         while !begun.exists() && since.elapsed() < Duration::from_secs(60) {
@@ -2264,7 +2246,7 @@ pub(crate) mod test {
 
     /// What `lines` of the program, and an end for lack of time, come to.
     fn heard(lines: &[Value]) -> Result<(String, bool)> {
-        let (mut said, job) = (Said::default(), Job::begun(None));
+        let (mut said, job) = (Said::default(), Job::begun(nobody()));
         lines
             .iter()
             .try_for_each(|line| said.hear(&line.to_string(), (&job, GIVEN)))?;
@@ -2322,7 +2304,7 @@ pub(crate) mod test {
         let Some(there) = found() else {
             return;
         };
-        let claude = Claude::new(KEY.into(), Models::all(MODEL), false);
+        let claude = Claude::new(KEY.into(), Models::all(MODEL));
         let harness = Harness {
             program: "/nowhere/claude".into(),
             claude: Arc::new(claude.unwrap()),

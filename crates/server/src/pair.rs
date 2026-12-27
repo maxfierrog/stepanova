@@ -116,7 +116,7 @@ mod test {
     use stepanova_core::wire::Request;
 
     const DEVICE: DeviceID = DeviceID::new([0xab; 16]);
-    const FEED: Request = Request::Feed(0, false);
+    const NEWS: Request = Request::News(None);
 
     /// Pairs [`DEVICE`] with `service` by `code`, as a stranger does.
     fn paired(service: &Arc<Service>, code: &str) -> Response {
@@ -142,7 +142,7 @@ mod test {
         assert!(code(&dir).is_err(), "no library there");
         assert!(!dir.exists(), "and none made");
         let service = Arc::new(Service::open(&dir).unwrap());
-        let refused = service.serve(FEED, false);
+        let refused = service.serve(NEWS, false);
         assert_eq!(again(&refused), Some(Again::Allowed));
         let none = paired(&service, "AAAAAAAA");
         assert_eq!(again(&none), Some(Again::Never), "no code made");

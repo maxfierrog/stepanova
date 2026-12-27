@@ -152,7 +152,7 @@ fn a_device_revoked_while_it_sends_is_refused() {
     let (dir, base) = served();
     let token = paired(dir.path(), &base);
     let url = format!("{base}{MESSAGES}");
-    let said = seal(&Message::Request(Request::Feed(0, false)));
+    let said = seal(&Message::Request(Request::News(None)));
     let (last, first) = said.split_last().unwrap();
     let (rest, mut sent) = pipe().unwrap();
     sent.write_all(first).unwrap();

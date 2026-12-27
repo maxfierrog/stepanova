@@ -56,7 +56,7 @@ use crate::version::Mint;
 /// The protocols this build speaks, oldest to newest. The newest is bumped
 /// with each new request, response, item or refusal; a side sends one only
 /// if the protocol both speak has it.
-pub const PROTOCOL: (u16, u16) = (3, 10);
+pub const PROTOCOL: (u16, u16) = (10, 10);
 /// The states of a job, as they are written: one that left interactive
 /// bubbles is another, which only a device that can show them is told.
 const RUNNING: u64 = 0;
@@ -84,8 +84,6 @@ pub const PORT: u16 = 7830;
 
 /// The hello's tag for the version of the build saying it.
 const VERSION: u16 = 2;
-/// The hello's tag for the last sequence of the server's feed.
-const TAIL: u16 = 4;
 /// The hello's tag for the last item of the news the device was told of.
 const HEARD: u16 = 6;
 /// The hello's tag for when the server's vault last had all it holds.
@@ -132,30 +130,6 @@ pub enum Request {
     Hello(Hello),
     /// Which of these objects the server lacks.
     Have(Vec<Hash>),
-    /// Makes `head` the head of `doc`, if the server's head is `base`
-    /// (none for a new document) and `head` descends from it.
-    Commit {
-        /// The head the device last saw, if any.
-        base: Option<Hash>,
-        /// The new head.
-        head: Hash,
-        /// The document.
-        doc: DocID,
-    },
-    /// What changed since a sequence, as before protocol 7; and a flag
-    /// never used.
-    Feed(u64, bool),
-    /// Deletes `doc`.
-    Delete(DocID),
-    /// Sets the `fields` of `doc`'s card to those of `card`.
-    Card {
-        /// The fields to set, as `Card`'s field bits.
-        fields: u16,
-        /// Their values.
-        card: Box<Card>,
-        /// The document.
-        doc: DocID,
-    },
     /// Adds version `mint` to `doc`'s versions.
     Mint {
         /// The version.
@@ -165,21 +139,7 @@ pub enum Request {
     },
     /// Asks the agent a session's question: the cut in the version it was
     /// sent from carries the model parameters. Asked again, the answer is
-    /// where its job is.
-    Ask(Asked),
-    /// Asks as [`Request::Ask`] does, from a device that reads interactive
-    /// bubbles only as they were before protocol 9, which no server makes any
-    /// more: the answer to it has none. Protocol 8.
-    Pose {
-        /// The documents it has changes to that it could not send.
-        behind: Vec<DocID>,
-        /// The device.
-        device: DeviceID,
-        /// The question.
-        ask: Asked,
-    },
-    /// Asks as [`Request::Ask`] does, from a device that shows interactive
-    /// bubbles, and whose configuration they may be of. Protocol 9.
+    /// where its job is. The bubbles in it may be of how the device is set.
     Seek {
         /// The documents it has changes to that it could not send.
         behind: Vec<DocID>,
@@ -190,15 +150,9 @@ pub enum Request {
     },
     /// Stops the job under a ticket.
     Cancel(Hash),
-    /// What each tier is, and what it cost from day `since` on, counted
-    /// in days since 1970 (UTC).
-    Tiers {
-        /// The first day counted.
-        since: u64,
-    },
     /// The glyphs whose text holds every word of a query, best first.
     Search(String),
-    /// The same, of these documents alone. Protocol 10.
+    /// The same, of these documents alone.
     Find {
         /// The documents.
         docs: Vec<DocID>,
@@ -206,22 +160,21 @@ pub enum Request {
         text: String,
     },
     /// Pairs `device` with the server by the code made there: a token for
-    /// its requests, if it proves that it knows it. Protocol 4.
+    /// its requests, if it proves that it knows it.
     Pair {
         /// The device.
         device: DeviceID,
         /// Its proof (`pairing::Secret::asks`).
         proof: Hash,
     },
-    /// What the job under a ticket is doing now. Protocol 5.
+    /// What the job under a ticket is doing now.
     Doing(Hash),
-    /// What answers questions here, and what it has cost. Protocol 5.
+    /// What answers questions here, and what it has cost.
     Agent,
-    /// What changed since an item of the news, or all of it. Protocol 7.
+    /// What changed since an item of the news, or all of it.
     News(Option<NewsID>),
     /// Points `line` at version `to`, if it is at `from` (none for a new
     /// line) and `to` descends from it; or at nothing, which deletes it.
-    /// Protocol 7.
     Move {
         /// The version the line is at.
         from: Option<Hash>,
@@ -232,7 +185,7 @@ pub enum Request {
     },
     /// The versions of `line` from one on, that one first, then the one it
     /// followed, and so on, as many as go in an answer; from its latest if
-    /// none is given. Protocol 7.
+    /// none is given.
     Versions {
         /// The version to tell from.
         from: Option<Hash>,
@@ -258,13 +211,6 @@ pub enum Response {
         /// The server's head, if it has one.
         head: Option<Hash>,
     },
-    /// What changed, and the sequence to ask from next.
-    Feed {
-        /// The changes, oldest first.
-        items: Items,
-        /// The sequence to ask from next.
-        next: u64,
-    },
     /// The request was refused: why, and whether it is worth sending again.
     Refused {
         /// Why, in a sentence the device may show.
@@ -274,11 +220,9 @@ pub enum Response {
     },
     /// A job's state.
     Job(JobState),
-    /// The agent's tiers, fastest first; none if the server has no agent.
-    Tiers(Vec<TierState>),
     /// What a search found, best first.
     Hits(Vec<Hit>),
-    /// The token a paired device sends with its requests. Protocol 4.
+    /// The token a paired device sends with its requests.
     Grant {
         /// The token.
         token: String,
@@ -286,7 +230,7 @@ pub enum Response {
         /// (`pairing::Secret::grants`).
         proof: Hash,
     },
-    /// How far a job is, to show while it is waited for. Protocol 5.
+    /// How far a job is, to show while it is waited for.
     Doing {
         /// The step it is on, in a few words, such as "Comparing the two
         /// papers": empty if no such job runs.
@@ -294,10 +238,9 @@ pub enum Response {
         /// How many seconds ago the server took the question.
         secs: u64,
     },
-    /// What answers questions, if anything does. Protocol 5.
+    /// What answers questions, if anything does.
     Agent(Option<AgentState>),
     /// What changed, and the last item of the news, to ask from next.
-    /// Protocol 7.
     News {
         /// The last item, if there is any.
         last: Option<NewsID>,
@@ -305,7 +248,6 @@ pub enum Response {
         items: Items,
     },
     /// Versions of a line, latest first, each following the next.
-    /// Protocol 7.
     Versions(Vec<(Hash, Head)>),
 }
 
@@ -402,20 +344,6 @@ pub struct Hit {
     pub path: Path,
 }
 
-/// What a tier is: its model, the tokens it cost over the period asked
-/// about, and whether its last answer came (or none was asked of it).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TierState {
-    /// The model behind it.
-    pub model: String,
-    /// The tokens it read and wrote.
-    pub tokens: u64,
-    /// Which tier.
-    pub tier: Tier,
-    /// Whether its last answer came.
-    pub up: bool,
-}
-
 /// What answers questions: the program, what it may do and what it costs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AgentState {
@@ -479,9 +407,6 @@ pub struct Hello {
     /// The last item of the server's news the device was told of, if any;
     /// and as the server answers, the same, if its news holds it.
     pub heard: Option<NewsID>,
-    /// The last sequence of a server's feed, for devices that speak no
-    /// protocol newer than 6.
-    pub tail: Option<u64>,
     /// When a server's vault, its second copy elsewhere, last had all it
     /// holds, in seconds since 1970, if it has a vault.
     pub vaulted: Option<i64>,
@@ -592,7 +517,6 @@ impl Hello {
             vaulted: None,
             bare: false,
             heard: None,
-            tail: None,
             device,
         }
     }
@@ -654,14 +578,8 @@ impl Decode for Message {
 tagged!(Request {
     0 => Hello(hello),
     1 => Have(hashes),
-    2 => Commit { doc, base, head },
-    3 => Feed(since, wait),
-    4 => Delete(doc),
-    5 => Card { doc, fields, card },
     6 => Mint { doc, mint },
-    7 => Ask(asked),
     9 => Cancel(ticket),
-    10 => Tiers { since },
     11 => Search(text),
     14 => Pair { device, proof },
     15 => Doing(ticket),
@@ -669,7 +587,6 @@ tagged!(Request {
     17 => News(after),
     18 => Move { line, from, to },
     19 => Versions { line, from },
-    20 => Pose { device, ask, behind },
     21 => Seek { device, ask, behind },
     22 => Find { docs, text },
 });
@@ -679,10 +596,8 @@ tagged!(Response {
     1 => Missing(hashes),
     2 => Ack { seq },
     3 => Conflict { head },
-    4 => Feed { items, next },
     5 => Refused { again, why },
     6 => Job(state),
-    7 => Tiers(tiers),
     8 => Hits(hits),
     11 => Grant { token, proof },
     12 => Doing { secs, what },
@@ -785,36 +700,6 @@ impl Decode for Again {
     }
 }
 
-impl Request {
-    /// The oldest protocol that has this request: one newer than the protocol
-    /// both sides agreed on is never sent. Every request is listed: one added
-    /// later must say which protocol brought it, or a device would send it to a
-    /// server that answers it as a malformed message.
-    pub fn since(&self) -> u16 {
-        match self {
-            Request::Commit { .. }
-            | Request::Tiers { .. }
-            | Request::Card { .. }
-            | Request::Mint { .. }
-            | Request::Search(_)
-            | Request::Delete(_)
-            | Request::Cancel(_)
-            | Request::Hello(_)
-            | Request::Have(_)
-            | Request::Feed(..)
-            | Request::Ask(_) => PROTOCOL.0,
-            Request::Doing(_) | Request::Agent => 5,
-            Request::Pair { .. } => 4,
-            Request::Versions { .. }
-            | Request::Move { .. }
-            | Request::News(_) => 7,
-            Request::Pose { .. } => 8,
-            Request::Seek { .. } => 9,
-            Request::Find { .. } => 10,
-        }
-    }
-}
-
 impl Response {
     /// A refusal of a request worth sending `again` then, saying `why`.
     pub fn refused(again: Again, why: impl Into<String>) -> Self {
@@ -886,13 +771,6 @@ record!(Hit {
     marks
 });
 
-record!(TierState {
-    tier,
-    model,
-    tokens,
-    up
-});
-
 record!(AgentState {
     program,
     reach,
@@ -921,11 +799,9 @@ impl Encode for Hello {
         w.put(&self.protocol);
         w.uint(0);
         w.str(&self.source);
-        let tail = self.tail.map(u64::to_le_bytes);
         let vaulted = self.vaulted.map(i64::to_le_bytes);
         let ext = Ext::default()
             .said(VERSION, &self.version)
-            .some(TAIL, tail.as_ref())
             .some(HEARD, self.heard.as_ref())
             .some(VAULTED, vaulted.as_ref())
             .some(BARE, self.bare.then_some(&()));
@@ -937,8 +813,7 @@ impl Decode for Hello {
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         let device = r.get()?;
         let protocol = r.get()?;
-        let count = r.count()?;
-        (0..2 * count).try_for_each(|_| r.uint().map(drop))?;
+        r.uint()?;
         let source = r.str()?;
         let mut ext: Ext = r.get()?;
         Ok(Hello {
@@ -948,9 +823,6 @@ impl Decode for Hello {
             protocol,
             source,
             version: ext.text(VERSION),
-            tail: ext
-                .take(TAIL)
-                .map(u64::from_le_bytes),
             vaulted: ext
                 .take(VAULTED)
                 .map(i64::from_le_bytes),
@@ -961,23 +833,6 @@ impl Decode for Hello {
 #[cfg(test)]
 mod test {
     use super::*;
-
-    #[test]
-    fn a_request_is_sent_only_under_a_protocol_that_has_it() {
-        let ours = Hello::ours(DeviceID::new([1; 16]));
-        let elder = Hello {
-            protocol: (3, 3),
-            ..ours.clone()
-        };
-        let agreed = ours.agree(&elder);
-        assert_eq!(agreed, Some(3));
-        let pair = Request::Pair {
-            device: DeviceID::new([1; 16]),
-            proof: Hash::of(b"proof"),
-        };
-        assert!(pair.since() > 3, "pairing came after 3");
-        assert!(Request::Feed(0, false).since() <= 3);
-    }
 
     #[test]
     fn an_address_parses_as_typed_and_as_written() {
@@ -1032,7 +887,6 @@ mod test {
             device: DeviceID::new([7; 16]),
             source: "https://example.org/source".into(),
             version: String::new(),
-            tail: Some(300),
             vaulted: Some(9),
             bare: false,
             heard: None,
@@ -1048,20 +902,6 @@ mod test {
     }
 
     #[test]
-    fn a_hello_naming_schemas_as_protocol_3_does_still_reads() {
-        let mut w = Writer::new();
-        w.raw(&[7; 16]);
-        [2, 3, 2, 1, 1, 200, 1]
-            .into_iter()
-            .for_each(|n| w.uint(n));
-        w.str("https://example.org/source");
-        w.put(&Ext::default());
-        let bytes = w.finish();
-        let read = Reader::new(&bytes).get::<Hello>();
-        assert_eq!(read.unwrap().protocol, (2, 3));
-    }
-
-    #[test]
     fn a_feed_skips_items_and_reads_refusals_it_does_not_know() {
         let doc = DocID::new([3; 16]);
         let mut newer = Writer::new();
@@ -1071,17 +911,20 @@ mod test {
         known.put(&Item::Deleted(doc));
         let known = known.finish();
         let mut w = Writer::new();
-        w.uint(4);
+        w.uint(14);
         w.uint(3);
         w.bytes(&known);
         w.bytes(&newer.finish());
         w.bytes(&known);
-        w.uint(7);
-        let feed: Response = Reader::new(&w.finish())
+        let last = NewsID::new([7; 16]);
+        w.raw(&[1]);
+        w.put(&last);
+        let news: Response = Reader::new(&w.finish())
             .get()
             .unwrap();
         let items = vec![Item::Deleted(doc); 2].into();
-        assert_eq!(feed, Response::Feed { items, next: 7 });
+        let last = Some(last);
+        assert_eq!(news, Response::News { items, last });
         let longer = [&known[..], b"a field of tomorrow"].concat();
         let mut w = Writer::new();
         w.put(&vec![longer, known]);

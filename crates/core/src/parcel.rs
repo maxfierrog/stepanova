@@ -328,7 +328,6 @@ impl Knife<'_> {
                 ..group.clone()
             }),
             Part::Text(blocks) => Part::Text(self.blocks(blocks)),
-            Part::Row(parts) => Part::Row(self.parts(parts)),
             part @ (Part::Control(_)
             | Part::Shows(_)
             | Part::Label(_)

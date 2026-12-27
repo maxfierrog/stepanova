@@ -561,6 +561,14 @@ impl Ports {
         self.ask(tell(|store| Ok(store.owed().len())))
     }
 
+    /// Whether the library is of no server, so that all of it has to be
+    /// here.
+    pub(crate) fn alone(&self) -> bool {
+        self.backup
+            .as_ref()
+            .is_some_and(Backup::stopped)
+    }
+
     /// Those of `docs`, or of all documents, that may be unloaded, if the
     /// store could tell, and the bytes each would free: it can tell those
     /// once it has read all there is, as [`News::Read`] says.
@@ -568,6 +576,9 @@ impl Ports {
         &self,
         docs: Option<Vec<DocID>>,
     ) -> Option<HashMap<DocID, Option<u64>>> {
+        if self.alone() {
+            return Some(HashMap::new());
+        }
         self.ask(|reply| Task::Spare { reply, docs })
             .map(HashMap::from_iter)
     }

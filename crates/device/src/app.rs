@@ -41,6 +41,7 @@ use stepanova_ui::geom::Point;
 use stepanova_ui::icon::Icon;
 use stepanova_ui::ink::Nib;
 use stepanova_ui::ink::Shape;
+use stepanova_ui::keyboard::HEIGHT;
 use stepanova_ui::paint;
 use stepanova_ui::paint::Class;
 use stepanova_ui::paint::Strip;
@@ -149,6 +150,8 @@ use crate::store::passcode::Passcode;
 /// Why the server's answer is of no use: not one this build expects.
 const UNEXPECTED: &str =
     "The server gave an answer this build does not expect.";
+/// Why what is on the server does not come while none is paired.
+const UNPAIRED: &str = "No server is paired.";
 const TICK: Duration = Duration::from_secs(60);
 /// The same while the tablet looks for Wi-Fi.
 const TOCK: Duration = Duration::from_secs(10);
@@ -2257,6 +2260,10 @@ impl App {
             .tuned
             .is_some_and(|at| clock::instant() < at + JOINS);
         self.hear(Readings::take(joins));
+        if self.view == View::Settings && self.settings.group == Group::Power {
+            let soon = clock::instant() + TOCK;
+            self.readings.stale = self.readings.stale.min(soon);
+        }
     }
 
     /// Takes the tablet's facts as they are now, whoever asked for them: on
@@ -2568,6 +2575,9 @@ impl App {
         if self.settings.group == Group::Network {
             self.ports.wifi(Errand::Look);
         }
+        if self.settings.group == Group::Power {
+            self.read();
+        }
         if self.settings.group == Group::History {
             self.ports.snapshot();
             let past = self.ports.past();
@@ -2792,7 +2802,10 @@ impl App {
             return;
         };
         let doc = to.path.doc;
-        self.awaited = Some(Awaited::new(to, &meta.title));
+        let mut awaited = Awaited::new(to, &meta.title);
+        let alone = self.ports.alone();
+        awaited.why = alone.then(|| UNPAIRED.to_owned());
+        self.awaited = Some(awaited);
         self.shelf
             .want(&[doc], true, &self.ports);
     }
@@ -3122,6 +3135,8 @@ impl App {
         if let Some(awaited) = &self.awaited {
             let returns = self.view == View::Note && self.desk.returns();
             let lift = if returns { awaited::LIFT } else { 0 };
+            let types = self.view == View::Library && self.shelf.typing();
+            let lift = if types { HEIGHT } else { lift };
             let above = (size.0, size.1 - lift);
             scene.nest(|scene| awaited.view(scene, above, self.online));
         }
@@ -4775,6 +4790,33 @@ mod test {
         assert!(drawn(&app) > before);
         app.online = false;
         assert_eq!(drawn(&app), before, "it does not come now");
+    }
+
+    #[test]
+    fn what_no_server_has_stays_and_what_one_has_waits_for_it() {
+        let (_dir, mut app) = written();
+        act(&mut app, swiped(Side::Left));
+        let doc = app.shelf.docs()[0];
+        app.ports = app
+            .ports
+            .reporting(channel().0, DeviceID::new([1; 16]));
+        assert!(app.ports.alone());
+        assert!(
+            app.ports
+                .spare(None)
+                .unwrap()
+                .is_empty()
+        );
+        app.shelf
+            .house(&[doc], Home::Server);
+        act(&mut app, Report::Pen(Pen::Tap(THUMB)));
+        let why = app
+            .awaited
+            .as_ref()
+            .unwrap()
+            .why
+            .clone();
+        assert_eq!(why.as_deref(), Some(UNPAIRED));
     }
 
     #[test]

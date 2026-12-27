@@ -1013,6 +1013,11 @@ impl Shelf {
             .is_some_and(|meta| meta.home != Home::Device)
     }
 
+    /// Whether the keyboard of the search screen is up.
+    pub(crate) fn typing(&self) -> bool {
+        self.screen == 0 && self.search.typing()
+    }
+
     /// How many documents have their content on the server alone.
     pub(crate) fn unloaded(&self) -> usize {
         self.docs()
@@ -1197,8 +1202,7 @@ impl Shelf {
         }
         let live = !self.selecting();
         scene.nest(|scene| self.here.view(scene, size.0, live));
-        let typing = self.screen == 0 && self.search.typing();
-        let busy = typing
+        let busy = self.typing()
             || self.awaits
             || self.select.is_some()
             || self.over.is_some();
@@ -1779,6 +1783,7 @@ impl Shelf {
         self.want(&away, false, ports);
         let told = ports.spare(Some(here.clone()));
         let lacks = match told {
+            Some(_) if ports.alone() => "kept, as no server is paired",
             Some(_) => "not on the server yet",
             None => "not unloaded",
         };

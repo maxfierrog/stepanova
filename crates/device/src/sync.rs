@@ -384,6 +384,11 @@ impl Backup {
         Some(remote.carrying(bond.token.clone()))
     }
 
+    /// Whether nothing is backed up.
+    pub(crate) fn stopped(&self) -> bool {
+        self.commands.is_none()
+    }
+
     /// Whether a pass is on, as it goes.
     pub(crate) fn busy(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.busy)

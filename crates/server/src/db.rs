@@ -11,6 +11,8 @@
 //! had versions are told of its card. Apart from them, what each tier cost, in
 //! tokens and in money, is counted by day, unfed.
 
+use std::collections::HashMap;
+use std::collections::HashSet;
 use std::path::Path;
 
 use anyhow::Result;
@@ -36,12 +38,14 @@ use stepanova_core::session::Asked;
 use stepanova_core::session::Tier;
 use stepanova_core::version::Line;
 use stepanova_core::version::Mint;
+use stepanova_core::version::Stamp;
 use stepanova_core::wire::Item;
 use stepanova_core::wire::JobState;
 use stepanova_core::wire::Spent;
 use stepanova_core::words::read;
 
 use crate::folder::TABLES;
+use crate::import::stamp;
 use crate::log;
 use crate::search::CLOSE;
 use crate::search::OPEN;
@@ -120,6 +124,18 @@ const SCHEMA: &str = "
         device BLOB PRIMARY KEY,
         spent INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS gone (
+        doc BLOB PRIMARY KEY,
+        head BLOB NOT NULL,
+        time INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS doomed (
+        hash BLOB PRIMARY KEY,
+        since INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS erased (
+        times INTEGER NOT NULL
+    );
 ";
 
 /// What documents say, by glyph: as it is there, and as it reads if that is
@@ -152,6 +168,34 @@ pub(crate) struct Watch {
     sql: Connection,
 }
 
+/// All that the objects are kept for, as the tables have it at one moment.
+#[derive(Default)]
+pub(crate) struct Ledger {
+    /// The numbered versions of each document.
+    pub(crate) mints: HashMap<DocID, Vec<Hash>>,
+    /// What each document is called.
+    pub(crate) titles: HashMap<DocID, String>,
+    /// The entries, by document, and how the devices are set.
+    pub(crate) lines: Vec<(Line, Hash)>,
+    pub(crate) gone: Vec<Gone>,
+    /// What the answers there are show.
+    pub(crate) figures: Vec<Hash>,
+    /// What a person let go of for good, whether or not something needs it.
+    pub(crate) doomed: HashSet<Hash>,
+    /// The documents there are, each with its head.
+    pub(crate) docs: Vec<(DocID, Hash)>,
+    /// What tells that the tables changed since.
+    pub(crate) state: (u64, i64),
+}
+
+/// A document deleted: the head it had, and when it was, if that was noted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Gone {
+    pub(crate) time: Option<Stamp>,
+    pub(crate) head: Hash,
+    pub(crate) doc: DocID,
+}
+
 /* IMPLEMENTATIONS */
 
 impl Watch {
@@ -169,6 +213,14 @@ impl Watch {
         Ok(self
             .sql
             .query_row(state, [], |row| row.get(0))?)
+    }
+
+    /// How many times something was let go of for good.
+    pub(crate) fn erased(&self) -> Result<u64> {
+        let times = "SELECT coalesce(max(times), 0) FROM erased";
+        Ok(self
+            .sql
+            .query_row(times, [], |row| row.get(0))?)
     }
 
     /// Copies the tables to `path`, all as they are at one moment, whoever
@@ -203,7 +255,9 @@ impl Db {
         sql.execute_batch(SCHEMA)?;
         sql.execute_batch(WORDS)?;
         sql.pragma_update(None, "user_version", LAYOUT)?;
-        Ok(Db { sql })
+        let db = Db { sql };
+        db.note()?;
+        Ok(db)
     }
 
     /// The tables of the library kept in `dir`, which must hold one: a
@@ -687,16 +741,235 @@ impl Db {
     }
 
     /// Deletes `doc`'s head, and what the index holds of it; its card and
-    /// versions stay. Returns the feed sequence.
+    /// versions stay, and the head it had is noted. Returns the feed sequence.
     pub fn delete(&mut self, doc: DocID) -> Result<u64> {
         let step = self.sql.transaction()?;
         let seq = record(&step, &Item::Deleted(doc))?;
         let key = doc.bytes();
+        step.execute(
+            "INSERT OR REPLACE INTO gone (doc, head, time)
+             SELECT doc, head, ?2 FROM docs WHERE doc = ?1",
+            params![key, stamp().0],
+        )?;
         step.execute("DELETE FROM words WHERE doc = ?1", [key])?;
         step.execute("DELETE FROM indexed WHERE doc = ?1", [key])?;
         step.execute("DELETE FROM docs WHERE doc = ?1", [doc.bytes()])?;
         step.commit()?;
         Ok(seq)
+    }
+
+    /// All that the objects are kept for, now.
+    pub(crate) fn ledger(&self) -> Result<Ledger> {
+        let mut ledger = Ledger {
+            docs: self.docs()?,
+            state: self.state()?,
+            gone: self.gone()?,
+            ..Ledger::default()
+        };
+        self.each("SELECT doc, mint FROM mints ORDER BY n", |row| {
+            let mint: Mint = whole(&row.get::<_, Vec<u8>>(1)?)?;
+            ledger
+                .mints
+                .entry(DocID::new(row.get(0)?))
+                .or_default()
+                .push(mint.head);
+            Ok(())
+        })?;
+        self.each("SELECT doc, card FROM cards", |row| {
+            let card: Card = whole(&row.get::<_, Vec<u8>>(1)?)?;
+            ledger
+                .titles
+                .insert(DocID::new(row.get(0)?), card.title);
+            Ok(())
+        })?;
+        self.each("SELECT line, head FROM lines", |row| {
+            let line: Line = whole(&row.get::<_, Vec<u8>>(0)?)?;
+            ledger
+                .lines
+                .push((line, Hash::new(row.get(1)?)));
+            Ok(())
+        })?;
+        self.each("SELECT state FROM jobs", |row| {
+            let state = whole(&row.get::<_, Vec<u8>>(0)?);
+            if let Ok(JobState::Done(answer)) = state {
+                ledger
+                    .figures
+                    .extend(answer.figures());
+            }
+            Ok(())
+        })?;
+        self.each("SELECT hash FROM doomed", |row| {
+            ledger
+                .doomed
+                .insert(Hash::new(row.get(0)?));
+            Ok(())
+        })?;
+        Ok(ledger)
+    }
+
+    /// What is another once anything in the tables changed, by whoever.
+    pub(crate) fn state(&self) -> Result<(u64, i64)> {
+        let others = self
+            .sql
+            .query_row("PRAGMA data_version", [], |row| row.get(0))?;
+        Ok((self.sql.total_changes(), others))
+    }
+
+    /// Lets go for good of `what`, objects each of which goes once nothing
+    /// needs it; and of all the tables say of `whole`, a document deleted, if
+    /// one is given: the news of it says no more than that it is.
+    pub(crate) fn doom(
+        &mut self,
+        what: impl IntoIterator<Item = Hash>,
+        whole: Option<DocID>,
+    ) -> Result<()> {
+        self.sql
+            .pragma_update(None, "secure_delete", true)?;
+        let step = self.sql.transaction()?;
+        let since = stamp().0;
+        what.into_iter()
+            .try_for_each(|hash| {
+                step.execute(
+                "INSERT OR REPLACE INTO doomed (hash, since) VALUES (?1, ?2)",
+                params![hash.bytes(), since],
+            )
+            .map(drop)
+            })?;
+        if let Some(doc) = whole {
+            let key = doc.bytes();
+            step.execute(
+                "UPDATE feed SET item = ?2 WHERE doc = ?1",
+                params![bytes(&doc), bytes(&Item::Deleted(doc))],
+            )?;
+            step.execute(
+                "DELETE FROM lines WHERE line = ?1",
+                [bytes(&Line::Entry(doc))],
+            )?;
+            step.execute("DELETE FROM jobs WHERE session = ?1", [key])?;
+            step.execute("DELETE FROM mints WHERE doc = ?1", [key])?;
+            step.execute("DELETE FROM cards WHERE doc = ?1", [key])?;
+            step.execute("DELETE FROM gone WHERE doc = ?1", [key])?;
+            step.execute(
+                "INSERT INTO words (words) VALUES ('optimize')",
+                [],
+            )?;
+        }
+        step.commit()?;
+        Ok(())
+    }
+
+    /// Notes that something is about to need those of `hashes` that were let
+    /// go of: they stay a while more.
+    pub(crate) fn spared(&self, hashes: &[Hash]) -> Result<()> {
+        let mut spares = self
+            .sql
+            .prepare("UPDATE doomed SET since = ?2 WHERE hash = ?1")?;
+        let since = stamp().0;
+        hashes
+            .iter()
+            .try_for_each(|hash| {
+                spares
+                    .execute(params![hash.bytes(), since])
+                    .map(drop)
+            })?;
+        Ok(())
+    }
+
+    /// What was let go of before `time`, and is there still.
+    pub(crate) fn ripe(&self, time: Stamp) -> Result<Vec<Hash>> {
+        self.sql
+            .prepare("SELECT hash FROM doomed WHERE since < ?1")?
+            .query_and_then([time.0], |row| Ok(Hash::new(row.get(0)?)))?
+            .collect()
+    }
+
+    /// Notes that `hashes`, let go of, are there no more.
+    pub(crate) fn swept(&mut self, hashes: &[Hash]) -> Result<()> {
+        let step = self.sql.transaction()?;
+        hashes
+            .iter()
+            .try_for_each(|hash| {
+                step.execute(
+                    "DELETE FROM doomed WHERE hash = ?1",
+                    [hash.bytes()],
+                )
+                .map(drop)
+            })?;
+        step.execute(
+            "INSERT INTO erased (times)
+             SELECT coalesce(max(times), 0) + 1 FROM erased",
+            [],
+        )?;
+        step.commit()?;
+        Ok(())
+    }
+
+    /// The documents deleted, the last one first.
+    fn gone(&self) -> Result<Vec<Gone>> {
+        self.sql
+            .prepare("SELECT doc, head, time FROM gone ORDER BY time DESC")?
+            .query_and_then([], |row| {
+                let time: i64 = row.get(2)?;
+                Ok(Gone {
+                    time: (time > 0).then_some(Stamp(time)),
+                    head: Hash::new(row.get(1)?),
+                    doc: DocID::new(row.get(0)?),
+                })
+            })?
+            .collect()
+    }
+
+    /// Notes the documents that a server from before it noted them deleted,
+    /// each with the last head the news told of it.
+    fn note(&self) -> Result<()> {
+        let mut unnoted = Vec::new();
+        self.each(
+            "SELECT doc FROM cards WHERE doc NOT IN (SELECT doc FROM docs)
+             AND doc NOT IN (SELECT doc FROM gone)",
+            |row| {
+                unnoted.push(DocID::new(row.get(0)?));
+                Ok(())
+            },
+        )?;
+        unnoted
+            .into_iter()
+            .try_for_each(|doc| {
+                let mut last = None;
+                let told = "SELECT item FROM feed WHERE doc = ?1 ORDER BY seq";
+                self.sql
+                    .prepare(told)?
+                    .query_and_then([bytes(&doc)], |row| {
+                        Ok(Item::read(&row.get::<_, Vec<u8>>(0)?)?)
+                    })?
+                    .collect::<Result<Vec<_>>>()?
+                    .into_iter()
+                    .flatten()
+                    .for_each(|item| {
+                        if let Item::Head { head, .. } = item {
+                            last = Some(head);
+                        }
+                    });
+                let Some(head) = last else {
+                    return Ok(());
+                };
+                self.sql.execute(
+                    "INSERT INTO gone (doc, head, time) VALUES (?1, ?2, 0)",
+                    params![doc.bytes(), head.bytes()],
+                )?;
+                Ok(())
+            })
+    }
+
+    /// Has `take` take each row that `sql` finds.
+    fn each(
+        &self,
+        sql: &str,
+        take: impl FnMut(&Row<'_>) -> Result<()>,
+    ) -> Result<()> {
+        self.sql
+            .prepare(sql)?
+            .query_and_then([], take)?
+            .collect()
     }
 
     /// Offers to pair a device by the code whose secret is `secret`, until
@@ -849,6 +1122,7 @@ fn headed(step: &Transaction<'_>, doc: DocID, head: Hash) -> Result<u64> {
          ON CONFLICT (doc) DO UPDATE SET head = ?2, seq = ?3",
         params![doc.bytes(), head.bytes(), seq],
     )?;
+    step.execute("DELETE FROM gone WHERE doc = ?1", [doc.bytes()])?;
     Ok(seq)
 }
 
@@ -911,6 +1185,16 @@ mod test {
     use stepanova_core::version::Semver;
     use stepanova_core::version::Stamp;
     use tempfile::tempdir;
+
+    impl Db {
+        /// Forgets which documents were deleted, as a server from before it
+        /// noted them left it.
+        pub(crate) fn unnote(&self) {
+            self.sql
+                .execute("DELETE FROM gone", [])
+                .unwrap();
+        }
+    }
 
     #[test]
     fn a_document_that_comes_back_is_news_with_its_entry_and_versions() {

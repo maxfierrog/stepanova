@@ -140,6 +140,8 @@ pub struct Vault {
     watch: Option<Watch>,
     /// The tables' state that was last copied.
     seen: Option<i64>,
+    /// How many times something was let go of for good by then.
+    erased: u64,
     /// The last copy that was seen in the vault.
     known: Option<Copy>,
     looked: Instant,
@@ -194,6 +196,8 @@ struct Copy {
     time: String,
     library: String,
     id: String,
+    /// How many times something was let go of for good before it was made.
+    erased: u64,
 }
 
 /// How a run of restic went.
@@ -430,6 +434,7 @@ impl Vault {
             waits: None,
             watch: None,
             known: None,
+            erased: 0,
             seen: None,
             lent: false,
             held,
@@ -490,6 +495,7 @@ impl Vault {
         let state = watch.state()?;
         let mut due = self.seen != Some(state);
         if due {
+            self.erased = watch.erased()?;
             watch.copy(&self.dir.join(COPY))?;
         }
         if due || self.looked.elapsed() > HOURLY {
@@ -599,8 +605,8 @@ impl Vault {
         limit: Duration,
     ) -> Result<Ran> {
         let tags = format!(
-            "{kind}={},turn={},number={number}",
-            self.library, self.held.turn.number
+            "{kind}={},turn={},number={number},erased={}",
+            self.library, self.held.turn.number, self.erased
         );
         let head = [
             "backup",
@@ -635,6 +641,7 @@ impl Vault {
             ));
         }
         self.known = Some(copy.clone());
+        self.erased = copy.erased;
         self.save()?;
         self.kept()?;
         fs::rename(self.dir.join(COPY), self.dir.join(TABLES))?;
@@ -679,12 +686,40 @@ impl Vault {
         )
     }
 
+    /// The copies of a `kind` made before something was let go of for good
+    /// that the last one is without.
+    fn stale(&self, kind: &str) -> Result<Vec<String>> {
+        let copies = self
+            .copies(kind)?
+            .unwrap_or_default();
+        let erased = copies
+            .last()
+            .map_or(0, |last| last.erased);
+        Ok(copies
+            .into_iter()
+            .filter(|copy| copy.erased < erased)
+            .map(|copy| copy.id)
+            .collect())
+    }
+
     /// Removes what no copy worth keeping needs, and looks whether some of
-    /// the rest still reads. Both need the vault to themselves, so a lock
+    /// the rest still reads. No copy is worth keeping that has what was let
+    /// go of for good since. Both need the vault to themselves, so a lock
     /// left by a copy that was cut short is lifted first.
     fn tidy(&self) -> Result<()> {
         self.run(&["unlock"], SOON)?
             .well()?;
+        let stale = [LIBRARY, WORK]
+            .into_iter()
+            .map(|kind| self.stale(kind))
+            .collect::<Result<Vec<_>>>()?
+            .concat();
+        if !stale.is_empty() {
+            let line: Vec<&str> = iter::once("forget")
+                .chain(stale.iter().map(String::as_str))
+                .collect();
+            self.run(&line, LONG)?.well()?;
+        }
         let thin = [
             "forget",
             "--prune",
@@ -896,6 +931,9 @@ impl Copy {
             number: tag("number")?.parse().ok()?,
             library: tag(kind)?.to_owned(),
             id: told["id"].as_str()?.to_owned(),
+            erased: tag("erased")
+                .and_then(|times| times.parse().ok())
+                .unwrap_or_default(),
             turn: Turn {
                 keeper: told["hostname"]
                     .as_str()?
@@ -1214,6 +1252,33 @@ mod test {
         assert_eq!(count(&vault), 2, "as another program changed it");
         vault.tidy().unwrap();
         assert!(count(&vault) > 0);
+    }
+
+    #[test]
+    fn no_copy_from_before_something_was_let_go_of_is_kept() {
+        if !ready() {
+            return;
+        }
+        let trial = Trial::new();
+        let (service, mut vault) = trial.server("server", None);
+        let mut change = |n: u8| {
+            let token = Hash::of(&[n]);
+            service
+                .tables()
+                .pair(DEVICE, token)
+                .unwrap();
+            vault.look(&service).unwrap();
+            vault.tidy().unwrap();
+            let copies = vault.copies(LIBRARY).unwrap();
+            copies.unwrap().len()
+        };
+        assert_eq!([change(1), change(2)], [1, 2]);
+        service
+            .tables()
+            .swept(&[])
+            .unwrap();
+        assert_eq!(change(3), 1, "the one from after");
+        assert_eq!(change(4), 2);
     }
 
     #[test]

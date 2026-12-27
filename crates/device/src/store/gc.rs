@@ -27,7 +27,6 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use anyhow::bail;
-use stepanova_core::codec::Object;
 use stepanova_core::codec::open;
 use stepanova_core::edit::Edit;
 use stepanova_core::glyph::Named;
@@ -39,8 +38,8 @@ use stepanova_core::meta::Home;
 use stepanova_core::meta::Meta;
 use stepanova_core::objects::Objects;
 use stepanova_core::objects::present;
+use stepanova_core::reach;
 use stepanova_core::version;
-use stepanova_core::version::Head;
 use stepanova_core::version::Refs;
 
 use crate::os::log::say;
@@ -57,14 +56,13 @@ type Needs = BTreeSet<DocID>;
 
 /* API STRUCTURES */
 
-/// What each checkpoint and each tree read before names, by its hash: they
-/// never change, so a sweep reads each one once. And of each of the `files`
-/// gone through since it was stored, whether it holds what it should.
+/// What each checkpoint and each tree read before leads to; and of each of
+/// the `files` gone through since it was stored, whether it holds what it
+/// should.
 #[derive(Default)]
 pub(crate) struct Known {
     pub(super) files: HashMap<Hash, bool>,
-    trees: HashMap<Hash, Vec<Sourced>>,
-    pub(super) heads: HashMap<Hash, Hash>,
+    pub(super) leads: reach::Known,
 }
 
 /* STRUCTURES */
@@ -140,7 +138,10 @@ impl Roots {
             .iter()
             .map(|(_, named)| *named)
             .collect();
-        Ok(reach(known, from, gone)?
+        let (objects, known) = known;
+        Ok(known
+            .leads
+            .reach(objects, from, gone)?
             .into_iter()
             .filter(|(source, _)| !source.is_some_and(gone))
             .map(|(_, Named::Head(hash) | Named::File(hash))| hash)
@@ -183,10 +184,10 @@ impl Roots {
             let Named::Head(head) = named else {
                 continue;
             };
-            let Some(tree) = known.tree(objects, head)? else {
+            let Some(tree) = known.leads.tree(objects, head)? else {
                 continue;
             };
-            let below = known.names(objects, tree)?;
+            let below = known.leads.names(objects, tree)?;
             work.extend(
                 iter::once((None, Named::File(tree)))
                     .chain(below)
@@ -215,30 +216,20 @@ impl Roots {
             .filter(|(doc, _)| within(doc))
             .map(|(_, named)| *named)
             .collect();
-        Ok(
-            reach(known, from, |doc| self.away.contains(&doc))?
-                .into_iter()
-                .filter_map(|(source, named)| match named {
-                    Named::Head(head) => Some((source?, head)),
-                    Named::File(_) => None,
-                })
-                .collect(),
-        )
+        let (objects, known) = known;
+        Ok(known
+            .leads
+            .reach(objects, from, |doc| self.away.contains(&doc))?
+            .into_iter()
+            .filter_map(|(source, named)| match named {
+                Named::Head(head) => Some((source?, head)),
+                Named::File(_) => None,
+            })
+            .collect())
     }
 }
 
 impl Known {
-    /// The tree of checkpoint `head`, if that is stored.
-    fn tree(&mut self, objects: &Objects, head: Hash) -> Result<Option<Hash>> {
-        if let Some(tree) = self.heads.get(&head) {
-            return Ok(Some(*tree));
-        }
-        let tree = read::<Head>(objects, &head)?.map(|read| read.tree);
-        self.heads
-            .extend(tree.map(|tree| (head, tree)));
-        Ok(tree)
-    }
-
     /// Whether `objects` holds what `named` names: a checkpoint only with
     /// its tree and the files that names, and only if both read. Versions
     /// its links stamp may be missing, as where they come from has none.
@@ -247,10 +238,10 @@ impl Known {
             Named::File(file) => return self.has(objects, file),
             Named::Head(head) => head,
         };
-        let Ok(Some(tree)) = self.tree(objects, head) else {
+        let Ok(Some(tree)) = self.leads.tree(objects, head) else {
             return false;
         };
-        let names = self.names(objects, tree);
+        let names = self.leads.names(objects, tree);
         let whole = names.is_ok_and(|names| {
             names
                 .iter()
@@ -265,20 +256,6 @@ impl Known {
     /// Whether `objects` holds `file`, not known to be damaged.
     fn has(&self, objects: &Objects, file: Hash) -> bool {
         objects.has(&file) && self.files.get(&file) != Some(&false)
-    }
-
-    /// What tree `tree` names, or nothing if it is not stored.
-    fn names(&mut self, objects: &Objects, tree: Hash) -> Result<Vec<Sourced>> {
-        if let Some(names) = self.trees.get(&tree) {
-            return Ok(names.clone());
-        }
-        let Some(read) = read::<Tree>(objects, &tree)? else {
-            return Ok(Vec::new());
-        };
-        let names = read.sourced();
-        self.trees
-            .insert(tree, names.clone());
-        Ok(names)
     }
 }
 
@@ -304,7 +281,7 @@ pub(crate) fn learn(
         let Named::Head(head) = named else {
             continue;
         };
-        if known.heads.contains_key(&head) {
+        if known.leads.knows(&head) {
             continue;
         }
         if learned {
@@ -312,10 +289,16 @@ pub(crate) fn learn(
             return;
         }
         let tree = known
+            .leads
             .tree(objects, head)
             .ok()
             .flatten();
-        let below = tree.and_then(|tree| known.names(objects, tree).ok());
+        let below = tree.and_then(|tree| {
+            known
+                .leads
+                .names(objects, tree)
+                .ok()
+        });
         learned = tree.is_some();
         unread.extend(below.unwrap_or_default());
     }
@@ -347,11 +330,8 @@ pub(crate) fn sweep(
         .files
         .retain(|file, _| keep.contains(file));
     known
-        .trees
-        .retain(|tree, _| keep.contains(tree));
-    known
-        .heads
-        .retain(|head, _| keep.contains(head));
+        .leads
+        .retain(|hash| keep.contains(hash));
     Ok(gone.len())
 }
 
@@ -438,34 +418,6 @@ fn folders(root: &Path) -> Result<Vec<Folder>> {
         .collect())
 }
 
-/// What `from` reaches in `objects`, itself included: following checkpoints
-/// to their trees and trees to what they name, as `known` remembers it, or
-/// as reading them tells it, but not on from the versions of documents that
-/// are `gone`. A missing object reaches nothing.
-fn reach(
-    (objects, known): (&Objects, &mut Known),
-    from: Vec<Sourced>,
-    gone: impl Fn(DocID) -> bool,
-) -> Result<HashSet<Sourced>> {
-    let mut seen = HashSet::new();
-    let mut work = from;
-    while let Some(next) = work.pop() {
-        let (source, named) = next;
-        if !seen.insert(next) || source.is_some_and(&gone) {
-            continue;
-        }
-        let Named::Head(head) = named else {
-            continue;
-        };
-        let Some(tree) = known.tree(objects, head)? else {
-            continue;
-        };
-        seen.insert((None, Named::File(tree)));
-        work.extend(known.names(objects, tree)?);
-    }
-    Ok(seen)
-}
-
 /// What the document in `dir`, whose entry is `meta`, reaches directly: its
 /// latest checkpoint, its minted versions, and what its journal's records
 /// since name. A folder without refs is no document yet, and one without an
@@ -512,14 +464,6 @@ fn unpushed(dir: &Path, objects: &Objects) -> Result<Vec<Hash>> {
         .into_iter()
         .map(|(hash, _)| hash)
         .collect())
-}
-
-/// The object `hash` names, if it is stored.
-fn read<T: Object>(objects: &Objects, hash: &Hash) -> Result<Option<T>> {
-    let bytes = present(objects.read(hash))?;
-    Ok(bytes
-        .map(|bytes| open(&bytes))
-        .transpose()?)
 }
 
 /// The bytes the file at `path` takes, or none if there is no such file.

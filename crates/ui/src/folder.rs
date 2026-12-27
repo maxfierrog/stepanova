@@ -54,7 +54,7 @@ const BACK: [Corner; 6] = [
 /* TYPE ALIASES */
 
 /// Where a corner is, and how far from it the sides turn into each other.
-type Corner = (f32, f32, f32);
+pub(crate) type Corner = (f32, f32, f32);
 
 /* API STRUCTURES */
 
@@ -104,7 +104,7 @@ pub fn sheet(n: usize) -> (u32, u32) {
 
 /// Adds what has `corners`, from that of `area`, in grey `color`, with a line
 /// around it.
-fn shape<I>(
+pub(crate) fn shape<I>(
     scene: &mut Scene<I>,
     id: I,
     area: Area,

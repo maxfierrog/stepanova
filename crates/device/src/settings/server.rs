@@ -5,12 +5,12 @@
 //! now. Under that what it is kept on, side by side: the tablet with how many
 //! of its documents are there, the server with when it was last synced, and
 //! the server's vault with when that last had it all; a line between two is
-//! broken while the one does not reach the other. Under those why the server
-//! is not in reach or not all is sent, if it says so; its address, typed over
-//! too, for a server that moved, which the certificate still tells from any
-//! other; the fingerprint of the certificate the device pinned; its version;
-//! and Unpair, which acts at once, with what would be out of reach after.
-//! While the library is on no server, the three steps of pairing with one take
+//! broken while the one does not reach the other. What is said of the server
+//! alone is in a box that points at it: its address, typed over too, for a
+//! server that moved, which the certificate still tells from any other, and at
+//! the other end Unpair, which acts at once; why it is not in reach or not all
+//! is sent, if it says so; and, smaller, the fingerprint of the certificate the
+//! device pinned, and its version. While the library is on no server, the three steps of pairing with one take
 //! the place of all these, and just unpaired it can be undone while the pane
 //! shows.
 
@@ -31,6 +31,7 @@ use stepanova_ui::scene::Look;
 use stepanova_ui::scene::Scene;
 use stepanova_ui::token::BODY;
 use stepanova_ui::token::BODY_STRONG;
+use stepanova_ui::token::CAPTION;
 use stepanova_ui::token::HEADING;
 use stepanova_ui::token::ICON_DEFAULT;
 use stepanova_ui::token::LINE_STRONG;
@@ -59,12 +60,12 @@ use crate::store::backup::Bond;
 const DRAWN: i32 = 106;
 const NAMED: i32 = 166;
 const TOLD: i32 = 206;
-/// How far down from there what follows starts.
-const UNDER: i32 = 292;
-/// How far down from what is said of the server Unpair is.
-const PART: i32 = 122;
-/// How far apart what is said of the server is.
-const APART: i32 = 56;
+/// How far down from there the box of the server starts, and the steps that
+/// pair.
+const BOXED: i32 = 250;
+const PAIRED: i32 = 276;
+/// How far in from the edge of that box what is in it is.
+const INSET: i32 = 28;
 /// How tall the steps that pair are, down to what they say of how it goes.
 const STEPS: i32 = 710;
 /// How large an icon beside words is, and how far it is from them.
@@ -347,16 +348,14 @@ impl Server {
         let drawn = y + DRAWN;
         if let Some(bond) = &self.paired {
             self.kept(scene, (drawn, right), clock);
-            let y = self.reason(scene, (drawn + UNDER, right));
-            self.facts(scene, (y, right), bond);
-            self.parting(scene, y + PART, right);
+            self.boxed(scene, (drawn + BOXED, right), bond);
             return;
         }
-        let room = drawn + UNDER + STEPS <= size.1 - HEIGHT;
+        let room = drawn + PAIRED + STEPS <= size.1 - HEIGHT;
         if room {
             self.kept(scene, (drawn, right), clock);
         }
-        let y = if room { drawn + UNDER - 16 } else { drawn - 16 };
+        let y = if room { drawn + PAIRED } else { drawn - 16 };
         scene.nest(|scene| {
             self.steps.view(scene, (y, right));
         });
@@ -445,6 +444,20 @@ impl Server {
             paired && vaulted.is_some(),
         ];
         chain::links(scene, id, (columns, y), whole);
+        self.captions(scene, (y, right), (vault, clock));
+    }
+
+    /// What is under each drawing of `kept`, which starts at `y`: what it is
+    /// and how it stands, with whether there is a `vault`.
+    fn captions(
+        &self,
+        scene: &mut Scene<Id>,
+        (y, right): (i32, i32),
+        (vault, clock): (bool, Clock),
+    ) {
+        let paired = self.paired.is_some();
+        let last = self.synced.as_ref();
+        let vaulted = last.and_then(|last| last.vaulted);
         let here = self.docs - self.away.min(self.docs);
         let docs = match (self.docs, self.away) {
             (1, 0) => "1 document".to_owned(),
@@ -463,118 +476,119 @@ impl Server {
             ),
             (if vault { "Backup" } else { "No backup" }, had),
         ];
-        told.iter()
-            .zip(columns)
-            .for_each(|((name, says), x)| {
-                let line = |down, tall| {
-                    Area::sized(x - wide / 2, y + down, wide, tall)
-                };
-                let look = |says, kind, tone| {
+        let wide = (right - LEFT) / 3;
+        (LEFT..)
+            .step_by(wide as usize)
+            .zip(&told)
+            .for_each(|(x, (name, says))| {
+                let look = |says: &str, kind, tone| {
                     Look::label(says, kind, tone, Align::Center)
                 };
+                let at = Area::sized(x, y + NAMED, wide, 36);
                 let name = look(name, BODY_STRONG, TEXT_PRIMARY);
-                scene.push(id, line(NAMED, 36), name);
+                scene.push(Id::Pane, at, name);
+                let at = Area::sized(x, y + TOLD, wide, 32);
                 let says = look(says, SMALL, TEXT_SECONDARY);
-                scene.push(id, line(TOLD, 32), says);
+                scene.push(Id::Pane, at, says);
             });
     }
 
-    /// Why the server is not in reach, or not all is sent, from `y` down to
-    /// `right`, on two lines at most, if it says so. Returns where that ends.
-    fn reason(&self, scene: &mut Scene<Id>, (y, right): (i32, i32)) -> i32 {
-        let wide = right - LEFT;
-        let lines =
-            widget::wrap(self.why().unwrap_or_default(), SMALL, wide, 2);
-        let end = lines.iter().fold(y, |y, line| {
-            let at = Area::sized(LEFT, y, wide, 32);
-            let look = Look::label(line, SMALL, TEXT_SECONDARY, Align::Center);
-            scene.push(Id::Pane, at, look);
-            y + 38
-        });
-        if end > y { end + 28 } else { y }
-    }
-
-    /// What there is to say of the server `bond` names, at `y`, side by side
-    /// up to `right`: its address, to be typed over if its certificate tells
-    /// it from any other, which takes all the room while it is; that; and its
-    /// version.
-    fn facts(
+    /// What there is to say of the server `bond` names, and to do, in a box
+    /// from `y` down to `right` that points at it.
+    fn boxed(
         &self,
         scene: &mut Scene<Id>,
         (y, right): (i32, i32),
         bond: &Bond,
     ) {
-        let below = y + 38;
-        heads(scene, (LEFT, y), "Address");
-        if self.steps.addressing() {
-            scene.nest(|scene| {
-                self.steps
-                    .field(scene, (below - 17, right), LEFT);
-            });
-            return;
-        }
+        let (left, end) = (LEFT + INSET, right - INSET);
+        let why = self.why().unwrap_or_default();
+        let why = widget::wrap(why, SMALL, end - left, 2);
+        let tall = 170 + 38 * why.len() as i32;
+        let area = Area::sized(LEFT, y, right - LEFT, tall);
+        let middle = (LEFT + right) / 2;
+        let y = chain::balloon(scene, Id::Pane, area, middle) + INSET;
+        self.addressed(scene, (left, y, end), bond);
+        let y = why.iter().fold(y + 62, |y, line| {
+            let at = Area::sized(left, y, end - left, 32);
+            widget::text(scene, Id::Pane, at, line, SMALL, TEXT_PRIMARY);
+            y + 38
+        });
+        let at = Area::sized(left, y, end - left, 28);
+        let facts = self.facts(bond);
+        widget::text(
+            scene,
+            Id::Pane,
+            at,
+            &facts,
+            CAPTION,
+            TEXT_SECONDARY,
+        );
+    }
+
+    /// The fingerprint of the certificate of the server `bond` names, and its
+    /// version, as far as they are known.
+    fn facts(&self, bond: &Bond) -> String {
         let last = self.synced.as_ref();
         let print = bond
             .pin
             .map(|pin| pin.fingerprint())
-            .or(last.and_then(|last| last.print.clone()));
+            .or(last.and_then(|last| last.print.clone()))
+            .map(|print| format!("Fingerprint {print}"));
         let version = last
-            .map(|last| last.version.clone())
-            .filter(|version| !version.is_empty());
-        let rest: Vec<(&str, String, i32)> =
-            [("Fingerprint", print), ("Version", version)]
-                .into_iter()
-                .filter_map(|(name, said)| Some((name, said?)))
-                .map(|(name, said)| {
-                    let wide = widget::measure(name, SMALL)
-                        .max(widget::measure(&said, BODY));
-                    (name, said, wide)
-                })
-                .collect();
-        let taken: i32 = rest
-            .iter()
-            .map(|(_, _, wide)| wide + APART)
-            .sum();
-        let shown = bond.address.shown();
-        let room = (LEFT, below, right - taken);
-        let end = match bond.pin {
-            Some(_) => named(scene, (Id::Moved, BODY), room, &shown),
-            None => value(scene, room, &shown),
-        };
-        rest.iter()
-            .fold(end + APART, |x, (name, said, _)| {
-                heads(scene, (x, y), name);
-                value(scene, (x, below, right), said) + APART
-            });
+            .map(|last| &last.version)
+            .filter(|version| !version.is_empty())
+            .map(|version| format!("Version {version}"));
+        let facts: Vec<String> = print
+            .into_iter()
+            .chain(version)
+            .collect();
+        facts.join(" \u{b7} ")
     }
 
-    /// Unpair, at `y`, up to `right`, and what would be out of reach after.
-    fn parting(&self, scene: &mut Scene<Id>, y: i32, right: i32) {
+    /// Where the server `bond` names is, from (`x`, `y`), to be typed over if
+    /// its certificate tells it from any other, which takes all the room up to
+    /// `right` while it is; and otherwise Unpair at the other end.
+    fn addressed(
+        &self,
+        scene: &mut Scene<Id>,
+        (x, y, right): (i32, i32, i32),
+        bond: &Bond,
+    ) {
+        if self.steps.addressing() {
+            scene.nest(|scene| {
+                self.steps
+                    .field(scene, (y - 17, right), x);
+            });
+            return;
+        }
+        let wide = MARK + BESIDE + widget::measure("Unpair", BODY);
+        let start = right - wide;
         does(
             scene,
             (Id::Unpair, Icon::Unlink),
-            (LEFT, y),
+            (start, y),
             "Unpair",
         );
-        let only = match self.away {
-            0 => return,
-            1 => "1 document only on this server".to_owned(),
-            n => format!("{n} documents only on this server"),
-        };
-        let taken = MARK + BESIDE + widget::measure("Unpair", BODY) + 24;
-        let at = Area::new(LEFT + taken, y + 2, right, y + 34);
-        widget::text(scene, Id::Pane, at, &only, SMALL, TEXT_SECONDARY);
+        let shown = bond.address.shown();
+        let room = (x, y, start - 40);
+        if bond.pin.is_some() {
+            named(scene, (Id::Moved, BODY), room, &shown);
+            return;
+        }
+        let at = Area::new(x, y, start - 40, y + 36);
+        widget::text(scene, Id::Pane, at, &shown, BODY, TEXT_PRIMARY);
     }
 }
 
 /// Adds `name`, in `kind`, from (`x`, `y`) up to `right`, with a pencil after
-/// it: a tap types over it, as widget `id`. Returns where that ends.
+/// it: a tap types over it, as widget `id`.
 fn named(
     scene: &mut Scene<Id>,
     (id, kind): (Id, Type),
     (x, y, right): (i32, i32, i32),
     name: &str,
-) -> i32 {
+) {
     let room = right - x - BESIDE - MARK;
     let wide = widget::measure(name, kind).min(room);
     let tall = (kind.size * 1.2) as i32;
@@ -588,7 +602,6 @@ fn named(
         id,
         Area::new(x - 16, y - 24, end + 16, y + tall + 24),
     );
-    end
 }
 
 /// Adds the field what the library is called is typed in, from (`x`, `y`) up
@@ -620,26 +633,6 @@ fn does(
     widget::text(scene, id, words, says, BODY, TEXT_PRIMARY);
     let reach = Area::sized(x, y, MARK + BESIDE + wide, 36);
     scene.target(id, reach.grow(24));
-}
-
-/// Adds what something is, `name`, over it, from (`x`, `y`).
-fn heads(scene: &mut Scene<Id>, (x, y): (i32, i32), name: &str) {
-    let wide = widget::measure(name, SMALL);
-    let at = Area::sized(x, y, wide, 32);
-    widget::text(scene, Id::Pane, at, name, SMALL, TEXT_SECONDARY);
-}
-
-/// Adds what something is `said` to be, from (`x`, `y`), up to `right` at most.
-/// Returns where it ends.
-fn value(
-    scene: &mut Scene<Id>,
-    (x, y, right): (i32, i32, i32),
-    said: &str,
-) -> i32 {
-    let end = right.min(x + widget::measure(said, BODY));
-    let at = Area::new(x, y, end, y + 36);
-    widget::text(scene, Id::Pane, at, said, BODY, TEXT_PRIMARY);
-    end
 }
 
 /// `icon` as it shows beside words.
@@ -772,7 +765,9 @@ mod test {
         server.paired(bond(other, Some("new"), Some(pin)));
         assert!(server.synced.is_none(), "another server's sync");
         assert!(
-            told(&server, &pin.fingerprint()),
+            server
+                .facts(server.paired.as_ref().unwrap())
+                .contains(&pin.fingerprint()),
             "before any sync"
         );
     }
@@ -798,6 +793,22 @@ mod test {
         assert!(told(&server, "No backup"), "it has no vault");
         assert_eq!(server.told(), "Connected", "done");
         assert_eq!(usb().shown(), "10.11.99.2");
+    }
+
+    #[test]
+    fn what_is_said_of_the_server_alone_is_in_a_box_under_it() {
+        let mut server = Server::new(None);
+        server.paired(bond(usb(), Some("token"), Some(Pin::of(b"it"))));
+        let scene = shown(&server);
+        let [moved, unpair] =
+            [Id::Moved, Id::Unpair].map(|id| scene.find(id).unwrap());
+        assert!(
+            moved.y > 153 + DRAWN + BOXED,
+            "under the drawings"
+        );
+        assert!(moved.x < unpair.x, "one at each end");
+        let apart = (moved.y - unpair.y).abs();
+        assert!(apart < 4, "on a line of their own");
     }
 
     #[test]

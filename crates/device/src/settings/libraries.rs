@@ -282,8 +282,8 @@ impl Rack {
     }
 
     /// Adds the libraries from `y` down to `right`, and what asks for a new
-    /// one, with what is told of the one Stepanova is inside. Returns where that
-    /// ends.
+    /// one, with what is told of the one Stepanova is inside. Returns where
+    /// that ends.
     pub(crate) fn view(
         &self,
         scene: &mut Scene<Id>,

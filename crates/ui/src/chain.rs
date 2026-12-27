@@ -3,10 +3,12 @@
 //! What a library is kept on, drawn side by side: the tablet, its server, and
 //! the vault that keeps the server's copies, with a line from each to the
 //! next. One there is not is drawn in dashes, and so is a line that leads
-//! nowhere for now. Its greys and lines are those of the folder of a space.
+//! nowhere for now. What there is to say of one is in a box under it that
+//! points at it. Its greys and lines are those of the folder of a space.
 
 use std::hash::Hash;
 
+use crate::folder::shape;
 use crate::geom::Area;
 use crate::scene::Look;
 use crate::scene::Scene;
@@ -15,6 +17,7 @@ use crate::token::FILL_LEVEL;
 use crate::token::GROUND;
 use crate::token::LINE_DEFAULT;
 use crate::token::PAPER;
+use crate::token::RADIUS_M;
 use crate::token::STROKE_DEFAULT;
 
 /* CONSTANTS */
@@ -31,6 +34,8 @@ const NEXT: i32 = 50;
 /// Where the lid of the vault starts, and how tall it is.
 const LID: i32 = 28;
 const DEEP: i32 = 32;
+/// How tall what points out of a box is, and half as wide as that.
+const POINT: i32 = 18;
 /// How long a dash is, and how far the next one is.
 const DASH: i32 = 10;
 const STEP: usize = 20;
@@ -120,6 +125,30 @@ pub fn links<I>(
     .into_iter()
     .zip(whole)
     .for_each(|(ends, whole)| link(scene, id, ends, whole));
+}
+
+/// Adds a box as widget `id` that fills `area`, but for the top of it, out of
+/// which it points at what is above it at `x`. Returns where its edge starts.
+pub fn balloon<I>(scene: &mut Scene<I>, id: I, area: Area, x: i32) -> i32
+where
+    I: Copy + Eq + Hash,
+{
+    let (left, y, _, _) = area.bounds().unwrap_or_default();
+    let (wide, high) = area.size();
+    let at = (x - left) as f32;
+    let (top, side) = (POINT as f32, POINT as f32);
+    let (end, foot) = (wide as f32 - 1.0, high as f32 - 1.0);
+    let corners = [
+        (1.0, top, RADIUS_M),
+        (at - side, top, 3.0),
+        (at, 1.0, 3.0),
+        (at + side, top, 3.0),
+        (end, top, RADIUS_M),
+        (end, foot, RADIUS_M),
+        (1.0, foot, RADIUS_M),
+    ];
+    shape(scene, id, area, (&corners, PAPER));
+    y + POINT
 }
 
 /* Utilities for the drawings */

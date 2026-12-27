@@ -819,10 +819,13 @@ impl Ports {
     }
 
     /// Records how much the server of the library they are of has yet to
-    /// take, as Stepanova leaves it.
-    pub(crate) fn part(&self) {
+    /// take, as Stepanova leaves it, and stops backing it up.
+    pub(crate) fn part(&mut self) {
         let waits = self.waiting().unwrap_or_default();
         self.manage(|libraries, inside| libraries.part(inside, waits));
+        if let Some(backup) = &mut self.backup {
+            backup.stop();
+        }
     }
 
     /// Has the tablet ask for `code` from now on, or for none: whether that

@@ -22,12 +22,9 @@
 
 use anyhow::Context;
 use anyhow::Result;
-use anyhow::bail;
 use libc::_exit;
 use libc::F_GETFL;
-use libc::F_SETFD;
 use libc::F_SETFL;
-use libc::FD_CLOEXEC;
 use libc::O_NONBLOCK;
 use libc::SIG_BLOCK;
 use libc::SIGHUP;
@@ -40,17 +37,13 @@ use libc::sigaddset;
 use libc::sigemptyset;
 use libc::sigwait;
 use libc::write;
-use stepanova_core::hash::DeviceID;
 use stepanova_core::objects::present;
 
 use std::env;
 use std::fs;
 use std::io;
+use std::mem::forget;
 use std::mem::zeroed;
-use std::os::fd::AsRawFd;
-use std::os::fd::FromRawFd;
-use std::os::fd::OwnedFd;
-use std::os::fd::RawFd;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::ChildStdin;
@@ -60,6 +53,9 @@ use std::ptr::null_mut;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
+use std::sync::mpsc::RecvTimeoutError;
+use std::sync::mpsc::Sender;
+use std::sync::mpsc::channel;
 use std::thread;
 use std::time::Duration;
 
@@ -67,7 +63,6 @@ use crate::os::back;
 use crate::os::back::WAIT;
 use crate::os::log::say;
 use crate::os::power::systemctl;
-use crate::os::sysfs::listed;
 
 /* CONSTANTS */
 
@@ -75,8 +70,6 @@ const LOCKFILES: [&str; 2] = ["/tmp/epframebuffer.lock", "/tmp/epd.lock"];
 const UNLOCK: &str = "/sys/power/wake_unlock";
 const LOCK: &str = "/sys/power/wake_lock";
 const NAME: &str = "stepanova";
-/// What the program is told, to go on in another library.
-pub(crate) const STEP: &str = "step";
 /// What starts the stock UI, and before that has systemd forget how often
 /// it was started: the tablet restarts once that is too often.
 const START: &str = "start xochitl";
@@ -89,7 +82,7 @@ const SEAL: &str = "/run/stepanova.locked";
 /// Takeover of the panel, released on drop.
 pub(crate) struct Takeover {
     stop: Arc<AtomicBool>,
-    pipe: OwnedFd,
+    _pipe: ChildStdin,
 }
 
 /* IMPLEMENTATIONS */
@@ -107,51 +100,7 @@ impl Takeover {
             say!("{e:#}");
         }
         clear();
-        Ok(Self {
-            pipe: pipe.into(),
-            stop,
-        })
-    }
-
-    /// Goes on with the takeover this process began as another program, which
-    /// handed it the end of its watchdog's `pipe` ([`Takeover::step`]). No
-    /// other thread may have started, as for [`Takeover::begin`].
-    pub(crate) fn resume(pipe: RawFd) -> Result<Self> {
-        if unsafe { fcntl(pipe, F_SETFD, FD_CLOEXEC) } != 0 {
-            bail!("There is no takeover to go on with.");
-        }
-        let pipe = unsafe { OwnedFd::from_raw_fd(pipe) };
-        let stop = heed().context("Failed to wait for signals.")?;
-        clear();
-        Ok(Self { pipe, stop })
-    }
-
-    /// Becomes this very build started anew, told to step into `library`:
-    /// the same process under the same watchdog, the panel still its own, and
-    /// nothing else left of what it was. Returns only if it cannot, and why.
-    pub(crate) fn step(&self, library: DeviceID) -> io::Error {
-        let pipe = self.pipe.as_raw_fd();
-        let rest = listed(Path::new("/proc/self/fd"))
-            .iter()
-            .filter_map(|dir| {
-                dir.file_name()?
-                    .to_str()?
-                    .parse()
-                    .ok()
-            })
-            .filter(|fd: &RawFd| *fd > STDERR_FILENO && *fd != pipe)
-            .collect::<Vec<RawFd>>();
-        rest.into_iter().for_each(|fd| {
-            unsafe { fcntl(fd, F_SETFD, FD_CLOEXEC) };
-        });
-        unsafe { fcntl(pipe, F_SETFD, 0) };
-        let itself = env::args_os()
-            .next()
-            .unwrap_or_default();
-        Command::new("/proc/self/exe")
-            .arg0(itself)
-            .args([STEP, &library.to_string(), &pipe.to_string()])
-            .exec()
+        Ok(Self { _pipe: pipe, stop })
     }
 
     /// Whether a termination signal has been received.
@@ -191,10 +140,19 @@ pub(crate) fn seal(locked: bool) {
 /// line goes straight to the file, without waiting and without the lock
 /// other writers may hold, so a stalled terminal cannot hold it.
 pub(crate) fn bound(after: Duration) {
+    forget(within(after));
+}
+
+/// Ends the process as [`bound`] does, unless what this returns is dropped by
+/// then.
+pub(crate) fn within(after: Duration) -> Sender<()> {
+    let (done, wait) = channel();
     thread::spawn(move || {
-        thread::sleep(after);
-        end(&format!("still running {after:?} after exit"))
+        if let Err(RecvTimeoutError::Timeout) = wait.recv_timeout(after) {
+            end(&format!("still running {after:?} after exit"));
+        }
     });
+    done
 }
 
 /// Ends the process at once, as [`bound`] does, saying `why`.

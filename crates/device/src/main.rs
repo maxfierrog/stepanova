@@ -110,6 +110,7 @@ mod settings {
 }
 mod pair;
 mod sync;
+mod tour;
 mod store {
     pub(crate) mod asks;
     pub(crate) mod away;
@@ -128,10 +129,8 @@ mod store {
     mod worn;
 }
 
-use anyhow::Context;
 use anyhow::Result;
 use stepanova_core::VERSION;
-use stepanova_core::hash::DeviceID;
 use stepanova_ui::geom::PANEL;
 
 use std::env;
@@ -139,34 +138,25 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::sync::mpsc::channel;
-use std::thread;
 use std::time::Duration;
 
 use app::After;
-use app::App;
 use os::back;
 use os::back::WAIT;
-use os::clock;
 use os::deep::deep;
 use os::display::Display;
-use os::input;
-use os::input::Event;
 use os::input::listen;
 use os::log::say;
 use os::power;
 use os::rotation;
 use os::takeover;
-use os::takeover::STEP;
 use os::takeover::Takeover;
 use ports::Cmd;
 use ports::Input;
-use ports::Ports;
 use ports::Report;
-use reader::worker;
 use screen::Screen;
-use settings::server::Server;
-use store::docs::Task;
 use store::libraries::Libraries;
+use tour::Tour;
 
 /* CONSTANTS */
 
@@ -174,8 +164,6 @@ use store::libraries::Libraries;
 const IMPORT: &str = "import";
 const STORE: &str = "/home/root/.local/share/stepanova";
 const ESCAPE: Duration = Duration::from_secs(15);
-/// What new documents of the server leave free of the disk.
-const ROOM: u64 = 1 << 30;
 
 /* STRUCTURES */
 
@@ -201,70 +189,31 @@ fn main() -> Result<()> {
         .collect();
     match words[..] {
         [IMPORT, ..] => import::run(Path::new(STORE), &args[2..]),
-        [STEP, library, pipe] => {
-            let library = DeviceID::parse(library)
-                .with_context(|| format!("{library} names no library."))?;
-            run(Some((library, Takeover::resume(pipe.parse()?)?)))
-        },
         [WAIT] => back::wait(PANEL),
-        _ => run(None),
+        _ => run(),
     }
 }
 
-/// Runs Stepanova in the library last inside; or, once `stepped`, in that
-/// one, going on with the takeover there is, and unlocked as it was.
-fn run(stepped: Option<(DeviceID, Takeover)>) -> Result<()> {
+/// Runs Stepanova, in the library last inside at first.
+fn run() -> Result<()> {
     say!("{VERSION}");
-    let (library, takeover) = stepped.unzip();
     let libraries = Arc::new(Libraries::open(Path::new(STORE))?);
-    let store = libraries.store(library)?;
-    let device = store.device();
-    let catalog = store.catalog();
-    let kept = store.profile()?;
-    let profile = libraries.dressed(kept.clone(), device);
-    clock::settle(&profile.zone);
-    let buffer = store.buffer()?;
-    let covering = store.covering();
-    let bond = store.bond()?;
-    let passcode = libraries.passcode()?;
-    let open = takeover.is_some();
-    let takeover = takeover.map_or_else(Takeover::begin, Ok)?;
+    let store = libraries.store(None)?;
+    let takeover = Takeover::begin()?;
     let display = Display::open()?;
     let size = (display.width(), display.height());
     if size != PANEL {
         say!("a {size:?} panel; images assume {PANEL:?}");
     }
     let (inputs, arrivals) = channel();
-    let (reports, inbox) = channel();
-    let (tasks, queue) = channel();
+    let (reports, heard) = channel();
     listen(size.0, size.1, inputs.clone(), reports.clone())?;
     rotation::listen(reports.clone());
-    if open && input::shut() {
-        reports.send(Event::Cover(true).into())?;
-    }
-    if profile != kept {
-        let _ = tasks.send(Task::Profile(profile.clone()));
-    }
-    let store = store
-        .telling(reports.clone())
-        .sparing(ROOM);
-    let keeper = thread::spawn(move || store.run(queue));
-    let jobs = worker::spawn(reports.clone());
     let farewell = Farewell(inputs.clone());
-    let closing = tasks.clone();
-    let mut ports = Ports::new(inputs, tasks, jobs)
-        .reporting(reports.clone(), device)
-        .within(Arc::clone(&libraries))
-        .marking(covering);
-    if let Some(bond) = &bond {
-        ports.connect(bond);
-    }
+    let tour = Tour::new(libraries, inputs, size, heard);
     let app = deep(move || {
         let _farewell = farewell;
-        App::new(ports, size, catalog, profile)
-            .guarded(passcode, open)
-            .resuming(Server::new(bond), buffer)
-            .run(inbox)
+        tour.run(store)
     })?;
     let screen = Screen::new(display, reports.clone());
     say!("ready");
@@ -273,17 +222,8 @@ fn run(stepped: Option<(DeviceID, Takeover)>) -> Result<()> {
     let _ = reports.send(Report::Quit);
     let (after, strokes) = app
         .join()
-        .unwrap_or((After::Return, 0));
+        .unwrap_or(Ok((After::Return, 0)))?;
     say!("{strokes} strokes");
-    let _ = closing.send(Task::Close);
-    let _ = keeper.join();
-    drop(libraries);
-    if let After::Step(library) = after
-        && !takeover.stopping()
-    {
-        say!("stepping into {library}");
-        say!("it cannot: {}", takeover.step(library));
-    }
     drop(takeover);
     match after {
         After::Restart => power::systemctl("reboot")?,

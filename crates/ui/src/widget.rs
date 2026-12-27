@@ -1103,6 +1103,27 @@ where
     width
 }
 
+/// Button that shows `icon` and no word, `side` across and tall as the ones
+/// beside it are, ringed in `color` as they are, its top left at `at`.
+pub fn stud<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    at: (i32, i32),
+    (side, color): (i32, u8),
+    icon: Icon,
+) where
+    I: Copy + Eq + Hash,
+{
+    let area = Area::sized(at.0, at.1, side, side);
+    boxed(scene, id, area, color);
+    let look = Look::Icon {
+        color: ICON_DEFAULT,
+        icon,
+    };
+    scene.push(id, area.grow((GLYPH - side) / 2), look);
+    scene.target(id, area);
+}
+
 /// The width of a button reading `label`.
 pub fn breadth(label: &str) -> i32 {
     measure(label, BODY) + MARGIN

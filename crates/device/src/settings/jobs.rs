@@ -20,10 +20,10 @@ use stepanova_ui::scene::Look;
 use stepanova_ui::scene::Scene;
 use stepanova_ui::token::BODY;
 use stepanova_ui::token::HEADING;
+use stepanova_ui::token::LINE_DEFAULT;
 use stepanova_ui::token::TEXT_PRIMARY;
 use stepanova_ui::token::TEXT_SECONDARY;
 use stepanova_ui::widget;
-use stepanova_ui::widget::Mode;
 
 use crate::settings::agent::fact;
 use crate::settings::panes::CHOICES;
@@ -42,8 +42,8 @@ const HEAD: i32 = 97;
 const PAGER: i32 = 110;
 /// The room the chips that turn a job on and off take, with the bin beside
 /// them; and of that, what the bin takes.
-const CHIPS: i32 = 340;
-const BIN: i32 = 78;
+const CHIPS: i32 = 350;
+const BIN: i32 = widget::CHIP + 24;
 /// How tall a line of a job shown by itself is, how many say when it runs at
 /// most, how wide what a row says is at most, and how tall its foot is.
 const LINE: i32 = 42;
@@ -174,9 +174,11 @@ impl Job {
     /// the bin.
     fn chips(&self, scene: &mut Scene<Id>, (y, right): (i32, i32)) {
         let bin = Id::Bin(self.id);
-        let side = widget::ITEM as i32;
-        let area = Area::sized(right - side, y + 3, side, side);
-        widget::item(scene, bin, area, Icon::Bin, Mode::Button);
+        let (at, look) = (
+            (right - widget::CHIP, y),
+            (widget::CHIP, LINE_DEFAULT),
+        );
+        widget::stud(scene, bin, at, look, Icon::Bin);
         let runs = |on: bool| Id::Runs(self.id, on);
         let options = [
             (runs(true), "On", self.on),

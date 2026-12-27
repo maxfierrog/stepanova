@@ -30,7 +30,9 @@ use stepanova_core::portal::Buffer;
 use stepanova_core::portal::Origin;
 use stepanova_core::profile::Profile;
 use stepanova_core::session::Asked;
+use stepanova_core::version::Line;
 use stepanova_core::version::Mint;
+use stepanova_core::wire::Erased;
 use stepanova_core::wire::Hello;
 use stepanova_core::wire::JobState;
 use stepanova_core::wire::NOT_PAIRED;
@@ -244,6 +246,10 @@ pub(crate) enum Query {
     Search(Sought),
     /// What answers questions, and what it has cost.
     Agent,
+    /// What it holds beside the library.
+    Holdings,
+    /// To have a document deleted back, as it was.
+    Restore(Erased),
 }
 
 /// Whether the server can be reached, and if not, why.
@@ -407,10 +413,16 @@ pub(crate) struct Ports {
 
 impl Query {
     /// The answer to the query of the server at `remote`.
-    fn put(&self, remote: &Remote) -> Result<Response, Error> {
+    pub(crate) fn put(&self, remote: &Remote) -> Result<Response, Error> {
         match self {
             Query::Search(sought) => sync::find(remote, sought),
             Query::Agent => remote.ask(Request::Agent),
+            Query::Holdings => remote.ask(Request::Holdings),
+            Query::Restore(gone) => remote.ask(Request::Move {
+                line: Line::Content(gone.doc),
+                to: Some(gone.head),
+                from: None,
+            }),
         }
     }
 }
@@ -604,6 +616,22 @@ impl Ports {
     pub(crate) fn want(&self, doc: DocID, wanted: bool) {
         self.keep(Task::Want { doc, wanted });
         self.back(Command::Look);
+    }
+
+    /// Has the server let go of `gone` for good, once that is in reach.
+    pub(crate) fn erase(&self, gone: Vec<Erased>) {
+        if !gone.is_empty() {
+            self.keep(Task::Tell(Box::new(move |store| {
+                store.purge(gone)
+            })));
+            self.back(Command::Look);
+        }
+    }
+
+    /// What the server has yet to hear goes for good.
+    pub(crate) fn erasing(&self) -> Vec<Erased> {
+        self.ask(tell(|store| store.erasing()))
+            .unwrap_or_default()
     }
 
     /// The preview kept of `doc`, whose content is on the server alone.

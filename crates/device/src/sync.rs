@@ -758,14 +758,16 @@ impl Mirror {
     }
 
     /// Does what a person waits for: fetches the documents the store wants
-    /// back, and sees to those unloaded, if the app `called` for that; and
-    /// asks the questions due, as [`Mirror::questions`] says.
+    /// back, and sees to those unloaded, if the app `called` for that; tells
+    /// the server what the person let go of for good; and asks the questions
+    /// due, as [`Mirror::questions`] says.
     fn tend(&self, called: bool, left: &mut Left) -> Result<()> {
         if called {
             self.fetches(false, left)?;
             let audited = self.audit(left);
             tolerate(audited, "documents unloaded")?;
         }
+        tolerate(self.erase(), "letting go")?;
         tolerate(self.questions(left), "questions").map(drop)
     }
 
@@ -1085,6 +1087,27 @@ impl Mirror {
         self.need(why, move |store| {
             store.hold(ticket, &figures, &objects)
         })
+    }
+
+    /// Has the server let go for good of what the store lists, dropping each
+    /// from the list once it did, or never will.
+    fn erase(&self) -> Result<()> {
+        let why = "The store cannot list what goes for good.";
+        self.need(why, |store| store.erasing())?
+            .into_iter()
+            .try_for_each(|gone| {
+                match self
+                    .remote
+                    .ask(Request::Erase(gone))
+                {
+                    Err(e) if again(&e) == Some(Again::Never) => {
+                        say!("sync: not let go of: {e:#}");
+                    },
+                    answer => taken(answer?)?,
+                }
+                self.keep(move |store| store.purged(gone));
+                Ok(())
+            })
     }
 
     /// Takes back the question under `ticket`, dropping it from the store's
@@ -2547,6 +2570,8 @@ pub(crate) mod test {
 
     use stepanova_core::richtext::Block;
     use stepanova_core::wire::Address;
+    use stepanova_core::wire::Erased;
+    use stepanova_core::wire::Held;
 
     use stepanova_core::wire::NOT_PAIRED;
 
@@ -3741,6 +3766,89 @@ pub(crate) mod test {
             answer(),
             Some(found),
             "asked of the server paired with"
+        );
+    }
+
+    #[test]
+    fn what_is_let_go_of_goes_from_the_server_and_a_document_comes_back() {
+        let dir = tempdir().unwrap();
+        let (service, base) = served(&dir.path().join("server"));
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
+        let mirror = mirrored(&base, &tasks, device);
+        let [one, two] = ["One", "Two"].map(|title| {
+            let (doc, _) = written(&tasks, title, vec![1]);
+            doc
+        });
+        let edit = |seq: u8| {
+            let bytes = vec![seq];
+            let png = ask(&tasks, |reply| Task::Put { bytes, reply });
+            draw(&tasks, one, (seq.into(), png.unwrap().unwrap()));
+            passed(&mirror, Command::Sync).unwrap();
+        };
+        edit(5);
+        edit(6);
+        passed(&mirror, Command::Sync).unwrap();
+        let holds = || {
+            let asked = service.handle(Request::Holdings);
+            let Response::Holdings(held) = asked else {
+                panic!("what it holds: {asked:?}");
+            };
+            held
+        };
+        let gone = |held: &Held, whole| Erased {
+            head: held.head,
+            doc: held.doc,
+            whole,
+        };
+        let old = holds().old;
+        let had = old
+            .iter()
+            .find(|held| held.doc == one);
+        let had = gone(had.unwrap(), false);
+        tasks
+            .send(Task::Delete { doc: two })
+            .unwrap();
+        passed(&mirror, Command::Sync).unwrap();
+        let deleted = gone(&holds().deleted[0], true);
+        assert_eq!(deleted.doc, two);
+        let back = Query::Restore(deleted).put(&Remote::new(&base));
+        assert!(
+            matches!(back, Ok(Response::Ack { .. })),
+            "{back:?}"
+        );
+        assert_eq!(holds().deleted, []);
+        passed(&mirror, Command::Sync).unwrap();
+        let listed = ask(&tasks, tell(move |store| store.entry(two)));
+        assert_eq!(
+            listed.unwrap().unwrap().title,
+            "Two",
+            "here again"
+        );
+        tasks
+            .send(Task::Delete { doc: two })
+            .unwrap();
+        passed(&mirror, Command::Sync).unwrap();
+        let purge = tell(move |store| store.purge(vec![had, deleted]));
+        ask(&tasks, purge).unwrap();
+        passed(&mirror, Command::Look).unwrap();
+        let held = holds();
+        assert_eq!(held.deleted, []);
+        assert!(
+            held.old
+                .iter()
+                .all(|held| held.doc != one)
+        );
+        let left = ask(&tasks, tell(|store| store.erasing()));
+        assert_eq!(left.unwrap(), Some(Vec::new()), "heard");
+        edit(7);
+        let old = holds().old;
+        let held = old
+            .iter()
+            .find(|held| held.doc == one);
+        assert_eq!(
+            held.map(|held| held.count),
+            Some(1),
+            "it goes on from there"
         );
     }
 

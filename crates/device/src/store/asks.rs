@@ -33,6 +33,7 @@ use stepanova_core::session::Asked;
 use stepanova_core::session::Stage;
 use stepanova_core::session::Turn;
 use stepanova_core::version::Head;
+use stepanova_core::wire::Erased;
 
 use crate::os::clock;
 use crate::os::log::say;
@@ -43,6 +44,7 @@ use crate::store::docs::Why;
 
 pub(super) const ASKING: &str = "asking";
 const CANCELLING: &str = "cancelling";
+const ERASING: &str = "erasing";
 const MINUTE: Duration = Duration::from_secs(60);
 /// How many minutes after a routine is due its answer is looked for, farther
 /// and farther apart, for as long as the agent may take: one that runs often
@@ -214,6 +216,25 @@ impl Store {
             .ok()
             .and_then(|bytes| open::<Head>(&bytes).ok());
         written.is_some_and(|head| head.device == self.device())
+    }
+
+    /// What the person let go of for good, for the server to hear.
+    pub(crate) fn erasing(&self) -> Result<Vec<Erased>> {
+        self.listed(ERASING, Erased::parse)
+    }
+
+    /// Lists `gone` as let go of for good.
+    pub(crate) fn purge(&self, gone: Vec<Erased>) -> Result<()> {
+        let mut erasing = self.erasing()?;
+        erasing.retain(|kept| !gone.contains(kept));
+        self.list(ERASING, &[erasing, gone].concat())
+    }
+
+    /// Drops `gone` from what the server is to let go of, as it heard.
+    pub(crate) fn purged(&self, gone: Erased) -> Result<()> {
+        let mut erasing = self.erasing()?;
+        erasing.retain(|kept| *kept != gone);
+        self.list(ERASING, &erasing)
     }
 
     /// Drops `ticket` from the questions to take back, as the server took it

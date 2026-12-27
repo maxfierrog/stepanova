@@ -44,6 +44,7 @@ use crate::os::wifi::Network;
 use crate::os::wifi::Refusal;
 use crate::os::wifi::Stand;
 use crate::settings::panes::LEFT;
+use crate::settings::panes::Wish;
 use crate::settings::panes::rule;
 
 /* CONSTANTS */
@@ -87,15 +88,6 @@ pub(crate) enum Id {
     Undo,
     /// What only informs.
     Air,
-}
-
-/// What the pane asks of the app.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Wish {
-    /// Something of the network service.
-    Ask(Errand),
-    /// To turn the radio on, or off.
-    Radio(bool),
 }
 
 /// What shows under the first line.

@@ -990,24 +990,36 @@ where
     scene.push(id, Area::sized(at.0, at.1, 16, 16), look);
 }
 
-/// A meter from the top left corner `x`, `y`, `wide` across, `filled` of it:
-/// what fills it keeps to its round ends, and is a dot at the least. What it
-/// is a part of is lighter, and reaches `behind`, if that is any further.
+/// A meter from the top left corner `x`, `y`, `wide` across, filled as far as
+/// the first of `levels` reaches, in its shade: what fills it keeps to its
+/// round ends, and is a dot at the least. What it is a part of comes after,
+/// each reaching as far as it says, if that is any further.
 pub fn meter<I>(
     scene: &mut Scene<I>,
     id: I,
     (x, y, wide): (i32, i32, i32),
-    (filled, behind): (i32, i32),
+    levels: &[(i32, u8)],
 ) where
     I: Copy + Eq + Hash,
 {
     let round = METER as f32 / 2.0;
-    if behind > filled.max(METER) {
-        let area = Area::sized(x, y, behind.min(wide), METER);
-        scene.push(id, area, Look::fill(FILL_EMPTY, round));
-    }
-    let level = Area::sized(x, y, filled.clamp(METER, wide), METER);
-    scene.push(id, level, Look::fill(FILL_LEVEL, round));
+    let mut reached = 0;
+    let shown: Vec<(i32, u8)> = levels
+        .iter()
+        .map(|(reach, shade)| ((*reach).clamp(METER, wide), *shade))
+        .filter(|(reach, _)| {
+            let further = *reach > reached;
+            reached = reached.max(*reach);
+            further
+        })
+        .collect();
+    shown
+        .into_iter()
+        .rev()
+        .for_each(|(reach, shade)| {
+            let area = Area::sized(x, y, reach, METER);
+            scene.push(id, area, Look::fill(shade, round));
+        });
     let whole = Area::sized(x, y, wide, METER);
     scene.push(
         id,
@@ -1646,9 +1658,10 @@ mod test {
 
     #[test]
     fn a_meter_shows_what_its_level_is_a_part_of() {
-        let drawn = |filled| {
+        let drawn = |(filled, behind)| {
             let mut scene: Scene<u8> = Scene::new();
-            meter(&mut scene, 0, (0, 0, 1000), filled);
+            let levels = [(filled, FILL_LEVEL), (behind, FILL_EMPTY)];
+            meter(&mut scene, 0, (0, 0, 1000), &levels);
             let wide = |node: &Node<u8>| node.area.size().0;
             scene
                 .nodes()
@@ -1662,6 +1675,7 @@ mod test {
             "the part above"
         );
         assert_eq!(drawn((300, 0)), [300, 1000], "a part of nothing");
+        assert_eq!(drawn((300, 300)), [300, 1000], "nothing above");
     }
 
     #[test]

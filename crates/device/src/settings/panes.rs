@@ -26,6 +26,7 @@ use stepanova_core::routine::Routine;
 use stepanova_core::routine::city;
 use stepanova_core::spaces::HOME;
 use stepanova_core::wire::AgentState;
+use stepanova_core::wire::Erased;
 use stepanova_ui::geom::Area;
 use stepanova_ui::geom::Facing;
 use stepanova_ui::icon::Icon;
@@ -60,7 +61,9 @@ use crate::canvas::panels::Panel;
 use crate::os::battery;
 use crate::os::battery::Charge;
 use crate::os::device;
+use crate::os::device::Disk;
 use crate::os::network::Link;
+use crate::os::wifi::Errand;
 use crate::overlay::editor::Listed;
 use crate::overlay::editor::Rearrangement;
 use crate::overlay::editor::Wardrobe;
@@ -69,6 +72,8 @@ use crate::overlay::quick::Facts;
 use crate::pair::Door;
 use crate::settings::agent;
 use crate::settings::agent::Period;
+use crate::settings::attic;
+use crate::settings::attic::Attic;
 use crate::settings::history;
 use crate::settings::history::History;
 use crate::settings::jobs::Job;
@@ -84,7 +89,6 @@ use crate::settings::sidebar;
 use crate::settings::sidebar::Group;
 use crate::settings::wifi;
 use crate::settings::wifi::Wifi;
-use crate::settings::wifi::Wish;
 use crate::store::docs::Footprint;
 
 /* CONSTANTS */
@@ -99,6 +103,10 @@ const GAP: i32 = 8;
 pub(super) const CHOICES: i32 = 97;
 /// How wide a tick is.
 const TICK: i32 = 40;
+/// How far apart what a legend names is.
+const APART: i32 = 48;
+/// Where the choice of what Storage shows is, beside its title.
+const SIDES: i32 = 74;
 /// The height of a row of a list, two lines tall: a document to unload, a
 /// scheduled job, a version.
 pub(super) const ROW: i32 = 108;
@@ -117,6 +125,8 @@ pub(crate) enum Id {
     Wifi(wifi::Id),
     #[from]
     Rack(libraries::Id),
+    #[from]
+    Attic(attic::Id),
     /// A part of the light row, as in quick settings.
     Light(quick::Id),
     /// What a setting may be, by its place among the choices of its part.
@@ -155,6 +165,17 @@ pub(crate) enum Id {
     Pane,
 }
 
+/// What a pane, left or tapped, asks of the app.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Wish {
+    /// To let go of what the server holds for good.
+    Erase(Vec<Erased>),
+    /// Something of the network service.
+    Ask(Errand),
+    /// To turn the radio on, or off.
+    Radio(bool),
+}
+
 /* API STRUCTURES */
 
 /// What Settings shows and remembers: with what answers questions on the
@@ -167,6 +188,8 @@ pub(crate) struct Settings {
     pub(crate) agent: Option<AgentState>,
     pub(crate) profile: Profile,
     pub(crate) history: History,
+    /// What Storage shows of the server.
+    pub(crate) attic: Attic,
     pub(crate) wifi: Wifi,
     pub(crate) rack: Rack,
     pub(crate) period: Period,
@@ -208,6 +231,7 @@ impl Settings {
         Self {
             server: Server::new(None),
             history: History::default(),
+            attic: Attic::default(),
             wifi: Wifi::default(),
             rack: Rack::default(),
             system: System::default(),
@@ -279,6 +303,10 @@ impl Settings {
     pub(crate) fn leave(&mut self) -> Option<Wish> {
         self.spot.gone = None;
         match self.group {
+            Group::Storage => {
+                let gone = self.attic.leave();
+                return (!gone.is_empty()).then_some(Wish::Erase(gone));
+            },
             Group::Network => return self.wifi.leave(),
             Group::Library => {
                 self.server.leave();
@@ -526,8 +554,19 @@ impl Settings {
             },
             Group::Security => security(scene, (y, right), facts.guarded),
             Group::Storage => {
-                storage(scene, y, right, self.footprint);
-                unloads(scene, (y + 205, size.1), right, idle);
+                let floor = size.1 - MARGIN;
+                scene.nest(|scene| {
+                    self.attic
+                        .sides(scene, (right, SIDES));
+                    if self.attic.shows() {
+                        self.attic
+                            .view(scene, ((y, floor), right));
+                    }
+                });
+                if !self.attic.shows() {
+                    storage(scene, y, right, self.footprint);
+                    unloads(scene, (y + 205, size.1), right, idle);
+                }
             },
             Group::Network => {
                 let link = (facts.link, facts.seeks);
@@ -698,39 +737,82 @@ fn storage(
     right: i32,
     footprint: Option<Footprint>,
 ) {
-    let Some(Footprint { documents, disk }) = footprint else {
+    let Some(Footprint {
+        documents,
+        disk: space,
+    }) = footprint
+    else {
         return;
     };
-    let pane = Id::Pane;
-    let used = device::volume(disk.used);
+    let rest = space
+        .used
+        .saturating_sub(documents);
+    let parts = [
+        ("Documents", documents, FILL_LEVEL),
+        ("Everything else", rest, FILL_EMPTY),
+    ];
+    disk(scene, Id::Pane, (y, right), space, &parts);
+}
+
+/// The disk `space` from `y` down, up to `right`, as widget `pane`: its used
+/// space of its size, then a bar across it with what each of `parts` takes,
+/// and their legend. Returns where it ends.
+pub(super) fn disk<I>(
+    scene: &mut Scene<I>,
+    pane: I,
+    (y, right): (i32, i32),
+    space: Disk,
+    parts: &[(&str, u64, u8)],
+) -> i32
+where
+    I: Copy + Eq + Hash,
+{
+    let used = device::volume(space.used);
     let width = widget::measure(&used, DISPLAY);
     let at = Area::sized(LEFT, y + 8, width, 68);
     widget::text(scene, pane, at, &used, DISPLAY, TEXT_PRIMARY);
-    let of = format!("of {}", device::volume(disk.size));
+    let of = format!("of {}", device::volume(space.size));
     let at = Area::sized(LEFT + width + 16, y + 33, 400, 36);
     widget::text(scene, pane, at, &of, BODY, TEXT_SECONDARY);
     let whole = u64::try_from(right - LEFT).unwrap_or(0);
-    let part = |bytes: u64| (whole * bytes / disk.size.max(1)) as i32;
-    let filled = (part(documents), part(disk.used));
-    widget::meter(scene, pane, (LEFT, y + 92, right - LEFT), filled);
-    let rest = disk.used.saturating_sub(documents);
-    [
-        ("Documents", documents, FILL_LEVEL),
-        ("Everything else", rest, FILL_EMPTY),
-    ]
-    .into_iter()
-    .fold(LEFT, |x, (name, bytes, fill)| {
+    let levels: Vec<(i32, u8)> = parts
+        .iter()
+        .scan(0, |sum, (_, bytes, fill)| {
+            *sum += bytes;
+            let reach = whole * *sum / space.size.max(1);
+            Some((reach as i32, *fill))
+        })
+        .collect();
+    let bar = (LEFT, y + 92, right - LEFT);
+    widget::meter(scene, pane, bar, &levels);
+    let told: Vec<String> = parts
+        .iter()
+        .map(|(_, bytes, _)| device::volume(*bytes))
+        .collect();
+    let wide: i32 = parts
+        .iter()
+        .zip(&told)
+        .map(|((name, ..), taken)| {
+            let [name, taken] =
+                [name, taken.as_str()].map(|s| widget::measure(s, SMALL));
+            32 + name + 12 + taken
+        })
+        .sum();
+    let gaps = (parts.len() as i32 - 1).max(1);
+    let gap = APART.min((right - LEFT - wide) / gaps);
+    let parts = parts.iter().zip(&told);
+    parts.fold(LEFT, |x, ((name, _, fill), taken)| {
         let swatch = Area::sized(x, y + 143, 20, 20);
-        scene.push(pane, swatch, Look::fill(fill, 5.0));
-        let taken = &device::volume(bytes);
+        scene.push(pane, swatch, Look::fill(*fill, 5.0));
         let (at, wide) = (x + 32, widget::measure(name, SMALL));
         let area = Area::sized(at, y + 138, wide, 31);
         widget::text(scene, pane, area, name, SMALL, TEXT_PRIMARY);
         let (at, wide) = (at + wide + 12, widget::measure(taken, SMALL));
         let area = Area::sized(at, y + 138, wide, 31);
         widget::text(scene, pane, area, taken, SMALL, TEXT_SECONDARY);
-        at + wide + 48
+        at + wide + gap
     });
+    y + 181
 }
 
 /// The documents Storage suggests to unload, `idle`, best first, as many as

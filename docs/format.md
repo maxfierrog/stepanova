@@ -1459,6 +1459,12 @@ so is one with tables but no layout, from before there was one.
 | `offers`  | `device` | BLOB, key   | `DeviceID`                         |
 |           | `spent`  | INTEGER     | the highest id a preset or job     |
 |           |          |             | offered it in a bubble was given   |
+| `gone`    | `doc`    | BLOB, key   | `DocID` of a document deleted      |
+|           | `head`   | BLOB        | the head it had                    |
+|           | `time`   | INTEGER     | when, as a `Stamp`; 0 if not known |
+| `doomed`  | `hash`   | BLOB, key   | an object let go of for good       |
+|           | `since`  | INTEGER     | when, as a `Stamp`                 |
+| `erased`  | `times`  | INTEGER     | how often objects went for good    |
 
 A device is answered once paired: pairing grants it a token, kept in
 `devices` as its hash under the device's identity, and the device sends
@@ -1667,6 +1673,9 @@ of their own. Every tag below is a `uint`; any other is `Range`.
 |     |          | documents not sent, each `raw 16`                  |
 | 22  | `Find`   | a count and the documents, each `raw 16`, then the |
 |     |          | query `str`                                        |
+| 23  | `Holdings` | (from protocol 11)                               |
+| 24  | `Erase`  | whole `bool`, doc `raw 16`, head `hash` (from      |
+|     |          | protocol 11)                                       |
 
 The tags that are missing were those of earlier protocols, and are not used
 again.
@@ -1679,6 +1688,15 @@ trees are `Card`s.
 `Move` points a line at a version, saying which one it was at, or at none,
 which deletes it. `Versions` asks for the heads of a line from one on, or from
 its latest, each followed by the one it follows.
+
+`Holdings` asks what the server holds beside the library as it is. `Erase` has
+it let go for good of `doc`, if that is `whole`, is deleted, and was at `head`
+when it was; or else of the versions `doc` had before `head`, which must be one
+of its own still, but those with a number and those another document had. What
+is not as it says is acknowledged, and nothing goes. The tables say no more of
+it at once; its objects are listed in `doomed`, and each is removed a day after
+it was listed, asked for by a `Have` or stored anew, if nothing needs it then.
+An object that is not listed is never removed.
 
 `Seek` puts the question turn `turn` of session `session` to the agent, as
 the checkpoint `version` (which the server must hold) has it, under
@@ -1736,6 +1754,17 @@ token.
 | 14  | `News`     | `[bytes]`, each an `Item`; has last `bool`, |
 |     |            | last `raw 16` if has                        |
 | 15  | `Versions` | a count, then each version's `hash`, `Head` |
+| 16  | `Holdings` | size, used, library, past, gone, each       |
+|     |            | `uint`; the documents with old versions,    |
+|     |            | then those deleted, each a count and as     |
+|     |            | many `Held`; an `ext`, no defined tags      |
+
+`Holdings` is in bytes: the server's disk and what is used of it, what the
+library as it is takes, and what the old versions, and the documents deleted,
+take beside it. A `Held` is a document, `raw 16`; the version it is at or was at,
+`hash`; its title, `str`; its root, `uint`; has time `bool` and, if so, when it was
+deleted, `int`; the bytes that go with it, `uint`; how many versions, `uint`; and
+an `ext`, no defined tags.
 
 `Doing` is how long ago the server took the question, and the step it is on
 in a few words, such as "Comparing the two papers": 0 and empty if no such
@@ -1869,11 +1898,10 @@ A server that holds no document says so (tag 10), to a stranger too: a tablet
 about to pair with it may then give it the library it has. One that does not
 say it counts as holding some.
 
-`wire::PROTOCOL` is (10, 10), the oldest and the newest a side speaks. The
+`wire::PROTOCOL` is (10, 11), the oldest and the newest a side speaks. The
 newest is bumped with each new request, response, item or refusal, and a side
-sends one only if the protocol both speak has it: a server that comes to speak
-11 speaks 10 too, for the tablets that are updated after it, and drops 10 once
-they are. The server's device id is its identity: 16 random bytes it makes the first time it
+sends one only if the protocol both speak has it: a server that speaks 11 speaks 10
+too, for the tablets that are updated after it, and drops 10 once they are. The server's device id is its identity: 16 random bytes it makes the first time it
 opens its directory and keeps there in a file `id`. Two hellos agree on the
 highest protocol in both ranges, if any; the device stops when there is none.
 Every exchange starts with a hello, a pass's and each query's (pairing, a

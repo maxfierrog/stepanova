@@ -223,11 +223,7 @@ impl Attic {
             ("Library", told.library, FILL_LEVEL),
             ("Old versions", past, FILL_DEEP),
             ("Deleted", deleted, FILL_EMPTY),
-            (
-                "Everything else",
-                used.saturating_sub(ours),
-                FILL_BEHIND,
-            ),
+            ("Other", used.saturating_sub(ours), FILL_BEHIND),
         ];
         let y = disk(scene, Id::Pane, (y, right), space, &parts);
         let both = !gone.is_empty() && !old.is_empty();
@@ -291,7 +287,7 @@ impl Attic {
                 format!("{many} deleted for good")
             },
             (None, true, Some(at)) => format!("{kind}, deleted {}", day(at)),
-            (None, true, None) => format!("{kind}, deleted"),
+            (None, true, None) => kind.to_owned(),
             (None, false, _) => format!("{kind}, {many}"),
         };
         let mut end = right;
@@ -459,6 +455,35 @@ mod test {
         assert_eq!(shared(13, (40, 40)), (6, 7));
         assert_eq!(shared(13, (3, 40)), (3, 10));
         assert_eq!(shared(13, (40, 2)), (11, 2));
+    }
+
+    #[test]
+    fn what_the_legend_names_stays_apart() {
+        let mut attic = told(1, 1);
+        let before = attic.told.take().unwrap();
+        attic.hear(Some(Holdings {
+            size: 994_700_000_000,
+            library: 111_100_000_000,
+            used: 888_800_000_000,
+            past: 222_200_000_000,
+            gone: 222_200_000_000,
+            ..before
+        }));
+        let scene = drawn(&attic, UPRIGHT);
+        let ends: Vec<(i32, i32)> = scene
+            .nodes()
+            .iter()
+            .filter_map(|node| node.area.bounds())
+            .filter(|(_, top, ..)| *top == UPRIGHT.0 + 138)
+            .map(|(left, _, right, _)| (left, right))
+            .collect();
+        assert_eq!(ends.len(), 8, "four names, each with its size");
+        assert!(
+            ends.chunks(2)
+                .zip(ends.chunks(2).skip(1))
+                .all(|(one, next)| next[0].0 - one[1].1 >= 32 + 24),
+            "{ends:?}"
+        );
     }
 
     #[test]

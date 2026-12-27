@@ -749,7 +749,7 @@ fn storage(
         .saturating_sub(documents);
     let parts = [
         ("Documents", documents, FILL_LEVEL),
-        ("Everything else", rest, FILL_EMPTY),
+        ("Other", rest, FILL_EMPTY),
     ];
     disk(scene, Id::Pane, (y, right), space, &parts);
 }
@@ -812,7 +812,7 @@ where
         widget::text(scene, pane, area, taken, SMALL, TEXT_SECONDARY);
         at + wide + gap
     });
-    y + 181
+    y + 205
 }
 
 /// The documents Storage suggests to unload, `idle`, best first, as many as
@@ -1296,6 +1296,7 @@ mod test {
 
     #[test]
     fn storage_shows_the_disk_once_measured() {
+        assert_eq!(device::volume(781_200_000_000), "781 GB");
         assert_eq!(device::volume(46_300_000_000), "46.3 GB");
         assert_eq!(device::volume(340_000_000), "340 MB");
         assert_eq!(device::volume(12_500), "12 kB");

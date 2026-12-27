@@ -103,7 +103,7 @@ impl Ask {
         let remote = Remote::new(&self.address);
         let hello = match greet(&remote, inside, None) {
             Err(e) if lost(&e) => return Ok(Paired::Unmet(told(&e))),
-            hello => hello.map_err(|e| told(&e))?,
+            hello => hello.map_err(|e| told(&e))?.0,
         };
         let key = remote.key().ok_or(IMPOSTOR)?;
         let list = libraries.list(inside);

@@ -59,6 +59,9 @@ use crate::version::Stamp;
 /// with each new request, response, item or refusal; a side sends one only
 /// if the protocol both speak has it.
 pub const PROTOCOL: (u16, u16) = (10, 11);
+
+/// The oldest protocol that lets go of things for good.
+pub const ERASES: u16 = 11;
 /// The states of a job, as they are written: one that left interactive
 /// bubbles is another, which only a device that can show them is told.
 const RUNNING: u64 = 0;

@@ -54,9 +54,11 @@ pub(crate) struct Disk {
 
 /* IMPLEMENTATIONS */
 
-/// `bytes` as a person reads them: "8.4 GB", "340 MB", "12 kB", or "900 B".
+/// `bytes` as a person reads them: "781 GB", "8.4 GB", "340 MB", "12 kB", or
+/// "900 B".
 pub(crate) fn volume(bytes: u64) -> String {
     match bytes {
+        100_000_000_000.. => format!("{} GB", bytes / 1_000_000_000),
         1_000_000_000.. => format!("{:.1} GB", bytes as f64 / 1e9),
         1_000_000.. => format!("{} MB", bytes / 1_000_000),
         1_000.. => format!("{} kB", bytes / 1_000),

@@ -69,6 +69,7 @@ use stepanova_core::version::Head;
 use stepanova_core::version::Line;
 use stepanova_core::version::Mint;
 use stepanova_core::wire::Again;
+use stepanova_core::wire::ERASES;
 use stepanova_core::wire::Hello;
 use stepanova_core::wire::Item;
 use stepanova_core::wire::Items;
@@ -123,6 +124,8 @@ use crate::store::history::Past;
 
 /// Why what this build cannot decode, whose bytes were as named, is left.
 const NEWER: &str = "A newer version of the app wrote it.";
+/// Why a server this build cannot talk to, or not of that, is not asked.
+const OLDER: &str = "The server needs a newer Stepanova.";
 /// Why what the store has no room for, or cannot write, is not had.
 pub(crate) const UNKEPT: &str = "The tablet could not store it.";
 /// Why a document the store cannot read whole is not backed up.
@@ -238,6 +241,8 @@ pub(crate) struct Mirror {
     device: DeviceID,
     remote: Remote,
     amid: Cell<bool>,
+    /// The protocol spoken with the server, once it said hello.
+    spoken: Cell<u16>,
 }
 
 /// A file as it comes from the server, what a person waits for seen to in
@@ -301,6 +306,7 @@ impl Mirror {
             part: RefCell::default(),
             landing: Cell::new(None),
             amid: Cell::new(false),
+            spoken: Cell::default(),
             news: RefCell::default(),
             pace: RefCell::default(),
             busy: Arc::default(),
@@ -550,7 +556,8 @@ impl Mirror {
     /// was told of, or it was told of none.
     fn begin(&self) -> Result<(Hello, bool)> {
         let heard = self.trail()?.heard;
-        let theirs = greet(&self.remote, self.device, heard)?;
+        let (theirs, spoken) = greet(&self.remote, self.device, heard)?;
+        self.spoken.set(spoken);
         self.heard();
         self.pinned();
         let anew = heard.is_none() || theirs.heard != heard;
@@ -1090,8 +1097,12 @@ impl Mirror {
     }
 
     /// Has the server let go for good of what the store lists, dropping each
-    /// from the list once it did, or never will.
+    /// from the list once it did, or never will. They wait while it is too old
+    /// to know how.
     fn erase(&self) -> Result<()> {
+        if self.spoken.get() < ERASES {
+            return Ok(());
+        }
         let why = "The store cannot list what goes for good.";
         self.need(why, |store| store.erasing())?
             .into_iter()
@@ -2500,14 +2511,14 @@ fn taken(response: Response) -> Result<()> {
 
 /// Says hello to the server at `remote` as `device`, which `heard` that item
 /// of its news last: the server's hello, which names that item too if its
-/// news holds it. Fails as [`Unheard`] if it answers, but not as a server
+/// news holds it, and the protocol both speak. Fails as [`Unheard`] if it answers, but not as a server
 /// this build can talk to; as refused if it is not the server the device
 /// trusts.
 pub(crate) fn greet(
     remote: &Remote,
     device: DeviceID,
     heard: Option<NewsID>,
-) -> Result<Hello> {
+) -> Result<(Hello, u16)> {
     let ours = Hello {
         heard,
         ..Hello::ours(device)
@@ -2522,25 +2533,29 @@ pub(crate) fn greet(
         Err(e) if lost(&e) || e.is::<Refused>() => return Err(e),
         Err(e) => return Err(Unheard(format!("{e:#}")).into()),
     };
-    if ours.agree(&theirs).is_none() {
+    let Some(spoken) = ours.agree(&theirs) else {
         let why = match theirs.protocol.1 < PROTOCOL.0 {
-            true => "The server needs a newer Stepanova.",
+            true => OLDER,
             false => "This tablet needs a newer Stepanova.",
         };
         return Err(Unheard(why.to_owned()).into());
-    }
-    Ok(theirs)
+    };
+    Ok((theirs, spoken))
 }
 
 /// What `ask` has of the server at `remote`, once it said hello to `device`,
-/// or why nothing, as a person reads it.
+/// or why nothing, as a person reads it: it may speak no protocol as new as
+/// `needs`.
 pub(crate) fn aside<T>(
     remote: &Remote,
-    device: DeviceID,
+    (device, needs): (DeviceID, u16),
     ask: impl FnOnce(&Remote) -> Result<T>,
 ) -> Result<T, String> {
     greet(remote, device, None)
-        .and_then(|_| ask(remote))
+        .and_then(|(_, spoken)| match spoken < needs {
+            true => Err(Unheard(OLDER.to_owned()).into()),
+            false => ask(remote),
+        })
         .map_err(|e| told(&e))
 }
 
@@ -3853,6 +3868,39 @@ pub(crate) mod test {
     }
 
     #[test]
+    fn a_server_that_cannot_let_go_of_things_is_not_asked_to() {
+        let dir = tempdir().unwrap();
+        let (_keeper, tasks, device) = kept(&dir.path().join("device"));
+        let (requests, heard) = channel();
+        let older = refusing(move |request| {
+            requests
+                .send(request.clone())
+                .ok()?;
+            let older = (PROTOCOL.0, ERASES - 1);
+            matches!(request, Request::Hello(_)).then(|| hello(older))
+        });
+        let remote = Remote::new(&older);
+        let told = aside(&remote, (device, ERASES), |remote| {
+            remote.ask(Request::Holdings)
+        });
+        assert_eq!(told, Err(OLDER.to_owned()));
+        let gone = Erased {
+            doc: DocID::new([1; 16]),
+            head: Hash::of(b"head"),
+            whole: true,
+        };
+        let purge = tell(move |store| store.purge(vec![gone]));
+        ask(&tasks, purge).unwrap();
+        let _ = passed(&mirrored(&older, &tasks, device), Command::Look);
+        let odd = heard.try_iter().find(|request| {
+            matches!(request, Request::Holdings | Request::Erase(_))
+        });
+        assert_eq!(odd, None);
+        let left = ask(&tasks, tell(|store| store.erasing()));
+        assert_eq!(left.unwrap(), Some(vec![gone]), "it waits");
+    }
+
+    #[test]
     fn a_search_of_some_documents_names_them() {
         let sought = Sought {
             docs: Some(vec![DocID::new([7; 16])]),
@@ -3878,7 +3926,7 @@ pub(crate) mod test {
     fn a_server_too_old_for_the_tablet_is_said_to_be() {
         let address = faked(|_, _| Some(hello((3, PROTOCOL.0 - 1))));
         let device = DeviceID::new([4; 16]);
-        let found = aside(&Remote::new(&address), device, |_| Ok(()));
+        let found = aside(&Remote::new(&address), (device, 0), |_| Ok(()));
         let why = "The server needs a newer Stepanova.";
         assert_eq!(found, Err(why.to_owned()));
     }
@@ -4631,7 +4679,7 @@ pub(crate) mod test {
         assert_eq!(pinned, service.key(), "the one it showed");
         let other = Some(Hash::of(b"another certificate"));
         let stranger = Remote::keyed(&base, Arc::new(Mutex::new(other)));
-        let refused = aside(&stranger, device, |_| Ok(()));
+        let refused = aside(&stranger, (device, 0), |_| Ok(()));
         assert_eq!(
             refused,
             Err(UNTRUSTED.to_owned()),

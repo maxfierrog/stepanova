@@ -32,10 +32,12 @@ use stepanova_core::profile::Profile;
 use stepanova_core::session::Asked;
 use stepanova_core::version::Line;
 use stepanova_core::version::Mint;
+use stepanova_core::wire::ERASES;
 use stepanova_core::wire::Erased;
 use stepanova_core::wire::Hello;
 use stepanova_core::wire::JobState;
 use stepanova_core::wire::NOT_PAIRED;
+use stepanova_core::wire::PROTOCOL;
 use stepanova_core::wire::Request;
 use stepanova_core::wire::Response;
 use stepanova_pdf::book::Book;
@@ -412,6 +414,14 @@ pub(crate) struct Ports {
 /* IMPLEMENTATIONS */
 
 impl Query {
+    /// The oldest protocol that has it.
+    fn needs(&self) -> u16 {
+        match self {
+            Query::Holdings => ERASES,
+            _ => PROTOCOL.0,
+        }
+    }
+
     /// The answer to the query of the server at `remote`.
     pub(crate) fn put(&self, remote: &Remote) -> Result<Response, Error> {
         match self {
@@ -673,7 +683,8 @@ impl Ports {
         let remote = self.remote();
         self.aside(move |tell, device| {
             let ask = |remote: &Remote| sync::older(remote, device, from);
-            let told = tried(|| sync::aside(&remote?, device, ask));
+            let to = (device, PROTOCOL.0);
+            let told = tried(|| sync::aside(&remote?, to, ask));
             tell(News::Older(from, told));
         });
     }
@@ -731,8 +742,9 @@ impl Ports {
     pub(crate) fn query(&self, query: Query) {
         let remote = self.remote();
         self.aside(move |tell, device| {
+            let to = (device, query.needs());
             let ask = |remote: &Remote| query.put(remote);
-            let answer = tried(|| sync::aside(&remote?, device, ask));
+            let answer = tried(|| sync::aside(&remote?, to, ask));
             tell(News::Queried(query, answer));
         });
     }

@@ -155,6 +155,16 @@ enum Over {
     Map(Map),
 }
 
+/// What ends a multiselect.
+#[derive(Clone, Copy)]
+enum Deed {
+    /// All its toggles say.
+    Toggles,
+    Delete,
+    /// The same as they say, and going to the space with this id.
+    Move(u16),
+}
+
 /// What a section can show.
 enum Item<'a> {
     Doc(DocID, &'a Meta),
@@ -195,9 +205,10 @@ struct Preview {
     full: Picture,
 }
 
-/// What Undo restores after Done: the selection with its toggles, the
-/// entries as they were, the spaces, if they or what is in them changed, and
-/// the documents deleted or unloaded only once Undo is gone.
+/// What Undo restores once a multiselect ended: the selection with its
+/// toggles, the entries as they were before the batch, the spaces, if they or
+/// what is in them changed, and the documents deleted or unloaded only once
+/// Undo is gone.
 struct Undo {
     before: Vec<(DocID, Meta)>,
     /// Before, and after.
@@ -206,6 +217,7 @@ struct Undo {
     unloaded: Vec<DocID>,
     deleted: Vec<DocID>,
     summary: String,
+    batch: Batch,
 }
 
 /* IMPLEMENTATIONS */
@@ -371,11 +383,10 @@ impl Shelf {
         let select = self.select.as_ref();
         let map = match select.filter(|_| own) {
             None => Map::new(Some(at)),
-            Some(select) if select.stays() => {
+            Some(select) => {
                 let moving = select.spaces().collect();
                 Map::new(self.together(select)).moving(moving)
             },
-            Some(_) => return,
         };
         let map = map.sought(&self.stock_of(), size);
         self.over = Some(Over::Map(map));
@@ -414,6 +425,7 @@ impl Shelf {
             unloaded: Vec::new(),
             deleted: Vec::new(),
             before: Vec::new(),
+            batch: Batch::default(),
         });
         self.reveal(new, size);
         true
@@ -930,7 +942,11 @@ impl Shelf {
             },
             select::Id::Done => {
                 let spaces = self.here.spaces.clone();
-                return self.apply(ports, (None, spaces));
+                return self.apply(ports, (Deed::Toggles, spaces));
+            },
+            select::Id::Delete => {
+                let spaces = self.here.spaces.clone();
+                return self.apply(ports, (Deed::Delete, spaces));
             },
             select::Id::Undo => return self.revert(ports),
             select::Id::Count
@@ -1448,7 +1464,8 @@ impl Shelf {
             select::Id::Space => {
                 let before = self.here.spaces.clone();
                 let new = self.fresh();
-                let sorted = self.apply(ports, (new, before));
+                let deed = new.map_or(Deed::Toggles, Deed::Move);
+                let sorted = self.apply(ports, (deed, before));
                 if let Some(new) = new {
                     self.reveal(new, size);
                 }
@@ -1563,7 +1580,7 @@ impl Shelf {
             },
             map::Upshot::Chosen(to) if moves => {
                 let spaces = self.here.spaces.clone();
-                match self.apply(ports, (Some(to), spaces)) {
+                match self.apply(ports, (Deed::Move(to), spaces)) {
                     true => Outcome::Shelve(None),
                     false => Outcome::Drawn(None),
                 }
@@ -1644,29 +1661,31 @@ impl Shelf {
         }
     }
 
-    /// Ends the multiselect, doing what its toggles say, and moving it all to
-    /// the space `to`, if one is given; what was done can be undone, if
+    /// Ends the multiselect, doing `deed`; what was done can be undone, if
     /// anything was. The spaces were as `spaces` says. Returns whether they,
     /// or what is in them, are otherwise now.
-    fn apply(
-        &mut self,
-        ports: &Ports,
-        (to, spaces): (Option<u16>, Spaces),
-    ) -> bool {
+    fn apply(&mut self, ports: &Ports, (deed, spaces): (Deed, Spaces)) -> bool {
         let Some(selection) = self.select.take() else {
             return false;
         };
         self.over = None;
         let what = self.called(&selection);
         let folders = selection.spaces().next().is_some();
-        let batch = Batch {
-            space: to.map(|to| {
-                self.here
-                    .spaces
-                    .name(to)
-                    .to_owned()
-            }),
-            ..selection.batch()
+        let batch = match deed {
+            Deed::Toggles => selection.batch(),
+            Deed::Delete => Batch {
+                delete: true,
+                ..Batch::default()
+            },
+            Deed::Move(to) => Batch {
+                space: Some(
+                    self.here
+                        .spaces
+                        .name(to)
+                        .to_owned(),
+                ),
+                ..selection.batch()
+            },
         };
         if batch == Batch::default() {
             return false;
@@ -1702,7 +1721,7 @@ impl Shelf {
             .filter(|(_, changes)| !changes.is_empty())
             .for_each(|(doc, changes)| ports.change(doc, changes));
         let (unloaded, says) = self.place(&chosen, batch.unload, ports);
-        if let Some(to) = to {
+        if let Deed::Move(to) = deed {
             self.sort(&selection, to);
         }
         let left = (batch.delete && folders)
@@ -1723,6 +1742,7 @@ impl Shelf {
             deleted,
             before,
             spaces,
+            batch,
         });
         sorted
     }
@@ -1790,14 +1810,14 @@ impl Shelf {
         )
     }
 
-    /// Takes back what Done did, and nothing else: an entry stays as it has
-    /// come to be since in all that Done left alone. Returns whether the
+    /// Takes back what ended the multiselect, and nothing else: an entry stays as it has
+    /// come to be since in all that was left alone. Returns whether the
     /// spaces, or what is in them, are otherwise for it.
     fn revert(&mut self, ports: &Ports) -> bool {
         let Some(undo) = self.undo.take() else {
             return false;
         };
-        let batch = undo.selection.batch();
+        let batch = undo.batch;
         undo.before
             .into_iter()
             .for_each(|(doc, was)| {
@@ -2829,13 +2849,12 @@ mod test {
             profile.spaces.clone()
         };
         tap(select::Id::Toggle(Action::Hide).into());
-        tap(select::Id::Toggle(Action::Delete).into());
-        let after = tap(select::Id::Done.into());
+        let after = tap(select::Id::Delete.into());
         assert_eq!(after.at(&note(0)), HOME);
         assert_eq!(after.at(&note(2)), 2, "the one within it stays");
         assert_eq!(after.around(2), HOME);
         assert_eq!(tap(select::Id::Undo.into()), before);
-        tap(select::Id::Done.into());
+        tap(select::Id::Delete.into());
         let says = &shelf
             .undo
             .as_ref()
@@ -2975,12 +2994,11 @@ mod test {
         let before = profile.spaces.clone();
         shelf.enter(2);
         shelf.press(Thing::Space(3));
-        [
-            select::Id::Toggle(Action::Delete),
-            select::Id::Done,
-        ]
-        .into_iter()
-        .for_each(|id| tapped((&mut shelf, &mut profile), id, &ports));
+        tapped(
+            (&mut shelf, &mut profile),
+            select::Id::Delete,
+            &ports,
+        );
         let at = |profile: &Profile, n| profile.spaces.at(&note(n));
         assert_eq!([3, 4].map(|n| at(&profile, n)), [2, 4]);
         assert_eq!(
@@ -3001,9 +3019,17 @@ mod test {
     fn deleting_waits_until_undo_is_gone() {
         let (mut shelf, ports, tasks) = shelf();
         shelf.press(Thing::Doc(DOC));
-        shelf.choose(select::Id::Toggle(Action::Delete), &ports);
-        shelf.choose(select::Id::Done, &ports);
+        shelf.choose(select::Id::Toggle(Action::Hide), &ports);
+        shelf.choose(select::Id::Delete, &ports);
         assert!(shelf.shown() == 0);
+        shelf.choose(select::Id::Undo, &ports);
+        let batch = shelf
+            .select
+            .as_ref()
+            .unwrap()
+            .batch();
+        assert_eq!(batch.hide, Some(true), "as it was, to go on with");
+        shelf.choose(select::Id::Delete, &ports);
         assert!(tasks.try_recv().is_err());
         shelf.forget(&ports);
         assert!(matches!(

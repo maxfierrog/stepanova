@@ -2,7 +2,7 @@
 //!
 //! Multiselect in the library: the selection, of documents and of spaces, and
 //! the bar of what can be done with it, floating at the bottom ("N selected |
-//! Hide Lock Tag Unload Delete | Move Space | Done"): toggles, that wait for
+//! Hide Lock Tag Unload | Delete Move Space | Done"): toggles, that wait for
 //! Done, and what is done at once.
 //! A toggle shows the desired end state: it starts on only if every selected
 //! document already has that state, selecting more resets the starting state of
@@ -10,11 +10,11 @@
 //! opens the card of tags, where each is such a toggle, too. Unload frees the
 //! room a document takes on the tablet, and leaves it in the library and on the
 //! server; turned off, it has the document come back. Delete removes it from
-//! both, and greys out the rest while on; a space goes, and what is in it is in
-//! the one around it. Spaces can only be deleted and moved. Move opens the map
-//! of spaces, for one to be tapped, and Space puts it all in a new one here.
-//! Either ends the multiselect as Done does, which applies the toggles all at
-//! once, and the floater that follows offers Undo.
+//! both, whatever the toggles say; a space goes, and what is in it is in the
+//! one around it. Spaces can only be deleted and moved. Move opens the map of
+//! spaces, for one to be tapped, and Space puts it all in a new one here. Each
+//! of the three ends the multiselect as Done does, which applies the toggles
+//! all at once, and the floater that follows offers Undo.
 
 use stepanova_core::hash::DocID;
 use stepanova_core::meta::Home;
@@ -34,12 +34,7 @@ use crate::library::catalog::Catalog;
 
 /* CONSTANTS */
 
-const ACTIONS: [Action; 4] = [
-    Action::Hide,
-    Action::Lock,
-    Action::Unload,
-    Action::Delete,
-];
+const ACTIONS: [Action; 3] = [Action::Hide, Action::Lock, Action::Unload];
 const BAR: i32 = 96;
 const FLOAT: i32 = 88;
 
@@ -53,10 +48,9 @@ pub(crate) enum Thing {
     Doc(DocID),
 }
 
-/// What the bar can do to the selection.
+/// What the bar has a toggle for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Action {
-    Delete,
     Unload,
     Hide,
     Lock,
@@ -66,6 +60,8 @@ pub(crate) enum Action {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Id {
     Toggle(Action),
+    /// Deletes it all.
+    Delete,
     /// Opens the card of tags.
     Tags,
     /// Puts it all in a new space.
@@ -88,7 +84,7 @@ pub(crate) enum Id {
 pub(crate) struct Selection {
     things: BTreeSet<Thing>,
     tags: BTreeMap<String, bool>,
-    toggles: [Toggle; 4],
+    toggles: [Toggle; 3],
 }
 
 /// What Done changes: a flag set or cleared everywhere, or left alone, the
@@ -191,9 +187,9 @@ impl Selection {
         }
     }
 
-    /// Turns a toggle over, unless it is greyed out.
+    /// Turns the toggle of `action` over, unless it is greyed out.
     pub(crate) fn tap(&mut self, action: Action) {
-        if !self.live(action) {
+        if !self.live() {
             return;
         }
         let toggle = &mut self.toggles[slot(action)];
@@ -238,7 +234,7 @@ impl Selection {
             toggle.touched.then_some(toggle.on)
         };
         Batch {
-            delete: change(Action::Delete).unwrap_or(false),
+            delete: false,
             unload: change(Action::Unload),
             hide: change(Action::Hide),
             lock: change(Action::Lock),
@@ -331,7 +327,7 @@ pub(crate) fn bar(
     };
     let mut toggles = ACTIONS.iter().map(|action| {
         let toggle = selection.toggles[slot(*action)];
-        let mode = match selection.live(*action) {
+        let mode = match selection.live() {
             true => Mode::Toggle(toggle.on),
             false => Mode::Greyed,
         };
@@ -346,17 +342,18 @@ pub(crate) fn bar(
         text: "Tag".into(),
         id: Id::Tags,
         kind: BODY,
-        mode: match selection.live(Action::Hide) {
+        mode: match selection.live() {
             true => Mode::Toggle(!selection.tags.is_empty()),
             false => Mode::Greyed,
         },
     };
-    let places = [("Move", Id::Move), ("Space", Id::Space)];
-    let places = places.map(|(word, id)| Slot::Word {
-        mode: match selection.stays() {
-            true => Mode::Button,
-            false => Mode::Greyed,
-        },
+    let deeds = [
+        ("Delete", Id::Delete),
+        ("Move", Id::Move),
+        ("Space", Id::Space),
+    ];
+    let deeds = deeds.map(|(word, id)| Slot::Word {
+        mode: Mode::Button,
         text: word.into(),
         kind: BODY,
         id,
@@ -374,7 +371,7 @@ pub(crate) fn bar(
         .chain([tag])
         .chain(toggles)
         .chain([Slot::Rule])
-        .chain(places)
+        .chain(deeds)
         .chain([Slot::Rule, done])
         .collect();
     widget::floater(scene, Id::Bar, size, BAR, &slots);
@@ -403,15 +400,9 @@ pub(crate) fn undo(scene: &mut Scene<Id>, size: (i32, i32), summary: &str) {
 /* Utilities for Selection */
 
 impl Selection {
-    /// Whether it is not to be deleted.
-    pub(crate) fn stays(&self) -> bool {
-        !self.toggles[slot(Action::Delete)].on
-    }
-
-    /// Whether the toggle of `action` can be turned over.
-    fn live(&self, action: Action) -> bool {
-        let docs = self.spaces().next().is_none();
-        action == Action::Delete || (docs && self.stays())
+    /// Whether its toggles can be turned over.
+    fn live(&self) -> bool {
+        self.spaces().next().is_none()
     }
 
     /// Has the toggles left untouched show what the documents selected are.
@@ -424,7 +415,6 @@ impl Selection {
             all(|m| m.hidden),
             all(|m| m.locked),
             all(|m| m.home == Home::Server),
-            false,
         ];
         self.toggles
             .iter_mut()
@@ -437,7 +427,6 @@ impl Selection {
 impl Action {
     fn word(self) -> &'static str {
         match self {
-            Action::Delete => "Delete",
             Action::Unload => "Unload",
             Action::Hide => "Hide",
             Action::Lock => "Lock",
@@ -447,7 +436,6 @@ impl Action {
 
 fn slot(action: Action) -> usize {
     match action {
-        Action::Delete => 3,
         Action::Unload => 2,
         Action::Hide => 0,
         Action::Lock => 1,
@@ -495,14 +483,12 @@ mod test {
     }
 
     #[test]
-    fn delete_greys_out_the_rest() {
-        let entries = [entry(1, false, false)];
-        let catalog = Catalog::new(entries.to_vec());
-        let mut sel = Selection::new(Thing::Doc(entries[0].0), &catalog);
-        sel.tap(Action::Delete);
-        sel.tap(Action::Lock);
-        let batch = sel.batch();
-        assert!(batch.delete && batch.lock.is_none());
+    fn what_is_deleted_is_said_to_be_so_and_nothing_else() {
+        let batch = Batch {
+            lock: Some(true),
+            delete: true,
+            ..Batch::default()
+        };
         assert_eq!(
             batch
                 .summary("1 document", false)
@@ -572,7 +558,7 @@ mod test {
             .step_by(4)
             .filter_map(|x| scene.hit(Point::new(x, 2092)))
             .collect();
-        assert!(hits.contains(&Id::Toggle(Action::Delete)));
+        assert!(hits.contains(&Id::Delete));
         assert!(hits.contains(&Id::Done));
         assert!(hits.contains(&Id::Move) && hits.contains(&Id::Space));
         let kept = scene.nodes().iter().all(|node| {

@@ -139,18 +139,19 @@ pub(crate) enum Task {
     /// Has a document whose content is on the server alone come back once
     /// that is in reach, if wanted, or stay there.
     Want { doc: DocID, wanted: bool },
-    /// Has the content of a document the server took whole part from the
-    /// tablet, keeping `cover`, a PNG, as its preview, and answers on
-    /// `reply` once it does, or with nothing if the server has yet to take
-    /// any of it.
+    /// Has the content of `docs` part from the tablet, each keeping a PNG as
+    /// its preview, if it comes with one, and answers on `reply` with those
+    /// that do: the server may have yet to take some of the others.
     Unload {
-        reply: Reply<()>,
-        cover: Option<Vec<u8>>,
-        doc: DocID,
+        docs: Vec<(DocID, Option<Vec<u8>>)>,
+        reply: Reply<Vec<DocID>>,
     },
-    /// Answers on the reply with the documents that may be unloaded, and the
-    /// bytes each would free.
-    Spare(Reply<Vec<(DocID, u64)>>),
+    /// Answers on `reply` with those of `docs`, or of all documents, that may
+    /// be unloaded, and the bytes each would free.
+    Spare {
+        reply: Reply<Vec<(DocID, u64)>>,
+        docs: Option<Vec<DocID>>,
+    },
     /// Writes a new document as `written`, and its catalog entry, answering
     /// on `reply` once it is, or with nothing if it could not be.
     Fork {
@@ -667,14 +668,13 @@ impl Store {
             } => {
                 reply.send(self.roomy(|store| store.make(doc, &meta, &written)))
             },
-            Task::Unload { reply, cover, doc } => {
-                let cover = cover.as_deref();
-                reply.send(self.roomy(|store| store.unload(doc, cover)))
-            },
+            Task::Unload { reply, docs } => reply.send(self.unload(&docs)),
             Task::Want { doc, wanted } => {
                 self.roomy(|store| store.want(doc, wanted))
             },
-            Task::Spare(reply) => reply.send(self.spare()),
+            Task::Spare { reply, docs } => {
+                reply.send(self.spare(docs.as_deref()))
+            },
             Task::Delete { doc } => {
                 self.untidy = true;
                 self.discard(doc)
@@ -1964,18 +1964,18 @@ pub(crate) mod test {
         let late = || {
             let (tasks, inbox) = channel::<Task>();
             thread::spawn(move || {
-                let Ok(Task::Spare(reply)) = inbox.recv() else {
+                let Ok(Task::Footprint(reply)) = inbox.recv() else {
                     return;
                 };
                 thread::sleep(Duration::from_millis(200));
-                let _ = reply.send(Ok(Vec::new()));
+                let _ = reply.send(Ok(Footprint::default()));
             });
             tasks
         };
         let patience = Some(Duration::from_millis(20));
-        let hurried = super::asked(&late(), Task::Spare, patience);
+        let hurried = super::asked(&late(), Task::Footprint, patience);
         assert_eq!(hurried.unwrap(), None, "the app gives up");
-        let waited = wait(&late(), Task::Spare);
+        let waited = wait(&late(), Task::Footprint);
         assert!(waited.unwrap().is_some(), "the sync thread waits");
     }
 
@@ -2661,7 +2661,12 @@ pub(crate) mod test {
 
     /// Unloads `doc`, the server seen to hold all of it.
     fn parted(store: &mut Store, doc: DocID) {
-        store.unload(doc, None).unwrap();
+        assert_eq!(
+            store
+                .unload(&[(doc, None)])
+                .unwrap(),
+            [doc]
+        );
         store.part(doc).unwrap();
     }
 
@@ -2684,19 +2689,27 @@ pub(crate) mod test {
             .import(file, &meta(), pdf(file))
             .unwrap();
         assert!(
-            store.spare().unwrap().is_empty(),
+            store
+                .spare(None)
+                .unwrap()
+                .is_empty(),
             "never backed up"
         );
-        assert!(store.unload(doc, None).is_err());
+        assert_eq!(
+            store
+                .unload(&[(doc, None)])
+                .unwrap(),
+            []
+        );
         assert!(store.load(doc).is_ok(), "and nothing let go of");
         acked(&mut store, doc);
-        let spare = store.spare().unwrap();
+        let spare = store.spare(None).unwrap();
         assert_eq!(spare.len(), 1);
         assert!(spare[0].1 >= file.len() as u64, "{spare:?}");
         let content = store.load(doc).unwrap().doc.tree();
         let server = stored(&store);
         store
-            .unload(doc, Some(b"a preview"))
+            .unload(&[(doc, Some(b"a preview".to_vec()))])
             .unwrap();
         store.part(doc).unwrap();
         store.tidy();
@@ -2733,7 +2746,12 @@ pub(crate) mod test {
             .unwrap();
         acked(&mut store, doc);
         let content = store.load(doc).unwrap().doc.tree();
-        store.unload(doc, None).unwrap();
+        assert_eq!(
+            store
+                .unload(&[(doc, None)])
+                .unwrap(),
+            [doc]
+        );
         swept(&mut store);
         drop(store);
         let mut store = Store::open(dir.path())
@@ -2791,16 +2809,31 @@ pub(crate) mod test {
     fn an_edit_not_backed_up_keeps_its_note_on_the_tablet() {
         let (_dir, mut store, doc) = noted();
         acked(&mut store, doc);
-        assert_eq!(store.spare().unwrap().len(), 1);
+        assert_eq!(store.spare(None).unwrap().len(), 1);
         let mut live = Doc::new(Body::Canvas);
         let edit = wrote(&mut live, 50);
         store
             .journal(doc, 1, &edit)
             .unwrap();
-        assert!(store.spare().unwrap().is_empty());
-        assert!(store.unload(doc, None).is_err());
+        assert!(
+            store
+                .spare(None)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            store
+                .unload(&[(doc, None)])
+                .unwrap(),
+            []
+        );
         store.task(checkpoint(doc, &live, 1));
-        assert!(store.unload(doc, None).is_err());
+        assert_eq!(
+            store
+                .unload(&[(doc, None)])
+                .unwrap(),
+            []
+        );
         acked(&mut store, doc);
         parted(&mut store, doc);
         let more = insert(&live, 90);
@@ -2904,6 +2937,77 @@ pub(crate) mod test {
         }))
     }
 
+    /// Four documents, all of which the server has: two that share a file,
+    /// one of them with an older version, one linked to that version, and one
+    /// linked to that one.
+    fn linked() -> (TempDir, Store, [DocID; 4]) {
+        let (dir, mut store, first) = noted();
+        let files = [&b"%PDF-1.4 one"[..], b"%PDF-1.4 another, longer"];
+        let hashes = files.map(|file| store.objects.put(file).unwrap());
+        let docs = [first, fresh(), fresh(), fresh()];
+        docs[1..]
+            .iter()
+            .for_each(|doc| store.task(created(*doc)));
+        let mut write = |doc, edit| {
+            let mut live = Doc::new(Body::Canvas);
+            live.apply(&edit).unwrap();
+            store.task(checkpoint(doc, &live, 1));
+            store.refs(doc).unwrap().head
+        };
+        let link = |to| {
+            let shown = Tree::leaf(GlyphID(2), Body::Snap);
+            let link = Tree {
+                kids: vec![shown],
+                ..Tree::leaf(GlyphID(1), taken(to, true))
+            };
+            Edit::insert(GlyphID::ROOT, 0, link)
+        };
+        let [one, other] = hashes;
+        let old = write(docs[0], pasted(other));
+        write(docs[0], pasted(one));
+        write(docs[1], pasted(one));
+        let to = write(docs[2], link((docs[0], old)));
+        write(docs[3], link((docs[2], to)));
+        (dir, store, docs)
+    }
+
+    #[test]
+    fn unloading_frees_as_much_as_was_said() {
+        let bytes = |store: &Store| -> u64 {
+            let sizes = store
+                .objects
+                .list()
+                .unwrap()
+                .into_iter()
+                .map(|hash| store.objects.path(&hash))
+                .map(|path| fs::metadata(path).unwrap().len());
+            sizes.sum()
+        };
+        let freed = [0, 1, 2, 3].map(|n| {
+            let (dir, store, docs) = linked();
+            drop(store);
+            let mut store = Store::open(dir.path()).unwrap();
+            docs.iter()
+                .for_each(|doc| acked(&mut store, *doc));
+            swept(&mut store);
+            let before = bytes(&store);
+            let said = store.spare(None).unwrap();
+            let said = said
+                .iter()
+                .find(|(doc, _)| *doc == docs[n]);
+            parted(&mut store, docs[n]);
+            swept(&mut store);
+            assert_eq!(said.unwrap().1, before - bytes(&store), "{n}");
+            said.unwrap().1
+        });
+        assert!(
+            freed
+                .iter()
+                .all(|bytes| *bytes > 0),
+            "{freed:?}"
+        );
+    }
+
     #[test]
     fn a_link_to_a_document_does_not_keep_its_file_once_it_is_unloaded() {
         let (_dir, mut store, note) = noted();
@@ -2931,13 +3035,13 @@ pub(crate) mod test {
         store
             .file(note, &Meta { links, ..entry })
             .unwrap();
-        let spare = store.spare().unwrap();
+        let spare = store.spare(None).unwrap();
         assert!(
             spare.is_empty(),
             "the note's link is not backed up"
         );
         acked(&mut store, note);
-        let freed = store.spare().unwrap();
+        let freed = store.spare(None).unwrap();
         let freed = freed
             .iter()
             .find(|(doc, _)| *doc == book);

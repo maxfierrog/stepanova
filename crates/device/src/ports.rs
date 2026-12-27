@@ -554,23 +554,30 @@ impl Ports {
         self.ask(tell(|store| Ok(store.owed().len())))
     }
 
-    /// The documents that may be unloaded, and the bytes each would free.
-    pub(crate) fn spare(&self) -> HashMap<DocID, u64> {
-        self.ask(Task::Spare)
-            .unwrap_or_default()
-            .into_iter()
-            .collect()
+    /// Those of `docs`, or of all documents, that may be unloaded, and the
+    /// bytes each would free, if the store could tell.
+    pub(crate) fn spare(
+        &self,
+        docs: Option<Vec<DocID>>,
+    ) -> Option<HashMap<DocID, u64>> {
+        self.ask(|reply| Task::Spare { reply, docs })
+            .map(HashMap::from_iter)
     }
 
-    /// Has the content of `doc` go once the server is seen to hold all of
-    /// it, keeping `cover` as its preview; nothing if it has yet to take any.
+    /// Has the content of `docs` go once the server is seen to hold all of
+    /// it, each keeping what comes with it as its preview. Returns which do:
+    /// of the others it may have yet to take some.
     pub(crate) fn unload(
         &self,
-        doc: DocID,
-        cover: Option<Vec<u8>>,
-    ) -> Option<()> {
-        self.ask(|reply| Task::Unload { reply, cover, doc })
-            .inspect(|()| self.back(Command::Look))
+        docs: Vec<(DocID, Option<Vec<u8>>)>,
+    ) -> Vec<DocID> {
+        let gone = self
+            .ask(|reply| Task::Unload { reply, docs })
+            .unwrap_or_default();
+        if !gone.is_empty() {
+            self.back(Command::Look);
+        }
+        gone
     }
 
     /// Has `doc`, whose content is on the server alone, come back once that

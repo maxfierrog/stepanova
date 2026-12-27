@@ -956,26 +956,29 @@ impl Shelf {
         self.house(docs, home);
     }
 
-    /// Unloads `doc`, keeping its preview. Returns whether it could be: the
-    /// server may have yet to take some of it.
-    pub(crate) fn unload(&mut self, doc: DocID, ports: &Ports) -> bool {
-        let cover = self
-            .previews
-            .get(&doc)
-            .and_then(|preview| {
-                preview
-                    .full
-                    .pixmap()
-                    .encode_png()
-                    .ok()
-            });
-        let done = ports.unload(doc, cover).is_some();
-        let home = match done {
-            true => Home::Server,
-            false => Home::Device,
+    /// Unloads `docs`, keeping their previews. Returns those it could: the
+    /// server may have yet to take some of the others.
+    pub(crate) fn unload(
+        &mut self,
+        docs: &[DocID],
+        ports: &Ports,
+    ) -> Vec<DocID> {
+        let cover = |doc| {
+            let preview = self.previews.get(doc)?;
+            preview
+                .full
+                .pixmap()
+                .encode_png()
+                .ok()
         };
-        self.house(&[doc], home);
-        done
+        let covers = docs
+            .iter()
+            .map(|doc| (*doc, cover(doc)))
+            .collect();
+        let gone = ports.unload(covers);
+        self.house(docs, Home::Device);
+        self.house(&gone, Home::Server);
+        gone
     }
 
     /// The documents unloading would free most of the room taken for
@@ -1030,11 +1033,10 @@ impl Shelf {
         let Some(undo) = self.undo.take() else {
             return Default::default();
         };
-        let unloaded = undo
-            .unloaded
-            .into_iter()
-            .filter(|doc| self.unload(*doc, ports))
-            .collect();
+        let unloaded = match &undo.unloaded[..] {
+            [] => Vec::new(),
+            docs => self.unload(docs, ports),
+        };
         undo.deleted
             .iter()
             .for_each(|doc| {
@@ -1679,7 +1681,12 @@ impl Shelf {
             .filter(|meta| meta.home == Home::Wanted)
             .count();
         self.want(&away, false, ports);
-        let spare = ports.spare();
+        let told = ports.spare(Some(here.clone()));
+        let lacks = match told {
+            Some(_) => "not on the server yet",
+            None => "not unloaded",
+        };
+        let spare = told.unwrap_or_default();
         let (ready, late): (Vec<DocID>, Vec<DocID>) = here
             .into_iter()
             .partition(|doc| spare.contains_key(doc));
@@ -1694,12 +1701,8 @@ impl Shelf {
         });
         let left = (coming > 0)
             .then(|| format!("{} left on the server", select::counted(coming)));
-        let not = (!late.is_empty()).then(|| {
-            format!(
-                "{} not on the server yet",
-                select::counted(late.len())
-            )
-        });
+        let not = (!late.is_empty())
+            .then(|| format!("{} {lacks}", select::counted(late.len())));
         (
             ready,
             done.into_iter()
@@ -2284,15 +2287,21 @@ mod test {
             tasks
                 .iter()
                 .for_each(|task| match task {
-                    Task::Spare(reply) => {
+                    Task::Spare { reply, .. } => {
                         drop(reply.send(Ok(spare.clone())));
                     },
                     Task::Want { doc, wanted } => {
                         let _ = told.send((doc, Some(wanted)));
                     },
-                    Task::Unload { reply, doc, .. } => {
-                        let _ = told.send((doc, None));
-                        drop(reply.send(Ok(())));
+                    Task::Unload { reply, docs } => {
+                        let docs: Vec<DocID> = docs
+                            .into_iter()
+                            .map(|(doc, _)| doc)
+                            .collect();
+                        docs.iter().for_each(|doc| {
+                            let _ = told.send((*doc, None));
+                        });
+                        drop(reply.send(Ok(docs)));
                     },
                     _ => {},
                 });

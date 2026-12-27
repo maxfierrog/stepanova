@@ -5027,20 +5027,26 @@ pub(crate) mod test {
         store
             .send(Task::Buffer(Buffer::default()))
             .unwrap();
-        let cover = None;
-        ask(store, |reply| Task::Unload { reply, cover, doc })
-            .unwrap()
-            .expect("the server holds it whole");
+        let docs = vec![(doc, None)];
+        let gone = ask(store, |reply| Task::Unload { reply, docs });
+        assert_eq!(
+            gone.unwrap(),
+            Some(vec![doc]),
+            "the server holds it whole"
+        );
         made(store, move |store| store.part(doc)).unwrap();
         ask(store, Task::Footprint).unwrap();
     }
 
     /// Has `store` unload `doc`, and says nothing of the server holding it.
     fn leaves(store: &Sender<Task>, doc: DocID) {
-        let cover = None;
-        ask(store, |reply| Task::Unload { reply, cover, doc })
-            .unwrap()
-            .expect("the server took it whole");
+        let docs = vec![(doc, None)];
+        let gone = ask(store, |reply| Task::Unload { reply, docs });
+        assert_eq!(
+            gone.unwrap(),
+            Some(vec![doc]),
+            "the server took it whole"
+        );
     }
 
     /// Has a pass of `mirror` do nothing but what every pass does, and then

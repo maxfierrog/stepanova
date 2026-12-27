@@ -668,7 +668,7 @@ pub(crate) mod test {
         fs::write(
             libraries
                 .root(other)
-                .join("format"),
+                .join("FORMAT"),
             "0",
         )
         .unwrap();

@@ -74,7 +74,8 @@ pub fn pictures(marks: &[Mark]) -> Vec<Vec<u8>> {
 
 /// The frames `marks` are read in: each as wide as all they show, with the
 /// margin around it, and no higher than is read well, top first; none if
-/// they show nothing.
+/// they show nothing. One that would end across a mark ends in the widest gap
+/// a little above that, if there is one.
 pub fn frames(marks: &[Mark]) -> Vec<Rect> {
     let Some(shown) = marks
         .iter()
@@ -91,13 +92,44 @@ pub fn frames(marks: &[Mark]) -> Vec<Rect> {
         min: shown.min + -Point::new(edge, edge),
         max: shown.max + Point::new(edge, edge),
     };
-    iter::successors(Some(all.min.y), |top| Some(*top + high))
-        .take_while(|top| *top < all.max.y)
-        .map(|top| Rect {
-            max: Point::new(all.max.x, all.max.y.min(top + high)),
+    let mut spans: Vec<(Sp, Sp)> = marks
+        .iter()
+        .map(bounds)
+        .map(|area| (area.min.y, area.max.y))
+        .collect();
+    spans.sort_unstable();
+    let end = |top: Sp| match top + high < all.max.y {
+        true => clear(&spans, (top + Sp(high.0 / 4 * 3), top + high)),
+        false => all.max.y,
+    };
+    let next =
+        |(_, foot): &(Sp, Sp)| (*foot < all.max.y).then(|| (*foot, end(*foot)));
+    iter::successors(Some((all.min.y, end(all.min.y))), next)
+        .map(|(top, foot)| Rect {
+            max: Point::new(all.max.x, foot),
             min: Point::new(all.min.x, top),
         })
         .collect()
+}
+
+/// Where between `least` and `most` to end a frame, `spans` the heights that
+/// its marks take, in order: at the most, unless one goes across that; or else
+/// in the middle of the widest gap, if there is any.
+fn clear(spans: &[(Sp, Sp)], (least, most): (Sp, Sp)) -> Sp {
+    let across = |(top, foot): &(Sp, Sp)| *top < most && *foot > most;
+    if !spans.iter().any(across) {
+        return most;
+    }
+    spans
+        .iter()
+        .scan(least, |from, (top, foot)| {
+            let gap = (*from, *top);
+            *from = (*from).max(*foot);
+            Some(gap)
+        })
+        .filter(|(from, to)| from < to && *to < most)
+        .max_by_key(|(from, to)| to.0 - from.0)
+        .map_or(most, |(from, to)| Sp((from.0 + to.0) / 2))
 }
 
 /// How many pixels to the point make `frame` as large as `room`, wide and
@@ -320,6 +352,30 @@ mod test {
             .filter(|pixel| pixel.red() < 200)
             .count();
         assert!(shows > 1_000, "as thin as it is: {shows}");
+    }
+
+    #[test]
+    fn a_long_question_is_cut_between_its_lines_of_writing() {
+        (24..44).for_each(|pitch| {
+            let rows: Vec<f32> = (0..1_800 / pitch)
+                .map(|row| (row * pitch) as f32)
+                .collect();
+            let marks: Vec<Mark> = rows
+                .iter()
+                .flat_map(|y| {
+                    [0.0, 200.0]
+                        .map(|x| line((x, *y), (x + 8.0, y + 14.0), 1.2, BLACK))
+                })
+                .collect();
+            let frames = frames(&marks);
+            let whole = |y: &f32| {
+                frames
+                    .iter()
+                    .any(|at| pt(at.min.y) <= *y && y + 14.0 <= pt(at.max.y))
+            };
+            assert!(frames.len() > 1);
+            assert!(rows.iter().all(whole), "{pitch} apart");
+        });
     }
 
     #[test]

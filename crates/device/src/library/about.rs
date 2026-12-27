@@ -9,6 +9,7 @@
 //! however the typing ends, unless nothing is left of it.
 
 use std::hash::Hash;
+use std::iter;
 
 use stepanova_core::meta::Home;
 use stepanova_core::meta::Meta;
@@ -17,10 +18,9 @@ use stepanova_core::spaces::LONG;
 use stepanova_ui::geom::Area;
 use stepanova_ui::icon::Icon;
 use stepanova_ui::keyboard::Key;
-use stepanova_ui::scene::Align;
-use stepanova_ui::scene::Look;
 use stepanova_ui::scene::Scene;
 use stepanova_ui::token::SMALL;
+use stepanova_ui::token::TEXT_PRIMARY;
 use stepanova_ui::token::TEXT_SECONDARY;
 use stepanova_ui::widget;
 use stepanova_ui::widget::wrap;
@@ -40,7 +40,16 @@ const WIDTH: i32 = 1060;
 const LINE: i32 = 39;
 const GAP: i32 = 20;
 /// How many lines what a work is about takes at most.
-const ABOUT: usize = 7;
+const ABOUT: usize = 6;
+
+/// How wide the names of the facts are, at the left of them.
+const NAMES: i32 = 190;
+
+/* TYPE ALIASES */
+
+/// A line of a fact: what it is of, or nothing where the one before goes on,
+/// and what it says.
+pub(crate) type Line = (&'static str, String);
 
 /* ENUMERATIONS */
 
@@ -51,7 +60,7 @@ pub(crate) enum Id {
     Key(Key),
     /// Everything outside the card.
     Outside,
-    /// The title and its pencil.
+    /// The field of the title.
     Title,
     Close,
     /// The card itself.
@@ -69,9 +78,8 @@ pub(crate) struct Opened {
 /// What the card says.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct About {
-    /// Lines of facts, each a few joined by middle dots, by what they tell
-    /// of.
-    pub(crate) facts: Vec<Vec<String>>,
+    /// Lines of facts, the first of each fact named, by what they tell of.
+    pub(crate) facts: Vec<Vec<Line>>,
     pub(crate) title: String,
 }
 
@@ -104,7 +112,10 @@ pub(crate) fn view(
     widget::modal(scene, size, (Id::Outside, id), card);
     open.naming
         .view(scene, Id::Title, (x, y, WIDTH), &about.title);
-    let close = (x + WIDTH - 24 - widget::CLOSE, y + 28);
+    let close = (
+        x + WIDTH - 24 - widget::CLOSE,
+        y + 66 - widget::CLOSE / 2,
+    );
     widget::close(scene, Id::Close, close);
     let lines = about
         .facts
@@ -119,12 +130,12 @@ pub(crate) fn view(
         .enumerate()
         .for_each(|(at, (n, line))| {
             let top = y + 150 + LINE * at as i32 + GAP * n as i32;
-            let look = Look::label(line, SMALL, TEXT_SECONDARY, Align::Start);
-            scene.push(
-                id,
-                Area::sized(x + SIDE, top, WIDTH - 2 * SIDE, 31),
-                look,
-            );
+            let wide = WIDTH - 2 * SIDE - NAMES;
+            let (name, said) = line;
+            let at = Area::sized(x + SIDE, top, NAMES, 31);
+            widget::text(scene, id, at, name, SMALL, TEXT_SECONDARY);
+            let at = Area::sized(x + SIDE + NAMES, top, wide, 31);
+            widget::text(scene, id, at, said, SMALL, TEXT_PRIMARY);
         });
     let key = |key| Id::Key(key);
     typing.view(scene, size, "Done", key);
@@ -133,7 +144,7 @@ pub(crate) fn view(
 /* Utilities for view */
 
 /// How tall the lines of `facts` are, all told.
-fn tall(facts: &[Vec<String>]) -> i32 {
+fn tall(facts: &[Vec<Line>]) -> i32 {
     let gaps = facts.len().saturating_sub(1) as i32;
     let lines: usize = facts.iter().map(Vec::len).sum();
     LINE * lines as i32 + GAP * gaps
@@ -141,54 +152,58 @@ fn tall(facts: &[Vec<String>]) -> i32 {
 
 /// What the card says of a document, as far as it is known: who wrote it,
 /// when it appeared and what it goes by; what it is about; and its kind and
-/// size, in which space it is, as `at` says, and its dates.
-pub(crate) fn facts(meta: &Meta, at: Option<String>) -> Vec<Vec<String>> {
+/// size, where it is, in which space, as `at` says, and its dates.
+pub(crate) fn facts(meta: &Meta, at: Option<String>) -> Vec<Vec<Line>> {
     let work = &meta.work;
-    let by = match &meta.by()[..] {
-        [] => String::new(),
-        by => format!("By {}", by.join(", ")),
-    };
-    let appeared = joined([
-        spelled(&work.date),
-        work.publisher.clone(),
-        work.language.clone(),
-    ]);
+    let by = meta.by();
+    let author = if by.len() > 1 { "Authors" } else { "Author" };
+    let appeared = joined([spelled(&work.date), work.publisher.clone()]);
     let known = vec![
-        (by, 2),
-        (appeared, 2),
-        (work.edition.clone(), 2),
-        (joined([work.id.clone(), bare(&work.source)]), 1),
+        (author, by.join(", "), 2),
+        ("Published", appeared, 1),
+        ("Edition", work.edition.clone(), 1),
+        ("Language", work.language.clone(), 1),
+        ("Identifier", work.id.clone(), 1),
+        ("Link", bare(&work.source), 1),
     ];
     let about = vec![
-        (work.about.clone(), ABOUT),
-        (work.tags.join(", "), 2),
+        ("About", work.about.clone(), ABOUT),
+        ("Tags", work.tags.join(", "), 2),
     ];
-    let file = format!("{} · {}", kind(meta), home(meta));
     let own = vec![
-        (file, 1),
-        (at.unwrap_or_default(), 2),
-        (dates(meta), 1),
+        ("Type", kind(meta), 1),
+        ("Location", home(meta).to_owned(), 1),
+        ("In", at.unwrap_or_default(), 1),
+        (made(meta), day(meta.created), 1),
+        ("Opened", day(meta.opened), 1),
     ];
     [known, about, own]
         .into_iter()
         .map(|facts| {
-            let lines = |(said, most): (String, usize)| {
-                wrap(&said, SMALL, WIDTH - 2 * SIDE, most)
-            };
-            facts.into_iter().flat_map(lines)
+            facts
+                .into_iter()
+                .flat_map(|(name, said, most)| lines((name, &said), most))
+                .collect()
         })
-        .map(Iterator::collect)
-        .filter(|facts: &Vec<String>| !facts.is_empty())
+        .filter(|facts: &Vec<Line>| !facts.is_empty())
         .collect()
 }
 
-/// What there is of `parts`, parted by middle dots.
+/// The lines, `most` of them, of the fact `said` of what is `name`d so; none
+/// if nothing is.
+fn lines((name, said): (&'static str, &str), most: usize) -> Vec<Line> {
+    let names = iter::once(name).chain(iter::repeat(""));
+    let said = wrap(said, SMALL, WIDTH - 2 * SIDE - NAMES, most);
+    names.zip(said).collect()
+}
+
+/// What there is of `parts`, with a comma between.
 fn joined<const N: usize>(parts: [String; N]) -> String {
     let some: Vec<String> = parts
         .into_iter()
         .filter(|part| !part.is_empty())
         .collect();
-    some.join(" · ")
+    some.join(", ")
 }
 
 /// The web address `source` without what every one has.
@@ -213,7 +228,7 @@ pub(crate) fn home(meta: &Meta) -> &'static str {
 /// When a document was made and last opened.
 pub(crate) fn dates(meta: &Meta) -> String {
     format!(
-        "{} {} · Opened {}",
+        "{} {}, opened {}",
         made(meta),
         day(meta.created),
         day(meta.opened)
@@ -309,7 +324,7 @@ fn made(meta: &Meta) -> &'static str {
 
 /// A document's kind and size, and when it was last opened.
 pub(crate) fn idle(meta: &Meta) -> String {
-    format!("{} · Opened {}", kind(meta), day(meta.opened))
+    format!("{}, opened {}", kind(meta), day(meta.opened))
 }
 
 /// A document's kind, and how many pages, turns or words it has.
@@ -322,8 +337,8 @@ fn kind(meta: &Meta) -> String {
         Root::Pdf => "page",
     };
     match meta.count {
-        Some(1) => format!("{name} · 1 {part}"),
-        Some(n) => format!("{name} · {} {part}s", grouped(n)),
+        Some(1) => format!("{name}, 1 {part}"),
+        Some(n) => format!("{name}, {} {part}s", grouped(n)),
         None => name.to_owned(),
     }
 }
@@ -352,11 +367,12 @@ mod test {
     use stepanova_core::meta::Work;
     use stepanova_core::version::Stamp;
     use stepanova_ui::geom::Point;
+    use stepanova_ui::scene::Look;
     use stepanova_ui::scene::Node;
 
     fn about() -> About {
         About {
-            facts: vec![vec!["Note · On device".into(), "Created".into()]],
+            facts: vec![vec![("Type", "Note".into())]],
             title: "Note, 20 Dec 2026".into(),
         }
     }
@@ -370,10 +386,11 @@ mod test {
             "nothing else is known"
         );
         meta.author = Some("Friedrich Nietzsche".into());
-        assert_eq!(facts(&meta, None)[0], ["By Friedrich Nietzsche"]);
+        let author = [("Author", "Friedrich Nietzsche".to_owned())];
+        assert_eq!(facts(&meta, None)[0], author);
         assert_eq!(facts(&meta, None).len(), 2);
         assert!(
-            summary(&meta, (900, 0)).starts_with("Friedrich Nietzsche · Note")
+            summary(&meta, (900, 0)).starts_with("Friedrich Nietzsche, Note")
         );
     }
 
@@ -394,27 +411,43 @@ mod test {
         meta.work = known;
         let told = facts(&meta, None);
         let lines: Vec<usize> = told.iter().map(Vec::len).collect();
-        assert_eq!(lines, [2 + 1 + 1, ABOUT + 1, 2], "{told:?}");
+        assert_eq!(
+            lines,
+            [2 + 1 + 1 + 1 + 1, ABOUT + 1, 4],
+            "{told:?}"
+        );
         assert!(
-            told[0][1].ends_with('…'),
+            told[0][1].1.ends_with('…'),
             "as many authors as fit"
         );
+        let said = |(name, said): &Line| format!("{name}: {said}");
+        let rest: Vec<String> = told[0][2..]
+            .iter()
+            .map(said)
+            .collect();
         assert_eq!(
-            told[0][2..],
+            rest,
             [
-                "12 Jun 2017 · NeurIPS · English",
-                "arXiv 1706.03762 · arxiv.org/pdf/1706.03762",
+                "Published: 12 Jun 2017, NeurIPS",
+                "Language: English",
+                "Identifier: arXiv 1706.03762",
+                "Link: arxiv.org/pdf/1706.03762",
             ]
         );
-        assert_eq!(told[1][ABOUT], "Attention, Translation");
+        assert_eq!(
+            said(&told[1][ABOUT]),
+            "Tags: Attention, Translation"
+        );
         assert!(
             told.iter()
                 .flatten()
-                .all(|line| widget::measure(line, SMALL) <= WIDTH - 2 * SIDE)
+                .all(|(_, line)| {
+                    widget::measure(line, SMALL) <= WIDTH - 2 * SIDE - NAMES
+                })
         );
         assert_eq!(
             summary(&meta, (900, 0)),
-            "Ashish Vaswani et al. · Note · 12 Jun 2017"
+            "Ashish Vaswani et al., Note, 12 Jun 2017"
         );
         let written = ["1895", "2017-06", "2017-13-01", "c. 380 BC", ""];
         assert_eq!(
@@ -465,7 +498,7 @@ mod test {
         assert_eq!(under(&of(Root::Session, &[], "")), day(added));
         assert_eq!(
             summary(&book, (330, 0)),
-            "Friedrich Nietzsche · 1895"
+            "Friedrich Nietzsche, 1895"
         );
         assert_eq!(summary(&book, (100, 100)), "", "no room");
         let paper = Meta {
@@ -480,9 +513,9 @@ mod test {
         assert_eq!(
             said,
             [
-                "Friedrich Nietzsche · 2 Nov 2022",
-                "Friedrich Nietzsche · 2022",
-                "Friedrich Nietzsche · 2022"
+                "Friedrich Nietzsche, 2 Nov 2022",
+                "Friedrich Nietzsche, 2022",
+                "Friedrich Nietzsche, 2022"
             ],
             "the year at least, though the title gives way"
         );
@@ -492,7 +525,7 @@ mod test {
         };
         assert_eq!(
             summary(&away, (900, 0)),
-            "Friedrich Nietzsche · EPUB · 1895 · On server"
+            "Friedrich Nietzsche, EPUB, 1895, On server"
         );
         let answered = Meta {
             news: true,
@@ -502,7 +535,7 @@ mod test {
         let when = day(added);
         assert_eq!(
             summary(&answered, (900, 0)),
-            format!("New answer · AIS · 4 turns · {when}")
+            format!("New answer, AIS, 4 turns, {when}")
         );
     }
 
@@ -515,16 +548,16 @@ mod test {
                 ..Meta::new("It".into(), Stamp(0))
             })
         };
-        assert_eq!(of(Root::Pdf, Some(15)), "PDF · 15 pages");
-        assert_eq!(of(Root::Session, Some(4)), "AIS · 4 turns");
-        assert_eq!(of(Root::Session, Some(1)), "AIS · 1 turn");
+        assert_eq!(of(Root::Pdf, Some(15)), "PDF, 15 pages");
+        assert_eq!(of(Root::Session, Some(4)), "AIS, 4 turns");
+        assert_eq!(of(Root::Session, Some(1)), "AIS, 1 turn");
         assert_eq!(of(Root::Session, None), "AIS");
         assert_eq!(of(Root::Canvas, None), "Note");
         assert_eq!(
             of(Root::Epub, Some(114_280)),
-            "EPUB · 114,280 words"
+            "EPUB, 114,280 words"
         );
-        assert_eq!(of(Root::Epub, Some(999)), "EPUB · 999 words");
+        assert_eq!(of(Root::Epub, Some(999)), "EPUB, 999 words");
     }
 
     #[test]
@@ -574,7 +607,7 @@ mod test {
             words.unwrap()
         };
         let still = seen(None);
-        assert_eq!(still.0, SIDE);
+        assert_eq!(still.0, SIDE + 20);
         assert_eq!(seen(Some(&[])), still, "chosen whole");
         assert_eq!(seen(Some(&[Key::Char('N')])), still, "typed");
     }

@@ -66,6 +66,8 @@ pub const PARTS: [Part; 17] = [
 const SLEEPS: [u16; 4] = [5, 20, 60, 0];
 /// How many items of panels are named at most.
 const NAMED: usize = 4;
+/// What is between the names of several pages, each in quotes.
+const PARTED: &str = "\u{201d}, \u{201c}";
 
 /* TYPE ALIASES */
 
@@ -455,7 +457,7 @@ impl Change<Piece> {
         match (&self.before, &self.after) {
             (Piece::Spaces(was), Piece::Spaces(is)) if was.refiled(is) > 0 => {
                 let moved = some(was.refiled(is), "document");
-                format!(" \u{b7} {moved} moved")
+                format!(", {moved} moved")
             },
             _ => String::new(),
         }
@@ -591,7 +593,7 @@ impl Piece {
                     let says = says
                         .iter()
                         .filter(|_| one != two)
-                        .map(|says| format!(" \u{b7} {says}"));
+                        .map(|says| format!(", {says}"));
                     format!(
                         "\u{201c}{name}\u{201d}{}",
                         says.collect::<String>()
@@ -648,8 +650,8 @@ impl Piece {
         }
         let own = Piece::own(pieces);
         let of = |own: &str| match named {
-            Some(Piece::Pages(_)) if own.contains(" \u{b7} ") => {
-                format!("{name} \u{201c}{own}\u{201d}")
+            Some(Piece::Pages(_)) if own.contains(PARTED) => {
+                format!("{name} {own}")
             },
             Some(Piece::Pages(_)) => {
                 format!("Library page \u{201c}{own}\u{201d}")
@@ -1060,7 +1062,7 @@ fn whole(pieces: &[&Piece]) -> Option<Vec<Vec<Page>>> {
 }
 
 /// `pages` by their names, or the titles of the sections of one that has none,
-/// a middle dot between pages.
+/// each in quotes if they are several.
 fn titled(pages: Vec<&Page>) -> String {
     let told: Vec<String> = pages
         .into_iter()
@@ -1072,7 +1074,11 @@ fn titled(pages: Vec<&Page>) -> String {
             name => name.to_owned(),
         })
         .collect();
-    told.join(" · ")
+    match &told[..] {
+        [one] => one.clone(),
+        [] => String::new(),
+        all => format!("\u{201c}{}\u{201d}", all.join(PARTED)),
+    }
 }
 
 #[cfg(test)]
@@ -1246,7 +1252,7 @@ mod test {
             (Some(renamed), "Job: “News” → “The news”"),
             (
                 Some(both),
-                "Job: “The news” · Off → “Late news” · Every day at 20:00, New York time",
+                "Job: “The news”, Off → “Late news”, Every day at 20:00, New York time",
             ),
             (
                 None,
@@ -1396,7 +1402,7 @@ mod test {
             told,
             [
                 "Space: “Home” → “Library”",
-                "Space: “Physics” → “Science” · 1 document moved",
+                "Space: “Physics” → “Science”, 1 document moved",
                 "Space “Papers”: Science / Papers → Papers",
                 "Space “Cooking”: 2 documents moved",
                 "Space “Travel”: Removed",

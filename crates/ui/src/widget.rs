@@ -485,6 +485,32 @@ where
     Area::sized(x + 82, middle - 21, right - 161 - x, 42)
 }
 
+/// Adds a field filling `area` as widget `id`: the text in it, in `kind`, or its
+/// hint while there is none, in a box, whose edge is black while it is `on`,
+/// being typed into, with the caret after the text.
+pub fn field<I>(
+    scene: &mut Scene<I>,
+    id: I,
+    area: Area,
+    words: (&str, &str),
+    (kind, on): (Type, bool),
+) where
+    I: Copy + Eq + Hash,
+{
+    let (color, wide) = match on {
+        true => (LINE_STRONG, STROKE_CHOSEN),
+        false => (LINE_DEFAULT, STROKE_DEFAULT),
+    };
+    scene.push(id, area, Look::fill(PAPER, RADIUS_M));
+    scene.push(id, area, ring(color, wide, RADIUS_M));
+    let (x, y, right, end) = area.bounds().unwrap_or_default();
+    let tall = (kind.size * 1.2) as i32;
+    let top = y + (end - y - tall) / 2;
+    let at = Area::new(x + 20, top, right - 20, top + tall);
+    line(scene, id, at, words, kind, on);
+    scene.target(id, area);
+}
+
 /// A box: paper with rounded corners, ringed in grey `color`, as fields,
 /// chips and buttons are.
 pub fn boxed<I>(scene: &mut Scene<I>, id: I, area: Area, color: u8)

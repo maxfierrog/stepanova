@@ -437,7 +437,7 @@ impl Person {
                 blocks: vec![Block::Para(para)],
                 source,
             },
-            label: "Sonnet · medium".into(),
+            label: "Sonnet, medium".into(),
         };
         let state = match self.dice.roll(6) {
             0 => JobState::Failed("It did not work.".into()),

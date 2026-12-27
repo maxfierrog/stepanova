@@ -409,7 +409,7 @@ fn rows(past: &[Past]) -> Vec<Row> {
                 .collect();
             Some(Row {
                 names: match (names.is_empty(), version.head.parent) {
-                    (false, _) => names.join(" \u{b7} "),
+                    (false, _) => names.join(", "),
                     (true, Some(_)) => Part::Zone.name().to_owned(),
                     (true, None) => "Standard".to_owned(),
                 },

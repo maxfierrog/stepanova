@@ -1084,7 +1084,7 @@ mod test {
         assert!(!usual.contains("balanced"), "{usual}");
         let other = told(Clock::Full, Tier::Fast);
         assert!(
-            other.ends_with("07:00 Oslo time balanced · medium"),
+            other.ends_with("07:00 Oslo time balanced, medium"),
             "{other}"
         );
     }

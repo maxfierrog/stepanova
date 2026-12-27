@@ -788,23 +788,30 @@ fn power(
         Some(Charge::Full) => Some("Charged".to_owned()),
         _ => None,
     };
-    let health = system
-        .health
-        .map(|h| format!("health {h}%"));
-    let status: Vec<String> = [state, health]
-        .into_iter()
-        .flatten()
-        .collect();
     let at = Area::sized(LEFT + 182, y + 84, 600, 36);
     widget::text(
         scene,
         pane,
         at,
-        &status.join(" · "),
+        &state.unwrap_or_default(),
         BODY,
         TEXT_SECONDARY,
     );
     let y = rule(scene, pane, (y + 140 + GAP, right)) + GAP;
+    let y = match system.health {
+        Some(health) => {
+            label(scene, pane, y, 88, "Battery health");
+            end(
+                scene,
+                pane,
+                (right, y + 26),
+                &format!("{health}%"),
+                BODY,
+            );
+            y + 88
+        },
+        None => y,
+    };
     let y = setting(scene, (y, right), profile, Part::Idle);
     let y = rule(scene, pane, (y + GAP, right)) + GAP + 16;
     let restart = Id::Restart;
@@ -1210,7 +1217,7 @@ mod test {
         let mut settings = Settings::new(Profile::default());
         settings.choose(Group::Storage);
         let idle = |n: u8| Idle {
-            facts: "PDF · 300 pages · Opened 2 Dec 2026".into(),
+            facts: "PDF, 300 pages, opened 2 Dec 2026".into(),
             title: format!("Book {n}"),
             doc: DocID::new([n; 16]),
             home: Home::Device,

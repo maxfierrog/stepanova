@@ -104,7 +104,7 @@ pub fn sheet(n: usize) -> (u32, u32) {
 
 /// Adds what has `corners`, from that of `area`, in grey `color`, with a line
 /// around it.
-pub(crate) fn shape<I>(
+fn shape<I>(
     scene: &mut Scene<I>,
     id: I,
     area: Area,
@@ -131,7 +131,7 @@ pub(crate) fn shape<I>(
 }
 
 /// The way around `corners`, each turned as round as it says.
-fn turned(corners: &[Corner]) -> Option<Path> {
+pub(crate) fn turned(corners: &[Corner]) -> Option<Path> {
     let towards = |(x, y, round): Corner, (to_x, to_y, _): Corner| {
         let (dx, dy) = (to_x - x, to_y - y);
         let share = (round / dx.hypot(dy)).min(0.5);

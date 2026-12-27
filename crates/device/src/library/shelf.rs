@@ -64,6 +64,7 @@ use std::mem;
 use crate::canvas::paper::Paper;
 use crate::library::about;
 use crate::library::about::About;
+use crate::library::about::Line;
 use crate::library::about::Opened;
 use crate::library::arrange;
 use crate::library::arrange::Arranging;
@@ -1535,19 +1536,20 @@ impl Shelf {
         }
     }
 
-    /// How much is in the space `id`, in words.
-    fn held(&self, id: u16) -> String {
+    /// How much is in the space `id`: how many documents, and spaces if any.
+    fn held(&self, id: u16) -> Vec<Line> {
         let docs = self
             .stock_of()
             .counts
             .get(&id)
-            .copied();
-        let docs = select::counted(docs.unwrap_or_default());
-        match self.here.spaces.below(id).len() - 1 {
-            0 => docs,
-            1 => format!("{docs} · 1 space"),
-            n => format!("{docs} · {n} spaces"),
-        }
+            .copied()
+            .unwrap_or_default();
+        let spaces = self.here.spaces.below(id).len() - 1;
+        [("Documents", docs), ("Spaces", spaces)]
+            .into_iter()
+            .filter(|(name, count)| *name == "Documents" || *count > 0)
+            .map(|(name, count)| (name, count.to_string()))
+            .collect()
     }
 
     /// Opens the About card of the space `id`.
@@ -1736,7 +1738,7 @@ impl Shelf {
             .chain(left)
             .collect();
         self.undo = Some(Undo {
-            summary: summary.join(" · "),
+            summary: summary.join(", "),
             selection,
             unloaded,
             deleted,
@@ -1855,7 +1857,7 @@ impl Shelf {
     /// What the About card of `of` says, if that is in the library.
     fn card_of(&self, of: Thing) -> Option<About> {
         let spaces = &self.here.spaces;
-        let within = |id| format!("In {}", spaces.trail(id));
+        let within = |id| spaces.trail(id);
         match of {
             Thing::Doc(doc) => {
                 let at = Some(spaces.at(&doc)).filter(|at| *at != HOME);
@@ -1867,14 +1869,10 @@ impl Shelf {
             },
             Thing::Space(id) => {
                 let around = (id != HOME).then(|| spaces.around(id));
-                let facts = [Some(self.held(id)), around.map(within)];
+                let within = around.map(|id| ("In", within(id)));
+                let held = self.held(id).into_iter();
                 Some(About {
-                    facts: vec![
-                        facts
-                            .into_iter()
-                            .flatten()
-                            .collect(),
-                    ],
+                    facts: vec![held.chain(within).collect()],
                     title: spaces.name(id).to_owned(),
                 })
             },
@@ -2860,7 +2858,7 @@ mod test {
             .as_ref()
             .unwrap()
             .summary;
-        let told = "\u{201c}Physics\u{201d} deleted \u{b7} 3 documents now in \
+        let told = "\u{201c}Physics\u{201d} deleted, 3 documents now in \
                     \u{201c}Home\u{201d}";
         assert_eq!(says, told);
         assert_eq!(shelf.docs().len(), 10, "no document goes with it");
@@ -2885,11 +2883,13 @@ mod test {
         let about = shelf
             .card_of(Thing::Space(2))
             .unwrap();
-        assert_eq!(about.facts, [["1 document", "In math"]]);
+        let one = [("Documents", "1".into()), ("In", "math".into())];
+        assert_eq!(about.facts, [one]);
         let about = shelf
             .card_of(Thing::Space(HOME))
             .unwrap();
-        assert_eq!(about.facts, [["10 documents \u{b7} 2 spaces"]]);
+        let all = [("Documents", "10".into()), ("Spaces", "2".into())];
+        assert_eq!(about.facts, [all]);
         assert!(shelf.over.is_none() && !shelf.selecting());
     }
 

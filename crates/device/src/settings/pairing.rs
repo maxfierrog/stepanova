@@ -222,13 +222,9 @@ impl Steps {
         x: i32,
     ) -> i32 {
         let words = (self.typed.as_str(), "Address");
-        field(
-            scene,
-            Id::Typed,
-            (x, y, right),
-            words,
-            self.addressing(),
-        );
+        let area = Area::sized(x, y, right - x, widget::BUTTON);
+        let kind = (BODY, self.addressing());
+        widget::field(scene, Id::Typed, area, words, kind);
         y + widget::BUTTON + 24
     }
 
@@ -369,30 +365,6 @@ pub(crate) fn usb() -> Address {
         secure: true,
         port: PORT,
     }
-}
-
-/// Adds a field as tall as a button from (`x`, `y`) to `right`, as widget
-/// `id`: the text in it, or its hint while there is none, on a line, and the
-/// caret while it is `on`.
-pub(super) fn field<I>(
-    scene: &mut Scene<I>,
-    id: I,
-    (x, y, right): (i32, i32, i32),
-    words: (&str, &str),
-    on: bool,
-) where
-    I: Copy + Eq + Hash,
-{
-    let area = Area::sized(x, y, right - x, widget::BUTTON);
-    let at = Area::sized(x, y + 17, right - x, 36);
-    widget::line(scene, id, at, words, BODY, on);
-    let (color, thick) = match on {
-        true => (LINE_STRONG, 3),
-        false => (LINE_DEFAULT, 2),
-    };
-    let foot = Area::sized(x, y + widget::BUTTON - 8, right - x, thick);
-    scene.push(id, foot, Look::fill(color, 0.0));
-    scene.target(id, area);
 }
 
 /// Step `n` of pairing, named `name`, from `y` down; where its rows start.

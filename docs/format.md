@@ -1868,10 +1868,10 @@ millionths of a dollar, `uint`.
 |     |             | any; one without is tag 1                |
 
 An `Answer`'s label is the grey line put under the reply: the model that
-answered, and the tier and effort asked ("Sonnet 5.5 · balanced ·
-medium"); then " · N earlier turns left out" if the session was too
+answered, and the tier and effort asked ("Sonnet 5.5, balanced,
+medium"); then ", N earlier turns left out" if the session was too
 long for the server's token budget and its earliest turns were left out
-of what the model read; then " · cut short" if the model stopped at its
+of what the model read; then ", cut short" if the model stopped at its
 length limit, an answer kept as far as it went. Its context
 names the question as the model read it (Server store, Contexts).
 

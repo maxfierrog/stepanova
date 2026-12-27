@@ -2206,7 +2206,7 @@ pub(crate) mod test {
         let told =
             settings::told(&profile, (DEVICE, &[]), &layout::pages(&profile));
         let line = format!(
-            "- \"Rivers\", on: Mondays and Thursdays at 07:00 and 18:30, fast · \
+            "- \"Rivers\", on: Mondays and Thursdays at 07:00 and 18:30, fast, \
              medium, answered in the session {SESSION}, asked: \"What is new \
              in rivers?\""
         );

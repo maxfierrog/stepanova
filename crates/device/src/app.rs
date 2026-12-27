@@ -5102,7 +5102,7 @@ mod test {
         tap(&mut app, history);
         let shown = recounted(&app);
         assert!(
-            shown.contains(&"Thumbnails \u{b7} Writing hand".to_owned()),
+            shown.contains(&"Thumbnails, Writing hand".to_owned()),
             "{shown:?}"
         );
         let set = |app: &App| (app.chosen().hand, app.chosen().thumbs);
@@ -5125,7 +5125,7 @@ mod test {
         tap(&mut app, history::Id::All);
         tap(&mut app, history::Id::Others);
         let latest = &recounted(&app)[1..3];
-        assert_eq!(latest, ["Thumbnails \u{b7} Writing hand", "Now"]);
+        assert_eq!(latest, ["Thumbnails, Writing hand", "Now"]);
         let kept = app.ports.past();
         let hands: Vec<Hand> = kept
             .iter()
@@ -5608,7 +5608,7 @@ mod test {
         assert_eq!(app.settings.group, Group::Library);
         act(&mut app, Event::Power.into());
         let says = |node: &Node<Id>| match &node.look {
-            Look::Label { text, .. } => **text == *"Asleep \u{b7} Mine",
+            Look::Label { text, .. } => **text == *"Mine",
             _ => false,
         };
         assert!(app.view().nodes().iter().any(says));

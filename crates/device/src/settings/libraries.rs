@@ -458,7 +458,7 @@ impl Rack {
             (None, ..) => "Not paired".into(),
             (Some(server), _, waits) if waits == 0 || library.inside => server,
             (Some(server), _, waits) => {
-                format!("{server} \u{b7} {waits} waiting")
+                format!("{server}, {waits} waiting")
             },
         }
     }
@@ -666,7 +666,7 @@ mod test {
         rack.libraries[1].bond = bond(Some("token"));
         rack.libraries[2].bond = bond(None);
         let shown = says(&rack);
-        let waits = "10.11.99.2 \u{b7} 1 waiting".to_owned();
+        let waits = "10.11.99.2, 1 waiting".to_owned();
         assert!(shown.contains(&waits), "{shown:?}");
         assert!(shown.contains(&"Not paired".to_owned()));
     }

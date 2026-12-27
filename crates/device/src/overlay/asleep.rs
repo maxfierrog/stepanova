@@ -32,13 +32,18 @@ pub(crate) fn view<I>(
 ) where
     I: Copy + Eq + Hash,
 {
-    let how = match library {
-        Some(library) => format!("{HOW} \u{b7} {library}"),
-        None => HOW.to_owned(),
-    };
     let name = Look::label(NAME, DISPLAY, TEXT_PRIMARY, Align::Center);
-    let how = Look::label(&how, BODY, TEXT_SECONDARY, Align::Center);
+    let how = Look::label(HOW, BODY, TEXT_SECONDARY, Align::Center);
     scene.push(id, Area::sized(0, h / 2 - 80, w, 80), name);
-    scene.push(id, Area::sized(0, h / 2 + 10, w, 40), how);
+    let top = h / 2 + 10;
+    let below = match library {
+        Some(library) => {
+            let look = Look::label(library, BODY, TEXT_PRIMARY, Align::Center);
+            scene.push(id, Area::sized(0, top, w, 40), look);
+            top + 48
+        },
+        None => top,
+    };
+    scene.push(id, Area::sized(0, below, w, 40), how);
     scene.hole(Area::sized(0, 0, w, h));
 }

@@ -1530,7 +1530,7 @@ pub(crate) mod test {
             .unwrap();
         let answer = trial.answered();
         assert_eq!(answer.reply.source, "Done.");
-        assert_eq!(answer.label, "Sonnet 5.5 · strongest · high");
+        assert_eq!(answer.label, "Sonnet 5.5, strongest, high");
         let results = trial.api.results();
         assert!(
             results[0].contains("[On Rivers](stepanova:"),

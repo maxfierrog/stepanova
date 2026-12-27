@@ -3202,7 +3202,7 @@ pub(crate) mod test {
             panic!("an answer: {answered:?}");
         };
         assert_eq!(
-            answer.label, "model · strongest · high",
+            answer.label, "model, strongest, high",
             "the answer is to the question the turn shows"
         );
     }

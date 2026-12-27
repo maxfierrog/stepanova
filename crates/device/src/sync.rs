@@ -123,9 +123,6 @@ use crate::store::history::Past;
 
 /// Why what this build cannot decode, whose bytes were as named, is left.
 const NEWER: &str = "A newer version of the app wrote it.";
-/// The oldest protocol this build speaks: the first whose answers have the
-/// interactive bubbles it shows.
-const LEAST: u16 = 9;
 /// Why what the store has no room for, or cannot write, is not had.
 pub(crate) const UNKEPT: &str = "The tablet could not store it.";
 /// Why a document the store cannot read whole is not backed up.
@@ -2474,17 +2471,16 @@ fn taken(response: Response) -> Result<()> {
 }
 
 /// Says hello to the server at `remote` as `device`, which `heard` that item
-/// of its news last, and keeps the newest protocol both speak for its later
-/// requests: the server's hello, which names that item too if its news holds
-/// it. Fails as [`Unheard`] if it answers, but not as a server this build
-/// can talk to; as refused if it is not the server the device trusts.
+/// of its news last: the server's hello, which names that item too if its
+/// news holds it. Fails as [`Unheard`] if it answers, but not as a server
+/// this build can talk to; as refused if it is not the server the device
+/// trusts.
 pub(crate) fn greet(
     remote: &Remote,
     device: DeviceID,
     heard: Option<NewsID>,
 ) -> Result<Hello> {
     let ours = Hello {
-        protocol: (LEAST, PROTOCOL.1),
         heard,
         ..Hello::ours(device)
     };
@@ -2498,14 +2494,13 @@ pub(crate) fn greet(
         Err(e) if lost(&e) || e.is::<Refused>() => return Err(e),
         Err(e) => return Err(Unheard(format!("{e:#}")).into()),
     };
-    let Some(agreed) = ours.agree(&theirs) else {
-        let why = match theirs.protocol.1 < LEAST {
+    if ours.agree(&theirs).is_none() {
+        let why = match theirs.protocol.1 < PROTOCOL.0 {
             true => "The server needs a newer Stepanova.",
             false => "This tablet needs a newer Stepanova.",
         };
         return Err(Unheard(why.to_owned()).into());
-    };
-    remote.agree(agreed);
+    }
     Ok(theirs)
 }
 
@@ -2521,21 +2516,13 @@ pub(crate) fn aside<T>(
         .map_err(|e| told(&e))
 }
 
-/// What the server at `remote`, once it said hello, finds of what is `sought`:
-/// in every document, if it is too old to be told in which.
+/// What the server at `remote`, once it said hello, finds of what is `sought`.
 pub(crate) fn find(remote: &Remote, sought: &Sought) -> Result<Response> {
     let text = sought.words.clone();
-    let of = |docs: &Vec<DocID>| Request::Find {
-        text: text.clone(),
-        docs: docs.clone(),
-    };
-    let request = sought
-        .docs
-        .as_ref()
-        .map(of)
-        .filter(|request| remote.speaks(request))
-        .unwrap_or(Request::Search(text));
-    remote.ask(request)
+    remote.ask(match sought.docs.clone() {
+        Some(docs) => Request::Find { text, docs },
+        None => Request::Search(text),
+    })
 }
 
 #[cfg(test)]
@@ -2549,8 +2536,6 @@ pub(crate) mod test {
     use std::os::unix::fs::PermissionsExt;
 
     use crate::os::net::UNTRUSTED;
-
-    use crate::os::net::ELDER;
 
     use crate::ports::Ports;
     use crate::ports::Query;
@@ -2575,7 +2560,6 @@ pub(crate) mod test {
     use std::sync::OnceLock;
     use std::sync::atomic::AtomicBool;
     use std::sync::atomic::AtomicU64;
-    use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering;
     use std::thread;
     use std::thread::JoinHandle;
@@ -3001,9 +2985,56 @@ pub(crate) mod test {
 
     /// All the server `service` tells the devices paired with it.
     pub(super) fn fed(service: &Arc<Service>) -> Vec<Item> {
-        match service.handle(Request::Feed(0, false)) {
-            Response::Feed { items, .. } => items.items,
-            other => panic!("a feed: {other:?}"),
+        match service.handle(Request::News(None)) {
+            Response::News { items, .. } => items.items,
+            other => panic!("no news: {other:?}"),
+        }
+    }
+
+    /// Points `doc` at `head` on `service`, from `base`.
+    fn moved(
+        service: &Arc<Service>,
+        doc: DocID,
+        (base, head): (Option<Hash>, Option<Hash>),
+    ) {
+        let taken = service.handle(Request::Move {
+            line: Line::Content(doc),
+            from: base,
+            to: head,
+        });
+        assert!(matches!(taken, Response::Ack { .. }), "{taken:?}");
+    }
+
+    /// Has the entry of `doc` on `service` say `card`, by another tablet.
+    fn described(service: &Arc<Service>, doc: DocID, card: Card) {
+        let line = Line::Entry(doc);
+        let asked = Request::Versions { from: None, line };
+        let Response::Versions(versions) = service.handle(asked) else {
+            panic!("its versions");
+        };
+        let from = versions
+            .first()
+            .map(|(latest, _)| *latest);
+        let time = Stamp(2);
+        let to = Sent { card, time }
+            .objects(DeviceID::new([7; 16]), from)
+            .map(|bytes| {
+                let hash = Hash::of(&bytes);
+                assert!(service.put(hash, &bytes).unwrap());
+                hash
+            })
+            .last()
+            .copied();
+        let taken = service.handle(Request::Move { from, line, to });
+        assert!(matches!(taken, Response::Ack { .. }), "{taken:?}");
+    }
+
+    /// `ask`, as `device` sends it.
+    fn seek(device: DeviceID, ask: Asked) -> Request {
+        Request::Seek {
+            behind: Vec::new(),
+            device,
+            ask,
         }
     }
 
@@ -3383,7 +3414,7 @@ pub(crate) mod test {
         let (asked, _) = asking(&tasks);
         let (mirror, answers) = hearing(&base, &tasks, device);
         passed(&mirror, Command::Sync).unwrap();
-        let job = || service.handle(Request::Ask(asked));
+        let job = || service.handle(seek(device, asked));
         let answer = until(|| match job() {
             Response::Job(JobState::Done(answer)) => Some(answer),
             _ => None,
@@ -3437,7 +3468,7 @@ pub(crate) mod test {
         let doc = asked.doc;
         let (mirror, answers) = hearing(&base, &tasks, device);
         passed(&mirror, Command::Sync).unwrap();
-        let job = || service.handle(Request::Ask(asked));
+        let job = || service.handle(seek(device, asked));
         assert_eq!(
             job(),
             Response::Job(JobState::Running),
@@ -3709,62 +3740,30 @@ pub(crate) mod test {
     }
 
     #[test]
-    fn a_request_newer_than_the_server_speaks_is_never_sent() {
-        let asked = Arc::new(AtomicUsize::new(0));
-        let counted = Arc::clone(&asked);
-        let address = faked(move |_, _| {
-            counted.fetch_add(1, Ordering::SeqCst);
-            Some(Response::refused(Again::Never, "No."))
-        });
-        let remote = Remote::new(&address);
-        let news = Request::News(None);
-        remote.agree(news.since() - 1);
-        let newer = remote.answer(news);
-        assert_eq!(newer, Err(ELDER.to_owned()), "told why, at once");
-        let older = remote.answer(Request::Search("x".into()));
-        assert_eq!(
-            older,
-            Err("No.".to_owned()),
-            "an older one is sent"
-        );
-        let count = asked.load(Ordering::SeqCst);
-        assert_eq!(count, 1, "the search alone");
-    }
-
-    #[test]
-    fn a_search_names_its_documents_to_a_server_that_can_be_told() {
+    fn a_search_of_some_documents_names_them() {
         let sought = Sought {
             docs: Some(vec![DocID::new([7; 16])]),
             words: "outer".into(),
         };
-        let asked = |protocol: u16| {
-            let (requests, heard) = channel();
-            let address = faked(move |_, request| {
-                let Some(Message::Request(request)) = request else {
-                    return None;
-                };
-                if matches!(request, Request::Hello(_)) {
-                    return Some(hello((3, protocol)));
-                }
-                requests.send(request).ok()?;
-                Some(Response::Hits(Vec::new()))
-            });
-            let device = DeviceID::new([4; 16]);
-            let found = aside(&Remote::new(&address), device, |remote| {
-                find(remote, &sought)
-            });
-            assert_eq!(found, Ok(Response::Hits(Vec::new())));
-            heard.recv().unwrap()
-        };
-        let older = asked(9);
-        assert_eq!(older, Request::Search("outer".into()));
-        assert!(matches!(asked(10), Request::Find { docs, .. }
-            if Some(&docs) == sought.docs.as_ref()));
+        let (requests, heard) = channel();
+        let address = faked(move |_, request| {
+            let Some(Message::Request(request)) = request else {
+                return None;
+            };
+            requests.send(request).ok()?;
+            Some(Response::Hits(Vec::new()))
+        });
+        let found = find(&Remote::new(&address), &sought).unwrap();
+        assert_eq!(found, Response::Hits(Vec::new()));
+        assert!(
+            matches!(heard.recv(), Ok(Request::Find { docs, .. })
+            if Some(&docs) == sought.docs.as_ref())
+        );
     }
 
     #[test]
     fn a_server_too_old_for_the_tablet_is_said_to_be() {
-        let address = faked(|_, _| Some(hello((3, LEAST - 1))));
+        let address = faked(|_, _| Some(hello((3, PROTOCOL.0 - 1))));
         let device = DeviceID::new([4; 16]);
         let found = aside(&Remote::new(&address), device, |_| Ok(()));
         let why = "The server needs a newer Stepanova.";
@@ -3857,14 +3856,19 @@ pub(crate) mod test {
             draw(&theirs, doc, (seq, png));
             let _ = passed(&mirror, Command::Sync);
         });
-        let tail = |service: &Arc<Service>| {
-            let hello = Request::Hello(Hello::ours(device));
-            match service.handle(hello) {
-                Response::Hello(theirs) => theirs.tail,
-                other => panic!("no hello: {other:?}"),
+        let last = |service: &Arc<Service>, doc| {
+            let head = held(service, doc);
+            let line = Line::Content(doc);
+            let (from, to) = (head, head);
+            match service.handle(Request::Move { line, from, to }) {
+                Response::Ack { seq } => seq,
+                other => panic!("not taken: {other:?}"),
             }
         };
-        assert!(tail(&second) > tail(&first), "it went on further");
+        assert!(
+            last(&second, doc) > last(&first, new),
+            "it went on further"
+        );
         let mirror = mirrored(&base, &tasks, device);
         passed(&mirror, Command::Sync).unwrap();
         assert!(
@@ -4095,7 +4099,7 @@ pub(crate) mod test {
         let (asked, _) = asking(&tasks);
         let (mirror, answers) = hearing(&base, &tasks, device);
         let answered = reported(&mirror, Command::Sync, &answers);
-        let why = "The server has no API key, so it cannot answer.";
+        let why = "The server has nothing to answer questions with.";
         let failed = JobState::Failed(why.into());
         assert_eq!(answered, (asked, failed), "in the server's words");
         let quiet = |when: Again| {
@@ -4334,16 +4338,7 @@ pub(crate) mod test {
                     .put(media, bytes.as_ref())
                     .unwrap();
             });
-        let head = sent.head;
-        let commit = Request::Commit {
-            base: None,
-            head,
-            doc,
-        };
-        assert!(matches!(
-            service.handle(commit),
-            Response::Ack { .. }
-        ));
+        moved(&service, doc, (None, Some(sent.head)));
         draw(&tasks, doc, (2, png));
         let mirror = mirrored(&base, &tasks, device);
         passed(&mirror, Command::Sync).unwrap();
@@ -4857,9 +4852,9 @@ pub(crate) mod test {
         service
             .put(Hash::of(&head), &head)
             .unwrap();
-        let (base, doc) = (None, fresh());
+        let doc = fresh();
         let head = Hash::of(&head);
-        service.handle(Request::Commit { base, head, doc });
+        moved(&service, doc, (None, Some(head)));
         let (_keeper, tasks, device) = kept(&dir.path().join("device"));
         let (mirror, heard) = hearing(&address, &tasks, device);
         passed(&mirror, Command::Sync).unwrap();
@@ -4977,11 +4972,7 @@ pub(crate) mod test {
             title: "By the agent".into(),
             ..carded(&service, last).unwrap()
         };
-        service.handle(Request::Card {
-            fields: Card::TITLE,
-            card: card.into(),
-            doc: last,
-        });
+        described(&service, last, card);
         let changes = vec![Change::Fact(Fact::Hidden(true))];
         tasks
             .send(Task::Entry { changes, doc: last })
@@ -5414,7 +5405,8 @@ pub(crate) mod test {
         let (doc, _) = written(&tasks, "Shared", letter(1));
         let (mirror, heard) = hearing(&base, &tasks, device);
         passed(&mirror, Command::Sync).unwrap();
-        service.handle(Request::Delete(doc));
+        let head = held(&service, doc);
+        moved(&service, doc, (head, None));
         passed(&mirror, Command::Sync).unwrap();
         assert_eq!(
             held(&service, doc),
@@ -5530,10 +5522,12 @@ pub(crate) mod test {
             [mints[0].head],
             "the version's, the latest"
         );
-        let feed = service.handle(Request::Feed(0, false));
+        let mint = mints[0].clone();
+        let named = service.handle(Request::Mint { mint, doc });
         let writes = 7;
-        assert!(
-            matches!(feed, Response::Feed { next, .. } if next == writes),
+        assert_eq!(
+            named,
+            Response::Ack { seq: writes },
             "a head and an entry, told twice, then the same and a version"
         );
         let versions = Item::Mints {

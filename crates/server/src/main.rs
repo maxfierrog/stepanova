@@ -2,10 +2,9 @@
 //!
 //! Entry point of the self-hosted Stepanova server: `serve` keeps the
 //! library in a directory and answers devices on an address, and, with an
-//! Anthropic API key in `ANTHROPIC_API_KEY`, puts sessions' questions to
-//! Claude: through Claude Code, which can use tools, where that is
-//! installed, and otherwise directly; or, for trying a device without
-//! spending API credit, answers each with the same canned Markdown. `pair`,
+//! Anthropic API key in `ANTHROPIC_API_KEY` and Claude Code installed, puts
+//! sessions' questions to that; or, for trying a device without spending API
+//! credit, answers each with the same canned Markdown. `pair`,
 //! run on the server's own computer, asks the running server for a code to
 //! pair a device with, `import` files PDFs and EPUBs for the devices to pull,
 //! `list` tells what the library holds, and `export` takes it out as files.
@@ -35,7 +34,6 @@ use anyhow::ensure;
 use clap::Args;
 use clap::Parser;
 use clap::Subcommand;
-use clap::ValueEnum;
 use clap::value_parser;
 use stepanova_core::VERSION;
 use stepanova_core::wire::Reach;
@@ -94,15 +92,6 @@ const STEP: Duration = Duration::from_millis(100);
 const LEAST: f64 = 0.01;
 
 /* ENUMERATIONS */
-
-/// What answers questions.
-#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
-enum Answers {
-    /// Claude, asked directly: it answers, and can do nothing else.
-    Direct,
-    /// Claude Code, which reads the library, runs code and reads the web.
-    Code,
-}
 
 /// What to do.
 #[derive(Subcommand)]
@@ -230,11 +219,6 @@ struct Serve {
     /// earliest turns are left out past it.
     #[arg(long, default_value_t = BUDGET)]
     budget: u64,
-    /// Keeps what the model reads cached an hour rather than five
-    /// minutes: writing the cache costs more, so this pays only when
-    /// questions in a session come minutes apart.
-    #[arg(long)]
-    long_cache: bool,
     /// Where the models answer, if not at Anthropic's own address: such
     /// as a proxy. The key is sent there.
     #[arg(long)]
@@ -259,10 +243,6 @@ struct Serve {
     /// midnight. 0 sets no limit.
     #[arg(long, default_value_t = DAILY)]
     daily_tokens: u64,
-    /// What answers questions. Without this, Claude Code does if it is
-    /// installed: with a shell only where this system can confine it.
-    #[arg(long, value_enum)]
-    agent: Option<Answers>,
     #[command(flatten)]
     question: Question,
     /// Runs Claude Code with no sandbox: whatever it is asked to, and
@@ -444,8 +424,8 @@ impl Serve {
         Ok(Some(vault))
     }
 
-    /// What answers questions, if anything can: the canned answer, or the
-    /// models the key in the environment pays for.
+    /// What answers questions, if anything can: the canned answer, or
+    /// Claude Code, which the key in the environment pays for.
     fn agent(&self) -> Result<Option<Agent>> {
         let agent = match (&self.canned, env::var(KEY)) {
             (Some(path), _) => {
@@ -454,7 +434,13 @@ impl Serve {
                     move |_: &Prompt, stop: &AtomicBool| can(&markdown, stop);
                 Agent::new(Arc::new(answerer), Models::all("canned"))
             },
-            (None, Ok(key)) => self.asking(key)?,
+            (None, Ok(key)) => match self.asking(key) {
+                Ok(harness) => Agent::through(harness),
+                Err(why) => {
+                    println!("stepanova-server: no agent: {why:#}");
+                    return Ok(None);
+                },
+            },
             (None, Err(_)) => {
                 println!("stepanova-server: {KEY} is not set; no agent");
                 return Ok(None);
@@ -467,40 +453,22 @@ impl Serve {
         }))
     }
 
-    /// The agent that puts questions to Claude, paid for by `key`: through
-    /// Claude Code, unless that is not to answer or cannot run here. Says
-    /// which.
-    fn asking(&self, key: String) -> Result<Agent> {
+    /// Claude Code, its requests paid for by `key`. Says that it answers.
+    fn asking(&self, key: String) -> Result<Harness> {
         let models = Models {
             strongest: self.strongest.clone(),
             balanced: self.balanced.clone(),
             fast: self.fast.clone(),
         };
-        let claude = Claude::new(key, models.clone(), self.long_cache)?;
+        let claude = Claude::new(key, models)?;
         let claude = Arc::new(match &self.api {
             Some(base) => claude.at(base),
             None => claude,
         });
         let how = (self.question.limits(), self.reach());
-        let harness = match self.agent {
-            Some(Answers::Direct) => None,
-            _ => Harness::find(&self.dir, Arc::clone(&claude), how)
-                .inspect_err(told)
-                .ok(),
-        };
-        if self.agent == Some(Answers::Code) && harness.is_none() {
-            bail!("Claude Code was asked for, and cannot run.");
-        }
-        announce(harness.as_ref());
-        let asked = Arc::clone(&claude);
-        let answerer = move |prompt: &Prompt, stop: &AtomicBool| {
-            asked.complete(prompt, stop)
-        };
-        Ok(Agent {
-            claude: Some(claude),
-            harness,
-            ..Agent::new(Arc::new(answerer), models)
-        })
+        let harness = Harness::find(&self.dir, claude, how)?;
+        announce(&harness);
+        Ok(harness)
     }
 
     /// What Claude Code may reach on this system.
@@ -666,17 +634,8 @@ async fn ended() -> Result<()> {
     Ok(())
 }
 
-/// Says why Claude Code cannot answer questions.
-fn told(why: &Error) {
-    println!("stepanova-server: Claude Code is not used: {why:#}");
-}
-
-/// Says what answers questions: `harness`, or Claude alone.
-fn announce(harness: Option<&Harness>) {
-    let Some(harness) = harness else {
-        println!("stepanova-server: questions go to Claude directly");
-        return;
-    };
+/// Says that `harness` answers questions, and how.
+fn announce(harness: &Harness) {
     let how = match harness.reach() {
         Reach::Unconfined => "UNCONFINED: it can do anything you can",
         Reach::Nothing => "without a shell, as this system has no sandbox",

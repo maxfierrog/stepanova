@@ -15,7 +15,6 @@ stepanova-epub.workspace = true
 stepanova-pdf.workspace = true
 stepanova-ui.workspace = true
 anyhow.workspace = true
-thiserror.workspace = true
 rusqlite.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true

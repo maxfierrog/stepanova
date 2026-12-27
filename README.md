@@ -48,7 +48,7 @@ Cross-compilation, the emulator, and deploying to a device are covered in
    library out of folders that are synced or backed up while it runs, as
    that copies files half written: `--vault` keeps a second copy, as
    [`docs/hosting.md`](docs/hosting.md) says. With `ANTHROPIC_API_KEY` set,
-   AI sessions are answered, by Claude Code in a sandbox if it is installed;
+   AI sessions are answered, by Claude Code, which is to be installed;
    `--daily-tokens` caps what they spend in a day:
 
    ```sh

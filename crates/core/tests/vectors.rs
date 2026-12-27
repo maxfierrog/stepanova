@@ -14,6 +14,7 @@ use std::collections::BTreeSet;
 use std::fmt::Debug;
 use std::iter;
 
+use stepanova_core::applet::Applet;
 use stepanova_core::applet::Facet;
 use stepanova_core::applet::Group;
 use stepanova_core::applet::Label;
@@ -37,8 +38,10 @@ use stepanova_core::config::Piece;
 use stepanova_core::edit::Edit;
 use stepanova_core::glyph::Body;
 use stepanova_core::glyph::Tree;
+use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
+use stepanova_core::hash::NewsID;
 use stepanova_core::meta::Card;
 use stepanova_core::meta::Meta;
 use stepanova_core::portal::Buffer;
@@ -55,6 +58,8 @@ use stepanova_core::spaces::Spaces;
 use stepanova_core::version::Head;
 use stepanova_core::version::Refs;
 use stepanova_core::version::Stamp;
+use stepanova_core::wire::Hello;
+use stepanova_core::wire::JobState;
 use stepanova_core::wire::Message;
 use stepanova_core::wire::Request;
 use stepanova_core::wire::Response;
@@ -190,6 +195,35 @@ fn composed() -> [Part; 2] {
     ]
 }
 
+/// A hello that says all one can.
+fn greeting() -> Hello {
+    Hello {
+        heard: Some(NewsID::new([6; 16])),
+        source: "https://example.org/source".into(),
+        device: DeviceID::new([7; 16]),
+        version: "0123abc".into(),
+        protocol: (10, 11),
+        vaulted: Some(9),
+        bare: true,
+    }
+}
+
+/// The bubble there is, with a part of every kind.
+fn bubble() -> Applet {
+    let samples = samples();
+    let bubble = samples
+        .iter()
+        .filter_map(|(_, bytes)| open(bytes).ok())
+        .flat_map(bodies)
+        .find_map(|body| match body {
+            Body::Applet(applet) => Some(*applet),
+            _ => None,
+        });
+    let mut bubble = bubble.unwrap();
+    bubble.parts.extend(composed());
+    bubble
+}
+
 /// Water, with Still in it, which holds one document and has two pages; and a
 /// space that is gone.
 fn housed() -> Spaces {
@@ -244,46 +278,25 @@ fn added() -> Vec<(&'static str, Vec<u8>)> {
             }),
         ),
         (
-            "response hello 2",
-            changed("response hello", |message| {
-                if let Message::Response(Response::Hello(hello), _) = message {
-                    hello.vaulted = Some(9);
-                }
+            "request hello",
+            seal(&Message::Request(Request::Hello(greeting()))),
+        ),
+        (
+            "response hello",
+            changed("response job 3", |message| {
+                *message = Message::Response(Response::Hello(greeting()), None);
             }),
         ),
         (
-            "response hello 3",
-            changed("response hello", |message| {
-                if let Message::Response(Response::Hello(hello), _) = message {
-                    hello.bare = true;
-                }
-            }),
-        ),
-        (
-            "request seek",
-            changed("request pose", |message| {
-                if let Message::Request(request) = message
-                    && let Request::Pose {
-                        behind,
-                        device,
-                        ask,
-                    } = request.clone()
+            "response job 6",
+            changed("response job 3", |message| {
+                if let Message::Response(
+                    Response::Job(JobState::Done(answer)),
+                    _,
+                ) = message
                 {
-                    *request = Request::Seek {
-                        behind,
-                        device,
-                        ask,
-                    };
+                    answer.applets = vec![bubble()];
                 }
-            }),
-        ),
-        (
-            "request find",
-            changed("request pose", |message| {
-                *message = Message::Request(Request::Find {
-                    docs: vec![DocID::new([5; 16])],
-                    text: "rivers".into(),
-                });
             }),
         ),
         (
@@ -416,17 +429,6 @@ fn every_kind_of_glyph_has_a_sample() {
     let bodies: Vec<Body> = trees.flat_map(bodies).collect();
     let [known, pinned] = kinds::<Body>(&bodies);
     assert_eq!(known, pinned);
-}
-
-#[test]
-fn a_library_divided_before_it_had_pages_is_its_first_page() {
-    let before = "060101030201010401001a2301018005000d416c6c20646f63756d656e74\
-                  73000000000752656164696e6701020201";
-    let profile = |bytes: &[u8]| open::<Profile>(bytes).unwrap();
-    let before = profile(&unhexed(before));
-    let now = changed("shelved profile", |_: &mut Profile| ());
-    assert_eq!(before, profile(&now));
-    assert_eq!(before.pages.len(), 1);
 }
 
 #[test]

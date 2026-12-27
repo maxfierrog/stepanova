@@ -120,7 +120,6 @@ use stepanova_core::wire::Request;
 use stepanova_core::wire::Response;
 
 use crate::agent::Prompt;
-use crate::claude::Claude;
 use crate::claude::Completion;
 use crate::claude::Models;
 use crate::db::Db;
@@ -174,17 +173,22 @@ pub type Answerer =
 /// next uses: the picture of each that it can.
 pub type Draw = Arc<dyn Fn(&[Tex]) -> Vec<Option<Formula>> + Send + Sync>;
 
+/* ENUMERATIONS */
+
+/// What answers questions.
+pub enum Means {
+    /// The program that does, able to use tools.
+    Harness(Box<Harness>),
+    /// What gives an answer made without a model.
+    Answerer(Answerer),
+}
+
 /* API STRUCTURES */
 
 /// The agent: what answers its questions, and the model behind each tier.
 pub struct Agent {
-    /// The program that answers, able to use tools; without one, the
-    /// answerer does.
-    pub harness: Option<Harness>,
-    /// Claude, which says what the server's key may use, if it has one.
-    pub claude: Option<Arc<Claude>>,
-    /// What answers without a harness.
-    pub answerer: Answerer,
+    /// What answers.
+    pub means: Means,
     /// The model behind each tier.
     pub models: Models,
     /// About how many tokens of a session a question reads at most.
@@ -199,8 +203,6 @@ pub struct Service {
     running: Mutex<HashMap<Hash, Arc<Job>>>,
     /// When each device was last here, in seconds since 1970.
     seen: Mutex<HashMap<DeviceID, i64>>,
-    /// The newest protocol each device that was here speaks.
-    speaks: Mutex<HashMap<DeviceID, u16>>,
     failing: Mutex<HashSet<Tier>>,
     /// Whether it is ending, and so starts no more jobs.
     ending: AtomicBool,
@@ -229,12 +231,20 @@ impl Agent {
     /// `models`, with no limit on a day's tokens.
     pub fn new(answerer: Answerer, models: Models) -> Self {
         Self {
+            means: Means::Answerer(answerer),
             budget: BUDGET,
-            harness: None,
-            claude: None,
             daily: None,
-            answerer,
             models,
+        }
+    }
+
+    /// One that answers through `harness`, able to use tools.
+    pub fn through(harness: Harness) -> Self {
+        Self {
+            models: harness.claude().models().clone(),
+            means: Means::Harness(Box::new(harness)),
+            budget: BUDGET,
+            daily: None,
         }
     }
 }
@@ -272,7 +282,6 @@ impl Service {
             objects: Objects::open(&dir.join(OBJECTS))?,
             running: Mutex::default(),
             seen: Mutex::default(),
-            speaks: Mutex::default(),
             composing: Mutex::default(),
             ending: AtomicBool::default(),
             vaulted: AtomicI64::default(),
@@ -288,7 +297,6 @@ impl Service {
             key,
             id,
         };
-        service.enroll()?;
         service.reindex()?;
         Ok(service)
     }
@@ -345,7 +353,6 @@ impl Service {
     ) -> Response {
         if let (Request::Hello(theirs), true) = (&request, known) {
             locked(&self.seen).insert(theirs.device, now());
-            locked(&self.speaks).insert(theirs.device, theirs.protocol.1);
         }
         match (&request, known) {
             (Request::Pair { .. }, _) | (_, true) => self.handle(request),
@@ -363,8 +370,7 @@ impl Service {
                 line: Line::Content(doc),
                 to: None,
                 ..
-            }
-            | Request::Delete(doc) => Some(doc),
+            } => Some(doc),
             _ => None,
         };
         let answer = self
@@ -464,7 +470,6 @@ impl Service {
                         Some(heard) => db.named(heard)?.map(|_| heard),
                         None => None,
                     },
-                    tail: Some(db.tail()?),
                     bare: db.bare()?,
                     ..self.hello()
                 })
@@ -479,52 +484,14 @@ impl Service {
                 behind,
                 device,
                 ask,
-            } => {
-                let shows = true;
-                let asker = Asker {
-                    behind,
-                    device,
-                    shows,
-                };
-                self.ask(ask, Some(asker))?
-            },
-            Request::Pose {
-                behind,
-                device,
-                ask,
-            } => {
-                let shows = false;
-                let asker = Asker {
-                    behind,
-                    device,
-                    shows,
-                };
-                self.ask(ask, Some(asker))?
-            },
-            Request::Commit { base, head, doc } => {
-                let line = Line::Content(doc);
-                self.shift(&mut self.tables(), line, (base, Some(head)))?
-            },
+            } => self.ask(ask, Asker { behind, device })?,
             Request::Move { line, from, to } => {
                 self.shift(&mut self.tables(), line, (from, to))?
             },
             Request::Versions { line, from } => {
                 Response::Versions(self.versions(&self.tables(), line, from)?)
             },
-            Request::Feed(since, _) => {
-                let (items, next) = self.tables().feed(since)?;
-                Response::Feed {
-                    items: items.into(),
-                    next,
-                }
-            },
             Request::News(after) => self.news(&self.tables(), after)?,
-            Request::Delete(doc) => Response::Ack {
-                seq: self.tables().delete(doc)?,
-            },
-            Request::Card { fields, card, doc } => {
-                self.card(&mut self.tables(), doc, (*card, fields))?
-            },
             Request::Mint { mint, doc } => {
                 self.mint(&mut self.tables(), doc, mint)?
             },
@@ -534,11 +501,9 @@ impl Service {
             Request::Cancel(ticket) => {
                 self.cancel(&mut self.tables(), ticket)?
             },
-            Request::Tiers { since } => self.tiers(&self.tables(), since)?,
             Request::Doing(ticket) => self.doing(&ticket),
             Request::Find { docs, text } => self.search(&text, Some(&docs))?,
             Request::Search(text) => self.search(&text, None)?,
-            Request::Ask(ask) => self.ask(ask, None)?,
             Request::Agent => self.agent()?,
         })
     }
@@ -632,15 +597,6 @@ impl Service {
         Ok(())
     }
 
-    /// Makes the first version of every entry that has none, as before
-    /// entries had versions.
-    fn enroll(&self) -> Result<()> {
-        let mut db = self.tables();
-        db.unversioned()?
-            .into_iter()
-            .try_for_each(|(doc, card)| self.enter(&mut db, doc, card))
-    }
-
     /// The versions of `line` from version `from` on, or from its latest, as
     /// far as they are held, up to [`PAGE`] of them. A device that has no
     /// configuration here yet is told of the one that moved last, which its
@@ -664,34 +620,6 @@ impl Service {
         Ok(version::ancestry(&self.objects, from)
             .take(PAGE)
             .collect::<Read<_>>()?)
-    }
-
-    /// Sets the `fields` of `doc`'s card to those of `card`, as devices from
-    /// before entries had versions ask, by a version of the server's own. A
-    /// document needs a head first; a card that changes nothing is acknowledged
-    /// as it stands.
-    fn card(
-        &self,
-        db: &mut Db,
-        doc: DocID,
-        (card, fields): (Card, u16),
-    ) -> Result<Response> {
-        if db.head(doc)?.is_none() {
-            let why = format!("{doc} has no head.");
-            return Ok(Response::refused(Again::Later, why));
-        }
-        let held = db.card(doc)?.map(|(held, _)| held);
-        let merged = match &held {
-            Some(held) => held.clone().with(&card, fields),
-            None => card,
-        };
-        if held.as_ref() != Some(&merged) {
-            self.enter(db, doc, merged)?;
-        }
-        let seq = db.card(doc)?.map(|(_, seq)| seq);
-        Ok(Response::Ack {
-            seq: seq.unwrap_or_default(),
-        })
     }
 
     /// Adds version `mint` to `doc`, once the document has a head, if its
@@ -823,7 +751,6 @@ pub(crate) fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 mod test {
     use super::*;
 
-    use rusqlite::Connection;
     use stepanova_core::codec::seal;
     use stepanova_core::edit::Edit;
     use stepanova_core::geom::Sp;
@@ -832,7 +759,6 @@ mod test {
     use stepanova_core::glyph::Tree;
     use stepanova_core::meta::Meta;
     use stepanova_core::meta::Sent;
-    use stepanova_core::meta::Work;
     use stepanova_core::pack::saying;
     use stepanova_core::session;
     use stepanova_core::session::Params;
@@ -882,6 +808,24 @@ mod test {
         Hash::of(&head)
     }
 
+    /// Points `doc` at `head`, from `base`.
+    fn moved(doc: DocID, base: Option<Hash>, head: Hash) -> Request {
+        Request::Move {
+            line: Line::Content(doc),
+            to: Some(head),
+            from: base,
+        }
+    }
+
+    /// Deletes `doc`, which is at `head`.
+    fn deleted(doc: DocID, head: Hash) -> Request {
+        Request::Move {
+            line: Line::Content(doc),
+            from: Some(head),
+            to: None,
+        }
+    }
+
     #[test]
     fn a_server_says_it_is_bare_until_it_holds_a_document() {
         let (_dir, service) = service();
@@ -897,11 +841,7 @@ mod test {
             "a stranger is told too"
         );
         let head = wrote(&service, 1, None, 1);
-        service.handle(Request::Commit {
-            doc: DocID::new([6; 16]),
-            base: None,
-            head,
-        });
+        service.handle(moved(DocID::new([6; 16]), None, head));
         assert!(!says(true) && !says(false));
     }
 
@@ -942,13 +882,9 @@ mod test {
         service
             .put(Hash::of(&head), &head)
             .unwrap();
-        let commit = Request::Commit {
-            head: Hash::of(&head),
-            base: None,
-            doc,
-        };
+        let head = Hash::of(&head);
         assert!(matches!(
-            service.handle(commit),
+            service.handle(moved(doc, None, head)),
             Response::Ack { .. }
         ));
         let search =
@@ -977,7 +913,7 @@ mod test {
             .collect();
         assert_eq!(marked, ["Carathéodory", "measurable"]);
         assert!(search("ink").is_empty(), "words no glyph says");
-        service.handle(Request::Delete(doc));
+        service.handle(deleted(doc, head));
         assert!(
             search("caratheodory").is_empty(),
             "nothing of a deleted one"
@@ -985,18 +921,17 @@ mod test {
     }
 
     #[test]
-    fn heads_move_by_compare_and_swap_and_feed_back_in_order() {
+    fn heads_move_by_compare_and_swap_and_are_told_as_news() {
         let (_dir, service) = service();
         let doc = DocID::new([1; 16]);
         let first = checkpoint(&service, None, 1);
         let second = checkpoint(&service, Some(first), 2);
-        let commit = |base, head| Request::Commit { base, head, doc };
-        let Response::Ack { seq } = service.handle(commit(None, first)) else {
-            panic!("a new document");
-        };
+        let commit = |base, head| moved(doc, base, head);
+        let taken = service.handle(commit(None, first));
+        assert!(matches!(taken, Response::Ack { .. }));
         assert_eq!(
             service.handle(commit(None, first)),
-            Response::Ack { seq },
+            taken,
             "a retry"
         );
         assert_eq!(
@@ -1004,22 +939,28 @@ mod test {
             Response::Conflict { head: Some(first) },
             "a stale base"
         );
-        let Response::Ack { seq: later } =
-            service.handle(commit(Some(first), second))
-        else {
-            panic!("a descendant");
-        };
+        assert!(matches!(
+            service.handle(commit(Some(first), second)),
+            Response::Ack { .. }
+        ));
         let unrelated = checkpoint(&service, None, 3);
         assert!(matches!(
             service.handle(commit(Some(second), unrelated)),
             Response::Refused { .. }
         ));
-        let feed = service.handle(Request::Feed(seq, false));
+        let news = service.handle(Request::News(None));
+        let Response::News { items, last } = news else {
+            panic!("no news");
+        };
+        let latest = Item::Head { doc, head: second };
+        assert_eq!(items, vec![latest].into());
+        let after = service.handle(Request::News(last));
+        let nothing = Vec::new().into();
         assert_eq!(
-            feed,
-            Response::Feed {
-                items: vec![Item::Head { doc, head: second }].into(),
-                next: later,
+            after,
+            Response::News {
+                items: nothing,
+                last
             }
         );
     }
@@ -1090,35 +1031,19 @@ mod test {
     }
 
     #[test]
-    fn a_document_moves_and_goes_as_the_older_requests_have_it() {
+    fn a_document_goes_only_from_where_it_is() {
         let (_dir, service) = service();
         let doc = DocID::new([1; 16]);
         let line = Line::Content(doc);
         let head = checkpoint(&service, None, 1);
-        let taken = service.handle(Request::Move {
-            to: Some(head),
-            from: None,
-            line,
-        });
-        assert_eq!(
-            service.handle(Request::Commit {
-                base: None,
-                head,
-                doc,
-            }),
-            taken
-        );
+        service.handle(moved(doc, None, head));
         let elsewhere = service.handle(Request::Move {
             from: None,
             to: None,
             line,
         });
         assert_eq!(elsewhere, Response::Conflict { head: Some(head) });
-        let gone = service.handle(Request::Move {
-            from: Some(head),
-            to: None,
-            line,
-        });
+        let gone = service.handle(deleted(doc, head));
         assert!(matches!(gone, Response::Ack { .. }));
         assert!(
             locked(&service.db)
@@ -1129,7 +1054,7 @@ mod test {
     }
 
     #[test]
-    fn an_entry_moves_by_versions_and_older_requests_make_them_too() {
+    fn an_entry_moves_by_versions_and_the_server_makes_them_too() {
         let (_dir, service) = service();
         let doc = DocID::new([1; 16]);
         let line = Line::Entry(doc);
@@ -1157,11 +1082,7 @@ mod test {
         let first = made(None, "First");
         refused(shift(None, Some(first)), Again::Later);
         let head = checkpoint(&service, None, 1);
-        service.handle(Request::Commit {
-            base: None,
-            head,
-            doc,
-        });
+        service.handle(moved(doc, None, head));
         assert!(matches!(
             shift(None, Some(first)),
             Response::Ack { .. }
@@ -1177,19 +1098,15 @@ mod test {
         says("First");
         refused(shift(Some(first), Some(head)), Again::Never);
         refused(shift(Some(first), None), Again::Never);
-        let set = Request::Card {
-            card: Box::new(title("Older")),
-            fields: Card::TITLE,
-            doc,
-        };
-        let taken = service.handle(set.clone());
-        assert_eq!(service.handle(set), taken, "a retry");
-        says("Older");
+        service
+            .enter(&mut service.tables(), doc, title("The server's"))
+            .unwrap();
+        says("The server's");
         let second = made(Some(first), "Second");
         let Response::Conflict { head: Some(theirs) } =
             shift(Some(first), Some(second))
         else {
-            panic!("the older device's is a version too");
+            panic!("the server's is a version too");
         };
         let third = made(Some(theirs), "Third");
         shift(Some(theirs), Some(third));
@@ -1210,73 +1127,9 @@ mod test {
     }
 
     #[test]
-    fn an_entry_from_before_they_had_versions_is_given_its_first() {
-        let (dir, service) = service();
-        let named = ("A Diary", Work::default());
-        let doc = service
-            .file(b"%PDF-1.4 one", named)
-            .unwrap();
-        let of = |service: &Service| {
-            let db = service.tables();
-            let at = db.at(Line::Entry(doc)).unwrap();
-            (at.unwrap().0, db.card(doc).unwrap().unwrap().0)
-        };
-        let (first, card) = of(&service);
-        assert_eq!(
-            service
-                .says::<Card>(first)
-                .unwrap(),
-            card
-        );
-        drop(service);
-        Connection::open(dir.path().join(TABLES))
-            .unwrap()
-            .execute("DELETE FROM lines", [])
-            .unwrap();
-        let again = Service::open(dir.path()).unwrap();
-        let (made, same) = of(&again);
-        assert_eq!(
-            (again.says(made).unwrap(), same),
-            (card.clone(), card)
-        );
-        drop(again);
-        let again = Service::open(dir.path()).unwrap();
-        assert_eq!(of(&again).0, made, "once");
-    }
-
-    #[test]
-    fn an_entry_that_does_not_read_is_passed_over() {
-        let (dir, service) = service();
-        let docs = ["A Diary", "A Letter"].map(|title| {
-            service
-                .file(b"%PDF-1.4 one", (title, Work::default()))
-                .unwrap()
-        });
-        drop(service);
-        let tables = Connection::open(dir.path().join(TABLES)).unwrap();
-        tables
-            .execute("DELETE FROM lines", [])
-            .unwrap();
-        tables
-            .execute(
-                "UPDATE cards SET card = x'00' WHERE doc = ?1",
-                [docs[0].bytes()],
-            )
-            .unwrap();
-        let again = Service::open(dir.path()).unwrap();
-        let versions = docs.map(|doc| {
-            let at = again.tables().at(Line::Entry(doc));
-            at.unwrap().is_some()
-        });
-        assert_eq!(versions, [false, true], "the server starts");
-    }
-
-    #[test]
     fn a_gap_is_taken_only_by_what_names_the_servers_checkpoint() {
         let (_dir, service) = service();
-        let commit = |doc, base, head| {
-            service.handle(Request::Commit { base, head, doc })
-        };
+        let commit = |doc, base, head| service.handle(moved(doc, base, head));
         let taken = |response| matches!(response, Response::Ack { .. });
         let lost = Some(Hash::of(b"a checkpoint the server lacks"));
         let shared = DocID::new([3; 16]);
@@ -1310,13 +1163,8 @@ mod test {
         });
         let hash = Hash::of(&head);
         assert!(service.put(hash, &head).unwrap());
-        let commit = Request::Commit {
-            base: None,
-            head: hash,
-            doc,
-        };
         assert!(matches!(
-            service.handle(commit),
+            service.handle(moved(doc, None, hash)),
             Response::Refused {
                 again: Again::Later,
                 ..
@@ -1338,63 +1186,11 @@ mod test {
     }
 
     #[test]
-    fn a_document_deleted_takes_no_card_until_it_is_back() {
-        let (_dir, service) = service();
-        let doc = DocID::new([6; 16]);
-        let head = checkpoint(&service, None, 1);
-        let commit = |head| {
-            let base = None;
-            service.handle(Request::Commit { base, head, doc })
-        };
-        let named = || {
-            let fields = Card::ALL;
-            let card = Meta::new("Title".into(), Stamp(1)).card();
-            let card = Box::new(card);
-            let set = Request::Card { fields, card, doc };
-            matches!(service.handle(set), Response::Ack { .. })
-        };
-        commit(head);
-        assert!(named());
-        service.handle(Request::Delete(doc));
-        assert!(!named());
-        commit(head);
-        assert!(named());
-    }
-
-    #[test]
-    fn cards_merge_field_by_field_and_versions_follow_in_order() {
+    fn versions_with_numbers_follow_in_order() {
         let (_dir, service) = service();
         let doc = DocID::new([2; 16]);
-        let card = Meta::new("Title".into(), Stamp(1)).card();
-        let set = |card: &Card, fields| {
-            let card = Box::new(card.clone());
-            service.handle(Request::Card { fields, card, doc })
-        };
-        assert!(
-            matches!(set(&card, Card::ALL), Response::Refused { .. }),
-            "no head yet"
-        );
         let first = checkpoint(&service, None, 1);
-        let commit = |base, head| Request::Commit { base, head, doc };
-        service.handle(commit(None, first));
-        let Response::Ack { seq } = set(&card, Card::ALL) else {
-            panic!("a first card");
-        };
-        assert_eq!(
-            set(&card, Card::ALL),
-            Response::Ack { seq },
-            "a retry"
-        );
-        let renamed = Card {
-            title: "Renamed".into(),
-            hidden: true,
-            ..card.clone()
-        };
-        set(&renamed, Card::TITLE);
-        let expected = Card {
-            title: "Renamed".into(),
-            ..card
-        };
+        service.handle(moved(doc, None, first));
         let mint = |number, head| Mint {
             message: String::new(),
             time: Stamp(1),
@@ -1415,7 +1211,7 @@ mod test {
         let patch = Semver::next(Some(one), Bump::Patch);
         let refused = |response| matches!(response, Response::Refused { .. });
         let second = checkpoint(&service, Some(first), 2);
-        service.handle(commit(Some(first), second));
+        service.handle(moved(doc, Some(first), second));
         let skip = Semver::next(Some(patch), Bump::Patch);
         let absent = Hash::of(b"absent");
         assert!(refused(add(mint(skip, absent))), "not held");
@@ -1432,15 +1228,10 @@ mod test {
             !refused(add(mint(again, second))),
             "the same, named again"
         );
-        let Response::Feed { items, .. } =
-            service.handle(Request::Feed(0, false))
+        let Response::News { items, .. } = service.handle(Request::News(None))
         else {
-            panic!("a feed");
+            panic!("no news");
         };
-        assert!(items.items.contains(&Item::Card {
-            card: Box::new(expected),
-            doc
-        }));
         assert_eq!(
             items.items.last(),
             Some(&Item::Mints {

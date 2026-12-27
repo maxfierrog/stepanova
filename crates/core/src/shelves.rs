@@ -270,16 +270,6 @@ impl Page {
         shown(self) == shown(other)
     }
 
-    /// Whether it has a name, or a section of spaces alone: what no build
-    /// before revision 33 can read.
-    pub fn late(&self) -> bool {
-        let mut own = [false, true]
-            .into_iter()
-            .filter_map(|sideways| self.own(sideways))
-            .flat_map(Shelves::filters);
-        !self.name.is_empty() || own.any(|filter| *filter == Filter::Spaces)
-    }
-
     /// The page divided as `shelves` with the screen `sideways`, or
     /// upright, and the other way as it was.
     pub fn with(self, sideways: bool, shelves: Shelves) -> Self {
@@ -631,7 +621,7 @@ mod test {
             ("To read", "To read")
         );
         assert_eq!(plain.title(2), "Page 2");
-        assert!(page.late() && !plain.late() && page.kin(&plain));
+        assert!(page.kin(&plain));
         let both = page
             .clone()
             .with(true, named("Two"));

@@ -60,11 +60,10 @@ use crate::widget::cut;
 /// The sizes below are in ems of the text, as an answer's are.
 ///
 /// The gap between the parts of an older bubble, which says none, one above
-/// the other and side by side.
+/// the other.
 const GAP: f32 = 1.3;
+/// That between what stands beside other things.
 const ASIDE: f32 = 1.6;
-/// How narrow a part may be beside others in an older bubble.
-const COLUMN: f32 = 10.0;
 /// The least room a part beside others has.
 const LEAST: f32 = 4.0;
 /// The size of what is said of a bubble that does nothing, in hundredths.
@@ -294,7 +293,6 @@ impl Setter<'_> {
                 self.rule(line);
                 y + STROKE_DEFAULT
             },
-            Part::Row(parts) => self.row(parts, room),
             Part::Group(group) => {
                 let (laid, edge) = self.grouped(group, wide);
                 let tall = laid.height;
@@ -322,45 +320,6 @@ impl Setter<'_> {
                 .flatten()
                 .filter_map(Value::job)
                 .any(|job| said == Some(&*job.words))
-    }
-
-    /// Sets `parts`, of an older bubble, side by side: controls as wide as
-    /// they are, and all else in the room they leave, at one another's
-    /// middle; or one below the other, if they do not fit so.
-    fn row(&mut self, parts: &[Part], room: Room) -> f32 {
-        let small = |part: &Part| match part {
-            Part::Control(control) => control.label.is_empty(),
-            _ => false,
-        };
-        let widths = parts
-            .iter()
-            .map(|part| u16::from(!small(part)));
-        let row = Group {
-            gap: (ASIDE * f32::from(EM)) as u16,
-            place: Some(Place::Middle),
-            widths: widths.collect(),
-            parts: parts.to_vec(),
-            across: true,
-            ..Group::default()
-        };
-        let all: f32 = parts
-            .iter()
-            .map(|part| match small(part) {
-                true => self.natural(part, room.2),
-                false => COLUMN * self.em,
-            })
-            .sum::<f32>()
-            + parts.len() as f32 * ASIDE * self.em;
-        match all > room.2 + ASIDE * self.em {
-            true => self.stack(parts, room),
-            false => {
-                let gap = self.gap;
-                let wides = mem::take(&mut self.wides);
-                let foot = self.part(&Part::Group(row), room);
-                (self.gap, self.wides) = (gap, wides);
-                foot
-            },
-        }
     }
 
     /// Adds the fine line `frame` is, which is as wide as what it is with.
@@ -950,39 +909,6 @@ pub(crate) mod test {
             .collect();
         assert_eq!(said, ["Hint.\n"]);
         assert!(open.height > shut.height);
-    }
-
-    #[test]
-    fn small_buttons_wrap_and_other_parts_share_the_width() {
-        let button = |n: usize| {
-            let states = vec![vec![Value::Own(0, 0)], vec![Value::Own(0, 1)]];
-            let mut button = control(Shown::Button, states);
-            button.states[1].label = format!("Go on with case {n}");
-            Part::Control(button)
-        };
-        let row = Part::Row((0..5).map(button).collect());
-        let shown = laid(vec![row], &Things::default());
-        let frames: Vec<Frame> = shown
-            .spots
-            .iter()
-            .map(|(frame, _)| *frame)
-            .collect();
-        assert_eq!(frames.len(), 5);
-        assert!(frames[4].1 > frames[0].1, "on more than one line");
-        frames
-            .iter()
-            .for_each(|(x, _, wide, _)| {
-                assert!(*x >= 0.0 && x + wide <= WIDE, "within");
-            });
-        let columns = Part::Row(vec![words("One."), words("Two.")]);
-        let shown = laid(vec![columns], &Things::default());
-        let places: Vec<(f32, f32)> = shown
-            .texts()
-            .map(|(.., at)| at)
-            .collect();
-        assert_eq!(places[0], (0.0, 0.0));
-        assert_eq!(places[1].1, 0.0, "beside the first");
-        assert!(places[1].0 > WIDE / 2.0, "{places:?}");
     }
 
     pub(crate) fn routine(words: &str) -> Routine {

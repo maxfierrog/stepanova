@@ -110,7 +110,7 @@ const PROMISE: &str = "promise";
 
 /// The revisions read as they are: every change since only added kinds and
 /// tags, so their bytes decode unchanged (a converter that does nothing).
-pub(crate) const READS: RangeInclusive<u32> = 1..=32;
+pub(crate) const READS: RangeInclusive<u32> = 32..=32;
 const ANSWER: Duration = Duration::from_secs(30);
 const PAUSE: Duration = Duration::from_secs(2);
 const GENERATION: u32 = 1;
@@ -3505,17 +3505,18 @@ pub(crate) mod test {
     }
 
     #[test]
-    fn older_revisions_open_and_are_marked_newer_ones_are_refused() {
+    fn the_last_revision_opens_and_is_marked_and_others_are_refused() {
         let dir = tempdir().unwrap();
         Store::open(dir.path()).unwrap();
         let line =
             |r: u32| format!("stepanova-store {GENERATION} {r} blake3\n");
-        fs::write(dir.path().join("FORMAT"), line(1)).unwrap();
+        let last = line(*READS.end());
+        fs::write(dir.path().join("FORMAT"), last).unwrap();
         drop(Store::open(dir.path()).unwrap());
         let found = fs::read_to_string(dir.path().join("FORMAT")).unwrap();
         assert_eq!(found, line(REVISION));
         let other = "stepanova-store 9 1 blake3\n".to_owned();
-        [line(REVISION + 1), other]
+        [line(READS.start() - 1), line(REVISION + 1), other]
             .into_iter()
             .for_each(|line| {
                 fs::write(dir.path().join("FORMAT"), &line).unwrap();
@@ -4039,11 +4040,11 @@ pub(crate) mod test {
     #[test]
     fn the_revisions_opened_are_the_ones_documented() {
         let format = include_str!("../../../../docs/format.md");
-        let (first, last) = (READS.start(), READS.end());
-        assert_eq!(*last, REVISION - 1);
+        let last = REVISION - 1;
+        assert_eq!(READS, last..=last);
         [
-            format!("opens revisions {first} to {last} unchanged"),
-            format!("in `READS`, {first}-{last} |"),
+            format!("opens revision {last} unchanged"),
+            format!("in `READS`, {last}   |"),
         ]
         .iter()
         .for_each(|said| assert!(format.contains(said), "{said}"));

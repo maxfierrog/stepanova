@@ -29,7 +29,6 @@ use crate::meta::Root;
 use crate::routine::Routine;
 use crate::session::Params;
 use crate::shelves::Page;
-use crate::shelves::Shelves;
 use crate::spaces::Spaces;
 
 /* CONSTANTS */
@@ -46,8 +45,6 @@ const ZONE: u16 = 18;
 const STAYS: u16 = 20;
 const LAMP: u16 = 22;
 const LOCKED: u16 = 24;
-/// How the library's one page is divided, until revision 24.
-const SHELVES: u16 = 26;
 const SLEEPS: u16 = 28;
 const PAGES: u16 = 30;
 const ANSWERS: u16 = 32;
@@ -136,11 +133,10 @@ pub struct Profile {
     /// The spaces in it, each with pages of its own.
     pub spaces: Spaces,
     /// The highest code of a panel item the device had when the person's
-    /// arrangements were last brought up to what it has; 0 if that was
-    /// before revision 28.
+    /// arrangements were last brought up to what it has; 0 if never.
     pub knows: u16,
     /// The highest id a preset, a routine or a space ever had, still there or
-    /// not; 0 if none had one, or not since revision 30.
+    /// not; 0 if none had one.
     pub spent: u16,
     /// Tags this build does not know, kept as they were.
     pub ext: Ext,
@@ -380,19 +376,14 @@ impl Decode for Profile {
             },
             clock,
         };
-        let lone: Option<Shelves> = ext.take(SHELVES);
         let zone = ext.text(ZONE);
         let routines: Vec<Routine> = ext.pull(ROUTINES);
         let routines = routines
             .into_iter()
             .map(|routine| routine.settled(&zone))
             .collect();
-        let lone = lone.map(|shelves| vec![Page::upright(shelves)]);
         Ok(Profile {
-            pages: ext
-                .take(PAGES)
-                .or(lone)
-                .unwrap_or_default(),
+            pages: ext.pull(PAGES),
             knows: u16::from_le_bytes(ext.pull(KNOWS)),
             spent: u16::from_le_bytes(ext.pull(SPENT)),
             zone,

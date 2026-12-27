@@ -107,6 +107,7 @@ const SCHEMA: &str = "
         item BLOB NOT NULL,
         name BLOB
     );
+    CREATE UNIQUE INDEX IF NOT EXISTS named ON feed (name);
     CREATE TABLE IF NOT EXISTS devices (
         device BLOB PRIMARY KEY,
         token BLOB NOT NULL
@@ -131,15 +132,6 @@ const WORDS: &str = "
         chain UNINDEXED,
         tokenize = 'unicode61 remove_diacritics 2'
     );
-";
-/// Whether the rows of the feed have names: servers before protocol 7 gave
-/// them none.
-const NAMED: &str =
-    "SELECT count(*) FROM pragma_table_info('feed') WHERE name = 'name'";
-/// Names the rows of the feed that have no name, each at random.
-const NAMING: &str = "
-    CREATE UNIQUE INDEX IF NOT EXISTS named ON feed (name);
-    UPDATE feed SET name = randomblob(16) WHERE name IS NULL;
 ";
 
 /* TYPE ALIASES */
@@ -210,11 +202,6 @@ impl Db {
         }
         sql.execute_batch(SCHEMA)?;
         sql.execute_batch(WORDS)?;
-        let named: i64 = sql.query_row(NAMED, [], |row| row.get(0))?;
-        if named == 0 {
-            sql.execute_batch("ALTER TABLE feed ADD COLUMN name BLOB")?;
-        }
-        sql.execute_batch(NAMING)?;
         sql.pragma_update(None, "user_version", LAYOUT)?;
         Ok(Db { sql })
     }
@@ -389,35 +376,6 @@ impl Db {
         Ok(version
             .zip(card)
             .map(|((version, _), (card, _))| (version, card)))
-    }
-
-    /// The documents that have a card and no version of it, as before
-    /// entries had versions, each with that card, unless it does not read:
-    /// that is told, and passed over.
-    pub fn unversioned(&self) -> Result<Vec<(DocID, Card)>> {
-        let cards: Vec<(DocID, Vec<u8>)> = self
-            .sql
-            .prepare("SELECT doc, card FROM cards ORDER BY seq")?
-            .query_and_then([], |row| {
-                anyhow::Ok((DocID::new(row.get(0)?), row.get(1)?))
-            })?
-            .collect::<Result<_>>()?;
-        let read = |(doc, card): (DocID, Vec<u8>)| {
-            whole(&card)
-                .inspect_err(|e| {
-                    log(format_args!("{doc}'s entry: {e:#}"));
-                })
-                .ok()
-                .map(|card| (doc, card))
-        };
-        cards
-            .into_iter()
-            .filter_map(|(doc, card)| match self.at(Line::Entry(doc)) {
-                Ok(None) => read((doc, card)).map(Ok),
-                Ok(Some(_)) => None,
-                Err(e) => Some(Err(e)),
-            })
-            .collect()
     }
 
     /// Adds `docs`, all of them or none.
@@ -1039,34 +997,6 @@ mod test {
             .pragma_update(None, "user_version", LAYOUT + 1)
             .unwrap();
         assert!(Db::open(&path).is_err());
-    }
-
-    #[test]
-    fn rows_from_before_names_are_named_once() {
-        let dir = tempdir().unwrap();
-        let path = dir.path().join(TABLES);
-        let (doc, head) = (DocID::new([1; 16]), Hash::of(b"head"));
-        let mut db = Db::open(&path).unwrap();
-        db.set(doc, head).unwrap();
-        db.sql
-            .execute_batch(
-                "DROP INDEX named; ALTER TABLE feed DROP COLUMN name;",
-            )
-            .unwrap();
-        drop(db);
-        let mut db = Db::open(&path).unwrap();
-        let first = db.last().unwrap().expect("named");
-        db.set(doc, head).unwrap();
-        let second = db.last().unwrap().unwrap();
-        assert_ne!(first, second);
-        let db = Db::open(&path).unwrap();
-        let seqs = [first, second].map(|name| db.named(name).unwrap());
-        assert_eq!(seqs, [Some(1), Some(2)], "and keep their names");
-        assert_eq!(
-            db.named(NewsID::new([0; 16]))
-                .unwrap(),
-            None
-        );
     }
 
     #[test]

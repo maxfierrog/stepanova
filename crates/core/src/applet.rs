@@ -67,7 +67,6 @@ pub const EM: u16 = 100;
 
 const TEXT: u64 = 0;
 const CONTROL: u64 = 1;
-const ROW: u64 = 2;
 const WHILE: u64 = 3;
 const EACH: u64 = 4;
 const LABEL: u64 = 5;
@@ -102,8 +101,6 @@ pub enum Part {
     Label(Label),
     /// Rich text.
     Text(Vec<Block>),
-    /// Parts side by side, as older servers set them.
-    Row(Vec<Part>),
     /// How much is left free here, in place of the gap there would be.
     Space(u16),
     /// A fine line across its room, or down it, between parts side by side.
@@ -403,7 +400,7 @@ impl Part {
     /// The parts it holds.
     pub fn parts(&self) -> Vec<&Part> {
         match self {
-            Part::While(_, parts) | Part::Row(parts) => parts.iter().collect(),
+            Part::While(_, parts) => parts.iter().collect(),
             Part::Each(states) => states.iter().flatten().collect(),
             Part::Group(group) => group.parts.iter().collect(),
             _ => Vec::new(),
@@ -905,10 +902,6 @@ impl Encode for Part {
                 w.uint(TEXT);
                 w.put(blocks);
             },
-            Part::Row(parts) => {
-                w.uint(ROW);
-                w.put(parts);
-            },
             Part::Each(states) => {
                 w.uint(EACH);
                 w.put(states);
@@ -950,7 +943,6 @@ fn part(r: &mut Reader<'_>, depth: u8) -> Result<Part> {
         WHILE => Part::While(r.get()?, within(r)?),
         CONTROL => Part::Control(r.get()?),
         EACH => Part::Each(r.list(within)?),
-        ROW => Part::Row(within(r)?),
         TEXT => Part::Text(r.get()?),
         LABEL => Part::Label(r.get()?),
         SPACE => Part::Space(r.get()?),
@@ -1062,7 +1054,7 @@ pub(crate) mod test {
                         .map(|is| vec![size(is)])
                         .into(),
                 )),
-                Part::Row(vec![
+                Part::Each(vec![vec![
                     Part::Control(control(
                         Look::Switch,
                         [false, true]
@@ -1070,7 +1062,7 @@ pub(crate) mod test {
                             .into(),
                     )),
                     Part::Control(control(Look::Check, vec![own(0), own(1)])),
-                ]),
+                ]]),
                 Part::While(
                     own(1),
                     vec![Part::Text(vec![Block::Math(figure)])],
@@ -1650,7 +1642,7 @@ pub(crate) mod test {
     fn parts_nest_only_so_deep() {
         let nested = |deep: u8| {
             let parts = (1..deep).fold(vec![text("in")], |parts, _| {
-                vec![Part::Row(parts)]
+                vec![Part::Each(vec![parts])]
             });
             let own = Vec::new();
             whole::<Applet>(&bytes(&Applet { parts, own })).is_ok()

@@ -53,10 +53,10 @@ use stepanova_core::wire::Again;
 use stepanova_core::wire::JobState;
 use stepanova_core::wire::Response;
 use stepanova_core::wire::Spent;
-use stepanova_core::wire::TierState;
 use stepanova_draw::drawing::Drawing;
 use tiny_skia::Pixmap;
 
+use crate::Means;
 use crate::Service;
 use crate::agent::Lookups;
 use crate::agent::Part;
@@ -64,7 +64,6 @@ use crate::agent::Prompt;
 use crate::agent::Tie;
 use crate::agent::prompt;
 use crate::claude::Completion;
-use crate::claude::Unanswered;
 use crate::db::Db;
 use crate::locked;
 use crate::log;
@@ -106,23 +105,21 @@ pub(crate) const SPENT: &str =
 
 /* API STRUCTURES */
 
-/// A tablet that waits for an answer, and shows drawings.
+/// A tablet that waits for an answer.
 #[derive(Clone, Debug)]
 pub struct Asker {
     /// The documents it has changes to that it could not send.
     pub behind: Vec<DocID>,
     /// Which it is.
     pub device: DeviceID,
-    /// Whether it shows interactive bubbles as they are made now.
-    pub shows: bool,
 }
 
 /// A job running: what takes it back, when it began, the step it is on,
-/// with whether the agent named one itself, the tablet that waits for it, if
-/// that shows drawings, the bubbles left so far, and the drawings made.
+/// with whether the agent named one itself, the tablet that waits for it, the
+/// bubbles left so far, and the drawings made.
 pub struct Job {
     step: Mutex<(String, bool)>,
-    asker: Option<Asker>,
+    asker: Asker,
     sketches: Mutex<Vec<Sketch>>,
     /// The bubbles left, each by its number, or none where one was taken away.
     left: Mutex<Vec<Option<Applet>>>,
@@ -140,8 +137,8 @@ pub(crate) struct Begun {
 /* IMPLEMENTATIONS */
 
 impl Job {
-    /// One that begins now, for `asker`, if that shows drawings.
-    pub fn begun(asker: Option<Asker>) -> Self {
+    /// One that begins now, for `asker`.
+    pub fn begun(asker: Asker) -> Self {
         Job {
             step: Mutex::new(("Thinking".into(), false)),
             stop: AtomicBool::default(),
@@ -152,26 +149,14 @@ impl Job {
         }
     }
 
-    /// The tablet that waits for it, if that shows drawings.
-    pub fn device(&self) -> Option<DeviceID> {
-        self.asker
-            .as_ref()
-            .map(|asker| asker.device)
-    }
-
-    /// The same, if it shows interactive bubbles too.
-    pub fn bubbles(&self) -> Option<DeviceID> {
-        self.asker
-            .as_ref()
-            .filter(|asker| asker.shows)
-            .map(|asker| asker.device)
+    /// The tablet that waits for it.
+    pub fn device(&self) -> DeviceID {
+        self.asker.device
     }
 
     /// The documents that tablet has changes to that it could not send.
     pub fn behind(&self) -> &[DocID] {
-        self.asker
-            .as_ref()
-            .map_or(&[], |asker| &asker.behind)
+        &self.asker.behind
     }
 
     /// Leaves `applet` under its answer, in the place of the one of the number
@@ -277,32 +262,11 @@ impl Service {
     /// without the tables, which other requests go on using meanwhile; they are
     /// checked again before the job is recorded, in case the same question came
     /// twice. The question is drawn, and answered, on the job's own thread, for
-    /// `asker`, if that shows drawings: the answer to one that shows no
-    /// interactive bubbles has none.
+    /// `asker`.
     pub(crate) fn ask(
         self: &Arc<Self>,
         ask: Asked,
-        asker: Option<Asker>,
-    ) -> Result<Response> {
-        let shows = asker
-            .as_ref()
-            .is_some_and(|asker| asker.shows);
-        let state = self.asked(ask, asker)?;
-        Ok(match (state, shows) {
-            (Response::Job(JobState::Done(answer)), false) => {
-                Response::Job(JobState::Done(Answer {
-                    applets: Vec::new(),
-                    ..answer
-                }))
-            },
-            (state, _) => state,
-        })
-    }
-
-    fn asked(
-        self: &Arc<Self>,
-        ask: Asked,
-        asker: Option<Asker>,
+        asker: Asker,
     ) -> Result<Response> {
         if let Some(state) = self.settled(&self.tables(), &ask.ticket)? {
             return Ok(Response::Job(state));
@@ -312,7 +276,7 @@ impl Service {
             return Ok(Response::refused(Again::Never, why));
         }
         if self.agent.is_none() {
-            let why = "The server has no API key, so it cannot answer.";
+            let why = "The server has nothing to answer questions with.";
             return Ok(Response::refused(Again::Never, why));
         }
         let version = match self.whole(ask.version) {
@@ -362,7 +326,7 @@ impl Service {
     pub(crate) fn begin(
         &self,
         db: &mut Db,
-        (ask, asker): (Asked, Option<Asker>),
+        (ask, asker): (Asked, Asker),
         most: u64,
     ) -> Result<Begun> {
         let tries = db.start(ask.ticket, ask.doc)?;
@@ -407,26 +371,6 @@ impl Service {
             Some((state, _)) => Some(state),
             None => None,
         })
-    }
-
-    /// What each tier is, and what it cost from day `since` on; none if
-    /// the server has no agent.
-    pub(crate) fn tiers(&self, db: &Db, since: u64) -> Result<Response> {
-        let Some(agent) = &self.agent else {
-            return Ok(Response::Tiers(Vec::new()));
-        };
-        let failing = locked(&self.failing);
-        let tiers = db
-            .usage(since)?
-            .into_iter()
-            .map(|(tier, spent)| TierState {
-                model: agent.models.of(tier).to_owned(),
-                up: !failing.contains(&tier),
-                tokens: spent.tokens,
-                tier,
-            })
-            .collect();
-        Ok(Response::Tiers(tiers))
     }
 
     /// How far the job under `ticket` is, if it runs.
@@ -492,7 +436,7 @@ impl Service {
                 .as_ref()
                 .ok_or_else(|| anyhow!("The server has no agent."))?;
             let prompt = self
-                .looking(job.device(), |look| match due {
+                .looking(Some(job.device()), |look| match due {
                     None => prompt(version, ask.turn, look),
                     Some(due) => Some(due.prompt(version, look)),
                 })?
@@ -501,11 +445,11 @@ impl Service {
                     Some(_) => agent.budget.min(RECALL),
                     None => agent.budget,
                 });
-            self.answered(&prompt, job, || match &agent.harness {
-                Some(harness) => {
+            self.answered(&prompt, job, || match &agent.means {
+                Means::Harness(harness) => {
                     harness.answer(self, (ask, version), &prompt, job)
                 },
-                None => (agent.answerer)(&prompt, &job.stop),
+                Means::Answerer(answerer) => answerer(&prompt, &job.stop),
             })
         }));
         let state = match answered {
@@ -549,13 +493,9 @@ impl Service {
         let context = self.keep(asked)?;
         let tier = prompt.params.tier;
         let completion = complete();
-        let spent = match &completion {
-            Err(e) => e
-                .downcast_ref::<Unanswered>()
-                .map_or(Spent::default(), |unanswered| unanswered.spent),
-            Ok(completion) => completion.spent,
-        };
-        self.count(tier, spent);
+        if let Ok(completion) = &completion {
+            self.count(tier, completion.spent);
+        }
         if !job.stopped() {
             self.note(tier, completion.is_ok());
         }
@@ -569,9 +509,8 @@ impl Service {
         }
         let answer = job.placed(&completion.markdown);
         let source = format!("{}{answer}", prompt.above);
-        let shows = job.device().is_some();
         let reply = Reply {
-            blocks: self.set(&source, shows.then_some(job))?,
+            blocks: self.set(&source, Some(job))?,
             source: shown(&source, &Some),
         };
         let mut w = Writer::new();
@@ -811,6 +750,7 @@ pub(crate) mod test {
     use stepanova_core::version::Stamp;
     use stepanova_core::wire::Reach;
     use stepanova_core::wire::Request;
+    use stepanova_core::wire::TierCost;
     use stepanova_draw::drawing::Drawing;
     use tempfile::TempDir;
     use tempfile::tempdir;
@@ -904,18 +844,35 @@ pub(crate) mod test {
 
     /// The answer to `ask` of `service`, or its failure, once it comes.
     pub(crate) fn answered(service: &Arc<Service>, ask: &Asked) -> JobState {
-        service.handle(Request::Ask(*ask));
+        service.handle(seek(*ask));
         match settled(service, ask.ticket) {
             Response::Job(state) => state,
             other => panic!("a job: {other:?}"),
         }
     }
 
-    /// What each tier of `service` answered since day `since`.
-    fn tiers(service: &Arc<Service>, since: u64) -> Vec<TierState> {
-        match service.handle(Request::Tiers { since }) {
-            Response::Tiers(tiers) => tiers,
-            other => panic!("tiers: {other:?}"),
+    /// `ask`, as a tablet sends it that has told all it changed.
+    pub(crate) fn seek(ask: Asked) -> Request {
+        Request::Seek {
+            device: DeviceID::new([4; 16]),
+            behind: Vec::new(),
+            ask,
+        }
+    }
+
+    /// Who waits for no answer in particular.
+    pub(crate) fn nobody() -> Asker {
+        Asker {
+            device: DeviceID::new([4; 16]),
+            behind: Vec::new(),
+        }
+    }
+
+    /// What each tier of `service` is, and cost.
+    fn tiers(service: &Arc<Service>) -> Vec<TierCost> {
+        match service.handle(Request::Agent) {
+            Response::Agent(Some(agent)) => agent.tiers,
+            other => panic!("an agent: {other:?}"),
         }
     }
 
@@ -1012,31 +969,23 @@ pub(crate) mod test {
             }
         });
         let (_dir, service) = served(answerer);
-        let fresh = tiers(&service, 0);
+        let fresh = tiers(&service);
         assert_eq!(fresh.len(), 3, "every tier, before any answer");
         assert!(
             fresh
                 .iter()
-                .all(|tier| tier.up && tier.tokens == 0)
+                .all(|tier| tier.up && tier.today.tokens == 0)
         );
         answered(&service, &ask(&service, b"first"));
-        let strongest = |service| tiers(service, 0)[2].clone();
+        let strongest = |service| tiers(service)[2].clone();
+        let told = strongest(&service);
         assert_eq!(
-            strongest(&service),
-            TierState {
-                model: "model".into(),
-                tier: Tier::Strongest,
-                tokens: 42,
-                up: true,
-            }
+            (&*told.model, told.tier),
+            ("model", Tier::Strongest)
         );
+        assert!(told.up && told.today.tokens == 42);
         answered(&service, &ask(&service, b"second"));
         assert!(!strongest(&service).up, "its last answer failed");
-        let later = tiers(&service, today() + 1);
-        assert_eq!(
-            later[2].tokens, 0,
-            "nothing counted from tomorrow"
-        );
     }
 
     #[test]
@@ -1049,7 +998,7 @@ pub(crate) mod test {
             other => panic!("{other:?}"),
         };
         assert_eq!(doing(), (String::new(), 0), "no such job");
-        service.handle(Request::Ask(ask));
+        service.handle(seek(ask));
         let job = locked(&service.running)[&ask.ticket].clone();
         assert_eq!(doing().0, "Thinking");
         job.does("Reading  On\n Rivers");
@@ -1127,7 +1076,7 @@ pub(crate) mod test {
         let (waiting, release) = (Arc::default(), Arc::default());
         let (dir, first) = served(blocking(&waiting, &release));
         let ask = ask(&first, b"restart");
-        let asking = Request::Ask(ask);
+        let asking = seek(ask);
         let running = Response::Job(JobState::Running);
         assert_eq!(
             first.handle(asking.clone()),
@@ -1150,7 +1099,7 @@ pub(crate) mod test {
         let (waiting, release) = (Arc::default(), Arc::default());
         let (_dir, service) = served(blocking(&waiting, &release));
         let ask = ask(&service, b"ending");
-        service.handle(Request::Ask(ask));
+        service.handle(seek(ask));
         waited(&waiting);
         release.store(true, Ordering::Relaxed);
         service.halt();
@@ -1158,7 +1107,7 @@ pub(crate) mod test {
             ticket: Hash::of(b"other"),
             ..ask
         };
-        let later = service.handle(Request::Ask(other));
+        let later = service.handle(seek(other));
         assert!(
             matches!(
                 later,
@@ -1190,14 +1139,14 @@ pub(crate) mod test {
                 .unwrap()
         };
         spend(99);
-        let under = service.handle(Request::Ask(ask(&service, b"under")));
+        let under = service.handle(seek(ask(&service, b"under")));
         assert_eq!(
             under,
             Response::Job(JobState::Running),
             "under it"
         );
         spend(1);
-        let over = service.handle(Request::Ask(ask(&service, b"over")));
+        let over = service.handle(seek(ask(&service, b"over")));
         let failed = Response::Job(JobState::Failed(SPENT.into()));
         assert_eq!(over, failed, "past it");
         settled(&service, Hash::of(b"under"));
@@ -1211,7 +1160,7 @@ pub(crate) mod test {
         let ended = (0..2 * TRIES).all(|_| {
             let (waiting, release) = (Arc::default(), Arc::default());
             let service = reopened(dir.path(), blocking(&waiting, &release));
-            service.handle(Request::Ask(ask));
+            service.handle(seek(ask));
             waited(&waiting);
             let ending = Arc::clone(&service);
             let halted = thread::spawn(move || ending.halt());
@@ -1229,7 +1178,7 @@ pub(crate) mod test {
         let (waiting, release) = (Arc::default(), Arc::default());
         let (dir, first) = served(blocking(&waiting, &release));
         let ask = ask(&first, b"tries");
-        let asking = Request::Ask(ask);
+        let asking = seek(ask);
         first.handle(asking.clone());
         waited(&waiting);
         let asked: Arc<AtomicBool> = Arc::default();
@@ -1243,27 +1192,6 @@ pub(crate) mod test {
         };
         assert!(why.contains("stopped"), "{why}");
         release.store(true, Ordering::Relaxed);
-    }
-
-    #[test]
-    fn what_an_answer_that_never_came_cost_is_counted() {
-        let failing: Answerer = Arc::new(|_: &Prompt, _: &AtomicBool| {
-            let why = "The answer broke off.".into();
-            Err(Unanswered {
-                spent: tokens(9),
-                why,
-            }
-            .into())
-        });
-        let (_dir, service) = served(failing);
-        let ask = ask(&service, b"unanswered");
-        let failed = JobState::Failed("The answer broke off.".into());
-        assert_eq!(answered(&service, &ask), failed);
-        assert_eq!(
-            tiers(&service, 0)[2].tokens,
-            9,
-            "the strongest tier asked, and paid"
-        );
     }
 
     #[test]
@@ -1286,17 +1214,11 @@ pub(crate) mod test {
     }
 
     #[test]
-    fn a_drawing_in_an_answer_is_shown_by_a_tablet_that_can() {
+    fn a_drawing_in_an_answer_is_shown() {
         let markdown = "Rivers:\n\n```svg\n<svg \
                         xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 60 \
                         30\"><path d=\"M0 0H60V30Z\" fill=\"#c00\"/></svg>\n```";
         let (_dir, service) = served(answering(markdown));
-        let earlier = ask(&service, b"an earlier tablet");
-        let JobState::Done(answer) = answered(&service, &earlier) else {
-            panic!("an answer");
-        };
-        let code = &answer.reply.blocks[1];
-        assert!(matches!(code, Block::Code { .. }), "{code:?}");
         let ask = ask(&service, b"a tablet");
         service.handle(Request::Seek {
             device: DeviceID::new([4; 16]),
@@ -1357,11 +1279,11 @@ pub(crate) mod test {
             ticket: Hash::of(b"ticket"),
             turn: GlyphID(1),
         };
-        let early = service.handle(Request::Ask(ask));
+        let early = service.handle(seek(ask));
         let why = "The server does not yet hold all of that version.";
         assert_eq!(early, Response::refused(Again::Later, why));
         service.objects.put(svg).unwrap();
-        let whole = service.handle(Request::Ask(ask));
+        let whole = service.handle(seek(ask));
         let why = "That turn asks nothing.";
         assert_eq!(
             whole,
@@ -1373,7 +1295,7 @@ pub(crate) mod test {
             version: stored(&service, &broken),
             ..ask
         };
-        let never = service.handle(Request::Ask(broken));
+        let never = service.handle(seek(broken));
         assert!(
             matches!(
                 never,
@@ -1387,7 +1309,7 @@ pub(crate) mod test {
     }
 
     #[test]
-    fn a_question_is_answered_as_rich_text_and_not_fed() {
+    fn a_question_is_answered_as_rich_text_and_is_no_news() {
         let answerer: Answerer = Arc::new(|prompt: &Prompt, _: &AtomicBool| {
             assert_eq!(prompt.turns.len(), 1);
             Ok(Completion {
@@ -1399,15 +1321,14 @@ pub(crate) mod test {
         });
         let (_dir, service) = served(answerer);
         let ask = ask(&service, b"ticket");
-        let fed = |service: &Arc<Service>| {
-            let since = Request::Feed(0, false);
-            match service.handle(since) {
-                Response::Feed { items, .. } => items.items.len(),
-                other => panic!("a feed: {other:?}"),
-            }
+        let fed = |service: &Arc<Service>| match service
+            .handle(Request::News(None))
+        {
+            Response::News { items, .. } => items.items.len(),
+            other => panic!("no news: {other:?}"),
         };
         let before = fed(&service);
-        let first = service.handle(Request::Ask(ask));
+        let first = service.handle(seek(ask));
         assert_eq!(first, Response::Job(JobState::Running));
         let Response::Job(JobState::Done(answer)) =
             settled(&service, ask.ticket)
@@ -1432,17 +1353,17 @@ pub(crate) mod test {
             service.objects.has(&figure.object),
             "its picture stored"
         );
-        let again = service.handle(Request::Ask(ask));
+        let again = service.handle(seek(ask));
         assert_eq!(
             again,
             Response::Job(JobState::Done(answer.clone())),
             "a retry"
         );
-        assert_eq!(fed(&service), before, "the answer is not fed");
+        assert_eq!(fed(&service), before, "the answer is no news");
     }
 
     #[test]
-    fn an_answer_a_session_cannot_hold_fails_and_the_feed_goes_on() {
+    fn an_answer_a_session_cannot_hold_fails_and_the_server_goes_on() {
         let answers = ["   \n".to_owned(), "panic".into()];
         answers
             .into_iter()
@@ -1467,9 +1388,9 @@ pub(crate) mod test {
                     matches!(state, JobState::Failed(_)),
                     "answer {n}: {state:?}"
                 );
-                let feed = service.handle(Request::Feed(0, false));
-                assert!(matches!(feed, Response::Feed { .. }), "{feed:?}");
-                let again = service.handle(Request::Ask(ask));
+                let news = service.handle(Request::News(None));
+                assert!(matches!(news, Response::News { .. }), "{news:?}");
+                let again = service.handle(seek(ask));
                 assert!(matches!(again, Response::Job(_)), "not poisoned");
             });
     }
@@ -1484,11 +1405,11 @@ pub(crate) mod test {
         });
         let (dir, service) = served(answerer);
         let ask = ask(&service, b"ended");
-        service.handle(Request::Ask(ask));
+        service.handle(seek(ask));
         service.halt();
         assert!(locked(&service.running).is_empty(), "it ended");
         let next = reopened(dir.path(), answering("Yes."));
-        next.handle(Request::Ask(ask));
+        next.handle(seek(ask));
         let state = settled(&next, ask.ticket);
         assert!(matches!(state, Response::Job(JobState::Done(_))));
     }
@@ -1508,11 +1429,11 @@ pub(crate) mod test {
         });
         let (_dir, service) = served(answerer);
         let ask = ask(&service, b"slow");
-        service.handle(Request::Ask(ask));
+        service.handle(seek(ask));
         let cancelled = service.handle(Request::Cancel(ask.ticket));
         assert_eq!(cancelled, Response::Job(JobState::Cancelled));
         thread::sleep(Duration::from_millis(100));
-        let state = service.handle(Request::Ask(ask));
+        let state = service.handle(seek(ask));
         assert_eq!(
             state,
             Response::Job(JobState::Cancelled),

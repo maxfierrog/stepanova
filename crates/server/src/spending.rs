@@ -12,6 +12,7 @@ use stepanova_core::wire::Response;
 use stepanova_core::wire::Spent;
 use stepanova_core::wire::TierCost;
 
+use crate::Means;
 use crate::Service;
 use crate::jobs::today;
 use crate::locked;
@@ -22,9 +23,9 @@ use crate::prices::price;
 /* CONSTANTS */
 
 /// What answers without a harness, as a person names it.
-const DIRECT: &str = "Claude, asked directly";
+const CANNED: &str = "A canned answer";
 /// What it does then.
-const ANSWERS: &str = "reads the question, and what is pasted in it";
+const ANSWERS: &str = "answers every question alike";
 
 /* Utilities for Service */
 
@@ -45,7 +46,10 @@ impl Service {
             .zip(month)
             .map(|((tier, today), (_, month))| {
                 let model = agent.models.of(tier).to_owned();
-                let claude = agent.claude.as_ref();
+                let claude = match &agent.means {
+                    Means::Harness(harness) => Some(harness.claude()),
+                    Means::Answerer(_) => None,
+                };
                 TierCost {
                     allowed: claude.and_then(|claude| claude.allows(&model)),
                     price: price(&model).map(|p| (p.fresh, p.wrote)),
@@ -58,12 +62,12 @@ impl Service {
                 }
             })
             .collect();
-        let (program, reach, powers) = match &agent.harness {
-            Some(harness) => {
+        let (program, reach, powers) = match &agent.means {
+            Means::Harness(harness) => {
                 (harness.name(), harness.reach(), harness.powers())
             },
-            None => (
-                DIRECT.into(),
+            Means::Answerer(_) => (
+                CANNED.into(),
                 Reach::Nothing,
                 vec![ANSWERS.into()],
             ),

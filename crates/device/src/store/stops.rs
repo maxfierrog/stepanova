@@ -17,10 +17,8 @@ use crate::store::docs::Store;
 
 /* CONSTANTS */
 
-/// The file of the documents whose previews are being drawn, and the one in
-/// which older builds listed those never drawn again.
+/// The file of the documents whose previews are being drawn.
 const COVERING: &str = "covering";
-const COVERLESS: &str = "coverless";
 /// That of the books' files being read for what they say of themselves.
 const READING: &str = "reading";
 /// How often a thing may stop the device.
@@ -65,14 +63,7 @@ impl Stops {
 impl Store {
     /// The previews being drawn, of documents.
     pub(crate) fn covering(&self) -> Stops {
-        let covering = Stops(self.root.join(COVERING));
-        let never = Stops(self.root.join(COVERLESS));
-        let listed = never.lines();
-        let all = [covering.lines(), listed.clone(), listed].concat();
-        if never.0.exists() && covering.keep(&all).is_ok() {
-            let _ = fs::remove_file(never.0);
-        }
-        covering
+        Stops(self.root.join(COVERING))
     }
 
     /// The files of books being read.
@@ -130,24 +121,5 @@ mod test {
             !begun("bad"),
             "what cannot be written is as it was"
         );
-    }
-
-    #[test]
-    fn what_an_older_build_drew_no_more_stays_undrawn() {
-        let dir = tempdir().unwrap();
-        let file = |name| dir.path().join(name);
-        let covering = || {
-            Store::open(dir.path())
-                .unwrap()
-                .covering()
-        };
-        fs::write(file(COVERLESS), "bad\nworse\n").unwrap();
-        fs::write(file(COVERING), "late").unwrap();
-        let begun = |thing| covering().begun(thing);
-        assert!(!begun("bad") && !begun("worse"));
-        assert!(!file(COVERLESS).exists(), "it is taken in");
-        assert!(!begun("bad"), "for good");
-        assert!(begun("late"), "that stopped it once");
-        assert!(!begun("late"));
     }
 }

@@ -436,7 +436,7 @@ proptest! {
         kept(bundle, |_| ())?;
         kept(message, |message| {
             if let Message::Response(
-                Response::Feed { items, .. } | Response::News { items, .. },
+                Response::News { items, .. },
                 _,
             ) = message
             {

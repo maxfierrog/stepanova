@@ -730,7 +730,7 @@ pub(crate) mod test {
         fs::write(&form, "another's").unwrap();
         assert_eq!(opens(None), Some(first), "it is another's");
         let form = dir.path().join("FORMAT");
-        let older = "stepanova-store 1 31 blake3\n";
+        let older = "stepanova-store 1 32 blake3\n";
         fs::write(&form, older).unwrap();
         assert_eq!(opens(None), None, "none is asked to come along");
         assert_eq!(fs::read_to_string(&form).unwrap(), older);

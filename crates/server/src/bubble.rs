@@ -48,7 +48,6 @@ use stepanova_core::hash::DocID;
 use stepanova_core::meta::Card;
 use stepanova_core::profile::Clock;
 use stepanova_core::profile::Profile;
-use stepanova_core::shelves::Page;
 use stepanova_core::version::Line;
 use stepanova_ui::bubble::shown::unshown;
 
@@ -179,7 +178,7 @@ const ALL: &str = "all";
 #[derive(Clone, Default)]
 struct World {
     cards: BTreeMap<DocID, Card>,
-    founded: Option<Founded>,
+    founded: Founded,
     profile: Option<Profile>,
     gone: Vec<DocID>,
 }
@@ -242,9 +241,7 @@ impl Service {
         let now = World {
             gone: gone.unwrap_or_default(),
             cards: BTreeMap::new(),
-            founded: self
-                .spaces(asker.0)
-                .map(|_| Founded::new()),
+            founded: Founded::new(),
             profile,
         };
         let args = &asked(args);
@@ -1078,17 +1075,6 @@ impl World {
             bail!("cannot be: the tablet has not told how it is set.");
         };
         let part = settings::set(profile, item, asker, &self.gone)?;
-        if self.founded.is_none()
-            && profile
-                .pages
-                .iter()
-                .any(Page::late)
-        {
-            bail!(
-                "cannot be: the tablet is too old a build to have spaces, or \
-                 pages with names."
-            );
-        }
         Ok(part.map(|part| Value::Config(profile.piece(part))))
     }
 
@@ -1099,11 +1085,10 @@ impl World {
         (way, item): (&str, &Json),
         docs: &[DocID],
     ) -> Result<Vec<Value>> {
-        let (Some(profile), Some(founded)) =
-            (&mut self.profile, &mut self.founded)
-        else {
-            bail!("cannot be: the tablet is too old a build to have spaces.");
+        let Some(profile) = &mut self.profile else {
+            bail!("cannot be: the tablet has not told how it is set.");
         };
+        let founded = &mut self.founded;
         let parts = spaces::set(profile, founded, (way, item), docs)?;
         Ok(parts
             .into_iter()
@@ -1395,7 +1380,6 @@ pub(crate) mod test {
     use stepanova_core::spaces::Spaces;
     use stepanova_core::version::Head;
     use stepanova_core::version::Stamp;
-    use stepanova_core::wire::Hello;
     use stepanova_core::wire::Request;
     use stepanova_core::wire::Response;
     use stepanova_ui::bubble::shown::subtitle;
@@ -1403,7 +1387,7 @@ pub(crate) mod test {
     use tempfile::tempdir;
 
     use crate::db::Db;
-    use crate::layout;
+    use crate::jobs::test::nobody;
     use crate::tools::test::names;
     use crate::tools::test::spells;
     use crate::tools::test::tells;
@@ -1441,16 +1425,6 @@ pub(crate) mod test {
         let service = Arc::new(service);
         set_so(&service, &Profile::default());
         (dir, service, docs)
-    }
-
-    /// Has the server greeted by [`DEVICE`], of this build.
-    pub(crate) fn greeted(service: &Arc<Service>) {
-        let hello = Request::Hello(Hello::ours(DEVICE));
-        let greeted = service.serve(hello, true);
-        assert!(
-            matches!(greeted, Response::Hello(_)),
-            "{greeted:?}"
-        );
     }
 
     /// Has the server told that [`DEVICE`] is set as `profile` says.
@@ -1517,7 +1491,7 @@ pub(crate) mod test {
             args["parts"] = viewed(&[&args["set"]]);
         }
         service
-            .composed(&args, (DEVICE, SESSION), &Job::begun(None))
+            .composed(&args, (DEVICE, SESSION), &Job::begun(nobody()))
             .map_err(|error| format!("{error:#}"))
     }
 
@@ -1745,7 +1719,7 @@ pub(crate) mod test {
         let (_dir, service, _) = served();
         let picks = |args: Json| {
             service
-                .composed(&args, (DEVICE, SESSION), &Job::begun(None))
+                .composed(&args, (DEVICE, SESSION), &Job::begun(nobody()))
                 .map_err(|error| format!("{error:#}"))
         };
         PARTS
@@ -1793,7 +1767,7 @@ pub(crate) mod test {
             let args = json!({ "title": title, "button": "Do", "set": [set] });
             let asker = (DEVICE, SESSION);
             service
-                .composed(&args, asker, &Job::begun(None))
+                .composed(&args, asker, &Job::begun(nobody()))
                 .unwrap()
         };
         let picked = |applet: &Applet, labels: &[&str]| {
@@ -1959,14 +1933,14 @@ pub(crate) mod test {
         let bare = json!({ "button": "Change", "set": set, "title": "Sleep",
                            "subtitle": { "view": "all" } });
         let applet = service
-            .composed(&bare, (DEVICE, SESSION), &Job::begun(None))
+            .composed(&bare, (DEVICE, SESSION), &Job::begun(nobody()))
             .expect("the sentence shows all of the change");
         assert_eq!(applet.parts.len(), 3);
         let told = |parts: Json| {
             let of = json!({ "button": "Change", "set": set, "title": "Sleep",
                              "subtitle": { "after": "In a while" },
                              "parts": parts });
-            service.composed(&of, (DEVICE, SESSION), &Job::begun(None))
+            service.composed(&of, (DEVICE, SESSION), &Job::begun(nobody()))
         };
         let whole = told(Json::Null).expect("what is not said is shown");
         assert!(whole.parts.contains(&Part::Line));
@@ -2145,7 +2119,7 @@ pub(crate) mod test {
         let mut clock = set(json!([{ "setting": "clock", "to": "12 h" }]));
         clock["title"] = "Clock".into();
         let told = service
-            .composed(&clock, (other, SESSION), &Job::begun(None))
+            .composed(&clock, (other, SESSION), &Job::begun(nobody()))
             .unwrap_err();
         assert!(format!("{told:#}").contains("has not told"));
     }
@@ -2203,8 +2177,7 @@ pub(crate) mod test {
         let mut profile = Profile::default();
         profile.put(Piece::Routine(1, Some(routine.clone())));
         set_so(&service, &profile);
-        let told =
-            settings::told(&profile, (DEVICE, &[]), &layout::pages(&profile));
+        let told = settings::told(&profile, (DEVICE, &[]), "");
         let line = format!(
             "- \"Rivers\", on: Mondays and Thursdays at 07:00 and 18:30, fast, \
              medium, answered in the session {SESSION}, asked: \"What is new \
@@ -2383,9 +2356,6 @@ pub(crate) mod test {
             { "label": "By place", "set": [
                 into("Water", lakes), into("Alps", rivers)] },
         ] });
-        let old = made(&service, args.clone()).unwrap_err();
-        assert!(old.contains("too old a build"), "{old}");
-        greeted(&service);
         let applet = made(&service, args).unwrap();
         let [none, water, place] = &applet.controls()[0].states[..] else {
             panic!("{applet:?}");
@@ -2405,7 +2375,6 @@ pub(crate) mod test {
     #[test]
     fn a_space_called_by_its_year_is_found_and_made_by_it() {
         let (_dir, service, [rivers, _]) = served();
-        greeted(&service);
         let mut spaces = Spaces::default();
         spaces.seat(1, "2026", HOME);
         let mut profile = Profile::default();
@@ -2451,14 +2420,13 @@ pub(crate) mod test {
     fn plain(service: &Service, set: Json) -> Applet {
         let args = json!({ "title": "Trial", "button": "Do", "set": set });
         service
-            .composed(&args, (DEVICE, SESSION), &Job::begun(None))
+            .composed(&args, (DEVICE, SESSION), &Job::begun(nobody()))
             .unwrap()
     }
 
     #[test]
     fn spaces_are_seen_as_a_map_and_what_is_slight_is_told() {
         let (_dir, service, [rivers, _]) = served();
-        greeted(&service);
         let filed = json!({ "space": "Water / Rivers",
                             "docs": [rivers.to_string()] });
         let made = plain(&service, filed);
@@ -2503,7 +2471,6 @@ pub(crate) mod test {
     #[test]
     fn the_pages_of_the_library_are_on_the_map_of_its_spaces() {
         let (_dir, service, [rivers, _]) = served();
-        greeted(&service);
         let pages = json!([{ "rows": [
             { "show": "spaces", "title": "Spaces" },
             { "show": "all", "title": "Recently opened", "list": true },
@@ -2515,7 +2482,7 @@ pub(crate) mod test {
         let args = json!({ "title": "By subject", "button": "Arrange",
             "set": set });
         let made = service
-            .composed(&args, (DEVICE, SESSION), &Job::begun(None))
+            .composed(&args, (DEVICE, SESSION), &Job::begun(nobody()))
             .unwrap();
         let shown = made
             .parts
@@ -2568,7 +2535,7 @@ pub(crate) mod test {
         assert_eq!(ids(&first), [2, 4, 6]);
         let args = json!({ "title": "News", "button": "Add",
             "set": offer("Seas"), "parts": [{ "view": "Seas" }] });
-        let job = Job::begun(None);
+        let job = Job::begun(nobody());
         job.leave(first, None).unwrap();
         let second = service
             .composed(&args, (DEVICE, SESSION), &job)

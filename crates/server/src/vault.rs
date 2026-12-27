@@ -882,8 +882,7 @@ impl Turn {
 }
 
 impl Copy {
-    /// The copy restic lists as `told`, if a server made it, of a `kind`:
-    /// one of an earlier server has no number, and comes before those that do.
+    /// The copy restic lists as `told`, if a server made it, of a `kind`.
     fn read(told: &Value, kind: &str) -> Option<Self> {
         let tag = |name: &str| {
             told["tags"]
@@ -894,8 +893,7 @@ impl Copy {
         };
         Some(Self {
             time: told["time"].as_str()?.to_owned(),
-            number: tag("number")
-                .map_or(Some(0), |number| number.parse().ok())?,
+            number: tag("number")?.parse().ok()?,
             library: tag(kind)?.to_owned(),
             id: told["id"].as_str()?.to_owned(),
             turn: Turn {
@@ -1257,7 +1255,7 @@ mod test {
     }
 
     #[test]
-    fn a_vault_of_an_earlier_server_is_read_and_one_unread_is_told() {
+    fn a_vault_whose_copies_do_not_say_which_they_are_is_told() {
         if !ready() {
             return;
         }
@@ -1270,21 +1268,15 @@ mod test {
             ran.unwrap().well().unwrap();
         };
         let key = trial.key("first");
-        tagged(&format!("library={},turn=1", last.library));
-        let second = trial.open("second", Some(&key));
-        assert!(
-            second.is_ok()
-                && trial
-                    .at("second")
-                    .join(TABLES)
-                    .exists()
-        );
-        tagged("other=1");
-        let third = trial
-            .open("third", Some(&key))
-            .err();
-        let why = third.unwrap().to_string();
-        assert!(why.contains("no library"), "{why}");
+        let old = format!("library={},turn=1", last.library);
+        [old.as_str(), "other=1"]
+            .into_iter()
+            .for_each(|tags| {
+                tagged(tags);
+                let opened = trial.open("second", Some(&key));
+                let why = opened.err().unwrap().to_string();
+                assert!(why.contains("no library"), "{tags}: {why}");
+            });
     }
 
     #[test]

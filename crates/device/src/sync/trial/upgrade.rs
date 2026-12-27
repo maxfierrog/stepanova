@@ -13,7 +13,6 @@
 
 use super::*;
 
-use std::cell::Cell;
 use std::sync::LazyLock;
 
 use stepanova_core::applet::Applet;
@@ -61,8 +60,9 @@ const LEAVES: [&str; 5] = [
     "tls.key",
 ];
 /// The documents both tablets have in the end.
-const LEFT: [&str; 8] = [
+const LEFT: [&str; 10] = [
     "Asked",
+    "Briefed",
     "Edited since",
     "Hidden",
     "Named",
@@ -70,10 +70,8 @@ const LEFT: [&str; 8] = [
     "New title",
     "Plain",
     "Unloaded",
+    "Weekly",
 ];
-/// The documents that hold what came with revision 30, which older stores
-/// do not have.
-const NOVEL: [&str; 2] = ["Briefed", "Weekly"];
 /// A drawing, in a note and in an answer.
 const DRAWN: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" \
                      viewBox=\"0 0 60 10\"><path d=\"M0 4H60V6H0Z\" \
@@ -402,11 +400,10 @@ fn titled(tablet: &Tablet) -> BTreeMap<String, (DocID, Meta)> {
         .collect()
 }
 
-/// The titles of what `tablet` has, but for [`NOVEL`].
+/// The titles of what `tablet` has.
 fn titles(tablet: &Tablet) -> Vec<String> {
     titled(tablet)
         .into_keys()
-        .filter(|title| !NOVEL.contains(&title.as_str()))
         .collect()
 }
 
@@ -447,6 +444,7 @@ fn an_older_store_opens_with_all_that_was_written_in_it() {
         let had = titled(one);
         let first = [
             "Asked",
+            "Briefed",
             "Deleted on two",
             "Edited since",
             "Hidden",
@@ -455,6 +453,7 @@ fn an_older_store_opens_with_all_that_was_written_in_it() {
             "Old title",
             "Plain",
             "Unloaded",
+            "Weekly",
         ];
         assert_eq!(titles(one), first, "before either has synced");
         assert!(titles(two).contains(&"Deleted on one".to_owned()));
@@ -479,13 +478,8 @@ fn an_older_store_opens_with_all_that_was_written_in_it() {
 }
 
 #[test]
-fn what_came_with_the_last_revisions_is_read_in_this_one() {
-    let read = Cell::new(0);
+fn printed_paper_and_bubbles_of_an_older_store_are_read_in_this_one() {
     upgraded(|_, [one, _]| {
-        if !titled(one).contains_key("Briefed") {
-            return;
-        }
-        read.set(read.get() + 1);
         let profile = profile(one);
         assert_eq!(profile.presets[0].name, "Mine");
         assert_eq!(profile.uses.len(), 1);
@@ -511,10 +505,6 @@ fn what_came_with_the_last_revisions_is_read_in_this_one() {
         };
         assert_eq!(paper.again, Again::Below);
     });
-    assert!(
-        read.get() > 1,
-        "in the last one kept, and in this"
-    );
 }
 
 #[test]

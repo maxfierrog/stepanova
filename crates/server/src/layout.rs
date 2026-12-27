@@ -199,15 +199,6 @@ pub(crate) fn told(profile: &Profile) -> String {
 
 /* Utilities for pages */
 
-/// The pages of the library as `profile` has them.
-pub(crate) fn pages(profile: &Profile) -> String {
-    let Piece::Pages(pages) = profile.piece(Part::Pages) else {
-        return String::new();
-    };
-    let pages: Vec<Value> = pages.iter().map(paged).collect();
-    format!("The pages of the library: {}", json!(pages))
-}
-
 /// The pages `given` lists.
 pub(crate) fn divided(given: &Value) -> Result<Vec<Page>> {
     let pages = given
@@ -575,8 +566,6 @@ mod test {
             .map(paged)
             .collect();
         assert_eq!(json!(written), pages);
-        let listed = super::pages(&profile);
-        assert!(listed.contains(&pages.to_string()));
         let short = json!({ "pages": [{ "tag": "Rivers" }] });
         let profile = so(&profile, &short).unwrap();
         let [page] = &profile.pages[..] else {

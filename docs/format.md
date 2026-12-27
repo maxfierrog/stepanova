@@ -277,8 +277,10 @@ keep. The store's `FORMAT` line carries it.
 | 33       | a section of the library's spaces, and the names of pages   |
 |          | (`Profile` `PAGES`)                                         |
 
-The device store opens revisions 1 to 32 unchanged (`READS` in
-`crates/device/src/store/docs.rs`).
+The device store opens revision 32 unchanged (`READS` in
+`crates/device/src/store/docs.rs`). What a revision before that wrote is still
+read where it is kept, in a document's history: an encoder that goes leaves its
+decoder only if something kept needs it.
 
 ## Geometry
 
@@ -519,7 +521,6 @@ figure's object, so sweeps keep them.
 | 0   | `Text`    | `[Block]`                                             |
 | 1   | `Control` | look `uint`: 0 button, 1 switch, 2 box to tick, 3     |
 |     |           | choice, 4 steps; label `str`; `[State]`; `ext`        |
-| 2   | `Row`     | `[Part]`, side by side: written by older servers      |
 | 3   | `While`   | `[Value]`, then `[Part]` shown while all are so       |
 | 4   | `Each`    | `[[Part]]`, for each state of the first control what  |
 |     |           | shows, in one place, while it holds                   |
@@ -537,8 +538,8 @@ in words; and how many lines of what it asks show `uint16`, 0 being all. A
 `Sight` is 1, how it is and how it would be, in one drawing; 2, how it is; or
 3 and a state `uint16`, how that has it. The device adds nothing to what a
 bubble has: that all a tap would change shows is for the server to see to.
-Only under the control of a bubble without any `View`, as older servers left
-them, it tells that in a sentence.
+Only under the control of a bubble without any `View` it tells that in a
+sentence.
 
 Words right after a control, with a `Space` of 0 between, are under its title,
 and one thing with that beside the button or the options: a `Label`, a `View`
@@ -592,8 +593,7 @@ What a value is of is read where it is as the bubble is shown or used; the
 bubble holds nothing of it but what its states say. A control does something
 only while all it is of is as one of its states says, its library pages each
 taken by itself, and of the spaces only what its states say otherwise than one
-another. A bubble with `Spaces` in it is only for a device that speaks protocol
-10: an older one reads none of the answer it is in.
+another.
 
 ### Stroke
 
@@ -1082,8 +1082,7 @@ each page how it is divided (`core::shelves`), `uint` 0 and that upright, 1
 and that sideways, or 2 and both, upright first; the way not given follows
 the one that is. If the page has a name, that comes first, as `uint` 3 and a
 `str` that is never blank; the tablet and the agent keep it to 24 letters, and
-one without goes by its number. `SHELVES`, last written at revision 23, held one page's
-division and is read as an upright page if there is no `PAGES`. A page's
+one without goes by its number. A page's
 division is a part, and a part is a `bool`: false, then a section,
 its title `str`, which documents it shows `uint` (0 all but the hidden, 1 one
 kind, whose root body tag `uint` follows, 2 the hidden, 3 those with a tag,
@@ -1198,9 +1197,7 @@ The store's directory is `/home/root/.local/share/stepanova` (`STORE` in
   speaks. All the store believes the server holds rests on the second, which
   is written before any of it (Hello, below). The first counts as empty, and
   the news is read from the start, if a build of older protocols wrote it,
-  which passed over the items newer ones brought. A build before protocol 7
-  wrote a sequence instead, which reads as no item, and kept the server's
-  identity in a file `served`, which is ignored.
+  which passed over the items newer ones brought.
 - `bond` is three lines: the server's address, as a URL such as
   `https://10.11.99.2:7830` (`http://` only for a server typed so); the
   token it gave when the device was paired (Settings, Server), sent with
@@ -1225,9 +1222,7 @@ The store's directory is `/home/root/.local/share/stepanova` (`STORE` in
   at, separated by single spaces. A document is listed before its folder is
   removed, and dropped from the list once the server says it is deleted, or
   is at a checkpoint not listed: that was written elsewhere, was not seen
-  here, and so comes back. A pull restores no document on the list. A line of
-  a build before revision 30 names no checkpoints: whatever the server is at
-  is deleted.
+  here, and so comes back. A pull restores no document on the list.
 - `asking` holds one question per line, each line ending in a newline: the
   session's `DocID`, the turn's `GlyphID` in decimal, the ticket's hash, and
   the hash of the version it was sent from, separated by single spaces
@@ -1280,7 +1275,7 @@ stepanova-store 1 33 blake3
 | `FORMAT` when the store opens            | Result                       |
 | ---------------------------------------- | ---------------------------- |
 | the line for `REVISION`                  | opens                        |
-| the line for a revision in `READS`, 1-32 | rewritten for 33, then opens |
+| the line for a revision in `READS`, 32   | rewritten for 33, then opens |
 | missing                                  | written, then opens          |
 | anything else, or unreadable             | the store is refused         |
 
@@ -1473,9 +1468,7 @@ the token with every request;
 `lines` holds the lines that are not a document's content, which is in
 `docs`: how each device is set, and each document's entry. The server never
 drops a version of any, nor the objects it names. `cards` holds the card of
-each entry's latest version, to be read without opening it. An entry with a
-card and no version, as a server before protocol 7 left them, is given its
-first when the server opens its tables.
+each entry's latest version, to be read without opening it.
 
 A stored `Card`, `Mint` or `Item` must decode with no bytes left over.
 
@@ -1484,8 +1477,7 @@ and changes one table in one transaction, and a document the server adds itself
 gets its head and its card in one; the row's `seq` is the write's sequence. The
 feed is the server's news: rows are only ever added to it. A row's `name` tells
 it from any other server's, and from those the same server writes after it is
-put back to a time before it; rows written before protocol 7, which have none,
-are given one when the server opens its tables. `jobs`, `usage` and `costs` are
+put back to a time before it. `jobs`, `usage` and `costs` are
 not fed: a device asks for a job's state under its ticket, and each attempt at
 an answer, whether it comes or not, adds its tokens to its day's and tier's
 row, as the API counted them (input, cache writes and reads, and output), and
@@ -1660,15 +1652,8 @@ of their own. Every tag below is a `uint`; any other is `Range`.
 | --- | -------- | -------------------------------------------------- |
 | 0   | `Hello`  | `Hello`                                            |
 | 1   | `Have`   | `[hash]`                                           |
-| 2   | `Commit` | doc `raw 16`, has base `bool`, base, head `hash`   |
-| 3   | `Feed`   | since `uint`, then a byte 0                        |
-| 4   | `Delete` | doc `raw 16`                                       |
-| 5   | `Card`   | doc `raw 16`, fields `uint16`, `Card`              |
 | 6   | `Mint`   | doc `raw 16`, `Mint`                               |
-| 7   | `Ask`    | session `raw 16`, version `hash`, ticket `hash`,   |
-|     |          | turn `uint`                                        |
 | 9   | `Cancel` | ticket `hash`                                      |
-| 10  | `Tiers`  | since `uint`                                       |
 | 11  | `Search` | the query `str`                                    |
 | 14  | `Pair`   | device `raw 16`, proof `hash`                      |
 | 15  | `Doing`  | ticket `hash`                                      |
@@ -1677,14 +1662,14 @@ of their own. Every tag below is a `uint`; any other is `Range`.
 | 18  | `Move`   | `Line`, has from `bool`, from `hash` if has, has   |
 |     |          | to `bool`, to `hash` if has                        |
 | 19  | `Versions` | `Line`, has from `bool`, from `hash` if has      |
-| 20  | `Pose`   | device `raw 16`, then as `Ask`, then a count and   |
-|     |          | the documents not sent, each `raw 16`              |
-| 21  | `Seek`   | as `Pose`                                          |
+| 21  | `Seek`   | device `raw 16`, session `raw 16`, version `hash`, |
+|     |          | ticket `hash`, turn `uint`, then a count and the   |
+|     |          | documents not sent, each `raw 16`                  |
 | 22  | `Find`   | a count and the documents, each `raw 16`, then the |
 |     |          | query `str`                                        |
 
-In `Commit`, base is a `hash` present only if has base. In `Card`, fields
-holds card field bits.
+The tags that are missing were those of earlier protocols, and are not used
+again.
 
 A `Line` is what has versions, each following the one before: `uint` 0 and a
 `DocID`, what that document holds, whose versions' trees are `Tree`s; 1 and a
@@ -1692,12 +1677,10 @@ A `Line` is what has versions, each following the one before: `uint` 0 and a
 2 and a `DocID`, what the library says of that document, whose versions'
 trees are `Card`s.
 `Move` points a line at a version, saying which one it was at, or at none,
-which deletes it. `Commit` and `Delete` are the same of a document's content,
-as devices before protocol 7 say it; `Delete` does not say what it deletes.
-`Versions` asks for the heads of a line from one on, or from its latest, each
-followed by the one it follows. Both are protocol 7.
+which deletes it. `Versions` asks for the heads of a line from one on, or from
+its latest, each followed by the one it follows.
 
-`Ask` puts the question turn `turn` of session `session` to the agent, as
+`Seek` puts the question turn `turn` of session `session` to the agent, as
 the checkpoint `version` (which the server must hold) has it, under
 `ticket`; the turn must be cut or pending there. Asking again under a
 ticket answers the job's state. It is refused `Later` while the server
@@ -1705,30 +1688,21 @@ does not hold the version whole (its checkpoint, its tree, and every
 file the tree names; not the versions its links stamp), and `Never` if
 the server cannot read it, has no model, or the turn asks nothing there.
 `Cancel` takes a running job back, and answers its state; it is refused,
-never to be sent again, for a ticket the server knows no job under. `Tiers`
-asks what each
-of the agent's tiers is, and what it cost from day since on, counted in
-days since 1970 (UTC). `Search` asks for the glyphs whose text holds
+never to be sent again, for a ticket the server knows no job under. `Search`
+asks for the glyphs whose text holds
 every word of the query as a word begins, whatever its case and accents,
 best first, at most 50. `Find` asks for those of the documents it names alone,
-as a search in a space does. It is protocol 10: a server that speaks none so
-new is asked to `Search`, and the device leaves out what it did not mean.
+as a search in a space does.
 
-`Seek` is `Ask` from a device that shows interactive bubbles, and says which
-it is: the answer may leave some, made for how that device was last set, as
-its line of versions says. It also names the documents the device has changes
-to that it could not send before it asked, for the agent to know that what the
-server holds of them is not the latest. It is protocol 9. `Pose`, protocol 8,
-says the same of a device that shows drawings, but reads bubbles only as they
-were before parts could be composed: it is answered without any, as `Ask` is.
-Each may ask for what another started.
+`Seek` says which device it is from: the answer may leave interactive bubbles,
+made for how that device was last set, as its line of versions says. It also
+names the documents the device has changes to that it could not send before it
+asked, for the agent to know that what the server holds of them is not the
+latest. One device may ask for what another started.
 
 `Doing` asks what is being done for the job under `ticket`, to show while
 it runs. `Agent` asks what answers questions, what it may do, and what it
-has cost. Both are protocol 5.
-
-Tag 8 asked for a job's state, though no device did, and tags 12 and 13
-were protocol 3's pairing: they are not used again.
+has cost.
 
 `Pair` pairs a device by a code, which neither side sends.
 `stepanova-server pair --dir <dir>` makes one: eight of
@@ -1743,7 +1717,7 @@ answers `Grant`: a token of 64 hex digits, and the keyed hash of a byte 1,
 the device's id and the token. The device keeps the token, and pins the
 certificate, only if that proof holds. A proof that does not is refused
 `Never`, and does not spend the code. Pairing a device again replaces its
-token. It is protocol 4.
+token.
 
 ### Response
 
@@ -1753,10 +1727,8 @@ token. It is protocol 4.
 | 1   | `Missing`  | `[hash]`                                    |
 | 2   | `Ack`      | seq `uint`                                  |
 | 3   | `Conflict` | has head `bool`, head `hash` if has head    |
-| 4   | `Feed`     | `[bytes]`, each an `Item`; next `uint`      |
 | 5   | `Refused`  | again `uint`, why `str`                     |
 | 6   | `Job`      | `JobState`                                  |
-| 7   | `Tiers`    | `[TierState]`                               |
 | 8   | `Hits`     | `[Hit]`                                     |
 | 11  | `Grant`    | token `str`, proof `hash`                   |
 | 12  | `Doing`    | seconds `uint`, step `str`                  |
@@ -1809,19 +1781,6 @@ A move of a document's content is told as its `Head` or as `Deleted`.
 | marks   | `[mark]` | the matched words: from and to, each a `uint`,  |
 |         |          | as character positions in the snippet           |
 
-### TierState
-
-| Field  | Type   | Meaning                                         |
-| ------ | ------ | ----------------------------------------------- |
-| tier   | `uint` | 0 fast, 1 balanced, 2 strongest                 |
-| model  | `str`  | the model behind it                             |
-| tokens | `uint` | tokens read and written over the period asked   |
-| up     | `bool` | whether its last answer came (true if none yet) |
-
-`Tiers` lists every tier, fastest first, or none if the server has no
-agent. Whether a tier is up is kept in memory, and is true again after a
-restart.
-
 ### AgentState
 
 | Field   | Type          | Meaning                                       |
@@ -1849,11 +1808,12 @@ restart.
 |         | two `uint`    | in millionths of a dollar, if known           |
 | today   | `Spent`       | what it cost since midnight (UTC)             |
 | month   | `Spent`       | what it cost since the month began (UTC)      |
-| up      | `bool`        | as in `TierState`                             |
+| up      | `bool`        | whether its last answer came, true if none yet |
 | ext     | `ext`         | none yet                                      |
 
 `Spent` is tokens `uint`, read and written, and what they cost in
-millionths of a dollar, `uint`.
+millionths of a dollar, `uint`. Whether a tier is up is kept in memory, and is
+true again after a restart.
 
 ### JobState
 
@@ -1882,11 +1842,9 @@ names the question as the model read it (Server store, Contexts).
 | device  | `raw 16`             | the sender's `DeviceID`        |
 | low     | `uint16`             | oldest protocol spoken         |
 | high    | `uint16`             | newest protocol spoken         |
-| schemas | `[uint, uint]`       | written empty, passed over     |
+| spare   | `uint`               | written 0, passed over         |
 | source  | `str`                | where the sender's source is   |
 | ext     | `ext`                | tag 2: the build's version;    |
-|         |                      | tag 4: a server's feed's last  |
-|         |                      | sequence, `u64`, little-endian |
 |         |                      | tag 6: an item of the server's |
 |         |                      | news, `raw 16`; tag 8: when    |
 |         |                      | its vault last had all, `i64`, |
@@ -1905,29 +1863,21 @@ it. News is only ever added to, so a server that does holds all it ever told
 the device it had taken. If it does not, it is another server, or the same put
 back to an earlier state, as from a backup, however far it went on since: the
 device then counts nothing as acknowledged, reads the news from the start and
-pushes every document. It does so too if it was told of none. A server says
-its feed's last sequence (tag 4) for devices that speak no protocol newer than
-6, which compare it with their own.
+pushes every document. It does so too if it was told of none.
 
 A server that holds no document says so (tag 10), to a stranger too: a tablet
 about to pair with it may then give it the library it has. One that does not
 say it counts as holding some.
 
-`wire::PROTOCOL` is (3, 10), and the device speaks none older than 9 (`LEAST` in
-`crates/device/src/sync.rs`), the first that answers with the bubbles it shows.
-Its newest protocol is bumped with each new request, response, item or refusal,
-and a side sends one only if the protocol both speak has it. Protocol 6 added
-no message but the `Work` in a `Card`, which older builds drop: a device that
-comes to speak it reads the feed again from the start, and so has what it
-dropped. Protocol 3 paired by a code sent, and protocol 4 replaced it with one
-proved (`Pair`, `Grant`; response tags 9 and 10 are not used again). The
-server's device id is its identity: 16 random bytes it makes the first time it
+`wire::PROTOCOL` is (10, 10), the oldest and the newest a side speaks. The
+newest is bumped with each new request, response, item or refusal, and a side
+sends one only if the protocol both speak has it: a server that comes to speak
+11 speaks 10 too, for the tablets that are updated after it, and drops 10 once
+they are. The server's device id is its identity: 16 random bytes it makes the first time it
 opens its directory and keeps there in a file `id`. Two hellos agree on the
 highest protocol in both ranges, if any; the device stops when there is none.
-The device keeps the protocol agreed for the requests that follow, and refuses
-itself, before sending, any request newer than it (`Request::since`), telling
-the person the server is too old for it. Every exchange starts with a hello, a
-pass's and each query's (pairing, a search, the tiers) alike.
+Every exchange starts with a hello, a pass's and each query's (pairing, a
+search, what the agent is) alike.
 
 ### Exchanges
 
@@ -2092,9 +2042,7 @@ meta     ... 07 02 00 06 01 03 08 09 ... 7e 01 01 80 01 01 02
 - **Server store.** The tables carry a layout (`PRAGMA user_version`); a
   library from before they did is refused, and values are still stored
   unsealed.
-- **Figures.** A formula's picture stays one path, as tablets that speak a
-  protocol before 3.8 read no more of one; those are sent the code of an
-  answer's drawing in its place. Whether figure sizes are relative to the em
+- **Figures.** A formula's picture is one path. Whether figure sizes are relative to the em
   is open.
 - **Residency.** A restore fetches everything; decide on a residency tag
   and whether a card alone carries the document's kind.

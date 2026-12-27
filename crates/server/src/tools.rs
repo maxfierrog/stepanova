@@ -33,7 +33,6 @@ use serde_json::json;
 use stepanova_core::VERSION;
 use stepanova_core::backdrop::Again;
 use stepanova_core::entry::Fact;
-use stepanova_core::hash::DeviceID;
 use stepanova_core::hash::DocID;
 use stepanova_core::hash::Hash;
 use stepanova_core::meta::Card;
@@ -64,7 +63,6 @@ use crate::import::rooted;
 use crate::import::stamp;
 use crate::jobs::Job;
 use crate::jobs::today;
-use crate::layout;
 use crate::opener::Opening;
 use crate::opener::Reader;
 use crate::opener::TEXT;
@@ -140,9 +138,6 @@ const LEFT: &str = "Then write the whole answer, as your last message: of \
 /// Why an area cannot be looked at.
 const AREA: &str = "Give the area as [left, top, right, bottom], in points, \
                     as pictures and links tell theirs.";
-/// Those of them only a tablet that shows interactive bubbles, and so
-/// drawings, has use for.
-const BUBBLES: [&str; 3] = ["bubble", "draw", "settings"];
 /// The JSON-RPC code of a method unknown.
 const UNKNOWN: i64 = -32_601;
 
@@ -176,7 +171,9 @@ impl Tools {
         let params = &message["params"];
         let result = match message["method"].as_str() {
             Some("initialize") => greeting(params),
-            Some("tools/list") => self.offered(),
+            Some("tools/list") => {
+                json!({ "tools": listed().collect::<Vec<_>>() })
+            },
             Some("tools/call") => self.called(params),
             Some("ping") => json!({}),
             _ => {
@@ -194,19 +191,6 @@ impl Tools {
 /* Utilities for Tools */
 
 impl Tools {
-    /// The tools, as the protocol lists them: those for interactive bubbles
-    /// only if the tablet that waits shows them.
-    fn offered(&self) -> Value {
-        let shown = self.job.bubbles().is_some();
-        let tools: Vec<&Value> = listed()
-            .filter(|tool| {
-                let name = tool["name"].as_str();
-                shown || !name.is_some_and(|name| BUBBLES.contains(&name))
-            })
-            .collect();
-        json!({ "tools": tools })
-    }
-
     /// What the call `params` describe gives, or why it failed.
     fn called(&self, params: &Value) -> Value {
         let name = params["name"]
@@ -258,9 +242,8 @@ impl Tools {
         let (text, from) = (said(args, "text"), counted(args, "from"));
         self.job.does(LOOKS);
         let spaces = self
-            .job
-            .device()
-            .and_then(|device| self.service.spaces(device))
+            .service
+            .spaces(self.job.device())
             .unwrap_or_default();
         let within = said(args, "space")
             .map(|way| spaces::named(&spaces, way))
@@ -615,7 +598,7 @@ impl Tools {
     fn bubble(&self, args: &Value) -> Result<Vec<Part>> {
         self.job
             .does("Making something to tap");
-        let device = self.waits()?;
+        let device = self.job.device();
         let number = |name: &str| {
             args[name]
                 .as_u64()
@@ -674,25 +657,15 @@ impl Tools {
     fn settings(&self) -> Result<Vec<Part>> {
         self.job
             .does("Looking at the settings");
-        let device = self.waits()?;
+        let device = self.job.device();
         let profile = self
             .service
             .profile(device)?
             .context("The tablet has not told yet how it is set.")?;
         let gone = self.service.gone(&profile)?;
-        let library = match self.service.spaces(device) {
-            Some(_) => spaces::told(&profile, &self.service.held()?),
-            None => layout::pages(&profile),
-        };
+        let library = spaces::told(&profile, &self.service.held()?);
         let told = settings::told(&profile, (device, &gone), &library);
         Ok(vec![Part::Text(told)])
-    }
-
-    /// The tablet that waits for the answer, if it shows bubbles.
-    fn waits(&self) -> Result<DeviceID> {
-        self.job
-            .bubbles()
-            .context("The tablet cannot show an interactive bubble yet.")
     }
 
     /// Fills in what the library lacks of a document it holds.
@@ -1120,17 +1093,8 @@ pub(crate) mod test {
     use tempfile::tempdir;
 
     use crate::db::Db;
-    use crate::jobs::Asker;
+    use crate::jobs::test::nobody;
     use crate::shelf::test::kept as stored;
-
-    /// A tablet that could not send `behind`.
-    fn asker(behind: &[DocID]) -> Asker {
-        Asker {
-            device: DeviceID::new([4; 16]),
-            behind: behind.to_vec(),
-            shows: true,
-        }
-    }
 
     /// The tools of a library in a new folder, a session's folder in it,
     /// reaching this computer alone.
@@ -1142,7 +1106,7 @@ pub(crate) mod test {
         let tools = Tools {
             web: Web::reaching(|ip| ip.is_loopback()).unwrap(),
             service: Arc::new(service.unwrap()),
-            job: Arc::new(Job::begun(Some(asker(&[])))),
+            job: Arc::new(Job::begun(nobody())),
             allowance: Allowance::default(),
             ask: Asked {
                 ticket: Hash::of(b"asked"),

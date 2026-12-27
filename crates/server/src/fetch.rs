@@ -81,6 +81,9 @@ pub(crate) const LINES: [&str; 22] = [
     "p",
 ];
 
+/// The ports sites answer on: this computer may have an address on the open
+/// internet too, and answer on others what is not for everyone.
+const PORTS: [u16; 2] = [80, 443];
 /// Held while a file is taken in, so that no more are at once than these.
 static TURNS: [Mutex<()>; 3] = [const { Mutex::new(()) }; 3];
 
@@ -105,11 +108,11 @@ pub(crate) struct Web {
 impl Web {
     /// What reads the open internet alone.
     pub(crate) fn new() -> Result<Self> {
-        Self::reaching(open)
+        Self::reaching(|at| PORTS.contains(&at.port()) && open(at.ip()))
     }
 
     /// What reads the addresses that `may` be reached.
-    pub(crate) fn reaching(may: fn(IpAddr) -> bool) -> Result<Self> {
+    pub(crate) fn reaching(may: fn(SocketAddr) -> bool) -> Result<Self> {
         let agent = AgentBuilder::new()
             .tls_connector(Arc::new(TlsConnector::new()?))
             .resolver(move |name: &str| resolved(name, may))
@@ -196,11 +199,11 @@ fn named(kind: &str) -> bool {
 /// error if there is none.
 fn resolved(
     name: &str,
-    may: fn(IpAddr) -> bool,
+    may: fn(SocketAddr) -> bool,
 ) -> io::Result<Vec<SocketAddr>> {
     let found: Vec<SocketAddr> = name
         .to_socket_addrs()?
-        .filter(|at| may(at.ip()))
+        .filter(|at| may(*at))
         .collect();
     match found.is_empty() {
         true => Err(io::Error::new(
@@ -487,15 +490,16 @@ mod test {
         .for_each(|ip| assert!(open(ip.parse().unwrap()), "{ip}"));
         let web = Web::new().unwrap();
         [
-            "http://127.0.0.1:9/",
-            "http://localhost:9/",
-            "http://[::1]:9/",
-            "http://2130706433:9/",
-            "http://0x7f.1:9/",
-            "http://0177.0.0.1:9/",
-            "http://127.1:9/",
-            "http://1.1.1.1@127.0.0.1:9/",
-            "http://[::ffff:a9fe:a9fe]:9/",
+            "http://127.0.0.1:80/",
+            "http://localhost:80/",
+            "http://[::1]:80/",
+            "http://2130706433:80/",
+            "http://0x7f.1:80/",
+            "http://0177.0.0.1:80/",
+            "http://127.1:80/",
+            "http://1.1.1.1@127.0.0.1:80/",
+            "http://[::ffff:a9fe:a9fe]:80/",
+            "http://1.1.1.1:22/",
         ]
         .into_iter()
         .for_each(|url| {
@@ -530,7 +534,7 @@ mod test {
                 .write_all(reply.as_bytes())
                 .unwrap();
         });
-        let first = |ip: IpAddr| ip == IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let first = |at: SocketAddr| at.ip() == IpAddr::V4(Ipv4Addr::LOCALHOST);
         let web = Web::reaching(first).unwrap();
         let sent = web.get(&format!("http://127.0.0.1:{port}/"));
         let why = sent.err().unwrap().to_string();

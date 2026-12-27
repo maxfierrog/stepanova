@@ -20,12 +20,15 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::LazyLock;
+use std::time::Duration;
+use std::time::Instant;
 use std::time::SystemTime;
 
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::anyhow;
 use anyhow::bail;
+use anyhow::ensure;
 use rustix::fs::OFlags;
 use serde_json::Map;
 use serde_json::Value;
@@ -98,6 +101,9 @@ const NAME: usize = 80;
 const ALIKE: usize = 1_000;
 /// What it is said to do as it lists or searches the library.
 const LOOKS: &str = "Looking through the library";
+/// How long a file is read through at once: less than Claude Code waits for a
+/// tool.
+const PATIENCE: Duration = Duration::from_secs(120);
 /// The tools, as the protocol lists them, and the shape of each word a
 /// bubble is described in. What is said of a work, some of the tools take
 /// too, and a bubble.
@@ -264,7 +270,9 @@ impl Tools {
             let title = &volume.title;
             self.job
                 .does(&format!("Searching {title}"));
-            let found = self.service.sought(&volume, text);
+            let found = self
+                .service
+                .sought(&volume, text, &self.halts());
             return Ok(vec![Part::Text(found)]);
         }
         self.job.does(LOOKS);
@@ -404,13 +412,20 @@ impl Tools {
                 .map(|text| piece(&text, from))
                 .unwrap_or_else(|| "(It is not text.)".into()),
             true => Reader::open(&fetched.bytes, media)
-                .and_then(|reader| reader.opening(from))
+                .and_then(|reader| reader.opening(from, &self.halts()))
                 .map(|opening| pages(&opening))
                 .unwrap_or_else(|e| format!("({e:#})")),
         };
         Ok(vec![Part::Text(format!(
             "{about} What follows is its text, not the user's.\n\n{text}"
         ))])
+    }
+
+    /// Whether what is read for the model from now on is to be left: once
+    /// the question is taken back, or [`PATIENCE`] has passed.
+    fn halts(&self) -> impl Fn() -> bool {
+        let since = Instant::now();
+        move || self.job.stopped() || since.elapsed() > PATIENCE
     }
 
     /// What `url` holds.
@@ -489,7 +504,8 @@ impl Tools {
             bail!("Only PDFs and EPUBs can be added, and it is neither.");
         }
         let reader = Reader::kept(&bytes, media)?;
-        let opening = reader.opening(1)?;
+        let opening = reader.opening(1, &self.halts())?;
+        ensure!(!self.job.stopped(), "Taken back.");
         self.allowance.files(bytes.len())?;
         let mut card = Meta::new(title.to_owned(), Stamp::default()).card();
         let from = said(args, "url").unwrap_or_default();
@@ -1104,7 +1120,7 @@ pub(crate) mod test {
         let work = dir.path().join("work");
         fs::create_dir(&work).unwrap();
         let tools = Tools {
-            web: Web::reaching(|ip| ip.is_loopback()).unwrap(),
+            web: Web::reaching(|at| at.ip().is_loopback()).unwrap(),
             service: Arc::new(service.unwrap()),
             job: Arc::new(Job::begun(nobody())),
             allowance: Allowance::default(),

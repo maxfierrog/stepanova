@@ -55,6 +55,7 @@ use crate::agent::listed;
 use crate::agent::marks;
 use crate::agent::ties;
 use crate::locked;
+use crate::opener::Halts;
 use crate::opener::Reader;
 use crate::opener::UNREAD;
 use crate::reply::SCHEME;
@@ -882,12 +883,20 @@ impl Service {
 
     /// Where `volume` says `text`, whatever its capitals and accents, by
     /// part, and which of its parts were not searched: those that cannot be
-    /// read, and those without text, if it says it nowhere or most are so.
-    pub(crate) fn sought(&self, volume: &Volume, sought: &str) -> String {
-        let unit = volume.unit();
+    /// read, those without text, if it says it nowhere or most are so, and
+    /// those left once it `halts`.
+    pub(crate) fn sought(
+        &self,
+        volume: &Volume,
+        sought: &str,
+        halts: Halts,
+    ) -> String {
+        let (unit, mut read) = (volume.unit(), 0);
         let (mut unread, mut bare) = (Vec::new(), Vec::new());
         let mut lines: Vec<(String, String)> = (0..volume.len())
+            .take_while(|_| !halts())
             .filter_map(|n| {
+                read = n + 1;
                 let text = self
                     .text(volume, n)
                     .unwrap_or_default();
@@ -919,7 +928,8 @@ impl Service {
             .collect();
         let (_, lines): (Vec<String>, Vec<String>) = lines.into_iter().unzip();
         let title = &volume.title;
-        let searched = unread.is_empty() && bare.is_empty();
+        let whole = read == volume.len();
+        let searched = whole && unread.is_empty() && bare.is_empty();
         let told = match (lines.is_empty(), searched) {
             (true, false) => format!("\"{title}\": \"{sought}\" not found."),
             (true, true) => {
@@ -932,7 +942,15 @@ impl Service {
         }
         let unread = passed(unread, unit, "cannot be read or searched");
         let bare = passed(bare, unit, "have no text to search; look at them");
-        told + &passed(more, unit, "more say it") + &unread + &bare
+        let left = match whole {
+            false => format!(
+                "\nIt takes long to read: of {} {unit}s, only the first \
+                 {read} were searched.",
+                volume.len()
+            ),
+            true => String::new(),
+        };
+        told + &passed(more, unit, "more say it") + &unread + &bare + &left
     }
 }
 
@@ -1024,6 +1042,7 @@ pub(crate) fn before(text: &str, at: usize) -> usize {
 pub(crate) mod test {
     use super::*;
 
+    use std::cell::Cell;
     use std::time::Duration;
 
     use stepanova_core::applet::Applet;
@@ -1339,7 +1358,7 @@ pub(crate) mod test {
             let volume = service
                 .volume(book, Edition::Latest)
                 .unwrap();
-            service.sought(&volume, text)
+            service.sought(&volume, text, &|| false)
         };
         assert_eq!(
             sought(&["On rivers", "", ""], "sea"),
@@ -1366,6 +1385,26 @@ pub(crate) mod test {
     }
 
     #[test]
+    fn a_search_nobody_waits_for_ends_and_says_how_far_it_came() {
+        let (_dir, service) = served();
+        let bytes = printed(&["Mud"; 9]);
+        let book = service
+            .file(&bytes, ("Rivers", Work::default()))
+            .unwrap();
+        let volume = service
+            .volume(book, Edition::Latest)
+            .unwrap();
+        let asked = Cell::new(0);
+        let halts = || asked.replace(asked.get() + 1) == 4;
+        assert_eq!(
+            service.sought(&volume, "sea", &halts),
+            "\"Rivers\": \"sea\" not found.\nIt takes long to read: of 9 \
+             pages, only the first 4 were searched."
+        );
+        assert_eq!(asked.get(), 5, "no page after that is read");
+    }
+
+    #[test]
     fn a_book_is_searched_as_the_library_is() {
         let (_dir, service) = served();
         let said = "<p>Une th\u{e9}orie de la mesure.</p>";
@@ -1380,7 +1419,7 @@ pub(crate) mod test {
         let volume = service
             .volume(book, Edition::Latest)
             .unwrap();
-        let found = service.sought(&volume, "theorie");
+        let found = service.sought(&volume, "theorie", &|| false);
         assert!(found.contains("section 1"), "{found}");
     }
 
@@ -1562,7 +1601,7 @@ pub(crate) mod test {
             2,
             "the contents only from the start"
         );
-        let found = service.sought(&volume, "SEA");
+        let found = service.sought(&volume, "SEA", &|| false);
         assert!(
             found.starts_with("- section 2, 1 time(s)"),
             "{found}"
@@ -1779,7 +1818,7 @@ pub(crate) mod test {
         assert!(said.contains("Find x."), "{said}");
         let hides = "So $x < \\frac{1}{2}$, not [a picture])";
         assert!(said.ends_with(hides), "{said}");
-        let found = service.sought(&volume, "frac");
+        let found = service.sought(&volume, "frac", &|| false);
         assert!(
             found.starts_with("- turn 1, 1 time(s)"),
             "{found}"
@@ -1940,7 +1979,7 @@ pub(crate) mod test {
             let volume = service
                 .volume(doc, Edition::Latest)
                 .unwrap();
-            service.sought(&volume, text)
+            service.sought(&volume, text, &|| false)
         };
         let lacks = "\"On Rivers\": \"lakes\" not found.\n1 page(s) cannot be \
                      read or searched: 2";

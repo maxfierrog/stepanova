@@ -60,6 +60,12 @@ pub(crate) const TEXT: usize = 20_000;
 /// What stands for the text of a part that cannot be read.
 pub(crate) const UNREAD: &str = "(This cannot be read.)";
 
+/* TYPE ALIASES */
+
+/// Whether to go no further through a file: nobody waits for more of it, or
+/// it has taken long enough.
+pub(crate) type Halts<'a> = &'a dyn Fn() -> bool;
+
 /* API STRUCTURES */
 
 /// A PDF or an EPUB, open: what [`Tome`] tells of it, asked of the program
@@ -218,11 +224,11 @@ impl Reader {
     }
 
     /// Its text from part `from` on, from 1, as far as is given at once, or
-    /// why it cannot be read.
-    pub(crate) fn opening(&self, from: usize) -> Result<Opening> {
+    /// until it `halts`, or why it cannot be read.
+    pub(crate) fn opening(&self, from: usize, halts: Halts) -> Result<Opening> {
         let [kind, unit] = &self.kind;
         let (mut text, mut next) = (String::new(), from.max(1));
-        while next <= self.len && text.len() < TEXT {
+        while next <= self.len && text.len() < TEXT && !halts() {
             let said = self.said(next - 1)?;
             text.push_str(&format!("\n--- {unit} {next} ---\n{said}"));
             next += 1;
@@ -361,13 +367,17 @@ mod test {
     #[test]
     fn a_file_is_read_in_a_program_of_its_own_part_by_part() {
         let reads = reader(&printed(&["Rivers end."; 1_000])).unwrap();
-        let first = reads.opening(1).unwrap();
+        let first = reads
+            .opening(1, &|| false)
+            .unwrap();
         assert_eq!(first.about, "PDF, 1000 page(s)");
         let start = "\n--- page 1 ---\nRivers end.\n--- page 2";
         assert!(first.text.starts_with(start));
         let next = first.next.unwrap();
         assert!((500..1_000).contains(&next), "{next}");
-        let rest = reads.opening(next).unwrap();
+        let rest = reads
+            .opening(next, &|| false)
+            .unwrap();
         let start = format!("\n--- page {next} ---\nRivers end.");
         assert!(rest.text.starts_with(&start));
         assert!(
@@ -375,7 +385,12 @@ mod test {
                 .ends_with("page 1000 ---\nRivers end.")
         );
         assert_eq!((rest.next, rest.unit.as_str()), (None, "page"));
-        assert_eq!(reads.opening(1_001).unwrap().text, "");
+        let past = reads
+            .opening(1_001, &|| false)
+            .unwrap();
+        assert_eq!(past.text, "");
+        let left = reads.opening(5, &|| true).unwrap();
+        assert_eq!((left.next, left.text.as_str()), (Some(5), ""));
         let why = reader(b"%PDF-1.7 no more")
             .err()
             .unwrap();

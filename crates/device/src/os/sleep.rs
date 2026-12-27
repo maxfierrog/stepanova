@@ -24,6 +24,7 @@ use std::time::Duration;
 use std::time::Instant;
 use std::time::SystemTime;
 
+use crate::os::back;
 use crate::os::battery;
 use crate::os::input;
 use crate::os::input::Event;
@@ -131,15 +132,18 @@ fn holds(chips: &Path) -> bool {
 /// slept at all.
 fn suspend() -> bool {
     let (day, awake) = (SystemTime::now(), Instant::now());
+    let people = || back::people(Path::new(back::SOURCES));
+    let before = people();
     if let Err(e) = systemctl("start systemd-suspend.service") {
         say!("sleep: {e:#}");
     }
     let passed = day.elapsed().unwrap_or_default();
     let slept = passed.saturating_sub(awake.elapsed());
     say!(
-        "slept {} s of {} s",
+        "slept {} s of {} s, woken by {}",
         slept.as_secs(),
-        passed.as_secs()
+        passed.as_secs(),
+        if people() > before { "a person" } else { "something else" }
     );
     slept >= SLEPT
 }

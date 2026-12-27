@@ -47,7 +47,7 @@ const WAITS: &str = "/run/stepanova.wait";
 /// Where Stepanova's log goes once it is back.
 const LOG: &str = "/home/root/stepanova.log";
 /// Where the kernel counts what may wake the tablet.
-const SOURCES: &str = "/sys/class/wakeup";
+pub(super) const SOURCES: &str = "/sys/class/wakeup";
 /// Where the kernel tells of the last sleep, and what it calls a slumber, the
 /// last of its word if it was broken off on the way in.
 const MONITOR: &str = "/sys/devices/platform/sleep-monitor";
@@ -164,7 +164,7 @@ impl Watch {
 }
 
 /// How often a person did what may wake the tablet, as counted in `root`.
-fn people(root: &Path) -> u64 {
+pub(super) fn people(root: &Path) -> u64 {
     listed(root)
         .iter()
         .filter(|dir| {

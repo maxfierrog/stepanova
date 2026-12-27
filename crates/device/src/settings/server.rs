@@ -1,14 +1,16 @@
 //! # Server Module
 //!
 //! The lower part of the Library pane: the library Stepanova is inside, a row
-//! for each thing there is to say of it, what can be typed over in fields. First
-//! what it is called. Then its server. While it is on none, the three steps of
-//! pairing with one. Once paired: its address, a field too, for a server that
-//! moved, which the certificate still tells from any other, and why it is not
-//! in reach or not all is sent, if it says so; the fingerprint of the
-//! certificate the device pinned; when its vault last had all it holds, if it
-//! has one; its version; and, apart, Unpair, which acts at once and offers to
-//! pair again while the pane shows.
+//! for each thing there is to say of it, all of one height: what it is, then
+//! how it is, and at the right edge a mark if a tap does something: an arrow
+//! where that is typed over, which the row turns into a field for. First what
+//! it is called. Then its server. While it is on none, the three steps of
+//! pairing with one. Once paired: its address, for a server that moved, which
+//! the certificate still tells from any other, and why it is not in reach or
+//! not all is sent, if it says so; the fingerprint of the certificate the
+//! device pinned; when its vault last had all it holds, if it has one; its
+//! version; and Unpair, which acts at once and offers to pair again while the
+//! pane shows.
 
 use derive_more::From;
 use stepanova_core::profile::Clock;
@@ -20,11 +22,13 @@ use stepanova_ui::icon::Icon;
 use stepanova_ui::keyboard::Key;
 use stepanova_ui::keyboard::Typed;
 use stepanova_ui::keyboard::Typing;
+use stepanova_ui::scene::Look;
 use stepanova_ui::scene::Scene;
 use stepanova_ui::token::BODY;
+use stepanova_ui::token::ICON_DEFAULT;
 use stepanova_ui::token::SMALL;
+use stepanova_ui::token::TEXT_PRIMARY;
 use stepanova_ui::token::TEXT_SECONDARY;
-use stepanova_ui::token::Type;
 use stepanova_ui::widget;
 
 use crate::os::clock::ago;
@@ -32,17 +36,13 @@ use crate::os::clock::hour;
 use crate::pair::Ask;
 use crate::pair::Door;
 use crate::ports::Reach;
-use crate::settings::libraries::named;
 use crate::settings::pairing;
 use crate::settings::pairing::Asked;
 use crate::settings::pairing::Steps;
 use crate::settings::pairing::field;
 use crate::settings::pairing::usb;
-use crate::settings::panes::CHOICES;
 use crate::settings::panes::LEFT;
-use crate::settings::panes::ROW;
 use crate::settings::panes::label;
-use crate::settings::panes::rule;
 use crate::settings::panes::section;
 use crate::store::backup::Bond;
 
@@ -50,8 +50,13 @@ use crate::store::backup::Bond;
 
 /// Where what the rows say of the library starts.
 const SAID: i32 = LEFT + 240;
-/// How tall a row that only says something is.
-const FACT: i32 = 60;
+/// How tall a row is, and the gap to what is of something else.
+const HIGH: i32 = 76;
+const APART: i32 = 24;
+/// How large the mark at the end of a row is, and how far in from the right
+/// edge its middle, as that of the marks on the rows of the libraries.
+const MARK: i32 = 30;
+const EDGE: i32 = 9;
 
 /* ENUMERATIONS */
 
@@ -312,19 +317,21 @@ impl Server {
         (y, right): (i32, i32),
         (name, clock): (&str, Clock),
     ) {
-        let y = self.titled(scene, (y, right), name);
+        let y = self.titled(scene, (y, right), name) + APART;
+        let y = section(scene, (Id::Pane, None), (y, right), "Server") - 12;
         if let Some(bond) = &self.paired {
             self.connected(scene, (y, right), bond, clock);
             return;
         }
-        let y = rule(scene, Id::Pane, (y, right)) + 24;
-        let mut y = section(scene, (Id::Pane, None), (y, right), "Server");
-        if let Some(bond) = &self.undo {
-            let shown = bond.address.shown();
-            let words = ("Pair again", BODY, shown.as_str());
-            let undo = (Id::Undo, Icon::Undo);
-            y = does(scene, undo, (y - 12, right), words) + 12;
-        }
+        let y = match &self.undo {
+            Some(bond) => {
+                let shown = bond.address.shown();
+                let undo = (Id::Undo, Some(Icon::Undo));
+                let words = ("Pair again", shown.as_str());
+                says(scene, undo, (y, right), words) + APART
+            },
+            None => y + 12,
+        };
         scene.nest(|scene| {
             self.steps.view(scene, (y, right));
         });
@@ -364,26 +371,27 @@ impl Server {
         }
     }
 
-    /// The field with what the library is called, `name`, in the row at `y`, up
-    /// to `right`. Returns where it ends.
+    /// What the library is called, `name`, in the row at `y`, up to `right`: a
+    /// field while it is typed. Returns where it ends.
     fn titled(
         &self,
         scene: &mut Scene<Id>,
         (y, right): (i32, i32),
         name: &str,
     ) -> i32 {
-        let (id, typed) = match &self.title {
-            Some(title) => (Id::Key(Key::Board), title.typed.as_str()),
-            None => (Id::Name, name),
+        let Some(title) = &self.title else {
+            let more = (Id::Name, Some(Icon::Right));
+            return says(scene, more, (y, right), ("Name", name));
         };
-        let words = (typed, "Home");
-        let at = headed(scene, id, (y, right), "Name");
-        field(scene, id, at, words, self.title.is_some());
-        y + CHOICES
+        let id = Id::Key(Key::Board);
+        label(scene, id, y, HIGH, "Name");
+        let at = (SAID, y + (HIGH - widget::BUTTON) / 2, right);
+        field(scene, id, at, (&title.typed, "Home"), true);
+        y + HIGH
     }
 
     /// The server `bond` names, from `y` down to `right`: what is known of
-    /// it, and, apart, Unpair, with what would be out of reach after.
+    /// it, and Unpair, with what would be out of reach after.
     fn connected(
         &self,
         scene: &mut Scene<Id>,
@@ -412,91 +420,78 @@ impl Server {
             .into_iter()
             .filter_map(|(name, value)| Some((name, value?)))
             .fold(y, |y, (name, value)| {
-                fact(scene, (y, right), (name, &value))
+                says(
+                    scene,
+                    (Id::Pane, None),
+                    (y, right),
+                    (name, &value),
+                )
             });
-        let y = rule(scene, Id::Pane, (y, right));
         let only = match self.away {
             0 => String::new(),
             1 => "1 document only on this server".to_owned(),
             n => format!("{n} documents only on this server"),
         };
-        let words = ("Unpair", BODY, only.as_str());
-        does(
-            scene,
-            (Id::Unpair, Icon::Unlink),
-            (y, right),
-            words,
-        );
+        let unpair = (Id::Unpair, Some(Icon::Unlink));
+        says(scene, unpair, (y, right), ("Unpair", &only));
     }
 
-    /// Where the server `bond` names is, a field if its certificate tells it
-    /// from any other, in the row at `y`, up to `right`, and why it is not in
-    /// reach. Returns where that ends.
+    /// Where the server `bond` names is, to be typed over if its certificate
+    /// tells it from any other, in the row at `y`, up to `right`, and why it is
+    /// not in reach. Returns where that ends.
     fn addressed(
         &self,
         scene: &mut Scene<Id>,
         (y, right): (i32, i32),
         bond: &Bond,
     ) -> i32 {
-        let shown = bond.address.shown();
         if self.steps.addressing() {
-            let at = headed(scene, Id::Pane, (y, right), "Address");
-            let (x, top, right) = at;
+            label(scene, Id::Pane, y, HIGH, "Address");
+            let top = y + (HIGH - widget::BUTTON) / 2;
             scene.nest(|scene| {
                 self.steps
-                    .field(scene, (top, right), x);
+                    .field(scene, (top, right), SAID);
             });
-            return y + CHOICES;
+            return y + HIGH;
         }
-        let y = match bond.pin {
-            Some(_) => {
-                let at = headed(scene, Id::Moved, (y, right), "Address");
-                field(scene, Id::Moved, at, (&shown, ""), false);
-                y + CHOICES
-            },
-            None => fact(scene, (y, right), ("Address", &shown)),
+        let more = match bond.pin {
+            Some(_) => (Id::Moved, Some(Icon::Right)),
+            None => (Id::Pane, None),
         };
+        let words = ("Address", bond.address.shown());
+        let y = says(scene, more, (y, right), (words.0, &words.1));
         under(scene, (y, right), self.why().unwrap_or_default())
     }
 }
 
-/// Adds the name of the row at `y`, up to `right`, all of which answers taps
-/// as widget `id`. Returns where its field is.
-fn headed(
+/// Adds the row at `y`, up to `right`, that says that `name` is `value`: with
+/// the mark of what a tap does as widget `id`, if one does something, and in
+/// grey otherwise. Returns where it ends.
+fn says(
     scene: &mut Scene<Id>,
-    id: Id,
-    (y, right): (i32, i32),
-    name: &str,
-) -> (i32, i32, i32) {
-    label(scene, id, y, CHOICES, name);
-    scene.target(id, Area::sized(LEFT, y, right - LEFT, CHOICES));
-    (SAID, y + (CHOICES - widget::BUTTON) / 2, right)
-}
-
-/// Adds the row at `y`, up to `right`, that says that `name` is `value`.
-/// Returns where it ends.
-fn fact(
-    scene: &mut Scene<Id>,
+    (id, mark): (Id, Option<Icon>),
     (y, right): (i32, i32),
     (name, value): (&str, &str),
 ) -> i32 {
-    label(scene, Id::Pane, y, FACT, name);
-    let at = Area::sized(SAID, y + (FACT - 36) / 2, right - SAID, 36);
-    widget::text(scene, Id::Pane, at, value, BODY, TEXT_SECONDARY);
-    y + FACT
-}
-
-/// Adds the row at `y`, up to `right`, that does what it is called as it is
-/// tapped. Returns where it ends.
-fn does(
-    scene: &mut Scene<Id>,
-    (id, icon): (Id, Icon),
-    (y, right): (i32, i32),
-    words: (&str, Type, &str),
-) -> i32 {
-    named(scene, (id, icon), (y, right), words);
-    scene.target(id, Area::sized(LEFT, y, right - LEFT, ROW));
-    y + ROW
+    label(scene, id, y, HIGH, name);
+    let end = right - EDGE - MARK;
+    let at = Area::new(
+        SAID,
+        y + (HIGH - 36) / 2,
+        end,
+        y + (HIGH + 36) / 2,
+    );
+    let types = matches!(id, Id::Name | Id::Moved);
+    let tone = if types { TEXT_PRIMARY } else { TEXT_SECONDARY };
+    widget::text(scene, id, at, value, BODY, tone);
+    if let Some(icon) = mark {
+        let color = ICON_DEFAULT;
+        let corner = (right - EDGE - MARK / 2, y + (HIGH - MARK) / 2);
+        let area = Area::sized(corner.0, corner.1, MARK, MARK);
+        scene.push(id, area, Look::Icon { icon, color });
+        scene.target(id, Area::sized(LEFT, y, right - LEFT, HIGH));
+    }
+    y + HIGH
 }
 
 /// Adds more on what the row that ends at `y` says, `says`, on two lines at
@@ -520,7 +515,6 @@ mod test {
 
     use stepanova_core::hash::Hash as Pin;
     use stepanova_ui::keyboard::Key;
-    use stepanova_ui::scene::Look;
 
     use crate::os::clock;
 

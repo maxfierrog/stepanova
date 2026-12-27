@@ -319,7 +319,12 @@ fn spent(
     fact(scene, (y, right), "Daily limit", &says);
     let wide = right - LEFT;
     let filled = wide as u64 * today.min(daily) / daily.max(1);
-    widget::meter(scene, pane, (LEFT, y + 80, wide), filled as i32);
+    widget::meter(
+        scene,
+        pane,
+        (LEFT, y + 80, wide),
+        (filled as i32, 0),
+    );
     y + LIMIT
 }
 

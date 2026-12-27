@@ -674,7 +674,8 @@ pub(super) fn setting(
 }
 
 /// Storage, as in the design (6i): the disk's used space of its size, then
-/// a bar across the disk with what the documents take, and its legend.
+/// a bar across the disk with what the documents take of it, and all else,
+/// and its legend.
 fn storage(
     scene: &mut Scene<Id>,
     y: i32,
@@ -693,17 +694,27 @@ fn storage(
     let at = Area::sized(LEFT + width + 16, y + 33, 400, 36);
     widget::text(scene, pane, at, &of, BODY, TEXT_SECONDARY);
     let whole = u64::try_from(right - LEFT).unwrap_or(0);
-    let filled = (whole * documents / disk.size.max(1)) as i32;
+    let part = |bytes: u64| (whole * bytes / disk.size.max(1)) as i32;
+    let filled = (part(documents), part(disk.used));
     widget::meter(scene, pane, (LEFT, y + 92, right - LEFT), filled);
-    let swatch = Area::sized(LEFT, y + 143, 20, 20);
-    scene.push(pane, swatch, Look::fill(FILL_LEVEL, 5.0));
-    let name = "Documents";
-    let at = Area::sized(LEFT + 32, y + 138, 300, 31);
-    widget::text(scene, pane, at, name, SMALL, TEXT_PRIMARY);
-    let x = LEFT + 44 + widget::measure(name, SMALL);
-    let at = Area::sized(x, y + 138, 300, 31);
-    let taken = &device::volume(documents);
-    widget::text(scene, pane, at, taken, SMALL, TEXT_SECONDARY);
+    let rest = disk.used.saturating_sub(documents);
+    [
+        ("Documents", documents, FILL_LEVEL),
+        ("Everything else", rest, FILL_EMPTY),
+    ]
+    .into_iter()
+    .fold(LEFT, |x, (name, bytes, fill)| {
+        let swatch = Area::sized(x, y + 143, 20, 20);
+        scene.push(pane, swatch, Look::fill(fill, 5.0));
+        let taken = &device::volume(bytes);
+        let (at, wide) = (x + 32, widget::measure(name, SMALL));
+        let area = Area::sized(at, y + 138, wide, 31);
+        widget::text(scene, pane, area, name, SMALL, TEXT_PRIMARY);
+        let (at, wide) = (at + wide + 12, widget::measure(taken, SMALL));
+        let area = Area::sized(at, y + 138, wide, 31);
+        widget::text(scene, pane, area, taken, SMALL, TEXT_SECONDARY);
+        at + wide + 48
+    });
 }
 
 /// The documents Storage suggests to unload, `idle`, best first, as many as

@@ -991,16 +991,21 @@ where
 }
 
 /// A meter from the top left corner `x`, `y`, `wide` across, `filled` of it:
-/// what fills it keeps to its round ends, and is a dot at the least.
+/// what fills it keeps to its round ends, and is a dot at the least. What it
+/// is a part of is lighter, and reaches `behind`, if that is any further.
 pub fn meter<I>(
     scene: &mut Scene<I>,
     id: I,
     (x, y, wide): (i32, i32, i32),
-    filled: i32,
+    (filled, behind): (i32, i32),
 ) where
     I: Copy + Eq + Hash,
 {
     let round = METER as f32 / 2.0;
+    if behind > filled.max(METER) {
+        let area = Area::sized(x, y, behind.min(wide), METER);
+        scene.push(id, area, Look::fill(FILL_EMPTY, round));
+    }
     let level = Area::sized(x, y, filled.clamp(METER, wide), METER);
     scene.push(id, level, Look::fill(FILL_LEVEL, round));
     let whole = Area::sized(x, y, wide, METER);
@@ -1636,6 +1641,28 @@ fn ring(color: u8, width: f32, radius: f32) -> Look {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    use crate::scene::Node;
+
+    #[test]
+    fn a_meter_shows_what_its_level_is_a_part_of() {
+        let drawn = |filled| {
+            let mut scene: Scene<u8> = Scene::new();
+            meter(&mut scene, 0, (0, 0, 1000), filled);
+            let wide = |node: &Node<u8>| node.area.size().0;
+            scene
+                .nodes()
+                .iter()
+                .map(wide)
+                .collect::<Vec<i32>>()
+        };
+        assert_eq!(
+            drawn((1, 910)),
+            [910, METER, 1000],
+            "the part above"
+        );
+        assert_eq!(drawn((300, 0)), [300, 1000], "a part of nothing");
+    }
 
     #[test]
     fn a_reason_wraps_at_spaces_to_the_lines_it_may_take() {

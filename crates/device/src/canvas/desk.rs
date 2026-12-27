@@ -67,6 +67,7 @@ use stepanova_ui::widget::Slot;
 
 use std::collections::BTreeMap;
 use std::hash::Hash;
+use std::iter;
 use std::mem;
 use std::time::Instant;
 
@@ -262,12 +263,21 @@ impl Desk {
 
     /// Follows `settings`: the hand the person writes with, which the panels
     /// keep off, the size of answers, and how new questions are asked, and so
-    /// the one being written, or to be written next, unless something else
-    /// was chosen for that.
+    /// the one being written, or to be written next, and those that failed,
+    /// unless something else was chosen for that.
     pub(crate) fn suit(&mut self, settings: &Settings) {
-        if self.kit.cut == self.asks {
-            self.kit.cut = settings.asks;
-        }
+        let failed = self
+            .heard
+            .values_mut()
+            .flat_map(|heard| heard.values_mut())
+            .filter_map(|told| match told {
+                Told::Failed { params, .. } => Some(params),
+                Told::Doing(_) | Told::Unbacked(_) => None,
+            });
+        iter::once(&mut self.kit.cut)
+            .chain(failed)
+            .filter(|asks| **asks == self.asks)
+            .for_each(|asks| *asks = settings.asks);
         self.kit.hand = settings.hand;
         self.size = settings.answers;
         self.asks = settings.asks;

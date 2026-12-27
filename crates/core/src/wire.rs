@@ -59,6 +59,9 @@ use crate::version::Stamp;
 /// with each new request, response, item or refusal; a side sends one only
 /// if the protocol both speak has it.
 pub const PROTOCOL: (u16, u16) = (10, 11);
+
+/// The oldest protocol that lets go of things for good.
+pub const ERASES: u16 = 11;
 /// The states of a job, as they are written: one that left interactive
 /// bubbles is another, which only a device that can show them is told.
 const RUNNING: u64 = 0;
@@ -364,6 +367,28 @@ pub struct Erased {
     pub doc: DocID,
     /// Whether all of it goes, as it is deleted, or its old versions alone.
     pub whole: bool,
+}
+
+impl Erased {
+    /// What `line` says to let go of, as [`Erased`] writes it.
+    pub fn parse(line: &str) -> Option<Self> {
+        let mut words = line.split(' ');
+        let doc = DocID::parse(words.next()?)?;
+        let head = Hash::parse(words.next()?)?;
+        let whole = match words.next()? {
+            "whole" => true,
+            "old" => false,
+            _ => return None,
+        };
+        Some(Self { whole, head, doc })
+    }
+}
+
+impl fmt::Display for Erased {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let part = if self.whole { "whole" } else { "old" };
+        write!(f, "{} {} {part}", self.doc, self.head)
+    }
 }
 
 /// What a server holds: the library as it is, and beside it what could be let
@@ -919,6 +944,22 @@ impl Decode for Hello {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn what_goes_for_good_reads_as_it_is_written() {
+        [true, false]
+            .into_iter()
+            .for_each(|whole| {
+                let gone = Erased {
+                    doc: DocID::new([3; 16]),
+                    head: Hash::of(b"head"),
+                    whole,
+                };
+                let line = gone.to_string();
+                assert_eq!(Erased::parse(&line), Some(gone));
+                assert_eq!(Erased::parse(&line[..98]), None);
+            });
+    }
 
     #[test]
     fn an_address_parses_as_typed_and_as_written() {

@@ -67,9 +67,16 @@ password manager, with the bucket's own key. Without them, nobody can read
 the vault, you included. If they get out, begin a new vault at another place,
 and empty the old one: its key cannot be changed for what was copied.
 
-The vault has what the server's folder has, and that lets go of nothing: what
-you delete leaves the library, and what it held, and every version it had,
-stays in the folder and in the vault.
+The vault has what the server's folder has, and that lets go of nothing by
+itself: what you delete leaves the library, and what it held, and every
+version it had, stays in the folder and in the vault.
+
+Only you can have it let go of something for good, on a tablet: Settings,
+Storage, Server lists the documents deleted, and those with old versions. The
+file goes from the folder a day after, and from the vault within the day that
+follows, with every copy that was made before: from then on, the vault goes
+back no further than that. Versions with a number, and those another document
+links to, stay.
 
 ## On a machine on the internet
 

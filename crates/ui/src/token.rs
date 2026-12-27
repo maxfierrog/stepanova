@@ -55,6 +55,9 @@ pub const ICON_INVERSE: u8 = WHITE;
 /// `color/text/inverse`: text on a fill.
 pub const TEXT_INVERSE: u8 = WHITE;
 
+/// `color/fill/deep`: what is next to the filled part of a bar.
+pub const FILL_DEEP: u8 = DARK;
+
 /// `color/fill/empty`: the empty part of levels and bars.
 pub const FILL_EMPTY: u8 = MID;
 

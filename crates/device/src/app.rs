@@ -32,6 +32,7 @@ use stepanova_core::session::Asked;
 use stepanova_core::spaces::HOME;
 use stepanova_core::spaces::Spaces;
 use stepanova_core::version::Stamp;
+use stepanova_core::wire::Erased;
 use stepanova_core::wire::JobState;
 use stepanova_core::wire::Response;
 use stepanova_ui::bubble::things::Things;
@@ -132,6 +133,7 @@ use crate::settings::history::Deed;
 use crate::settings::libraries;
 use crate::settings::panes;
 use crate::settings::panes::Settings;
+use crate::settings::panes::Wish;
 use crate::settings::server;
 use crate::settings::server::Last;
 use crate::settings::server::Pairing;
@@ -139,7 +141,6 @@ use crate::settings::server::Server;
 use crate::settings::sidebar;
 use crate::settings::sidebar::Group;
 use crate::settings::wifi;
-use crate::settings::wifi::Wish;
 use crate::store::backup::Bond;
 use crate::store::libraries::Stood;
 use crate::store::passcode::Guard;
@@ -433,8 +434,10 @@ impl App {
             self.news(news);
         });
         self.forget();
-        if let Some(Wish::Ask(Errand::Forget(name))) = self.settings.leave() {
-            self.ports.forget(&name);
+        match self.settings.leave() {
+            Some(Wish::Ask(Errand::Forget(name))) => self.ports.forget(&name),
+            Some(Wish::Erase(gone)) => self.ports.erase(gone),
+            _ => {},
         }
         let gone = self.settings.rack.parted();
         self.part(gone);
@@ -1822,6 +1825,12 @@ impl App {
             panes::Id::Server(id) => return self.serve(id),
             panes::Id::Wifi(id) => return self.tune(id),
             panes::Id::Rack(id) => self.visit(id),
+            panes::Id::Attic(id) => {
+                if let Some(what) = self.settings.attic.tap(id) {
+                    self.ports
+                        .query(Query::Restore(what));
+                }
+            },
             panes::Id::Light(part) => {
                 self.light(part);
             },
@@ -2237,8 +2246,40 @@ impl App {
                 self.settings.agent = state;
                 None
             },
+            (Query::Holdings, Ok(Response::Holdings(told))) => {
+                self.settings
+                    .attic
+                    .hear(Some(told));
+                None
+            },
+            (Query::Holdings, _) => {
+                self.settings.attic.hear(None);
+                None
+            },
+            (Query::Restore(what), answer) => {
+                self.returned(what, answer);
+                None
+            },
             (Query::Agent, _) => None,
         }
+    }
+
+    /// Takes the server's `answer` to having `what` back, and has it come to
+    /// the tablet if it is.
+    fn returned(&mut self, what: Erased, answer: Result<Response, String>) {
+        let outcome = match answer {
+            Ok(Response::Ack { .. } | Response::Conflict { head: Some(_) }) => {
+                Ok(())
+            },
+            Err(why) => Err(why),
+            Ok(_) => Err(UNEXPECTED.to_owned()),
+        };
+        if outcome.is_ok() {
+            self.ports.sync();
+        }
+        self.settings
+            .attic
+            .returned(what, outcome);
     }
 
     /// Takes whether the server can be reached, as everything that asks
@@ -2339,6 +2380,7 @@ impl App {
                 self.read();
                 self.ports.wifi(errand);
             },
+            Some(Wish::Erase(gone)) => self.ports.erase(gone),
             Some(Wish::Radio(on)) => self.radio(on),
             None => {},
         }
@@ -2565,8 +2607,8 @@ impl Readings {
 
 impl App {
     /// Fills the shown settings pane with what it shows from elsewhere:
-    /// what answers on the server for Agent, the store's footprint for
-    /// Storage, the versions of the settings for History. Library says how
+    /// what answers on the server for Agent, the store's footprint and what
+    /// the server holds for Storage, the versions of the settings for History. Library says how
     /// its server is reached, which only trying tells.
     fn pane(&mut self) {
         if self.settings.group == Group::Agent {
@@ -2592,6 +2634,9 @@ impl App {
             let open = self.desk.doc();
             let spare = spare.unwrap_or_default();
             self.settings.spare = self.shelf.idle(&spare, open, now);
+            let going = self.ports.erasing();
+            self.settings.attic.expect(going);
+            self.ports.query(Query::Holdings);
         }
         self.measure();
         self.count();
@@ -3285,7 +3330,9 @@ mod test {
     use stepanova_core::spaces::Spaces;
     use stepanova_core::version::Bump;
     use stepanova_core::wire::Address;
+    use stepanova_core::wire::Held;
     use stepanova_core::wire::Hello;
+    use stepanova_core::wire::Holdings;
     use stepanova_epub::pack;
     use stepanova_pdf::book::Book;
     use stepanova_pdf::book::Bytes;
@@ -3320,6 +3367,7 @@ mod test {
     use crate::ports::Goal;
     use crate::ports::Input;
     use crate::reader::worker::Job;
+    use crate::settings::attic;
     use crate::settings::pairing::Id as Typing;
     use crate::settings::sidebar::Group;
     use crate::store::docs::Loaded;
@@ -5524,6 +5572,52 @@ mod test {
             .try_iter()
             .any(|task| matches!(task, Task::Tell(_)));
         assert!(!asked, "a note shows: the store is not asked");
+    }
+
+    #[test]
+    fn storage_has_the_server_let_go_only_once_it_is_left() {
+        let (_dir, mut app) = written();
+        app.go(View::Settings);
+        app.frame(Vec::new());
+        tap(&mut app, sidebar::Id::Group(Group::Storage));
+        assert!(!shows(
+            &app,
+            panes::Id::Attic(attic::Id::Side(true))
+        ));
+        let held = Held {
+            title: "On Rivers".into(),
+            doc: DocID::new([3; 16]),
+            head: Hash::of(b"head"),
+            time: Some(Stamp(1)),
+            root: Root::Pdf,
+            bytes: 9,
+            count: 1,
+        };
+        let what = Erased {
+            head: held.head,
+            doc: held.doc,
+            whole: true,
+        };
+        let told = Response::Holdings(Holdings {
+            deleted: vec![held],
+            ..Holdings::default()
+        });
+        let news = News::Queried(Query::Holdings, Ok(told));
+        act(&mut app, Report::News(news));
+        tap(&mut app, panes::Id::Attic(attic::Id::Side(true)));
+        tap(&mut app, panes::Id::Attic(attic::Id::Erase(what)));
+        assert!(shows(
+            &app,
+            panes::Id::Attic(attic::Id::Undo(what))
+        ));
+        app.frame(Vec::new());
+        assert_eq!(app.ports.erasing(), [], "not yet");
+        tap(&mut app, sidebar::Id::Group(Group::About));
+        assert_eq!(
+            app.ports.erasing(),
+            [what],
+            "the server is to hear"
+        );
     }
 
     #[test]

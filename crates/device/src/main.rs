@@ -99,6 +99,7 @@ mod reader {
 }
 mod settings {
     pub(crate) mod agent;
+    pub(crate) mod attic;
     pub(crate) mod history;
     pub(crate) mod jobs;
     pub(crate) mod libraries;

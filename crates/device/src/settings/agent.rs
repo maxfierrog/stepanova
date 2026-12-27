@@ -20,6 +20,7 @@ use stepanova_ui::scene::Scene;
 use stepanova_ui::token::BODY;
 use stepanova_ui::token::BODY_STRONG;
 use stepanova_ui::token::DISPLAY;
+use stepanova_ui::token::FILL_LEVEL;
 use stepanova_ui::token::LINE_DEFAULT;
 use stepanova_ui::token::LINE_STRONG;
 use stepanova_ui::token::PAPER;
@@ -316,7 +317,7 @@ fn spent(
         scene,
         pane,
         (LEFT, y + 80, wide),
-        (filled as i32, 0),
+        &[(filled as i32, FILL_LEVEL)],
     );
     y + LIMIT
 }

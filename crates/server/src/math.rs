@@ -200,13 +200,6 @@ mod test {
                 "{tex} runs past its sides: {ink:?} in {wide}"
             );
         });
-        let numbered = one("a = b \\tag{1}").unwrap();
-        let bare = one("a = b").unwrap();
-        assert!(
-            numbered.width.0 < 5 * bare.width.0,
-            "{:?} is as wide as it shows",
-            numbered.width
-        );
         let look = |tex| Drawing::read(&one(tex).unwrap().svg);
         assert_eq!(look("\\bm{x}"), look("\\boldsymbol{x}"));
         assert!(
@@ -250,6 +243,41 @@ mod test {
         );
         assert!(across > 0.9 && down > 0.9, "{across}, {down}");
         assert!(dark < 0.3, "{dark}: a frame, and no box");
+    }
+
+    #[test]
+    fn a_numbered_formula_shows_all_of_itself_and_its_number_beside_it() {
+        let Ok(dir) = env::var("STEPANOVA_MATHJAX") else {
+            return;
+        };
+        let math = MathJax::new(PathBuf::from(dir));
+        let whole = |tex: &str| {
+            let drawn = math
+                .draw(&[tex_of(tex, true)])
+                .remove(0)
+                .unwrap();
+            let drawing = Drawing::read(&drawn.svg).unwrap();
+            let wide = drawing.size.0;
+            let ink = drawing.shapes[0].path.bounds();
+            assert!(
+                ink.left() >= -1.0 && ink.right() <= wide + 1.0,
+                "{tex}: {ink:?} in {wide}"
+            );
+            (ink.width(), drawn.width.0)
+        };
+        let number = whole("(1)").0;
+        [
+            "a = b",
+            "\\int_a^b f(x)\\,dx = F(b) - F(a)",
+            "f(x) = f(a) + f'(a)(x-a) + \\frac{f''(a)}{2!}(x-a)^2 + \\cdots",
+        ]
+        .into_iter()
+        .for_each(|tex| {
+            let (bare, room) = whole(tex);
+            let (ink, wide) = whole(&format!("{tex} \\tag{{1}}"));
+            assert!(ink > bare + number, "{tex}: beside, not over it");
+            assert!(wide < 5 * room, "{tex}: no wider than it shows");
+        });
     }
 
     /// The longest lines of ink across and down `drawing`, as parts of its

@@ -28,6 +28,7 @@ use stepanova_core::applet::View;
 use stepanova_core::config::Piece;
 use stepanova_core::profile::Clock;
 use stepanova_core::routine::Routine;
+use stepanova_ui::bubble::exhibit::paged;
 use stepanova_ui::bubble::shown::pictured;
 use stepanova_ui::bubble::shown::unshown;
 use stepanova_ui::bubble::things::Things;
@@ -95,7 +96,7 @@ pub(crate) fn formed(
         parts: headed(control.clone(), under.clone()),
         ..Applet::default()
     };
-    let missing = unshown(&applet, things);
+    let missing = mapped(unshown(&applet, things));
     let sides = missing.iter().fold(
         Vec::new(),
         |mut all: Vec<Missing>, (told, facet)| {
@@ -117,6 +118,35 @@ pub(crate) fn formed(
         return headed(control, Some(small(words.clone())));
     }
     ruled(applet.parts, abreast(shapes, &sides))
+}
+
+/// `missing`, the library's own pages with its spaces if both are there to be
+/// seen, for one map to have all of it.
+fn mapped(missing: Vec<(Told, Option<Facet>)>) -> Vec<(Told, Option<Facet>)> {
+    let map = |told: &Told| told.spaces().is_some() && !told.slight();
+    let pages: Vec<u16> = missing
+        .iter()
+        .filter(|(told, _)| paged(told))
+        .flat_map(|(told, _)| told.at.clone())
+        .collect();
+    if pages.is_empty()
+        || !missing
+            .iter()
+            .any(|(told, _)| map(told))
+    {
+        return missing;
+    }
+    missing
+        .into_iter()
+        .filter(|(told, _)| !paged(told))
+        .map(|(told, facet)| match map(&told) {
+            true => {
+                let at = [&told.at[..], &pages].concat();
+                (Told { at, ..told }, facet)
+            },
+            false => (told, facet),
+        })
+        .collect()
 }
 
 /// `control`, and what stands `under` its name.

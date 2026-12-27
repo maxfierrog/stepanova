@@ -4,7 +4,9 @@
 //! with its name, how many documents are in it, and the titles of a few of
 //! those that go there, below the one it is in and joined to it by a line. The
 //! pages of a space divided otherwise are drawn below all of them, and a mark
-//! says whose they are, so that all a tap changes is on the one map. Of two
+//! says whose they are, so that all a tap changes is on the one map: those of
+//! the library itself on the line that all of its spaces are on, for as long
+//! as no other's take their place. Of two
 //! ways things can be it is one map, too: what there is stands out, and what
 //! there is not is dashed, before the tap and after it. Of a large library only
 //! what changes shows, with what that is in. More than a few documents, or the
@@ -71,6 +73,9 @@ const WIDE: f32 = 32.0;
 const CUT: f32 = 26.0;
 const BESIDE: f32 = 2.4;
 const BELOW: f32 = 1.0;
+/// How far above a page the line to it ends, as one within the page may go on
+/// from there.
+const NEAR: f32 = 0.3;
 /// How large the arrow of the way back out is.
 const ICON: f32 = 1.3;
 /// More room than any map takes.
@@ -84,6 +89,9 @@ type Titled<'a> = (&'a str, Lit);
 /// Where a mark ends, and in which row it is.
 type End = ((f32, f32), usize);
 
+/// A space, and how far along the line to its pages goes down.
+type Stem = (u16, f32);
+
 /// The rows of a map, and how many spaces have none on it.
 type Rows<'a> = (Vec<Row<'a>>, usize);
 
@@ -96,6 +104,7 @@ type Rows<'a> = (Vec<Row<'a>>, usize);
 struct Map<'a> {
     titles: &'a BTreeMap<DocID, String>,
     moving: Vec<(&'a str, DocID)>,
+    home: &'a [&'a [Page]],
     divided: BTreeSet<u16>,
     seated: BTreeSet<u16>,
     ways: Vec<&'a Spaces>,
@@ -149,8 +158,16 @@ impl<'a> Map<'a> {
             .filter_map(|doc| Some((&**kit.titles.get(&doc)?, doc)))
             .collect();
         moving.sort_by_key(|(title, _)| title.to_lowercase());
+        let home = kit.home;
+        let own = home
+            .windows(2)
+            .any(|two| two[0] != two[1]);
+        let divided = own.then_some(HOME);
         Some(Map {
-            divided: Spaces::divided(&ways),
+            divided: Spaces::divided(&ways)
+                .into_iter()
+                .chain(divided)
+                .collect(),
             seated: Spaces::seated(&ways),
             titles: kit.titles,
             now: told.now,
@@ -158,6 +175,7 @@ impl<'a> Map<'a> {
             lit: None,
             moving,
             drawn,
+            home,
             ways,
         })
     }
@@ -235,7 +253,8 @@ impl<'a> Map<'a> {
     /// divided otherwise than in another.
     fn parted(&self, id: u16) -> bool {
         let last = self.drawn.last();
-        let there = last.is_some_and(|way| self.ways[*way].get(id).is_some());
+        let there = |way: &usize| self.ways[*way].get(id).is_some();
+        let there = id == HOME || last.is_some_and(there);
         there && self.divided.contains(&id)
     }
 
@@ -243,6 +262,11 @@ impl<'a> Map<'a> {
     /// are in both of two, side by side, or in the one drawn.
     fn leaves(&self, id: u16, (room, em): (f32, f32)) -> (Object, Vec<f32>) {
         let pages = |way: usize| match self.ways[way].get(id) {
+            _ if id == HOME => self
+                .home
+                .get(way)
+                .map(|pages| pages.to_vec())
+                .unwrap_or_default(),
             Some(space) if space.pages.is_empty() => vec![Page::default()],
             Some(space) => space.pages.clone(),
             None => Vec::new(),
@@ -395,16 +419,20 @@ impl<'a> Map<'a> {
     }
 
     /// What a tap brings to each of the spaces of `rows`, if that is more
-    /// than the map has room for, or the pages of any are divided otherwise.
+    /// than the map has room for, or the pages of any are divided otherwise:
+    /// the library itself last if nothing comes to it or leaves it.
     fn folded(&self, rows: &[Row<'a>]) -> Vec<Load<'a>> {
         let divided = rows
             .iter()
             .any(|row| row.ends && row.divided);
         let many = self.moving.len() > FEW || divided;
-        rows.iter()
+        let mut loads: Vec<Load> = rows
+            .iter()
             .filter(|row| many && row.ends)
             .filter_map(|row| self.load(row))
-            .collect()
+            .collect();
+        loads.sort_by_key(|load| load.id == HOME && !load.moves());
+        loads
     }
 
     /// How many documents are in each space in the last of the ways drawn.
@@ -418,8 +446,9 @@ impl<'a> Map<'a> {
 
     /// All of it, `em` pixels to the em, in a room `room` wide: the spaces, and
     /// below them the pages of the one looked into, which branch off the line
-    /// that what goes to it does. There is as much room for those of any other,
-    /// so that nothing below it moves as that is looked into.
+    /// that what goes to it does, or else those of the library itself, off the
+    /// line its spaces do. There is as much room for those of any other, so
+    /// that nothing below it moves as that is looked into.
     fn object(&self, (room, em): (f32, f32)) -> Object {
         let rows = self.rows(HOME, self.drawn.to_vec(), 0);
         let loads = self.folded(&rows);
@@ -434,7 +463,7 @@ impl<'a> Map<'a> {
             .filter(|load| load.divided)
             .map(|load| (load.id, self.leaves(load.id, (room, em))))
             .collect();
-        let (map, seen) = self.split((rows, many), &loads, (room, em));
+        let (map, [seen, home]) = self.split((rows, many), &loads, (room, em));
         let top = map.laid.height;
         let mut object = Object::sized(room, top);
         let left = object.middle(map, 0.0);
@@ -447,11 +476,15 @@ impl<'a> Map<'a> {
         }
         let along = top + BELOW * em;
         let below = along + BELOW * em;
-        let own = seen.and_then(|(id, line)| Some((leaves.remove(&id)?, line)));
+        let own = [seen, home]
+            .into_iter()
+            .flatten()
+            .find_map(|(id, line)| Some((leaves.remove(&id)?, line)));
         if let Some(((own, middles), line)) = own {
             let aside = object.middle(own, below);
             let ends = middles.iter().map(|at| aside + at);
-            object.fall(ends.collect(), (left + line, along, below));
+            let foot = below - NEAR * em;
+            object.fall(ends.collect(), (left + line, along, foot));
         }
         object.laid.height = below + deep;
         object
@@ -517,16 +550,18 @@ impl<'a> Map<'a> {
 
     /// The map of `rows`, only those of `many` that change, with how much of
     /// `loads` goes to a space marked on it, next to how many documents it has
-    /// with them, and what goes to the one looked into beside it, branching
-    /// off its mark; and which that is. If there is no room for that beside
-    /// the map of all, the map begins at that space, or at the first around it
-    /// that leaves room.
+    /// with them, if there are others, and what goes to the one looked into
+    /// beside it, branching
+    /// off its mark; and which that is, and the library itself, if the map
+    /// begins there, each with where the line to its pages is. If there is no
+    /// room for that beside the map of all, the map begins at that space, or
+    /// at the first around it that leaves room.
     fn split(
         &self,
         (rows, many): (Rows<'a>, bool),
         loads: &[Load<'a>],
         (room, em): (f32, f32),
-    ) -> (Object, Option<(u16, f32)>) {
+    ) -> (Object, [Option<Stem>; 2]) {
         let count = tall(&rows, loads);
         let need = |load: &Load| beside(load, (count, em));
         let reach = |rows: &[Row]| self.reach(rows, loads, em);
@@ -559,16 +594,31 @@ impl<'a> Map<'a> {
             object.out(self.ways[0].name(HOME), (room, em));
         }
         let seen = seen.map(|load| {
-            let foot = load
-                .divided
-                .then_some(tall + BELOW * em);
+            let foot =
+                (load.divided && load.id != HOME).then_some(tall + BELOW * em);
             let place = (from, top, count);
             let line = object.branch(load, (alone, place, foot), (room, em));
             (load.id, line)
         });
+        let own = loads
+            .iter()
+            .any(|load| load.id == HOME && load.divided);
+        let first = rows.first().map(|row| row.id);
+        let hidden = seen
+            .filter(|(id, _)| *id != HOME && self.parted(*id))
+            .is_some();
+        let home = (own && !hidden && first == Some(HOME)).then(|| {
+            let (x, down) = branch::foot(em);
+            let foot = tall + BELOW * em;
+            let line = (x, top + down, STROKE_DEFAULT, foot - top - down);
+            object
+                .laid
+                .put(Look::fill(LINE_DEFAULT, 0.0), line);
+            (HOME, x)
+        });
         object.laid.height = tall;
         object.wide = object.laid.reach().min(room);
-        (object, seen)
+        (object, [seen.filter(|(id, _)| *id != HOME), home])
     }
 
     /// The rows of a map that begins at the space `id`, of `many` only those
@@ -630,16 +680,17 @@ impl<'a> Map<'a> {
             .enumerate()
             .for_each(|(n, row)| {
                 let y = top + n as f32 * ROW * em;
+                let load = loads
+                    .iter()
+                    .find(|load| row.ends && load.id == row.id);
                 let count = held
                     .get(&row.id)
                     .filter(|_| row.ends)
                     .copied()
+                    .filter(|count| load.is_none_or(|load| !load.fills(*count)))
                     .unwrap_or_default();
                 let place = (row.id, (row.depth, y));
                 let x = branches.add(&mut object.laid, place, row.lit);
-                let load = loads
-                    .iter()
-                    .find(|load| row.ends && load.id == row.id);
                 let side = load.map_or(0.0, |load| load.wide(em) + COUNT * em);
                 let foot = object.name((row, count), (x, y, room - side), em)
                     + COUNT * em;
@@ -676,9 +727,15 @@ fn called(way: &Spaces, id: u16) -> String {
     }
 }
 
-/// How many rows a map has at least for enough of `loads` to show.
+/// How many rows a map has at least for enough of `loads` to show: of those
+/// something comes to or leaves, if there are any.
 fn least(loads: &[Load]) -> usize {
-    let most = loads.iter().map(Load::count).max();
+    let some = loads.iter().any(Load::moves);
+    let most = loads
+        .iter()
+        .filter(|load| !some || load.moves())
+        .map(Load::count)
+        .max();
     most.unwrap_or_default().min(ROWS)
 }
 
@@ -905,6 +962,7 @@ mod test {
             peek,
             titles: &titles,
             notes: None,
+            home: &[],
             em: EM,
         };
         let object = match state {
@@ -977,7 +1035,7 @@ mod test {
         let words = joined(read(&told([&was, &is], 0), None));
         assert_eq!(
             words,
-            "Home Space 7 9 Deep 9 Deeper 9 +9 \u{2026}and 19 more"
+            "Home Space 7 9 Deep 9 Deeper +9 \u{2026}and 19 more"
         );
     }
 
@@ -1017,7 +1075,7 @@ mod test {
             let (peeks, tall) = (peeks(&shown), shown.laid.height);
             (joined(words(shown)), peeks, tall)
         };
-        let map = "Home Math 1 Sets 1 +1 Tides \u{2212}1 Water 10 +10";
+        let map = "Home Math 1 Sets +1 Tides \u{2212}1 Water +10";
         let (first, others, tall) = look(None, None);
         assert_eq!(first, format!("{map} Doc 12 from Math"));
         assert_eq!(others, [4, 5].map(Peek::Space), "the others");
@@ -1127,7 +1185,7 @@ mod test {
         let shown = within(1300.0, &told, (None, Peek::default()));
         assert_eq!(
             joined(words(shown)),
-            "Home Tides Water 5 Tides 5 +5 Doc 1 Doc 2 Doc 3 Doc 4 Doc 5"
+            "Home Tides Water 5 Tides +5 Doc 1 Doc 2 Doc 3 Doc 4 Doc 5"
         );
     }
 

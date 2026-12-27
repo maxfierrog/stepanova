@@ -2501,6 +2501,45 @@ pub(crate) mod test {
     }
 
     #[test]
+    fn the_pages_of_the_library_are_on_the_map_of_its_spaces() {
+        let (_dir, service, [rivers, _]) = served();
+        greeted(&service);
+        let pages = json!([{ "rows": [
+            { "show": "spaces", "title": "Spaces" },
+            { "show": "all", "title": "Recently opened", "list": true },
+        ] }]);
+        let set = json!([
+            { "space": "Rivers", "docs": [rivers.to_string()] },
+            { "pages": pages },
+        ]);
+        let args = json!({ "title": "By subject", "button": "Arrange",
+            "set": set });
+        let made = service
+            .composed(&args, (DEVICE, SESSION), &Job::begun(None))
+            .unwrap();
+        let shown = made
+            .parts
+            .iter()
+            .flat_map(Part::parts)
+            .filter_map(|part| match part {
+                Part::Shows(view) => Some(&view.which[..]),
+                _ => None,
+            });
+        assert_eq!(
+            shown.collect::<Vec<&[u16]>>(),
+            [[0, 1]],
+            "one map"
+        );
+        assert!(
+            made.parts
+                .iter()
+                .flat_map(Part::parts)
+                .all(|part| !matches!(part, Part::Label(_))),
+            "and nothing to say what is what"
+        );
+    }
+
+    #[test]
     fn what_several_bubbles_would_make_never_shares_an_id() {
         let (_dir, service, _) = served();
         let offer = |title: &str| {

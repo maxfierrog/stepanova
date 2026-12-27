@@ -30,6 +30,9 @@ use crate::library::pages::Pages;
 
 /* CONSTANTS */
 
+/// How many documents of a space are known by name, for it to be told by.
+pub(crate) const TOP: usize = 3;
+
 /// Where the way starts, how far down it is, and how tall it is.
 const LEFT: i32 = 60;
 const DOWN: i32 = 15;
@@ -77,8 +80,10 @@ pub(crate) struct Here {
 }
 
 /// A space right within the one on view, how many documents are in it, and of
-/// these the first in the order they came in, and when the last was created.
+/// these the first ones in the order they came in, the place of the first, and
+/// when the last was created.
 pub(crate) struct Within<'a> {
+    pub(crate) top: Vec<DocID>,
     pub(crate) created: Option<Stamp>,
     pub(crate) first: Option<usize>,
     pub(crate) space: &'a Space,
@@ -91,6 +96,16 @@ pub(crate) struct Left {
     pub(crate) screen: usize,
     pub(crate) pages: Pages,
     id: u16,
+}
+
+/* STRUCTURES */
+
+/// What is in a space, as it is counted.
+struct Held {
+    top: Vec<DocID>,
+    first: usize,
+    count: usize,
+    last: Stamp,
 }
 
 /* IMPLEMENTATIONS */
@@ -248,35 +263,46 @@ impl Here {
     }
 
     /// The spaces right within this one, by name, and what of `docs`, each with
-    /// when it was created, is in them.
+    /// when it was created, is in them, with the first [`TOP`] of each.
     pub(crate) fn within(
         &self,
         docs: impl Iterator<Item = (DocID, Stamp)>,
     ) -> Vec<Within<'_>> {
-        let mut held: HashMap<u16, (usize, usize, Stamp)> = HashMap::new();
+        let mut held: HashMap<u16, Held> = HashMap::new();
         docs.enumerate()
             .filter_map(|(n, (doc, created))| {
                 let space = self
                     .under
                     .get(&self.spaces.at(&doc))?;
-                Some((n, *space, created))
+                Some((n, *space, (doc, created)))
             })
-            .for_each(|(n, space, created)| {
-                let (_, count, last) = held
-                    .entry(space)
-                    .or_insert((n, 0, created));
-                *last = created.max(*last);
-                *count += 1;
+            .for_each(|(n, space, (doc, created))| {
+                let held = held.entry(space).or_insert(Held {
+                    top: Vec::new(),
+                    last: created,
+                    count: 0,
+                    first: n,
+                });
+                if held.count < TOP {
+                    held.top.push(doc);
+                }
+                held.last = created.max(held.last);
+                held.count += 1;
             });
         self.spaces
             .within(self.id)
             .into_iter()
             .map(|space| {
-                let held = held.get(&space.id);
+                let held = held.remove(&space.id);
                 Within {
-                    count: held.map_or(0, |(_, count, _)| *count),
-                    created: held.map(|(.., created)| *created),
-                    first: held.map(|(first, ..)| *first),
+                    count: held
+                        .as_ref()
+                        .map_or(0, |held| held.count),
+                    created: held.as_ref().map(|held| held.last),
+                    first: held
+                        .as_ref()
+                        .map(|held| held.first),
+                    top: held.map_or(Vec::new(), |held| held.top),
                     space,
                 }
             })

@@ -413,6 +413,32 @@ impl Picture {
         Some(Picture::new(pixmap))
     }
 
+    /// The top of the picture, `width` pixels wide and `height` tall, with
+    /// its upper corners rounded by `radius`, and clear outside them.
+    pub fn top(
+        &self,
+        (width, height): (u32, u32),
+        radius: f32,
+    ) -> Option<Picture> {
+        let mut pixmap = Pixmap::new(width, height)?;
+        let scale = width as f32 / self.0.width() as f32;
+        let (wide, tall) = (width as f32, height as f32 + radius);
+        let path = rounded(Rect::from_xywh(0.0, 0.0, wide, tall)?, radius)?;
+        let mut mask = Mask::new(width, height)?;
+        let at = Transform::identity();
+        mask.fill_path(&path, FillRule::Winding, true, at);
+        let paint = PixmapPaint {
+            quality: FilterQuality::Bicubic,
+            ..PixmapPaint::default()
+        };
+        let at = Transform::from_scale(scale, scale);
+        let source = self.0.as_ref().as_ref();
+        pixmap.fill(Color::WHITE);
+        pixmap.draw_pixmap(0, 0, source, &paint, at, None);
+        pixmap.apply_mask(&mask);
+        Some(Picture::new(pixmap))
+    }
+
     /// This with its corners rounded by `radius`, for a frame whose are, and
     /// clear outside them.
     pub fn rounded(&self, radius: f32) -> Option<Picture> {
@@ -490,6 +516,20 @@ mod test {
         assert_eq!(corners.map(alpha), [0; 4]);
         let sides = [(20, 0), (0, 30), (39, 30), (5, 5)];
         assert_eq!(sides.map(alpha), [255; 4]);
+    }
+
+    #[test]
+    fn the_top_of_a_picture_is_as_wide_as_asked_and_round_above() {
+        let mut pixmap = Pixmap::new(40, 60).unwrap();
+        pixmap.fill(Color::BLACK);
+        let top = Picture::new(pixmap)
+            .top((20, 12), 5.0)
+            .unwrap();
+        let pixels = top.pixmap();
+        assert_eq!((pixels.width(), pixels.height()), (20, 12));
+        let alpha = |(x, y)| pixels.pixel(x, y).unwrap().alpha();
+        let corners = [(0, 0), (19, 0), (0, 11), (19, 11)];
+        assert_eq!(corners.map(alpha), [0, 0, 255, 255]);
     }
 
     #[test]

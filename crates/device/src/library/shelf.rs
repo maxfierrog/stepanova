@@ -53,6 +53,7 @@ use stepanova_ui::token::TEXT_PRIMARY;
 use stepanova_ui::widget;
 use stepanova_ui::widget::COVER;
 
+use std::cell::OnceCell;
 use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -185,8 +186,10 @@ pub(crate) struct Shelf {
 
 /* STRUCTURES */
 
-/// A document's preview, at the grid's size and at a search result's.
+/// A document's preview, at the grid's size and at a search result's, and
+/// the top of it, once the folder of a space shows that.
 struct Preview {
+    top: OnceCell<Option<Picture>>,
     mini: Option<Picture>,
     full: Picture,
 }
@@ -241,7 +244,8 @@ impl Preview {
         let full = full
             .rounded(RADIUS_M)
             .unwrap_or(full);
-        Self { mini, full }
+        let top = OnceCell::new();
+        Self { mini, full, top }
     }
 }
 
@@ -506,8 +510,11 @@ impl Shelf {
             .iter()
             .flat_map(|plot| self.tiles(plot))
             .filter_map(|(tile, _)| match tile {
+                Tile::Space(nest) => nest
+                    .sheets
+                    .first()
+                    .map(|top| top.0),
                 Tile::Doc(card) => Some(card.doc),
-                Tile::Space(_) => None,
             })
             .collect();
         docs.into_iter()
@@ -1966,7 +1973,24 @@ impl Shelf {
 
     /// The space of `within`, as it is shown.
     fn nest<'a>(&self, within: &Within<'a>) -> Nest<'a> {
+        let top = |doc: &DocID| {
+            let preview = self.previews.get(doc)?;
+            let cut = || {
+                preview
+                    .full
+                    .top(grid::SHEET, RADIUS_M)
+            };
+            preview
+                .top
+                .get_or_init(cut)
+                .clone()
+        };
         Nest {
+            sheets: within
+                .top
+                .iter()
+                .map(|doc| (*doc, top(doc)))
+                .collect(),
             chosen: self.picked(Thing::Space(within.space.id)),
             name: &within.space.name,
             count: within.count,
@@ -2669,6 +2693,42 @@ mod test {
         tapped((all.0, all.1), grid::Id::Space(2), &ports);
         assert_eq!(seen(all.0), (vec![2], Vec::new()));
         assert_eq!(all.0.pages().len(), 1, "with pages of its own");
+    }
+
+    #[test]
+    fn a_folder_tells_what_was_opened_last_in_it_and_how_much_it_holds() {
+        let (mut shelf, _, _, _tasks) = housed();
+        let new = shelf.fresh().unwrap();
+        let within = shelf.nested();
+        let nest = |id: u16| {
+            let of = within
+                .iter()
+                .find(|within| within.space.id == id);
+            shelf.nest(of.unwrap())
+        };
+        let held: Vec<DocID> = shelf
+            .catalog
+            .recent()
+            .iter()
+            .map(|(doc, _)| *doc)
+            .filter(|doc| [0, 1, 2].map(note).contains(doc))
+            .collect();
+        let shown = nest(1).sheets.into_iter();
+        let shown: Vec<DocID> = shown.map(|(doc, _)| doc).collect();
+        assert_eq!(shown, held, "in the order they were opened in");
+        assert_eq!((nest(1).count, nest(new).count), (3, 0));
+        assert!(nest(new).sheets.is_empty());
+        let scene = drawn(&shelf, UPRIGHT);
+        let says = |says: &str| {
+            scene
+                .nodes()
+                .iter()
+                .any(|node| match &node.look {
+                    Look::Label { text, .. } => text == says,
+                    _ => false,
+                })
+        };
+        assert!(says("3 documents") && says("Empty"));
     }
 
     #[test]

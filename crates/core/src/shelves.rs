@@ -4,7 +4,8 @@
 //! a section, or two parts beside or above each other, each divided again
 //! or not. A page may be divided one way with the screen upright and
 //! another with it sideways. A section shows the documents of a kind, or
-//! those with a tag, or all, in an order, as thumbnails or as rows. A part
+//! those with a tag, or the spaces, or all of these, in an order, as
+//! thumbnails or as rows. A part
 //! is called by its spot: 1 for the whole, and for the parts of spot n, 2n
 //! and 2n + 1.
 
@@ -60,7 +61,7 @@ pub enum Shelves {
     Split(Box<Split>),
 }
 
-/// Which documents a section shows.
+/// Which documents and spaces a section shows.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Filter {
     /// Those with a tag, whatever its capitals.
@@ -69,7 +70,9 @@ pub enum Filter {
     Kind(Root),
     /// Those hidden, which no other shows.
     Hidden,
-    /// All that are not hidden.
+    /// The spaces, and no document.
+    Spaces,
+    /// All that are not hidden, and the spaces.
     #[default]
     All,
 }
@@ -125,7 +128,13 @@ impl Filter {
             Filter::Kind(kind) => !hidden && *kind == root,
             Filter::All => !hidden,
             Filter::Hidden => hidden,
+            Filter::Spaces => false,
         }
+    }
+
+    /// Whether a section of it shows spaces.
+    pub fn houses(&self) -> bool {
+        matches!(self, Filter::Spaces | Filter::All)
     }
 
     /// What a section of it is titled until it is given another title.
@@ -136,6 +145,7 @@ impl Filter {
             Filter::Kind(Root::Epub) => "EPUBs",
             Filter::Kind(Root::Pdf) => "PDFs",
             Filter::All => "All documents",
+            Filter::Spaces => "Spaces",
             Filter::Hidden => "Hidden",
             Filter::Tag(tag) => tag,
         }
@@ -206,6 +216,16 @@ impl Page {
                 .collect()
         };
         shown(self) == shown(other)
+    }
+
+    /// Whether a section of it is of spaces alone, which no build before
+    /// revision 33 can read.
+    pub fn housing(&self) -> bool {
+        [false, true]
+            .into_iter()
+            .filter_map(|sideways| self.own(sideways))
+            .flat_map(Shelves::filters)
+            .any(|filter| *filter == Filter::Spaces)
     }
 
     /// The page divided as `shelves` with the screen `sideways`, or
@@ -470,6 +490,7 @@ tagged!(Filter {
     1 => Kind(kind),
     2 => Hidden,
     3 => Tag(tag),
+    4 => Spaces,
 });
 
 tagged!(Order { 0 => Opened, 1 => Created, 2 => Title });
@@ -564,6 +585,7 @@ mod test {
         assert!(shows(Filter::Kind(Root::Pdf), false));
         assert!(!shows(Filter::Kind(Root::Epub), false));
         assert!(shows(Filter::Hidden, true) && !shows(Filter::All, true));
+        assert!(!shows(Filter::Spaces, false), "no document");
         assert_eq!(tag("Rivers").title(), "Rivers");
     }
 

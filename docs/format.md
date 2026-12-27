@@ -209,7 +209,7 @@ as they are, unsealed.
 
 ## Revision
 
-`codec::REVISION` is 32. It is bumped by every change to any encoder, and
+`codec::REVISION` is 33. It is bumped by every change to any encoder, and
 by every new reference to stored objects that an older build would not
 keep. The store's `FORMAT` line carries it.
 
@@ -274,8 +274,9 @@ keep. The store's `FORMAT` line carries it.
 |          | (`Profile` `ROUTINES`); how a bubble is composed (`Part` 4  |
 |          | to 9); the library's spaces (`Profile` `SPACES`, `Piece`    |
 |          | 16)                                                         |
+| 33       | a section of the library's spaces (`Profile` `PAGES`)       |
 
-The device store opens revisions 1 to 31 unchanged (`READS` in
+The device store opens revisions 1 to 32 unchanged (`READS` in
 `crates/device/src/store/docs.rs`).
 
 ## Geometry
@@ -1083,7 +1084,8 @@ division and is read as an upright page if there is no `PAGES`. A page's
 division is a part, and a part is a `bool`: false, then a section,
 its title `str`, which documents it shows `uint` (0 all but the hidden, 1 one
 kind, whose root body tag `uint` follows, 2 the hidden, 3 those with a tag,
-which follows as `str`, whatever its capitals), its order `uint` (0 last
+which follows as `str`, whatever its capitals, 4 none but the spaces, which 0
+has too), its order `uint` (0 last
 opened, 1 last created, 2 title) and whether it shows rows `bool`; or
 true, then a split, whether the second part is below the first `bool`, how
 much the first takes `uint` (of 1,000, held within 100 and 900), and its two
@@ -1266,16 +1268,16 @@ The store writes a sealed value only after the sealed bytes open again.
 ### FORMAT
 
 One line: `stepanova-store`, the layout generation (1), the codec
-revision, `blake3`, and a newline. At revision 32:
+revision, `blake3`, and a newline. At revision 33:
 
 ```
-stepanova-store 1 32 blake3
+stepanova-store 1 33 blake3
 ```
 
 | `FORMAT` when the store opens            | Result                       |
 | ---------------------------------------- | ---------------------------- |
 | the line for `REVISION`                  | opens                        |
-| the line for a revision in `READS`, 1-31 | rewritten for 32, then opens |
+| the line for a revision in `READS`, 1-32 | rewritten for 33, then opens |
 | missing                                  | written, then opens          |
 | anything else, or unreadable             | the store is refused         |
 

@@ -17,6 +17,7 @@ use stepanova_core::shelves::Page;
 use stepanova_core::spaces::HOME;
 use stepanova_core::spaces::Space;
 use stepanova_core::spaces::Spaces;
+use stepanova_core::version::Stamp;
 use stepanova_ui::geom::Area;
 use stepanova_ui::scene::Scene;
 use stepanova_ui::token::SMALL;
@@ -75,8 +76,11 @@ pub(crate) struct Here {
     pub(crate) id: u16,
 }
 
-/// A space right within the one on view, and how many documents are in it.
+/// A space right within the one on view, how many documents are in it, and of
+/// these the first in the order they came in, and when the last was created.
 pub(crate) struct Within<'a> {
+    pub(crate) created: Option<Stamp>,
+    pub(crate) first: Option<usize>,
     pub(crate) space: &'a Space,
     pub(crate) count: usize,
 }
@@ -243,26 +247,38 @@ impl Here {
         [HOME, at].contains(&self.id) || self.under.contains_key(&at)
     }
 
-    /// The spaces right within this one, by name, and how many of `docs` are
-    /// in each.
+    /// The spaces right within this one, by name, and what of `docs`, each with
+    /// when it was created, is in them.
     pub(crate) fn within(
         &self,
-        docs: impl Iterator<Item = DocID>,
+        docs: impl Iterator<Item = (DocID, Stamp)>,
     ) -> Vec<Within<'_>> {
-        let mut held: HashMap<u16, usize> = HashMap::new();
-        docs.filter_map(|doc| {
-            self.under
-                .get(&self.spaces.at(&doc))
-        })
-        .for_each(|space| *held.entry(*space).or_default() += 1);
+        let mut held: HashMap<u16, (usize, usize, Stamp)> = HashMap::new();
+        docs.enumerate()
+            .filter_map(|(n, (doc, created))| {
+                let space = self
+                    .under
+                    .get(&self.spaces.at(&doc))?;
+                Some((n, *space, created))
+            })
+            .for_each(|(n, space, created)| {
+                let (_, count, last) = held
+                    .entry(space)
+                    .or_insert((n, 0, created));
+                *last = created.max(*last);
+                *count += 1;
+            });
         self.spaces
             .within(self.id)
             .into_iter()
-            .map(|space| Within {
-                count: held
-                    .remove(&space.id)
-                    .unwrap_or_default(),
-                space,
+            .map(|space| {
+                let held = held.get(&space.id);
+                Within {
+                    count: held.map_or(0, |(_, count, _)| *count),
+                    created: held.map(|(.., created)| *created),
+                    first: held.map(|(first, ..)| *first),
+                    space,
+                }
             })
             .collect()
     }

@@ -48,6 +48,7 @@ use stepanova_core::hash::DocID;
 use stepanova_core::meta::Card;
 use stepanova_core::profile::Clock;
 use stepanova_core::profile::Profile;
+use stepanova_core::shelves::Page;
 use stepanova_core::version::Line;
 use stepanova_ui::bubble::shown::unshown;
 
@@ -1077,6 +1078,14 @@ impl World {
             bail!("cannot be: the tablet has not told how it is set.");
         };
         let part = settings::set(profile, item, asker, &self.gone)?;
+        if self.founded.is_none()
+            && profile
+                .pages
+                .iter()
+                .any(Page::housing)
+        {
+            bail!("cannot be: the tablet is too old a build to have spaces.");
+        }
         Ok(part.map(|part| Value::Config(profile.piece(part))))
     }
 

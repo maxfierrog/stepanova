@@ -378,7 +378,7 @@ impl Rack {
         let id = Id::Library(n);
         let (name, kind) = match library.inside {
             false => (&*library.name, BODY),
-            true => (here.name, BODY_STRONG),
+            true => (among(&library.name, here.name), BODY_STRONG),
         };
         let going = self.goal() == Some(library.id);
         let says = match (going, library.form, library.waits) {
@@ -437,6 +437,17 @@ pub(super) fn named<I>(
         let at = Area::sized(NAMED, y + 58, right - NAMED, 32);
         widget::text(scene, id, at, says, SMALL, TEXT_SECONDARY);
     }
+}
+
+/// What the library called `name` is called among the others: as it is
+/// `listed`, if that is its name with a number, which another of that name has
+/// it have, and `name` itself once it is given another.
+fn among<'a>(listed: &'a str, name: &'a str) -> &'a str {
+    let number = listed
+        .strip_prefix(name)
+        .and_then(|rest| rest.strip_prefix(' '))
+        .is_some_and(|rest| rest.parse::<usize>().is_ok());
+    if number { listed } else { name }
 }
 
 #[cfg(test)]
@@ -600,5 +611,13 @@ mod test {
         assert_eq!(rack.tap(Id::Library(1)), None);
         rack.sent();
         assert_eq!(rack.ready(), None, "another tap calls it off");
+    }
+
+    #[test]
+    fn one_of_two_of_a_name_keeps_its_number_until_it_has_another() {
+        assert_eq!(among("Home 2", "Home"), "Home 2");
+        assert_eq!(among("Home", "Home"), "Home");
+        assert_eq!(among("Home 2", "Physics"), "Physics");
+        assert_eq!(among("Homework", "Home"), "Home", "just named");
     }
 }
